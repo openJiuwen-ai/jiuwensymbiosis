@@ -7,14 +7,15 @@ import json
 import logging
 import os
 import sys
-import tempfile
 import time
 from collections import deque
+from collections.abc import Callable
 from contextlib import ExitStack, nullcontext
 from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 # File entry keeps the worker independent of core/Agent import hooks.
 if not __package__:
@@ -43,12 +44,90 @@ from .camera import PreviewSettings
 from .encoding import NvEncoder, rgb_array
 from .ipc import Mailbox
 from .preview_backends import MUJOCO_VERSION, preview_backend
+from .protocol import (
+    base_command_valid,
+    binding_mismatch,
+    build_base_command_reply,
+    build_capture_error,
+    build_capture_reply,
+    build_pick_reply,
+    build_rejected_reply,
+    capture_request_invalid,
+    parse_base_command_request,
+    parse_base_motion_request,
+    parse_capture_request,
+    parse_pick_request,
+    parse_reset_request,
+    parse_scene_query_request,
+    pick_binding_error,
+)
+from .reconfigurator import ReconfigurationCleanupError, Reconfigurator, SwitchResources, precheck_scene
 from .runtime import create_runtime, reset_runtime
-from .scene_catalog import resolve_scene, validate_material_bundle
 from .scheduling import PhysicsClock
 from .startup_diagnostics import StartupDiagnostics
 
 logger = logging.getLogger("jiuwensymbiosis.simulators.common.worker")
+
+
+def _message_id(value: Any) -> Any:
+    """Read a request id for an in-band rejection without requiring an object."""
+    return value.get("id") if isinstance(value, dict) else None
+
+
+class _ControlRequests:
+    """Remember rejected slot contents until the parent clears or replaces them."""
+
+    def __init__(self) -> None:
+        self._rejected: dict[str, tuple[str, dict[str, Any]]] = {}
+        self.changed = False
+
+    def parse(
+        self,
+        slot: str,
+        value: Any,
+        parser: Callable[[Any], dict[str, Any]],
+        *,
+        error_limit: int = 0,
+        **reply_fields: Any,
+    ) -> dict[str, Any] | None:
+        if value is None:
+            self._rejected.pop(slot, None)
+            return None
+        previous = self._rejected.get(slot)
+        # Compare JSON types as well as values: false can correct a rejected 0
+        # even though they compare equal in Python.
+        signature = json.dumps(value, sort_keys=True, separators=(",", ":")) if previous else None
+        if previous and signature == previous[0]:
+            return None
+        try:
+            request = parser(value)
+        except ValueError as exc:
+            logger.warning("Simulation %s request rejected (%s)", slot, exc)
+            request_id = _message_id(value)
+            if slot == "base_motion":
+                reply = {
+                    "id": request_id,
+                    "status": "completed",
+                    "ok": False,
+                    "settled": False,
+                    "stop_confirmation": "unknown",
+                    "reason": "invalid_request",
+                }
+            else:
+                reply = build_rejected_reply(slot, request_id, error=str(exc)[:error_limit], **reply_fields)
+            if signature is None:
+                signature = json.dumps(value, sort_keys=True, separators=(",", ":"))
+            self._rejected[slot] = (signature, reply)
+            self.changed = True
+            return None
+        if previous:
+            del self._rejected[slot]
+        return request
+
+    def rejection(self, slot: str) -> dict[str, Any] | None:
+        previous = self._rejected.get(slot)
+        return previous[1] if previous else None
+
 
 # OpenCV reads this at its first import, which happens inside this process when
 # the renderer bakes EXR material textures; setting it later has no effect.
@@ -85,7 +164,11 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
     # Single-robot stepping on Apple Silicon is dominated by Metal dispatch
     # overhead. CPU keeps the same solver/timestep and leaves the GPU to GL.
     physics_backend = os.environ.get("JIUWEN_GENESIS_MACOS_BACKEND", "cpu") if macos else "cuda"
-    encoder_type = _encoder_type(settings)
+    reconfigurator = Reconfigurator(
+        precheck=precheck_scene,
+        runtime_factory=create_runtime,
+        encoder_factory=lambda config, *, resolution: _encoder_type(config)(config, resolution=resolution),
+    )
     profile = preview_backend(settings.backend)
     renderer_name = profile.renderer
     encoder_name = profile.encoder_name
@@ -128,7 +211,9 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
             runtime = create_runtime(settings, directory, startup=startup)
         logger.info("Simulation world and %s renderer ready", renderer_name)
         with startup.phase("encoder_init" if profile.software_encoding else "nvenc_init"):
-            encoder = encoder_type(settings, resolution=runtime.frame_size(settings.camera_name))
+            encoder = reconfigurator.replace_encoder(
+                None, settings, resolution=runtime.frame_size(settings.camera_name)
+            )
         logger.info("%s encoder ready", encoder_name)
         stream_epoch = -1
         keyframe_request = -1
@@ -138,17 +223,18 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
         base_result: dict = {}
         query_result: dict = {}
         reset_result: dict = {}
+        requests = _ControlRequests()
         physics_clock = PhysicsClock(settings.dt)
         next_frame = next_status = time.monotonic()
         while not mailbox.stopping():
             command = mailbox.read_control()
-            if query_path is not None and (command.get("scene_query") or {}).get("id") != query_result.get("id"):
+            if query_path is not None and _message_id(command.get("scene_query")) != query_result.get("id"):
                 query_path.unlink(missing_ok=True)
                 query_path = None
             # The requester may cancel before a slow render finishes writing.
-            if (capture_path is not None or depth_path is not None) and (command.get("capture") or {}).get(
-                "id"
-            ) != capture_result.get("id"):
+            if (capture_path is not None or depth_path is not None) and (
+                _message_id(command.get("capture")) != capture_result.get("id")
+            ):
                 if capture_path is not None:
                     capture_path.unlink(missing_ok=True)
                     capture_path = None
@@ -163,87 +249,31 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                     if getattr(runtime, "arm_motion", None) is not None:
                         runtime.arm_motion.cancel("configuration_changed")
                     runtime.robot.stop()
-                started = time.monotonic()
                 requested = PreviewSettings(**command["settings"])
                 loading = StartupDiagnostics(
                     logger=logger,
                     operation="configure",
                     publish=partial(_publish_configuration, mailbox, revision, settings, startup),
                 )
-                candidate = new_encoder = None
-                renderer_changed = False
-                old_settings = settings
-                error = None
-                try:
-                    if requested.scene_id != settings.scene_id and requested.scene_id != "demo":
-                        asset = resolve_scene(requested.scene_id)
-                        if asset.asset.preview_mode == "urdf":
-                            from ..genesis.urdf_compat import validate_urdf
-
-                            validate_urdf(asset.preview_path)
-                            validate_material_bundle(asset)
-                        elif asset.asset.preview_mode == "static_usd":
-                            # Reject missing/empty/oversized assets before releasing the current renderer.
-                            with tempfile.TemporaryDirectory(prefix="check-", dir=directory) as check:
-                                from ..genesis.usd_scene import prepare_static_stage
-
-                                prepare_static_stage(asset.preview_path, Path(check) / "background.usda")
-                    encoder.close()
-                    encoder = None
-                    if (requested.scene_id, requested.robot_mode, requested.robot_id, requested.planning_profile) != (
-                        settings.scene_id,
-                        settings.robot_mode,
-                        settings.robot_id,
-                        settings.planning_profile,
-                    ):
-                        renderer_changed = True
-                        runtime.close_renderer()
-                        candidate = create_runtime(requested, directory, runtime.pose["revision"] + 1, startup=loading)
-                    elif (requested.width, requested.height, requested.spp, requested.render_mode) != (
-                        settings.width,
-                        settings.height,
-                        settings.spp,
-                        settings.render_mode,
-                    ):
-                        renderer_changed = True
-                        runtime.close_renderer()
-                        with loading.phase("nyx_renderer"):
-                            runtime.build_renderer(requested)
-                    # Open NVENC only after Nyx finishes replacing CUDA resources:
-                    # opening it before teardown fails on repeated 720p/1080p
-                    # switches in the real GPU regression test.
-                    with loading.phase(
-                        "encoder_init" if preview_backend(requested.backend).software_encoding else "nvenc"
-                    ):
-                        new_encoder = _encoder_type(requested)(
-                            requested, resolution=(candidate or runtime).frame_size(requested.camera_name)
-                        )
-                    if candidate is not None:
-                        runtime.close()
-                        runtime = candidate
-                        candidate = None
-                    encoder = new_encoder
-                    new_encoder = None
-                    settings = requested
-                    profile = preview_backend(settings.backend)
-                    renderer_name, encoder_name = profile.renderer, profile.encoder_name
-                    encoder_type = _encoder_type(settings)
-                    runtime.settings = requested
-                except Exception as exc:
-                    loading.finish(error=True)
-                    logger.exception("Simulation reconfiguration failed; restoring previous scene")
-                    error = f"切换失败，保留原场景和配置：{str(exc)[:1000]}"
-                    if candidate is not None:
-                        candidate.close()
-                    if new_encoder is not None:
-                        new_encoder.close()
-                    if renderer_changed:
-                        runtime.close_renderer()
-                        runtime.build_renderer(old_settings)
-                    if encoder is None:
-                        encoder = encoder_type(old_settings, resolution=runtime.frame_size(old_settings.camera_name))
-                revision = requested_revision
-                switch_ms = round((time.monotonic() - started) * 1000, 1)
+                switch = reconfigurator.apply(
+                    SwitchResources(runtime=runtime, encoder=encoder, settings=settings),
+                    requested,
+                    requested_revision,
+                    directory=directory,
+                    loading=loading,
+                )
+                runtime, encoder, settings = (
+                    switch.resources.runtime,
+                    switch.resources.encoder,
+                    switch.resources.settings,
+                )
+                error = switch.error
+                revision = switch.revision
+                switch_ms = switch.switch_ms
+                if switch.replaced_world:
+                    logger.info("Simulation world replaced during reconfiguration")
+                profile = preview_backend(settings.backend)
+                renderer_name, encoder_name = profile.renderer, profile.encoder_name
                 published = 0
                 keyframe_request = -1
                 camera_dirty = True
@@ -254,9 +284,9 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                 # frame stalls by resetting the physics deadline every loop.
                 physics_clock = PhysicsClock(settings.dt)
                 next_frame = next_status = time.monotonic()
-            reset = command.get("reset")
-            if reset and reset["id"] != reset_result.get("id"):
-                reset_result = {"id": reset["id"], "complete": False}
+            reset = requests.parse("reset", command.get("reset"), parse_reset_request, error_limit=1000, complete=True)
+            if reset and reset.get("id") != reset_result.get("id"):
+                reset_result = {"id": reset.get("id"), "complete": False}
 
                 def publish_reset(data, revision, settings, runtime, reset_result):
                     mailbox.write_status(
@@ -280,10 +310,7 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                     ),
                 )
                 try:
-                    if (
-                        reset["scene_instance_id"] != runtime.info["instance_id"]
-                        or reset["config_revision"] != revision
-                    ):
+                    if binding_mismatch(reset, config_revision=revision, scene_instance_id=runtime.info["instance_id"]):
                         raise ValueError("复位请求所属世界已经变化。")
                     runtime, result = reset_runtime(
                         runtime, settings, directory, phase=loading.phase, stopping=mailbox.stopping, startup=loading
@@ -300,8 +327,9 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                     next_status = 0
             if command["stream_epoch"] != stream_epoch:
                 if stream_epoch >= 0:
-                    encoder.close()
-                    encoder = encoder_type(settings, resolution=runtime.frame_size(settings.camera_name))
+                    encoder = reconfigurator.replace_encoder(
+                        encoder, settings, resolution=runtime.frame_size(settings.camera_name)
+                    )
                 stream_epoch = command["stream_epoch"]
                 published = 0
                 keyframe_request = -1
@@ -315,9 +343,12 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
             if command.get("config_revision", 0) != revision or command["stream_epoch"] != stream_epoch:
                 continue
             streaming = command["streaming"]
-            rejected_motion = {}
+            rejected_motion = None
+            arm_request = False
+            base_reply = base_result
             if runtime.info["mode"] == "robot_mobile":
-                motion_request = command.get("base_motion")
+                motion_request = requests.parse("base_motion", command.get("base_motion"), parse_base_motion_request)
+                rejected_motion = requests.rejection("base_motion")
                 arm_request = bool(motion_request and motion_request.get("kind") == "arm")
                 motion = getattr(runtime, "arm_motion", None) if arm_request else runtime.motion
                 if motion is None:
@@ -353,49 +384,62 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                     now=time.monotonic(),
                     step=runtime.steps,
                 )
-                base: dict = command.get("base_command") or {}
-                valid = (
-                    base
-                    and command["streaming"]
-                    and base["scene_instance_id"] == runtime.info["instance_id"]
-                    and base["config_revision"] == revision
-                    and base["expires_at"] > time.monotonic()
+                base = (
+                    requests.parse(
+                        "base_command",
+                        command.get("base_command"),
+                        parse_base_command_request,
+                        error_limit=300,
+                        applied=False,
+                    )
+                    or {}
+                )
+                valid = base_command_valid(
+                    base,
+                    config_revision=revision,
+                    scene_instance_id=runtime.info["instance_id"],
+                    streaming=command["streaming"],
+                    now=time.monotonic(),
                 )
                 if motion.active or (getattr(runtime, "arm_motion", None) is not None and runtime.arm_motion.active):
                     pass  # Motion owns wheel targets until measured completion, including braking.
                 elif rejected_motion or not valid:
                     runtime.robot.stop()
-                elif base["id"] != base_result.get("id"):
-                    base_result = {"id": base["id"], "applied": False}
+                elif base.get("id") != base_result.get("id"):
+                    base_result = build_base_command_reply(base.get("id"), applied=False)
                     try:
                         runtime.robot.command(
-                            base["vx"], base["vy"], base["wz"], min(1.0, base["expires_at"] - time.monotonic())
+                            base.get("vx", 0.0),
+                            base.get("vy", 0.0),
+                            base.get("wz", 0.0),
+                            min(1.0, base.get("expires_at", 0.0) - time.monotonic()),
                         )
                         base_result["applied"] = True
                     except ValueError as exc:
                         runtime.robot.stop()
                         base_result["error"] = str(exc)
                     next_status = 0
+                base_reply = requests.rejection("base_command") or base_result
             started = time.monotonic()
             if physics_clock.run_batch(runtime.step, stopping=mailbox.stopping):
                 timings["physics"].append((time.monotonic() - started) * 1000)
             if mailbox.stopping():
                 break
             now = time.monotonic()
-            query = command.get("scene_query")
-            if query and query["id"] != query_result.get("id"):
-                query_result = {"id": query["id"]}
+            query = requests.parse(
+                "scene_query", command.get("scene_query"), parse_scene_query_request, error_limit=300
+            )
+            if query and query.get("id") != query_result.get("id"):
+                query_result = {"id": query.get("id")}
                 try:
-                    if (
-                        query["config_revision"] != revision
-                        or query["scene_instance_id"] != runtime.info["instance_id"]
-                        or now > query["expires_at"]
-                    ):
+                    if binding_mismatch(
+                        query, config_revision=revision, scene_instance_id=runtime.info["instance_id"]
+                    ) or now > query.get("expires_at", 0.0):
                         raise ValueError("scene_query_expired_or_scene_changed")
-                    result = runtime.query_truth(query["operation"], query["params"])
-                    if time.monotonic() > query["expires_at"]:
+                    result = runtime.query_truth(query.get("operation", ""), query.get("params", {}))
+                    if time.monotonic() > query.get("expires_at", 0.0):
                         raise ValueError("scene_query_expired")
-                    query_path = directory / f"query-{query['id']}.json"
+                    query_path = directory / f"query-{query.get('id')}.json"
                     query_path.write_text(json.dumps(result, ensure_ascii=False, allow_nan=False))
                 except Exception as exc:
                     if isinstance(exc, ValueError):
@@ -404,19 +448,20 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                         logger.exception("Simulation scene query failed")
                         query_result["error"] = "scene_query_failed"
                 next_status = 0
-            capture: dict = command.get("capture") or {}
-            capture_pending = capture and capture["id"] != capture_result.get("id")
-            capture_invalid = capture_pending and (
-                capture["config_revision"] != revision
-                or capture["scene_instance_id"] != runtime.info["instance_id"]
-                or (
-                    capture.get("camera_name", "observer") == "observer"
-                    and capture["camera_revision"] != runtime.pose["revision"]
-                )
-                or now > capture["expires_at"]
+            capture = requests.parse("capture", command.get("capture"), parse_capture_request) or {}
+            capture_pending = capture and capture.get("id") != capture_result.get("id")
+            capture_invalid = capture_pending and capture_request_invalid(
+                capture,
+                config_revision=revision,
+                scene_instance_id=runtime.info["instance_id"],
+                camera_revision=runtime.pose["revision"],
+                now=now,
             )
-            if capture_pending and (capture_invalid or physics_clock.render_ready()):
-                capture_result = {"id": capture["id"]}
+            capture_due = bool(capture_pending and capture_invalid)
+            if capture_pending and not capture_due:
+                capture_due = physics_clock.render_ready()
+            if capture_due:
+                capture_result = build_capture_error(capture.get("id"))
                 try:
                     if capture_invalid:
                         raise ValueError("Capture request expired or view changed")
@@ -424,6 +469,7 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
 
                     captured_at = time.monotonic()
                     captured_utc = datetime.now(UTC).isoformat(timespec="milliseconds")
+                    capture_base_sample = capture_body_bounds = capture_motion_id = None
                     try:
                         name = capture.get("camera_name", "observer")
                         if capture.get("include_depth", False):
@@ -432,14 +478,16 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                             arm_active = getattr(runtime, "arm_motion", None) is not None and runtime.arm_motion.active
                             if runtime.motion is None or runtime.motion.active or arm_active:
                                 raise ValueError("RGB-D requires a stationary supported mobile robot")
-                            deadline = min(capture["expires_at"], captured_at + 2.0)
+                            deadline = min(capture.get("expires_at", captured_at + 2.0), captured_at + 2.0)
+                            capture_id = capture.get("id")
 
-                            def check_capture(deadline=deadline, capture=capture, revision=revision):
+                            def check_capture(deadline=deadline, capture_id=capture_id, revision=revision):
                                 current = mailbox.read_control()
+                                current_capture_id = _message_id(current.get("capture"))
                                 expired = mailbox.stopping() or time.monotonic() > deadline
                                 if (
                                     expired
-                                    or (current.get("capture") or {}).get("id") != capture["id"]
+                                    or current_capture_id != capture_id
                                     or current.get("config_revision", 0) != revision
                                 ):
                                     raise ValueError("RGB-D capture cancelled or expired")
@@ -453,36 +501,38 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                             runtime.renderer.last_camera["T_base_camera_mm"] = base_from_camera(
                                 np.asarray(runtime.renderer.last_camera["T_world_camera"]), base_sample
                             ).tolist()
-                            capture_result.update(
-                                base_sample=base_sample,
-                                body_bounds_m=base_body_bounds(runtime.robot.bounds, base_sample).tolist(),
-                                motion_id=runtime.motion.result.get("id"),
-                            )
-                            depth_path = directory / f"capture-{capture['id']}.npz"
+                            capture_base_sample = base_sample
+                            capture_body_bounds = base_body_bounds(runtime.robot.bounds, base_sample).tolist()
+                            capture_motion_id = runtime.motion.result.get("id")
+                            depth_path = directory / f"capture-{capture.get('id')}.npz"
                             np.savez(depth_path, rgb=pixels, depth_m=depth)
                             check_capture()
                         else:
                             pixels = rgb_array(runtime.renderer.read_rgb(name))
                     finally:
                         physics_clock.mark_render()
-                    if time.monotonic() > capture["expires_at"]:
+                    if time.monotonic() > capture.get("expires_at", 0.0):
                         raise ValueError("Capture expired during rendering")
                     height, width = pixels.shape[:2]
-                    capture_path = directory / f"capture-{capture['id']}.jpg"
+                    capture_path = directory / f"capture-{capture.get('id')}.jpg"
                     Image.fromarray(pixels).save(capture_path, quality=95)
                     del pixels
-                    capture_result.update(
+                    capture_result = build_capture_reply(
+                        capture.get("id"),
                         captured_at=captured_at,
                         captured_utc=captured_utc,
                         scene_instance_id=runtime.info["instance_id"],
                         config_revision=revision,
-                        camera_revision=capture["camera_revision"],
+                        camera_revision=capture.get("camera_revision", 0),
                         camera_name=name,
                         camera=runtime.pose.copy() if name == "observer" else runtime.renderer.last_camera.copy(),
                         step=runtime.steps,
                         width=width,
                         height=height,
                         capture_duration_ms=(time.monotonic() - captured_at) * 1000,
+                        base_sample=capture_base_sample,
+                        body_bounds_m=capture_body_bounds,
+                        motion_id=capture_motion_id,
                     )
                 except Exception as exc:
                     logger.warning("Simulation image capture failed (%s)", type(exc).__name__)
@@ -544,26 +594,34 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                 del rgb  # release the borrowed CUDA view before any renderer replacement
                 camera_dirty = False
                 next_frame = max(next_frame + 1 / settings.fps, time.monotonic())
-            pick = command.get("pick")
-            if pick and pick["id"] != pick_result.get("id") and not camera_dirty:
+            pick = requests.parse("pick", command.get("pick"), parse_pick_request, error_limit=500, duration_ms=0.0)
+            if pick and pick.get("id") != pick_result.get("id") and not camera_dirty:
                 pick_started = time.monotonic()
-                pick_result = {"id": pick["id"]}
                 try:
-                    if pick["config_revision"] != revision or pick["scene_instance_id"] != runtime.info["instance_id"]:
+                    stale = pick_binding_error(
+                        pick,
+                        config_revision=revision,
+                        scene_instance_id=runtime.info["instance_id"],
+                        camera_revision=runtime.pose["revision"],
+                    )
+                    if stale == "scene":
                         raise ValueError("场景已经切换，请重新点选。")
-                    if pick["action"] == "clear":
-                        runtime.selection = None
-                    elif pick["camera_revision"] != runtime.pose["revision"]:
+                    if stale == "camera":
                         raise ValueError("视角已经变化，请重新点选。")
+                    if pick.get("action") == "clear":
+                        runtime.selection = None
                     else:
-                        runtime.pick(pick["u"], pick["v"])
+                        runtime.pick(pick.get("u", 0.0), pick.get("v", 0.0))
+                    pick_result = build_pick_reply(pick.get("id"), duration_ms=(time.monotonic() - pick_started) * 1000)
                 except Exception as exc:
                     logger.exception("Simulation picking failed")
-                    pick_result["error"] = str(exc)[:500]
-                pick_result["duration_ms"] = round((time.monotonic() - pick_started) * 1000, 2)
+                    pick_result = {
+                        **build_pick_reply(pick.get("id"), duration_ms=(time.monotonic() - pick_started) * 1000),
+                        "error": str(exc)[:500],
+                    }
                 next_status = 0
             now = time.monotonic()
-            if now >= next_status:
+            if requests.changed or now >= next_status:
                 startup_data = startup.snapshot()
                 mailbox.write_status(
                     {
@@ -574,7 +632,7 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                         ],
                         "startup": startup_data,
                         "loading": loading.snapshot(),
-                        "reset_result": reset_result,
+                        "reset_result": requests.rejection("reset") or reset_result,
                         "message": f"{runtime.info.get('engine', 'Simulation')} / "
                         f"{runtime.info.get('renderer', renderer_name)} 已就绪 · {settings.scene_id}"
                         + (
@@ -619,15 +677,14 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                         "cameras": [camera.metadata() for camera in runtime.cameras.values()],
                         "camera_render_counts": runtime.renderer.render_counts,
                         "selection": runtime.selection_snapshot(),
-                        "pick_result": pick_result,
-                        "capture_result": capture_result,
-                        "scene_query_result": query_result,
-                        "base_command_result": base_result,
+                        "pick_result": requests.rejection("pick") or pick_result,
+                        "capture_result": requests.rejection("capture") or capture_result,
+                        "scene_query_result": requests.rejection("scene_query") or query_result,
+                        "base_command_result": base_reply,
                         "base_motion": rejected_motion
                         or (
                             runtime.arm_motion.snapshot()
-                            if getattr(runtime, "arm_motion", None) is not None
-                            and (command.get("base_motion") or {}).get("kind") == "arm"
+                            if arm_request
                             else runtime.motion.result
                             if runtime.motion is not None
                             else {}
@@ -644,10 +701,13 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                         else None,
                     }
                 )
+                requests.changed = False
                 next_status = now + 0.5
             deadline = min(physics_clock.next_step, next_frame) if streaming and available else physics_clock.next_step
             time.sleep(max(0.0, min(0.001, deadline - time.monotonic())))
     except Exception as exc:
+        if isinstance(exc, ReconfigurationCleanupError) and exc.encoder_close_attempted:
+            encoder = None
         logger.exception("Simulation preview worker failed")
         mailbox.write_status(
             {

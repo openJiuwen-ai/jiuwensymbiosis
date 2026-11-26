@@ -13,6 +13,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ..common.protocol import motion_lease_live
+
 
 def sibling(name):
     return import_module(f"{__package__}.{name}" if __package__ else name)
@@ -126,20 +128,21 @@ class ArmMotion:
         )
 
     def accept_request(self, request, *, scene_id, revision, now, step):
-        same = request is not None and request.get("id") == self.result.get("id")
+        request_id = request.get("id") if request is not None else None
+        valid_id = isinstance(request_id, str) and bool(request_id)
+        same = valid_id and request_id == self.result.get("id")
         live = (
-            request is not None
+            valid_id
             and request.get("scene_instance_id") == scene_id
             and request.get("config_revision") == revision
-            and not request.get("cancelled")
-            and request.get("lease_until", 0) > now
+            and motion_lease_live(request, now=now)
         )
         if self.active:
             if not live or not same:
                 self.cancel("cancelled_or_lease_expired")
-        elif request is not None and not same:
+        elif valid_id and not same:
             self.result = {
-                "id": request["id"],
+                "id": request_id,
                 "status": "running",
                 "ok": False,
                 "goal_reached": False,

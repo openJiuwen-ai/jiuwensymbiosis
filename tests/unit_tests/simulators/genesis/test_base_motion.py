@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from jiuwensymbiosis.simulators.common import base_motion as bm
+from jiuwensymbiosis.simulators.genesis.arm_motion import ArmMotion
 
 
 @pytest.fixture
@@ -196,3 +197,80 @@ def test_live_request_after_rejected_id_still_starts(controller):
     motion.tick(0.05, 2)
     assert motion.active and motion.result["id"] == "b"
     motion.robot.command.assert_called_once()
+
+
+def test_invalid_motion_requests_never_start_the_base(controller, monkeypatch):
+    motion, _ = controller
+    reads = Mock(side_effect=RuntimeError("Non-finite physical base observation"))
+    monkeypatch.setattr(bm, "measure", reads)
+    malformed = (
+        {  # binding fields the shared parser rejects
+            "id": "malformed",
+            "dx": 0.3,
+            "dy": 0,
+            "dyaw": 0,
+            "scene_instance_id": None,
+            "config_revision": "two",
+            "lease_until": 100,
+            "cancelled": False,
+        },
+        {"scene_instance_id": "scene", "config_revision": 2, "lease_until": 100, "cancelled": False},
+        {"id": "", "scene_instance_id": "scene", "config_revision": 2, "lease_until": 100, "cancelled": False},
+        {"id": "a", "scene_instance_id": "scene", "config_revision": 2, "lease_until": "later", "cancelled": False},
+        {"id": "a", "scene_instance_id": "scene", "config_revision": 2, "lease_until": 100, "cancelled": "no"},
+        {  # a live envelope with an impossible payload
+            "id": "bad-payload",
+            "dx": float("nan"),
+            "dy": 0,
+            "dyaw": 0,
+            "scene_instance_id": "scene",
+            "config_revision": 2,
+            "lease_until": 100,
+            "cancelled": False,
+        },
+    )
+    for message in malformed:
+        motion.accept_request(message, scene_id="scene", revision=2, now=10, step=3)
+        assert not motion.active
+    reads.assert_not_called()
+
+
+@pytest.mark.parametrize("value", [1, 0, "", None])
+def test_non_boolean_cancelled_flag_fails_closed(controller, value):
+    motion, _ = controller
+    motion.accept_request(request(cancelled=value), scene_id="scene", revision=2, now=10, step=0)
+    assert not motion.active
+    assert motion.result["reason"] == "cancelled_or_lease_expired"
+
+
+def test_missing_cancelled_flag_fails_closed(controller):
+    motion, _ = controller
+    message = request()
+    del message["cancelled"]
+    motion.accept_request(message, scene_id="scene", revision=2, now=10, step=0)
+    assert not motion.active
+    assert motion.result["reason"] == "cancelled_or_lease_expired"
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("cancelled", 0),
+        ("cancelled", ""),
+        ("cancelled", None),
+        ("lease_until", None),
+        ("lease_until", "later"),
+        ("lease_until", True),
+        ("lease_until", float("inf")),
+    ],
+)
+def test_arm_rejects_malformed_cancelled_or_lease(field, value, tmp_path):
+    arm = ArmMotion.__new__(ArmMotion)
+    arm.phase = "idle"
+    arm.result = {}
+    arm.directory = tmp_path
+    arm.start = Mock()
+    arm.cancel = Mock()
+    arm.accept_request(request(**{field: value}), scene_id="scene", revision=2, now=0, step=0)
+    arm.start.assert_not_called()
+    arm.cancel.assert_called_once()
