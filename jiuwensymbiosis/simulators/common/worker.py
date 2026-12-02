@@ -43,7 +43,7 @@ from .base_motion import measure
 from .camera import PreviewSettings
 from .encoding import NvEncoder, rgb_array
 from .ipc import Mailbox
-from .preview_backends import MUJOCO_VERSION, preview_backend
+from .preview_backends import preview_backend
 from .protocol import (
     base_command_valid,
     binding_mismatch,
@@ -62,7 +62,7 @@ from .protocol import (
     pick_binding_error,
 )
 from .reconfigurator import ReconfigurationCleanupError, Reconfigurator, SwitchResources, precheck_scene
-from .runtime import create_runtime, reset_runtime
+from .runtime import backend_for, create_runtime, reset_runtime
 from .scheduling import PhysicsClock
 from .startup_diagnostics import StartupDiagnostics
 
@@ -197,16 +197,7 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
     try:
         import numpy as np
 
-        if settings.backend == "genesis":
-            from ..genesis.engine import engine_session
-
-            sdk.enter_context(engine_session(startup))
-        else:
-            with startup.phase("mujoco_init"):
-                import mujoco
-
-                if mujoco.__version__ != MUJOCO_VERSION:
-                    raise RuntimeError(f"MuJoCo 后台加载了 {mujoco.__version__}，需要 mujoco-core {MUJOCO_VERSION}。")
+        sdk.enter_context(backend_for(settings.backend).engine_session(startup))
         with startup.phase("runtime_scene"):
             runtime = create_runtime(settings, directory, startup=startup)
         logger.info("Simulation world and %s renderer ready", renderer_name)

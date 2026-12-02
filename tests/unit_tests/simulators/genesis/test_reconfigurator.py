@@ -276,6 +276,7 @@ def test_failed_old_runtime_release_is_fatal_and_still_closes_ready_resources(tm
     assert harness.encoder.close_count == 1
     assert len(harness.encoders) == 1  # the ready replacement, closed during abort
     assert harness.encoders[0].close_count == 1
+    assert harness.events.index(f"close_encoder:{harness.encoders[0].label}") < harness.events.index("close:candidate")
     # The old world may be partially destroyed, so do not rebuild its renderer.
     assert not any(event.startswith("build_renderer") for event in harness.events)
 

@@ -246,7 +246,7 @@ class Reconfigurator:
         loading.finish(error=True)
         logger.exception("Simulation old runtime release failed")
         cleanup: list[BaseException] = []
-        for resource in (state.candidate, state.new_encoder):
+        for resource in (state.new_encoder, state.candidate):
             if resource is None:
                 continue
             try:
@@ -279,8 +279,8 @@ class Reconfigurator:
     def _restore(self, state: _SwitchState, old_settings: Any, failures: list[BaseException]) -> None:
         """Attempt every cleanup and rebuild only once cleanup is confirmed."""
         for resource, label in (
-            (state.candidate, "candidate scene"),
             (state.new_encoder, "replacement encoder"),
+            (state.candidate, "candidate scene"),
         ):
             if resource is None:
                 continue
