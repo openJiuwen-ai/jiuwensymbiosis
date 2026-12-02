@@ -59,9 +59,14 @@ class SimulationRuntime(Protocol):
 class SimulationBackend(Protocol):
     """Engine-specific lifecycle used by the common preview worker."""
 
-    def engine_session(self, startup) -> AbstractContextManager: ...
-    def create_world(self, settings, directory, revision=0, *, startup=None) -> SimulationRuntime: ...
-    def reset_world(self, runtime, settings, directory, *, phase, stopping, startup): ...
+    def engine_session(self, startup) -> AbstractContextManager:
+        pass
+
+    def create_world(self, settings, directory, revision=0, *, startup=None) -> SimulationRuntime:
+        pass
+
+    def reset_world(self, runtime, settings, directory, *, phase, stopping, startup):
+        pass
 
 
 def backend_for(name: str) -> SimulationBackend:
