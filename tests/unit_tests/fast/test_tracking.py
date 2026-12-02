@@ -512,6 +512,20 @@ def test_wait_for_capture_after_returns_none_when_no_frame_clears_threshold():
         tracker.stop()
 
 
+def test_wait_for_capture_after_accepts_a_frame_already_published(monkeypatch):
+    results = iter(({"x": 1.0, "y": 0.0, "z": 0.0},))
+    with BackgroundTracker(lambda: next(results, None), staleness_s=None) as tracker:
+        assert tracker.wait_first(timeout_s=1)
+        target, capture_t = tracker.latest_target_with_capture_time()
+        assert target is not None
+
+        def fail_if_waiting(_seconds):
+            pytest.fail("the frame already published after the threshold must be accepted immediately")
+
+        monkeypatch.setattr(tracking, "time", SimpleNamespace(monotonic=time.monotonic, sleep=fail_if_waiting))
+        assert tracker.wait_for_capture_after(capture_t - 0.001) == (target, capture_t)
+
+
 def test_detector_stall_causes_real_servo_target_lost():
     calls = {"n": 0}
 

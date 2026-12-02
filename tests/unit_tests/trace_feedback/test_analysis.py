@@ -15,6 +15,7 @@ from jiuwensymbiosis.trace_feedback import (
 )
 from tests.unit_tests.trace_feedback.conftest import (
     make_entry,
+    make_evidence,
     make_trace,
     recovery_event,
     safety_reject,
@@ -125,13 +126,13 @@ class TestExtractEvidence:
 # ---------------------------------------------------------------------- signature
 class TestBuildSignature:
     def test_same_reason_different_numbers_collide(self):
-        ev = _failed_evidence(error="z=-50 below z_floor=10", rail=[safety_reject("z=-50 below z_floor=10")])
-        ev2 = _failed_evidence(error="z=-99 below z_floor=10", rail=[safety_reject("z=-99 below z_floor=10")])
+        ev = make_evidence(error="z=-50 below z_floor=10", rail=[safety_reject("z=-50 below z_floor=10")])
+        ev2 = make_evidence(error="z=-99 below z_floor=10", rail=[safety_reject("z=-99 below z_floor=10")])
         assert build_failure_signature(ev) == build_failure_signature(ev2)
 
     def test_different_rail_kind_not_equal(self):
-        ev = _failed_evidence(rail=[safety_reject("z=-5 below floor")])
-        ev2 = _failed_evidence(rail=[recovery_event()])
+        ev = make_evidence(rail=[safety_reject("z=-5 below floor")])
+        ev2 = make_evidence(rail=[recovery_event()])
         # recovery_event success=True → not the failing rail; signature rail_name=None
         sig1 = build_failure_signature(ev)
         sig2 = build_failure_signature(ev2)
@@ -142,7 +143,7 @@ class TestBuildSignature:
         # RecoveryRail/recover with home_ok=False is a failed *remedy*, not the
         # original cause. The cause lives in entry.error; rail_name must be None
         # so the cluster isn't mislabeled as a recovery problem.
-        ev = _failed_evidence(
+        ev = make_evidence(
             error="AbilityExecutionError: target out of reach",
             rail=[recovery_event(home_ok=False)],
         )
@@ -151,27 +152,27 @@ class TestBuildSignature:
         assert sig.reason_norm == "abilityexecutionerror: target out of reach"
 
     def test_z_magnitude_and_sign_bucketed(self):
-        ev = _failed_evidence(params={"z": -50})
+        ev = make_evidence(params={"z": -50})
         sig = build_failure_signature(ev)
         z_bucket = dict(sig.param_bucket)["z"]
         assert z_bucket == "neg/10-100"
 
     def test_missing_none_nonfinite_markers(self):
-        ev_missing = _failed_evidence(params={"x": None})  # x present but None
-        ev_nan = _failed_evidence(params={"x": float("nan")})
+        ev_missing = make_evidence(params={"x": None})  # x present but None
+        ev_nan = make_evidence(params={"x": float("nan")})
         sig_missing = build_failure_signature(ev_missing)
         sig_nan = build_failure_signature(ev_nan)
         assert dict(sig_missing.param_bucket)["x"] == "<none>"
         assert dict(sig_nan.param_bucket)["x"] == "<nan>"
 
     def test_param_bucket_is_hashable(self):
-        ev = _failed_evidence(params={"x": 1, "y": 2, "z": 3, "r": 0, "q": [1, 2, 3]})
+        ev = make_evidence(params={"x": 1, "y": 2, "z": 3, "r": 0, "q": [1, 2, 3]})
         sig = build_failure_signature(ev)
         s = {sig}  # should not raise
         assert sig in s
 
     def test_q_bucket_by_length_and_non_finite(self):
-        ev = _failed_evidence(params={"q": [1, 2, float("inf")]})
+        ev = make_evidence(params={"q": [1, 2, float("inf")]})
         sig = build_failure_signature(ev)
         assert dict(sig.param_bucket)["q"] == "len=3/non-finite"
 
@@ -182,12 +183,12 @@ class TestBuildSignature:
         # fixed expectation proves cross-process stability (any process, any
         # PYTHONHASHSEED) more rigorously than a same-process re-computation.
         long_prompt = "a very long object description that exceeds the forty char inline threshold"
-        ev = _failed_evidence(params={"object_name": long_prompt})
+        ev = make_evidence(params={"object_name": long_prompt})
         sig = build_failure_signature(ev)
         assert dict(sig.param_bucket)["object_name"] == "long/sha=46222d86"
 
     def test_skill_hint_none_first_pass(self):
-        ev = _failed_evidence()
+        ev = make_evidence()
         assert build_failure_signature(ev).skill_hint is None
 
 
@@ -195,7 +196,7 @@ class TestBuildSignature:
 class TestClusterFailures:
     def test_three_same_signature_one_cluster(self):
         evs = [
-            _failed_evidence(error=f"z=-{i}0 below z_floor=10", rail=[safety_reject(f"z=-{i}0 below z_floor=10")])
+            make_evidence(error=f"z=-{i}0 below z_floor=10", rail=[safety_reject(f"z=-{i}0 below z_floor=10")])
             for i in range(1, 4)
         ]
         clusters = cluster_failures(evs, min_size=2)
@@ -203,59 +204,32 @@ class TestClusterFailures:
         assert clusters[0].count == 3
 
     def test_min_size_filters_small_groups(self):
-        evs = [_failed_evidence(error="z=-10 below z_floor=10", rail=[safety_reject("z=-10 below z_floor=10")])]
+        evs = [make_evidence(error="z=-10 below z_floor=10", rail=[safety_reject("z=-10 below z_floor=10")])]
         clusters = cluster_failures(evs, min_size=2)
         assert clusters == []
 
     def test_different_kind_not_misclustered(self):
-        ev_safety = _failed_evidence(error="z=-5 below floor", rail=[safety_reject("z=-5 below floor")])
-        ev_tool = _failed_evidence(error="ValueError: gripper timeout", rail=[])
+        ev_safety = make_evidence(error="z=-5 below floor", rail=[safety_reject("z=-5 below floor")])
+        ev_tool = make_evidence(error="ValueError: gripper timeout", rail=[])
         clusters = cluster_failures([ev_safety, ev_safety, ev_tool, ev_tool], min_size=2)
         assert len(clusters) == 2
 
     def test_examples_capped_at_three(self):
-        evs = [_failed_evidence(error="same", rail=[safety_reject("same")]) for _ in range(5)]
+        evs = [make_evidence(error="same", rail=[safety_reject("same")]) for _ in range(5)]
         clusters = cluster_failures(evs, min_size=2)
         assert len(clusters[0].examples) == 3
 
     def test_affected_conversations_deduped(self):
         evs = [
-            _failed_evidence(error="same", rail=[safety_reject("same")], cid="c1"),
-            _failed_evidence(error="same", rail=[safety_reject("same")], cid="c1"),
-            _failed_evidence(error="same", rail=[safety_reject("same")], cid="c2"),
+            make_evidence(error="same", rail=[safety_reject("same")], cid="c1"),
+            make_evidence(error="same", rail=[safety_reject("same")], cid="c1"),
+            make_evidence(error="same", rail=[safety_reject("same")], cid="c2"),
         ]
         clusters = cluster_failures(evs, min_size=2)
         assert clusters[0].affected_conversations == {"c1", "c2"}
 
     def test_sorted_by_count_descending(self):
-        evs_a = [_failed_evidence(error="a", rail=[safety_reject("a")]) for _ in range(5)]
-        evs_b = [_failed_evidence(error="b", rail=[safety_reject("b")]) for _ in range(3)]
+        evs_a = [make_evidence(error="a", rail=[safety_reject("a")]) for _ in range(5)]
+        evs_b = [make_evidence(error="b", rail=[safety_reject("b")]) for _ in range(3)]
         clusters = cluster_failures(evs_a + evs_b, min_size=2)
         assert clusters[0].count >= clusters[1].count
-
-
-def _failed_evidence(
-    *,
-    error: str = "boom",
-    rail: list[dict] | None = None,
-    params: dict | None = None,
-    cid: str = "conv-1",
-):
-    from pathlib import Path
-
-    from jiuwensymbiosis.trace_feedback import FailureEvidence
-
-    return FailureEvidence(
-        trace_path=Path("/tmp/t.json"),
-        conversation_id=cid,
-        step=1,
-        tool_name="goto_xyzr",
-        input_params=params or {},
-        error=error,
-        output_summary="",
-        rail_events=rail or [],
-        log_events=[],
-        frame_path=None,
-        before_context=[],
-        after_context=[],
-    )

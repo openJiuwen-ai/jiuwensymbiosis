@@ -1,12 +1,7 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Tests for scripts/validate_adapter.py — the A-13 capability-tag check.
-
-Guards against the silent-failure regression where the check read a different
-attribute name (``_tool_meta``) than the decorator sets (``__tool_meta__``),
-which made the check always return an empty list.
-"""
+"""Common validate adapter tests."""
 
 from __future__ import annotations
 
@@ -16,17 +11,31 @@ import pytest
 
 import scripts.validate_adapter as va
 from jiuwensymbiosis.api import defaults
-from jiuwensymbiosis.api.actions import GET_HOME_POSE, GOTO_XYZR, ActionSpec, implements
+from jiuwensymbiosis.api.actions import (
+    APPROACH_TARGET,
+    GET_HOME_POSE,
+    GOTO_XYZR,
+    LOCATE_TARGET,
+    NAVIGATE_TO_ENTITY,
+    NAVIGATE_TO_POSE,
+    SIM_GET_ENTITY_STATE,
+    SIM_GET_ROBOT_STATE,
+    SIM_LIST_ENTITIES,
+    ActionSpec,
+    implements,
+)
 from jiuwensymbiosis.api.base import BaseRobotApi
 from jiuwensymbiosis.env.base import KNOWN_CAPABILITIES as BASE_KNOWN_CAPABILITIES
+from scripts.validate_adapter import _check_capability_actions
 
 
 class _CartesianApi(BaseRobotApi):
     """The two Cartesian actions the checks below need: one gated, one ungated (`home`)."""
 
     @implements(GOTO_XYZR)
-    def goto_xyzr(self, x: float, y: float, z: float, r: float | None = None,
-                  orientation_policy: str = "top_down") -> None:
+    def goto_xyzr(
+        self, x: float, y: float, z: float, r: float | None = None, orientation_policy: str = "top_down"
+    ) -> None:
         return defaults.goto_xyzr(self, x, y, z, r)
 
     @implements(GET_HOME_POSE)
@@ -35,16 +44,21 @@ class _CartesianApi(BaseRobotApi):
 
 
 class _ApiWithBadCapability(_CartesianApi):
-
-    @implements(ActionSpec(name="do_special", description="a tool that claims a capability the env lacks",
-                           capability="grasp.suction"))
+    @implements(
+        ActionSpec(
+            name="do_special", description="a tool that claims a capability the env lacks", capability="grasp.suction"
+        )
+    )
     def do_special(self) -> None:
         return None
 
 
 class _ApiWithAlignedCapability(_CartesianApi):
-    @implements(ActionSpec(name="do_aligned", description="a tool whose capability matches the env",
-                           capability="motion.cartesian"))
+    @implements(
+        ActionSpec(
+            name="do_aligned", description="a tool whose capability matches the env", capability="motion.cartesian"
+        )
+    )
     def do_aligned(self) -> None:
         return None
 
@@ -134,3 +148,34 @@ class TestCalibrationIntegrationCheck:
         results = va._check_calibration_integration(self._MODULE)
 
         assert results[0][0:2] == ("C-16", va._SEVERITY_ERROR)
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        LOCATE_TARGET,
+        APPROACH_TARGET,
+        NAVIGATE_TO_POSE,
+        NAVIGATE_TO_ENTITY,
+        SIM_LIST_ENTITIES,
+        SIM_GET_ROBOT_STATE,
+        SIM_GET_ENTITY_STATE,
+    ],
+    ids=lambda spec: spec.name,
+)
+def test_adapter_implementing_only_new_action_satisfies_its_capability(spec):
+    class Api:
+        @implements(spec)
+        def action(self, **kwargs):
+            return {}
+
+    assert _check_capability_actions(Api) == []
+
+
+def test_simulation_truth_requires_an_implemented_action():
+    class Api:
+        capability = "simulation.truth"
+
+    warnings = _check_capability_actions(Api)
+    assert len(warnings) == 1
+    assert warnings[0][0] == "simulation.truth"

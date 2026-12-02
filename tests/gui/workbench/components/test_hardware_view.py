@@ -18,10 +18,7 @@ _LIMITS = [
 ]
 
 
-@pytest.fixture(autouse=True)
-def isolate_runtime_dir(tmp_path, monkeypatch):
-    """Keep local resource locks and runtime state inside pytest's temporary directory."""
-    monkeypatch.setenv("JIUWENSYMBIOSIS_RUNTIME_DIR", str(tmp_path / "runtime"))
+pytestmark = pytest.mark.usefixtures("isolate_runtime_dir")
 
 
 @pytest.fixture

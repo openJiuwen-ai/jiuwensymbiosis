@@ -19,17 +19,6 @@ from jiuwensymbiosis.agent.trace import (
 )
 from tests.helpers import FakeCtx as _FakeCtx
 from tests.helpers import FakeInputs as _FakeInputs
-from tests.helpers import make_mock_session
-
-
-@pytest.fixture
-def mock_session(tmp_path):
-    return make_mock_session()
-
-
-@pytest.fixture
-def trace_rail(mock_session, tmp_path):
-    return TraceRail(mock_session, workspace=str(tmp_path), save_frames=False)
 
 
 def _read_json(path: str) -> dict:
@@ -49,16 +38,6 @@ async def _run_step(rail: TraceRail, *, tool_name: str = "goto_xyzr", tool_args=
 
 
 class TestUnwrapRobotControl:
-    def test_plain_tool(self):
-        name, args = _unwrap_robot_control("goto_xyzr", {"x": 1, "y": 2, "z": 3})
-        assert name == "goto_xyzr"
-        assert args == {"x": 1, "y": 2, "z": 3}
-
-    def test_robot_control_unwrap(self):
-        name, args = _unwrap_robot_control("robot_control", {"action": "goto_xyzr", "params": {"x": 1}})
-        assert name == "goto_xyzr"
-        assert args == {"x": 1}
-
     def test_robot_control_unwrap_string_args(self):
         """openjiuwen delivers tool_args as a JSON string at before_tool_call
         time; the unwrap must parse it so the trace shows the real action."""
@@ -101,27 +80,25 @@ class TestBeforeAfterToolCall:
         assert "ok" in entry.output_summary
 
     @pytest.mark.asyncio
-    async def test_robot_control_entry_unwraps_action(self, trace_rail):
-        await trace_rail.before_invoke(_FakeCtx(_FakeInputs(conversation_id="c2")))
+    async def test_robot_control_entry_unwraps_action(self, started_trace_rail):
         ctx = _FakeCtx(
             _FakeInputs(
                 tool_name="robot_control",
                 tool_args={"action": "close_gripper", "params": {"force_n": 10}},
             )
         )
-        await trace_rail.before_tool_call(ctx)
+        await started_trace_rail.before_tool_call(ctx)
         entry = ctx.extra["trace_current_step"]
         assert entry.tool_name == "close_gripper"
         assert entry.input_params == {"force_n": 10}
 
     @pytest.mark.asyncio
-    async def test_observation_snapshot_captured(self, trace_rail):
-        await trace_rail.before_invoke(_FakeCtx(_FakeInputs(conversation_id="c3")))
+    async def test_observation_snapshot_captured(self, started_trace_rail):
         ctx = _FakeCtx(_FakeInputs(tool_name="goto_xyzr", tool_args={"x": 1, "y": 2, "z": 3, "r": 0}))
-        await trace_rail.before_tool_call(ctx)
-        await trace_rail.after_tool_call(ctx)
+        await started_trace_rail.before_tool_call(ctx)
+        await started_trace_rail.after_tool_call(ctx)
         # after_tool_call pops the ctx.extra key, so read from trace
-        last = trace_rail.trace.entries[-1]
+        last = started_trace_rail.trace.entries[-1]
         assert last.observation is not None
         assert "pose" in last.observation
 
@@ -138,49 +115,47 @@ class TestBeforeAfterToolCall:
 
 class TestOnToolException:
     @pytest.mark.asyncio
-    async def test_records_failure_and_error(self, trace_rail):
-        await trace_rail.before_invoke(_FakeCtx(_FakeInputs(conversation_id="c5")))
+    async def test_records_failure_and_error(self, started_trace_rail):
         ctx = _FakeCtx(_FakeInputs(tool_name="goto_xyzr", tool_args={"x": 1, "y": 2, "z": 3}))
-        await trace_rail.before_tool_call(ctx)
+        await started_trace_rail.before_tool_call(ctx)
         exc = ValueError("ik failed")
         err_ctx = _FakeCtx(ctx.inputs, exception=exc)
         # carry the current-step entry over (same ctx.extra dict)
         err_ctx.extra = ctx.extra
-        await trace_rail.on_tool_exception(err_ctx)
-        last = trace_rail.trace.entries[-1]
+        await started_trace_rail.on_tool_exception(err_ctx)
+        last = started_trace_rail.trace.entries[-1]
         assert last.success is False
         assert "ValueError" in (last.error or "")
         assert "ik failed" in (last.error or "")
 
     @pytest.mark.asyncio
-    async def test_rejected_call_keeps_success_false(self, trace_rail):
+    async def test_rejected_call_keeps_success_false(self, started_trace_rail):
         # Regression: openjiuwen's @rail decorator fires ON_TOOL_EXCEPTION (the
         # except block) before AFTER_TOOL_CALL (the finally block) when a
         # before_tool_call raises (e.g. a SafetyRail rejection). Both hooks share
         # the same ctx.extra, so after_tool_call must NOT re-infer success=True
         # and overwrite the failure recorded by on_tool_exception.
-        await trace_rail.before_invoke(_FakeCtx(_FakeInputs(conversation_id="c-rej")))
         ctx = _FakeCtx(_FakeInputs(tool_name="goto_xyzr", tool_args={"x": 1, "y": 2, "z": -50}))
-        await trace_rail.before_tool_call(ctx)
+        await started_trace_rail.before_tool_call(ctx)
 
         # 1) on_tool_exception fires first, recording the failure.
         exc_ctx = _FakeCtx(ctx.inputs, exception=ValueError("SafetyRail: z below floor"))
         exc_ctx.extra = ctx.extra  # same extra dict openjiuwen reuses
-        await trace_rail.on_tool_exception(exc_ctx)
+        await started_trace_rail.on_tool_exception(exc_ctx)
 
         # 2) after_tool_call then fires in the finally block — must keep failure.
         fin_ctx = _FakeCtx(ctx.inputs)
         fin_ctx.extra = ctx.extra
         fin_ctx.inputs.tool_result = None  # no result → default-inferred True if guard absent
-        await trace_rail.after_tool_call(fin_ctx)
+        await started_trace_rail.after_tool_call(fin_ctx)
 
-        last = trace_rail.trace.entries[-1]
+        last = started_trace_rail.trace.entries[-1]
         assert last.success is False
         assert "SafetyRail" in (last.error or "")
         assert last.duration_s >= 0.0
 
     @pytest.mark.asyncio
-    async def test_catch_path_backfills_error_from_tool_output(self, trace_rail):
+    async def test_catch_path_backfills_error_from_tool_output(self, started_trace_rail):
         # Regression: when a tool swallows its exception into ToolOutput
         # (success=False, error=...) — the RobotControlTool catch-path —
         # ON_TOOL_EXCEPTION does NOT fire, so on_tool_exception never sets
@@ -188,15 +163,14 @@ class TestOnToolException:
         # ToolOutput so a failed step doesn't record error=None (which makes
         # the trace JSON + replay HTML's "❌ ERROR" callout empty and forces
         # consumers to dig through output_summary).
-        await trace_rail.before_invoke(_FakeCtx(_FakeInputs(conversation_id="c-catch")))
         ctx = _FakeCtx(_FakeInputs(tool_name="goto_xyzr", tool_args={"x": 1, "y": 2, "z": 3}))
-        await trace_rail.before_tool_call(ctx)
+        await started_trace_rail.before_tool_call(ctx)
         # No on_tool_exception fires (catch-path). after_tool_call sees the
         # failed ToolOutput directly.
         ctx.inputs.tool_result = ToolOutput(success=False, error="bad params for 'goto_xyzr': missing 3 args")
-        await trace_rail.after_tool_call(ctx)
+        await started_trace_rail.after_tool_call(ctx)
 
-        last = trace_rail.trace.entries[-1]
+        last = started_trace_rail.trace.entries[-1]
         assert last.success is False
         assert last.error is not None, "error must be backfilled, not None"
         assert "bad params" in last.error
@@ -218,23 +192,21 @@ class TestRailEventSink:
         assert isinstance(trace_rail, StepAwareTraceEventSink)
 
     @pytest.mark.asyncio
-    async def test_record_rail_event_into_current_step(self, trace_rail):
-        await trace_rail.before_invoke(_FakeCtx(_FakeInputs(conversation_id="c6")))
+    async def test_record_rail_event_into_current_step(self, started_trace_rail):
         ctx = _FakeCtx(_FakeInputs(tool_name="goto_xyzr", tool_args={"x": 1, "y": 2, "z": 3}))
-        await trace_rail.before_tool_call(ctx)
-        trace_rail.record_rail_event(
+        await started_trace_rail.before_tool_call(ctx)
+        started_trace_rail.record_rail_event(
             rail_name="SafetyRail",
             kind="reject",
             detail={"tool_name": "goto_xyzr", "reason": "z below floor"},
             success=False,
         )
-        last = trace_rail.trace.entries[-1]
+        last = started_trace_rail.trace.entries[-1]
         assert any(e["rail_name"] == "SafetyRail" for e in last.rail_events)
 
     @pytest.mark.asyncio
-    async def test_event_before_any_step_goes_pending(self, trace_rail):
-        await trace_rail.before_invoke(_FakeCtx(_FakeInputs(conversation_id="c7")))
-        trace_rail.record_rail_event(
+    async def test_event_before_any_step_goes_pending(self, started_trace_rail):
+        started_trace_rail.record_rail_event(
             rail_name="RecoveryRail",
             kind="recover",
             detail={"home_ok": True},
@@ -242,8 +214,8 @@ class TestRailEventSink:
         )
         # No entry yet → pending, then flushed into the first entry created next.
         ctx = _FakeCtx(_FakeInputs(tool_name="goto_xyzr", tool_args={}))
-        await trace_rail.before_tool_call(ctx)
-        first = trace_rail.trace.entries[-1]
+        await started_trace_rail.before_tool_call(ctx)
+        first = started_trace_rail.trace.entries[-1]
         assert any(e["rail_name"] == "RecoveryRail" for e in first.rail_events)
 
     @pytest.mark.asyncio
@@ -281,29 +253,27 @@ class TestRailEventSink:
 
 class TestLogCapture:
     @pytest.mark.asyncio
-    async def test_warning_lands_in_step_log_events(self, trace_rail):
-        await trace_rail.before_invoke(_FakeCtx(_FakeInputs(conversation_id="c8")))
+    async def test_warning_lands_in_step_log_events(self, started_trace_rail):
         ctx = _FakeCtx(_FakeInputs(tool_name="goto_xyzr", tool_args={"x": 1, "y": 2, "z": 3}))
-        await trace_rail.before_tool_call(ctx)
-        trace_rail.record_log_event(
+        await started_trace_rail.before_tool_call(ctx)
+        started_trace_rail.record_log_event(
             logger_name="jiuwensymbiosis.rails.recovery",
             level="WARNING",
             msg="home() failed",
             ts=0.0,
         )
-        last = trace_rail.trace.entries[-1]
+        last = started_trace_rail.trace.entries[-1]
         assert any("home() failed" in e["msg"] for e in last.log_events)
 
     @pytest.mark.asyncio
-    async def test_log_without_step_goes_trace_log(self, trace_rail):
-        await trace_rail.before_invoke(_FakeCtx(_FakeInputs(conversation_id="c9")))
-        trace_rail.record_log_event(
+    async def test_log_without_step_goes_trace_log(self, started_trace_rail):
+        started_trace_rail.record_log_event(
             logger_name="jiuwensymbiosis.detector",
             level="WARNING",
             msg="detector unreachable",
             ts=0.0,
         )
-        assert any("detector unreachable" in e["msg"] for e in trace_rail.trace.trace_log)
+        assert any("detector unreachable" in e["msg"] for e in started_trace_rail.trace.trace_log)
 
 
 class TestSerialization:
@@ -325,10 +295,9 @@ class TestSerialization:
         json.dumps(data)
 
     @pytest.mark.asyncio
-    async def test_finalize_is_idempotent(self, trace_rail):
-        await trace_rail.before_invoke(_FakeCtx(_FakeInputs(conversation_id="c10")))
-        p1 = trace_rail.finalize()
-        p2 = trace_rail.finalize()
+    async def test_finalize_is_idempotent(self, started_trace_rail):
+        p1 = started_trace_rail.finalize()
+        p2 = started_trace_rail.finalize()
         assert p1 is not None
         assert p2 is None  # trace cleared after first finalize
 

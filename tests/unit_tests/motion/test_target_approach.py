@@ -8,6 +8,8 @@ import numpy as np
 import pytest
 
 from jiuwensymbiosis.api.base import BaseRobotApi
+from jiuwensymbiosis.errors import InferenceServiceError
+from jiuwensymbiosis.motion.approach import coarse_approach, redetect
 from jiuwensymbiosis.motion.target_approach import TargetApproachTuning, approach_target
 from jiuwensymbiosis.perception.frame import CameraFrame
 from jiuwensymbiosis.perception.scene3d import locate_target
@@ -630,3 +632,32 @@ def test_scene_reset_during_stationary_retry_is_terminal():
 def test_invalid_observation_retry_budget(value):
     with pytest.raises(ValueError, match="observation retry"):
         TargetApproachTuning(max_observation_retries=value)
+
+
+def test_grounded_service_failure_never_retries_ungrounded():
+    calls = []
+
+    def detect(*args, **kwargs):
+        calls.append(kwargs)
+        return {"ok": False, "reason": "detector_unavailable", "error_code": "inference_unavailable"}
+
+    with pytest.raises(InferenceServiceError):
+        redetect(SimpleNamespace(locate_for_grasp=detect), "box", "table")
+    assert len(calls) == 1
+
+
+def test_active_approach_drive_stops_on_remote_failure():
+    stops = []
+    driver = SimpleNamespace(
+        start_base_drive=lambda: "drive",
+        base_drive_running=lambda handle: True,
+        stop_base_drive=lambda handle: stops.append(handle),
+    )
+    api = SimpleNamespace(env=driver, rotate_base=lambda angle: {"ok": True})
+
+    def unavailable(obj):
+        return {"ok": False, "reason": "detector_unavailable", "error_code": "inference_timeout"}
+
+    with pytest.raises(InferenceServiceError):
+        coarse_approach(api, unavailable, "box", 0.0)
+    assert stops == ["drive"]

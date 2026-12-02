@@ -8,6 +8,11 @@ from __future__ import annotations
 import pytest
 
 from jiuwensymbiosis.env.base import KNOWN_CAPABILITIES, BaseRobotEnv, RobotObservation
+from tests.helpers import StubRobotEnv
+
+
+class _CartesianEnv(StubRobotEnv):
+    capabilities = frozenset({"motion.cartesian"})
 
 
 class TestKnownCapabilities:
@@ -66,21 +71,9 @@ class TestRobotObservation:
 
 class TestBaseRobotEnvSubclass:
     def test_valid_capabilities(self):
-        class GoodEnv(BaseRobotEnv):
+        class GoodEnv(StubRobotEnv):
             capabilities = frozenset({"motion.cartesian", "grasp.parallel"})
             name = "good"
-
-            def connect(self):
-                pass
-
-            def disconnect(self):
-                pass
-
-            def get_observation(self):
-                return RobotObservation()
-
-            def home(self):
-                pass
 
         assert GoodEnv.capabilities == frozenset({"motion.cartesian", "grasp.parallel"})
 
@@ -106,45 +99,17 @@ class TestBaseRobotEnvSubclass:
     def test_invalid_capabilities_raises(self):
         with pytest.raises(ValueError, match="unknown capabilities"):
 
-            class BadEnv(BaseRobotEnv):
+            class BadEnv(StubRobotEnv):
                 capabilities = frozenset({"telekinesis"})
                 name = "bad"
 
-                def connect(self):
-                    pass
-
-                def disconnect(self):
-                    pass
-
-                def get_observation(self):
-                    return RobotObservation()
-
-                def home(self):
-                    pass
-
     def test_has_method(self):
-        class ValidEnv(BaseRobotEnv):
-            capabilities = frozenset({"motion.cartesian"})
-            name = "valid"
-
-            def connect(self):
-                pass
-
-            def disconnect(self):
-                pass
-
-            def get_observation(self):
-                return RobotObservation()
-
-            def home(self):
-                pass
-
-        env = ValidEnv()
+        env = _CartesianEnv()
         assert env.has("motion.cartesian") is True
         assert env.has("grasp.suction") is False
 
     def test_context_manager_protocol(self):
-        class ConEnv(BaseRobotEnv):
+        class ConEnv(StubRobotEnv):
             capabilities = frozenset()
             name = "con"
             _connected = False
@@ -155,12 +120,6 @@ class TestBaseRobotEnvSubclass:
             def disconnect(self):
                 self._connected = False
 
-            def get_observation(self):
-                return RobotObservation()
-
-            def home(self):
-                pass
-
         env = ConEnv()
         with env:
             assert env._connected is True
@@ -170,33 +129,9 @@ class TestBaseRobotEnvSubclass:
 class TestOptionalHardwareContract:
     """Default optional contract: low_level / z_min_safe / workspace_bounds → None."""
 
-    def _make_env(self):
-        class PlainEnv(BaseRobotEnv):
-            capabilities = frozenset({"motion.cartesian"})
-            name = "plain"
-
-            def connect(self):
-                pass
-
-            def disconnect(self):
-                pass
-
-            def get_observation(self):
-                return RobotObservation()
-
-            def home(self):
-                pass
-
-        return PlainEnv()
-
-    def test_low_level_defaults_none(self):
-        assert self._make_env().low_level is None
-
-    def test_z_min_safe_defaults_none(self):
-        assert self._make_env().z_min_safe is None
-
-    def test_workspace_bounds_defaults_none(self):
-        assert self._make_env().workspace_bounds is None
+    @pytest.mark.parametrize("field", ["low_level", "z_min_safe", "workspace_bounds"])
+    def test_optional_property_defaults_to_none(self, field):
+        assert getattr(_CartesianEnv(), field) is None
 
     @pytest.mark.parametrize(
         ("verb", "args"),
@@ -212,7 +147,7 @@ class TestOptionalHardwareContract:
     )
     def test_optional_verbs_name_the_missing_capability(self, verb, args):
         """A body that skipped a verb must learn which capability it belongs to, not just that it is missing."""
-        env = self._make_env()
+        env = _CartesianEnv()
         with pytest.raises(NotImplementedError, match=r"declare/implement '[a-z._]+'"):
             getattr(env, verb)(*args)
 
@@ -225,15 +160,9 @@ class TestReachabilityIsDerivedNotDeclared:
     the model that judge reads on the Env. Only the intersection is true."""
 
     def test_env_derives_it_from_shipping_a_model(self):
-        from jiuwensymbiosis.env.base import BaseRobotEnv
 
-        class _Env(BaseRobotEnv):
+        class _Env(StubRobotEnv):
             capabilities = frozenset({"motion.joint"})
-
-            def connect(self) -> None: ...
-            def disconnect(self) -> None: ...
-            def get_observation(self): ...
-            def home(self) -> None: ...
 
         env = _Env()
         assert "planning.reachability" not in env.effective_capabilities
@@ -247,16 +176,10 @@ class TestReachabilityIsDerivedNotDeclared:
         enough without the model it reads. Asserting "so101 has no URDF" here would freeze
         today's fact as if it were the rule — and the day so101 ships one the capability
         SHOULD come true, not break a test."""
-        from jiuwensymbiosis.env.base import BaseRobotEnv
         from jiuwensymbiosis.tools.builder import _effective_capabilities
 
-        class _Env(BaseRobotEnv):
+        class _Env(StubRobotEnv):
             capabilities = frozenset({"motion.cartesian"})
-
-            def connect(self) -> None: ...
-            def disconnect(self) -> None: ...
-            def get_observation(self): ...
-            def home(self) -> None: ...
 
         class _ApiWithJudge:
             capabilities = frozenset({"motion.cartesian", "planning.reachability"})

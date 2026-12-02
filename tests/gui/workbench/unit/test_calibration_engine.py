@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
+from jiuwensymbiosis.agent.lifecycle import CleanupReport
 from jiuwensymbiosis.calibration.domain.ports import ManualGuidanceRecoveryError
 from jiuwensymbiosis.env.protocol import HandGuidingRecoveryError
 from jiuwensymbiosis_gui.workbench.board_print import BoardParams
@@ -20,6 +20,10 @@ from jiuwensymbiosis_gui.workbench.calibration_engine import (
     CalibrationSetup,
     TeachingAborted,
     _outcome_payload,
+)
+
+from .maintenance_helpers import (
+    Admission,
 )
 
 _PROFILE = {
@@ -274,33 +278,16 @@ class TestFailurePath:
         assert errors[0]["fatal"] is False
 
 
-class _MaintenanceAdmission:
-    def __init__(self, error: Exception | None = None) -> None:
-        self.error = error
-        self.snapshots: list[tuple[dict, str, object]] = []
-        self.reports: list[CleanupReport] = []
-
-    def acquire(self, snapshot, operation, *, stop=None):
-        self.snapshots.append((snapshot, operation, stop))
-        if self.error is not None:
-            raise self.error
-        return object(), object()
-
-    def finish(self, _lease, report: CleanupReport) -> bool:
-        self.reports.append(report)
-        return report.released
-
-
 def test_calibration_admission_uses_profile_overrides_before_thread_start(engine):
-    admission = _MaintenanceAdmission()
+    admission = Admission(binding=object())
     engine._admission = admission
     engine._run_teaching = lambda: None
 
     engine.start_teaching()
     engine.join(timeout=2.0)
 
-    assert len(admission.snapshots) == 1
-    snapshot, operation, stop = admission.snapshots[0]
+    assert len(admission.calls) == 1
+    snapshot, operation, stop = admission.calls[0]
     assert operation == "calibration_teaching"
     assert snapshot["env"]["cfg"]["low_level"]["joint_limits"]["shoulder_pan"] == [-180.0, 180.0]
     assert callable(stop)
@@ -308,7 +295,7 @@ def test_calibration_admission_uses_profile_overrides_before_thread_start(engine
 
 
 def test_admission_failure_does_not_start_a_calibration_stage(engine):
-    admission = _MaintenanceAdmission(RuntimeError("robot is already leased"))
+    admission = Admission(error=RuntimeError("robot is already leased"))
     engine._admission = admission
     called: list[bool] = []
     engine._run_teaching = lambda: called.append(True)
@@ -324,52 +311,8 @@ def test_admission_failure_does_not_start_a_calibration_stage(engine):
     ]
 
 
-def test_thread_start_failure_releases_calibration_lease(monkeypatch, engine):
-    from jiuwensymbiosis_gui.workbench import calibration_engine as calibration_module
-
-    class FailedThread:
-        def __init__(self, **_kwargs) -> None:
-            pass
-
-        def start(self) -> None:
-            raise RuntimeError("thread start failed")
-
-        def is_alive(self) -> bool:
-            return False
-
-    admission = _MaintenanceAdmission()
-    engine._admission = admission
-    monkeypatch.setattr(calibration_module, "Thread", FailedThread)
-
-    engine.start_teaching()
-    engine.stop()
-    engine.join(timeout=1.0)
-
-    assert not engine.is_running()
-    assert admission.reports == [CleanupReport()]
-    assert any("thread start failed" in payload["reason"] for tag, payload in engine.drain() if tag == "error")
-
-
-def test_hardware_cleanup_error_without_session_keeps_calibration_lease(engine):
-    admission = _MaintenanceAdmission()
-    engine._admission = admission
-
-    def fail_binding() -> None:
-        raise HardwareCleanupError("build calibration session", cleanup_errors=(RuntimeError("rollback"),))
-
-    engine._run_teaching = lambda: engine._guarded(fail_binding)
-    engine.start_teaching()
-    engine.join(timeout=2.0)
-
-    assert admission.reports
-    assert not admission.reports[0].released
-    assert "hardware cleanup unconfirmed" in admission.reports[0].errors[-1]
-    assert "rollback" in admission.reports[0].errors[-1]
-    assert engine._lease is not None
-
-
 def test_manual_guidance_recovery_error_is_persisted_in_maintenance_report(engine):
-    admission = _MaintenanceAdmission()
+    admission = Admission(binding=object())
     engine._admission = admission
 
     def fail_torque_restore() -> None:

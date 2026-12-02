@@ -9,12 +9,7 @@ import pytest
 
 from jiuwensymbiosis_gui.workbench.model_preferences import ModelPreferenceError, ModelPreferences
 from jiuwensymbiosis_gui.workbench.pages import model_view as model_view
-from tests.gui.workbench.unit.test_model_preferences import MemoryKeyring
-
-
-@pytest.fixture
-def page_slot():
-    return model_view.ui.column()
+from tests.gui.workbench.keyring_helper import MemoryKeyring
 
 
 @pytest.fixture

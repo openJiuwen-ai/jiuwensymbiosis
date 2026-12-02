@@ -23,7 +23,7 @@ in that order and a positive turn yields ``left < right``.
    wheel worker runs under the system interpreter (rclpy is not importable from
    the agent's conda env) and loads this file by path, bypassing the package
    ``__init__`` — which would otherwise pull in the whole agent stack. Enforced by
-   ``tests/unit_tests/adapters/cruzr/test_image_decode_isolation.py``.
+   ``tests/unit_tests/adapters/cruzr/test_camera_and_workers.py``.
 """
 
 from __future__ import annotations

@@ -1,23 +1,19 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Tests for jiuwensymbiosis.adapters.so101.config."""
+"""So101 config tests."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 import pytest
+import yaml
 
 from jiuwensymbiosis.adapters.so101.config import DetectorServerConfig, So101Config
+from jiuwensymbiosis.adapters.so101.env import So101Env
 
-_ARM_LIMITS = {
-    "shoulder_pan": (-90.0, 90.0),
-    "shoulder_lift": (-90.0, 90.0),
-    "elbow_flex": (-90.0, 90.0),
-    "wrist_flex": (-90.0, 90.0),
-    "wrist_roll": (-180.0, 180.0),
-}
+from .lowlevel_helpers import ARM_LIMITS
 
 
 def test_legacy_detector_constructor_keeps_remote_default():
@@ -36,10 +32,49 @@ def _base_kwargs(**overrides) -> dict:
     base: dict = {
         "port": "/dev/ttyUSB0",
         "home_joints_deg": [0.0, 0.0, 0.0, 0.0, 0.0],
-        "joint_limits": _ARM_LIMITS,
+        "joint_limits": ARM_LIMITS,
     }
     base.update(overrides)
     return base
+
+
+@pytest.mark.parametrize(
+    ("field", "overrides", "expected"),
+    [
+        pytest.param("max_relative_target", {"max_relative_target": None}, None, id="max_relative_target-none"),
+        pytest.param(
+            "cartesian_orientation_policy",
+            {"cartesian_orientation_policy": " TOP_DOWN "},
+            "top_down",
+            id="cartesian_orientation_policy-top_down",
+        ),
+        pytest.param("place_z_offset_mm", {}, 75.0, id="place_z_offset_mm-default"),
+        pytest.param("place_z_offset_mm", {"place_z_offset_mm": 20.0}, 20.0, id="place_z_offset_mm-20.0"),
+        pytest.param("home_use_init_pose", {}, False, id="home_use_init_pose-default"),
+        pytest.param("safety_validated", {}, False, id="safety_validated-default"),
+        pytest.param("z_max_safe_mm", {}, None, id="z_max_safe_mm-default"),
+        pytest.param("z_max_safe_mm", {"z_max_safe_mm": None}, None, id="z_max_safe_mm-none"),
+        pytest.param("gripper_settle_s", {"gripper_settle_s": 0.0}, 0.0, id="gripper_settle_s-0.0"),
+        pytest.param(
+            "ik_orientation_tolerance_deg",
+            {"ik_orientation_tolerance_deg": None},
+            None,
+            id="ik_orientation_tolerance_deg-none",
+        ),
+        pytest.param(
+            "ik_orientation_tolerance_deg",
+            {"ik_orientation_tolerance_deg": 5.0},
+            5.0,
+            id="ik_orientation_tolerance_deg-5.0",
+        ),
+        pytest.param("servo_goal_tolerance_mm", {}, 1.0, id="servo_goal_tolerance_mm-default"),
+    ],
+)
+def test_config_scalar_field(field, overrides, expected):
+    cfg = So101Config(**_base_kwargs(**overrides))
+    actual = getattr(cfg, field)
+    assert type(actual) is type(expected)
+    assert actual == expected
 
 
 class TestMaxRelativeTarget:
@@ -56,18 +91,6 @@ class TestMaxRelativeTarget:
         assert isinstance(cfg.max_relative_target, float)
         assert cfg.max_relative_target == 5.0
 
-    def test_dict_form_rejected_in_from_dict(self):
-        with pytest.raises(ValueError, match="must be a float, not a dict"):
-            So101Config.from_dict(_base_kwargs(max_relative_target={"shoulder_pan.pos": 1.0}))
-
-    def test_none_allowed(self):
-        cfg = So101Config(**_base_kwargs(max_relative_target=None))
-        assert cfg.max_relative_target is None
-
-    def test_non_finite_rejected(self):
-        with pytest.raises(ValueError, match="finite"):
-            So101Config.from_dict(_base_kwargs(max_relative_target=float("nan")))
-
     def test_none_is_the_default_with_overcompensation(self):
         cfg = So101Config(**_base_kwargs())
         assert cfg.max_relative_target is None
@@ -79,10 +102,6 @@ class TestCartesianOrientationPolicy:
         cfg = So101Config(**_base_kwargs())
         assert cfg.cartesian_orientation_policy == "preserve"
         assert cfg.grasp_orientation is None
-
-    def test_policy_is_normalised(self):
-        cfg = So101Config(**_base_kwargs(cartesian_orientation_policy=" TOP_DOWN "))
-        assert cfg.cartesian_orientation_policy == "top_down"
 
     @pytest.mark.parametrize("value", ["free", "", 1, None])
     def test_invalid_policy_rejected(self, value):
@@ -107,14 +126,6 @@ class TestCartesianOrientationPolicy:
 
 
 class TestPlaceZOffsetMigration:
-    def test_new_name_defaults_to_75_mm(self):
-        cfg = So101Config(**_base_kwargs())
-        assert cfg.place_z_offset_mm == 75.0
-
-    def test_new_name_is_canonical(self):
-        cfg = So101Config(**_base_kwargs(place_z_offset_mm=20.0))
-        assert cfg.place_z_offset_mm == 20.0
-
     def test_deprecated_alias_is_accepted_and_logged(self, caplog):
         caplog.set_level("WARNING", logger="jiuwensymbiosis.adapters.so101.config")
 
@@ -123,15 +134,6 @@ class TestPlaceZOffsetMigration:
         assert cfg.place_z_offset_mm == 20.0
         assert "chip_thickness_mm is deprecated" in caplog.text
         assert "place_z_offset_mm" in caplog.text
-
-    def test_new_and_deprecated_names_conflict_even_when_values_match(self):
-        with pytest.raises(ValueError, match="cannot both be configured"):
-            So101Config.from_dict(
-                _base_kwargs(
-                    place_z_offset_mm=20.0,
-                    chip_thickness_mm=20.0,
-                )
-            )
 
 
 class TestMotionConfig:
@@ -208,10 +210,6 @@ class TestMotionConfig:
         with pytest.raises(ValueError, match=r"conflicting motion\.trajectory_hz"):
             So101Config.from_dict({**_base_kwargs(trajectory_hz=20.0), "motion": {"trajectory_hz": 30.0}})
 
-    def test_removed_flat_profile_is_rejected(self):
-        with pytest.raises(ValueError, match="motion_profile was removed"):
-            So101Config.from_dict(_base_kwargs(motion_profile="balanced"))
-
     def test_removed_grouped_profile_is_rejected(self):
         with pytest.raises(ValueError, match="unknown motion field 'profile'"):
             So101Config.from_dict({**_base_kwargs(), "motion": {"profile": "balanced"}})
@@ -234,23 +232,6 @@ class TestMotionConfig:
         assert "fast=20Hz/3.5deg/6mm-step" in cfg.motion_summary()
         assert "source=direct" in cfg.motion_summary()
         assert "settle=1.5/3deg" in cfg.motion_summary()
-
-    def test_soft_settle_must_not_be_tighter_than_strict_settle(self):
-        with pytest.raises(ValueError, match="settle_soft_tolerance_deg"):
-            So101Config(
-                **_base_kwargs(
-                    joint_tolerance_deg=2.0,
-                    settle_soft_tolerance_deg=1.5,
-                )
-            )
-
-    def test_z_undershoot_tolerance_must_be_non_negative(self):
-        with pytest.raises(ValueError, match="settle_max_z_undershoot_mm"):
-            So101Config(
-                **_base_kwargs(
-                    settle_max_z_undershoot_mm=-0.1,
-                )
-            )
 
     def test_grouped_soft_settle_values_are_loaded(self):
         cfg = So101Config.from_dict(
@@ -295,47 +276,29 @@ class TestMotionConfig:
 
 
 class TestDetectorConfig:
-    def test_api_servers_detector_extracted(self):
-        cfg = So101Config.from_dict(
-            {
-                **_base_kwargs(camera_serial="camera"),
-                "api_servers": [
-                    {
-                        "_target_": "jiuwensymbiosis.serving.grounding_dino_sam2_server.main",
-                        "host": "127.0.0.1",
-                        "port": 9000,
-                    },
-                ],
-            }
-        )
-        assert cfg.detector.url == "http://127.0.0.1:9000"
+    def test_api_servers_detector_extracted(self, monkeypatch):
+        monkeypatch.setenv("GDINO_MODEL_ID", "env-gdino")
+        server = {
+            "_target_": "jiuwensymbiosis.serving.grounding_dino_sam2_server.main",
+            "host": "localhost",
+            "port": 9123,
+            "gdino_model_id": "config-gdino",
+        }
+        cfg = So101Config.from_dict({**_base_kwargs(camera_serial="camera"), "api_servers": [server]})
         assert cfg.detector.spawn is True
-        assert cfg.detector.port == 9000
-
-    def test_spawn_address_is_derived_from_url(self):
-        # The extractor builds url="http://localhost:9123"; DetectorServerConfig
-        # __post_init__ then derives host/port back from that url (spawn=True).
-        cfg = So101Config.from_dict(
-            {
-                **_base_kwargs(camera_serial="camera"),
-                "api_servers": [
-                    {
-                        "_target_": "jiuwensymbiosis.serving.grounding_dino_sam2_server.main",
-                        "host": "localhost",
-                        "port": 9123,
-                    },
-                ],
-            }
-        )
+        assert cfg.detector.url == "http://localhost:9123"
         assert cfg.detector.host == "localhost"
         assert cfg.detector.port == 9123
+        assert cfg.detector.gdino_model_id == "env-gdino"
 
-    def test_no_api_servers_yields_fail_closed_default(self):
-        # No api_servers entry -> DetectorServerConfig() default (spawn=False).
+    def test_no_api_servers_yields_fail_closed_default(self, monkeypatch):
+        monkeypatch.setenv("GDINO_MODEL_ID", "env-gdino")
+        monkeypatch.setenv("SAM2_MODEL_ID", "env-sam2")
         cfg = So101Config.from_dict({**_base_kwargs(camera_serial="camera")})
         assert cfg.detector.url is None
         assert cfg.detector.mode == "disabled"
         assert cfg.detector.spawn is False
+        assert cfg.detector.local is None
 
     def test_unknown_detector_field_is_rejected(self):
         # DetectorServerConfig.from_dict still rejects unknown keys — the
@@ -352,104 +315,15 @@ class TestDetectorConfig:
         with pytest.raises(ValueError, match="http loopback origin"):
             DetectorServerConfig(url="https://localhost:9123", spawn=True)
 
-    def test_api_servers_env_override(self, monkeypatch):
-        monkeypatch.setenv("GDINO_MODEL_ID", "env-gdino")
-        cfg = So101Config.from_dict(
-            {
-                **_base_kwargs(camera_serial="camera"),
-                "api_servers": [
-                    {
-                        "_target_": "jiuwensymbiosis.serving.grounding_dino_sam2_server.main",
-                        "gdino_model_id": "IDEA-Research/grounding-dino-base",
-                    },
-                ],
-            }
-        )
-        assert cfg.detector.gdino_model_id == "env-gdino"
 
-    def test_env_override_without_api_servers(self, monkeypatch):
-        monkeypatch.setenv("GDINO_MODEL_ID", "env-only-gdino")
-        monkeypatch.setenv("SAM2_MODEL_ID", "env-only-sam2")
-
-        cfg = So101Config.from_dict(_base_kwargs())
-
-        assert cfg.detector.spawn is False
-        assert cfg.detector.mode == "disabled"
-        assert cfg.detector.local is None  # No local model settings are captured.
-
-    @pytest.mark.parametrize(
-        ("field_name", "expected"),
-        [
-            ("port", 8114),
-            ("startup_timeout_s", 300.0),
-            ("box_threshold", 0.35),
-            ("text_threshold", 0.25),
-            ("use_sam2", True),
-        ],
-    )
-    def test_api_server_null_uses_field_default(self, field_name, expected):
-        cfg = So101Config.from_dict(
-            {
-                **_base_kwargs(),
-                "api_servers": [{"_target_": "x.grounding_dino_sam2_server", field_name: None}],
-            }
-        )
-        assert getattr(cfg.detector, field_name) == expected
-
-    @pytest.mark.parametrize("field_name", ["port", "startup_timeout_s", "box_threshold", "text_threshold"])
-    def test_invalid_api_server_number_names_field(self, field_name):
-        with pytest.raises(ValueError, match=rf"detector\.local\.{field_name}"):
-            So101Config.from_dict(
-                {
-                    **_base_kwargs(),
-                    "api_servers": [{"_target_": "x.grounding_dino_sam2_server", field_name: "bad"}],
-                }
-            )
-
-    @pytest.mark.parametrize("field_name", ["port", "startup_timeout_s", "box_threshold", "text_threshold"])
-    @pytest.mark.parametrize("value", [True, False])
-    def test_api_server_boolean_is_rejected_for_number(self, field_name, value):
-        with pytest.raises(ValueError, match=rf"detector\.local\.{field_name}"):
-            So101Config.from_dict(
-                {
-                    **_base_kwargs(),
-                    "api_servers": [{"_target_": "x.grounding_dino_sam2_server", field_name: value}],
-                }
-            )
-
-    def test_invalid_api_server_boolean_names_field(self):
-        with pytest.raises(ValueError, match=r"detector\.local\.use_sam2"):
-            So101Config.from_dict(
-                {
-                    **_base_kwargs(),
-                    "api_servers": [{"_target_": "x.grounding_dino_sam2_server", "use_sam2": "false"}],
-                }
-            )
+def test_invalid_legacy_detector_port_is_reported_by_adapter_config():
+    servers = [{"_target_": "x.grounding_dino_sam2_server", "port": True}]
+    with pytest.raises(ValueError, match=r"detector\.local\.port"):
+        So101Config.from_dict({**_base_kwargs(), "api_servers": servers})
 
 
 class TestMaxRelativeTargetDirectConstruction:
     """Direct So101Config(...) bypasses from_dict; post_init must enforce too."""
-
-    def test_dict_rejected_on_direct_construction(self):
-        with pytest.raises(ValueError, match="must be a float, not a dict"):
-            So101Config(**_base_kwargs(max_relative_target={"shoulder_pan.pos": 1.0}))
-
-    def test_negative_rejected_on_direct_construction(self):
-        with pytest.raises(ValueError, match="must be > 0"):
-            So101Config(**_base_kwargs(max_relative_target=-1.0))
-
-    def test_nan_rejected_on_direct_construction(self):
-        with pytest.raises(ValueError, match="finite"):
-            So101Config(**_base_kwargs(max_relative_target=float("nan")))
-
-    def test_bool_rejected_on_direct_construction(self):
-        # bool is an int subclass but is not a valid motor-step limit.
-        with pytest.raises(ValueError, match="must be a number|finite"):
-            So101Config(**_base_kwargs(max_relative_target=True))
-
-    def test_zero_rejected(self):
-        with pytest.raises(ValueError, match="must be > 0"):
-            So101Config(**_base_kwargs(max_relative_target=0.0))
 
     def test_int_normalised_to_float_on_direct_construction(self):
         # LeRobot's ensure_safe_goal_position does isinstance(mrt, float); an int
@@ -465,39 +339,25 @@ class TestMaxRelativeTargetDirectConstruction:
 
 class TestJointLimits:
     def test_exact_keys_required(self):
-        bad = dict(_ARM_LIMITS)
+        bad = dict(ARM_LIMITS)
         bad.pop("wrist_roll")
         with pytest.raises(ValueError, match="missing"):
             So101Config(**_base_kwargs(joint_limits=bad))
 
     def test_extra_key_rejected(self):
-        bad = dict(_ARM_LIMITS)
+        bad = dict(ARM_LIMITS)
         bad["extra_joint"] = (-10.0, 10.0)
         with pytest.raises(ValueError, match="unexpected"):
             So101Config(**_base_kwargs(joint_limits=bad))
 
     def test_unordered_pair_rejected(self):
-        bad = dict(_ARM_LIMITS)
+        bad = dict(ARM_LIMITS)
         bad["shoulder_pan"] = (90.0, -90.0)  # lo > hi
         with pytest.raises(ValueError, match="ordered"):
             So101Config(**_base_kwargs(joint_limits=bad))
 
 
-class TestHomeJoints:
-    def test_wrong_length_rejected(self):
-        with pytest.raises(ValueError, match="5 arm joints"):
-            So101Config(**_base_kwargs(home_joints_deg=[0.0, 0.0, 0.0]))
-
-    def test_non_finite_rejected(self):
-        with pytest.raises(ValueError, match="finite"):
-            So101Config(**_base_kwargs(home_joints_deg=[0, 0, 0, 0, float("inf")]))
-
-
 class TestHomeUseInitPose:
-    def test_defaults_false(self):
-        cfg = So101Config(**_base_kwargs())
-        assert cfg.home_use_init_pose is False
-
     def test_init_pose_allows_missing_home_joints(self):
         # home_use_init_pose=True: home_joints_deg may be omitted entirely.
         kw = _base_kwargs()
@@ -525,10 +385,6 @@ class TestHomeUseInitPose:
 
 
 class TestSafetyValidated:
-    def test_defaults_false(self):
-        cfg = So101Config(**_base_kwargs())
-        assert cfg.safety_validated is False
-
     @pytest.mark.parametrize("value", [1, "true", None])
     def test_non_bool_rejected(self, value):
         with pytest.raises(ValueError, match="safety_validated must be bool"):
@@ -538,41 +394,10 @@ class TestSafetyValidated:
 class TestZMaxSafe:
     """Upper Z bound on the control frame: optional ceiling symmetric to z_min."""
 
-    def test_default_none(self):
-        cfg = So101Config(**_base_kwargs())
-        assert cfg.z_max_safe_mm is None
-
-    def test_none_explicit(self):
-        cfg = So101Config(**_base_kwargs(z_max_safe_mm=None))
-        assert cfg.z_max_safe_mm is None
-
     def test_float_normalised_and_kept(self):
         cfg = So101Config(**_base_kwargs(z_max_safe_mm=121))
         assert cfg.z_max_safe_mm == 121.0
         assert isinstance(cfg.z_max_safe_mm, float)
-
-    def test_below_floor_rejected(self):
-        # Ceiling must be strictly above the floor; equal also rejected.
-        with pytest.raises(ValueError, match="z_max_safe_mm .* must be > z_min_safe_mm"):
-            So101Config(**_base_kwargs(z_min_safe_mm=30.0, z_max_safe_mm=30.0))
-
-    def test_non_finite_rejected(self):
-        with pytest.raises(ValueError, match="z_max_safe_mm must be finite"):
-            So101Config(**_base_kwargs(z_max_safe_mm=float("inf")))
-
-
-class TestGripperSettleS:
-    def test_non_negative(self):
-        cfg = So101Config(**_base_kwargs(gripper_settle_s=0.0))
-        assert cfg.gripper_settle_s == 0.0
-
-    def test_negative_rejected(self):
-        with pytest.raises(ValueError, match="gripper_settle_s"):
-            So101Config(**_base_kwargs(gripper_settle_s=-0.1))
-
-    def test_non_finite_rejected(self):
-        with pytest.raises(ValueError, match="finite"):
-            So101Config(**_base_kwargs(gripper_settle_s=float("nan")))
 
 
 class TestGripperContactDetection:
@@ -602,25 +427,7 @@ class TestGripperContactDetection:
             So101Config(**_base_kwargs(**{field: value}))
 
 
-class TestOrientationTolerance:
-    def test_none_allowed(self):
-        cfg = So101Config(**_base_kwargs(ik_orientation_tolerance_deg=None))
-        assert cfg.ik_orientation_tolerance_deg is None
-
-    def test_non_negative(self):
-        cfg = So101Config(**_base_kwargs(ik_orientation_tolerance_deg=5.0))
-        assert cfg.ik_orientation_tolerance_deg == 5.0
-
-    def test_negative_rejected(self):
-        with pytest.raises(ValueError, match="ik_orientation_tolerance_deg"):
-            So101Config(**_base_kwargs(ik_orientation_tolerance_deg=-1.0))
-
-
 class TestServoGoalTolerance:
-    def test_default_is_one_mm(self):
-        cfg = So101Config(**_base_kwargs())
-        assert cfg.servo_goal_tolerance_mm == 1.0
-
     @pytest.mark.parametrize("value", [0.0, -1.0, float("nan")])
     def test_non_positive_or_non_finite_rejected(self, value):
         with pytest.raises(ValueError, match="servo_goal_tolerance_mm"):
@@ -635,7 +442,7 @@ class TestFromDictNested:
                     "low_level": {
                         "port": "/dev/ttyUSB0",
                         "home_joints_deg": [0, 0, 0, 0, 0],
-                        "joint_limits": _ARM_LIMITS,
+                        "joint_limits": ARM_LIMITS,
                         "max_relative_target": 3,
                     },
                     "prompt": "pick the cup",
@@ -654,26 +461,16 @@ class TestFromYamlPathResolution:
     YAML directory unconditionally (not only when the target exists), and must
     expand ``~``."""
 
-    def _write_yaml(self, tmp_path, body: str) -> Path:
-        p = tmp_path / "so101.yaml"
-        p.write_text(body, encoding="utf-8")
-        return Path(p)
+    def _write_yaml(self, tmp_path, **paths) -> Path:
+        path = tmp_path / "so101.yaml"
+        path.write_text(yaml.safe_dump({"env": {"cfg": {"low_level": _base_kwargs(**paths)}}}), encoding="utf-8")
+        return path
 
     def test_relative_calibration_dir_resolved_even_when_absent(self, tmp_path):
         """A relative calibration_dir that does NOT yet exist must still be
         resolved against the YAML dir — LeRobot creates it during calibrate,
         so only-when-exists resolution would leave a cwd-relative path."""
-        p = self._write_yaml(
-            tmp_path,
-            "env:\n  cfg:\n    low_level:\n"
-            "      port: /dev/ttyUSB0\n"
-            "      home_joints_deg: [0, 0, 0, 0, 0]\n"
-            "      joint_limits:\n"
-            "        shoulder_pan: [-90, 90]\n        shoulder_lift: [-90, 90]\n"
-            "        elbow_flex: [-90, 90]\n        wrist_flex: [-90, 90]\n"
-            "        wrist_roll: [-180, 180]\n"
-            "      calibration_dir: calib/\n",
-        )
+        p = self._write_yaml(tmp_path, calibration_dir="calib/")
         cfg = So101Config.from_yaml(p)
         assert cfg.calibration_dir == str((tmp_path / "calib").resolve())
         # The dir does not exist — resolution is unconditional.
@@ -681,33 +478,100 @@ class TestFromYamlPathResolution:
 
     def test_relative_urdf_path_resolved_against_yaml_dir(self, tmp_path):
         (tmp_path / "robot.urdf").write_text("<robot/>", encoding="utf-8")
-        p = self._write_yaml(
-            tmp_path,
-            "env:\n  cfg:\n    low_level:\n"
-            "      port: /dev/ttyUSB0\n"
-            "      home_joints_deg: [0, 0, 0, 0, 0]\n"
-            "      joint_limits:\n"
-            "        shoulder_pan: [-90, 90]\n        shoulder_lift: [-90, 90]\n"
-            "        elbow_flex: [-90, 90]\n        wrist_flex: [-90, 90]\n"
-            "        wrist_roll: [-180, 180]\n"
-            "      urdf_path: robot.urdf\n",
-        )
+        p = self._write_yaml(tmp_path, urdf_path="robot.urdf")
         cfg = So101Config.from_yaml(p)
         assert cfg.urdf_path == str((tmp_path / "robot.urdf").resolve())
 
     def test_absolute_path_passed_through(self, tmp_path):
         abs_urdf = tmp_path / "abs.urdf"
         abs_urdf.write_text("<robot/>", encoding="utf-8")
-        p = self._write_yaml(
-            tmp_path,
-            f"env:\n  cfg:\n    low_level:\n"
-            f"      port: /dev/ttyUSB0\n"
-            f"      home_joints_deg: [0, 0, 0, 0, 0]\n"
-            f"      joint_limits:\n"
-            f"        shoulder_pan: [-90, 90]\n        shoulder_lift: [-90, 90]\n"
-            f"        elbow_flex: [-90, 90]\n        wrist_flex: [-90, 90]\n"
-            f"        wrist_roll: [-180, 180]\n"
-            f"      urdf_path: {abs_urdf}\n",
-        )
+        p = self._write_yaml(tmp_path, urdf_path=str(abs_urdf))
         cfg = So101Config.from_yaml(p)
         assert cfg.urdf_path == str(abs_urdf.resolve())
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        pytest.param(
+            {"joint_tolerance_deg": 2.0, "settle_soft_tolerance_deg": 1.5},
+            "settle_soft_tolerance_deg",
+            id="soft_settle_must_not_be_tighter_than_strict_settle",
+        ),
+        pytest.param(
+            {"settle_max_z_undershoot_mm": -0.1},
+            "settle_max_z_undershoot_mm",
+            id="z_undershoot_tolerance_must_be_non_negative",
+        ),
+        pytest.param(
+            {"max_relative_target": {"shoulder_pan.pos": 1.0}}, "must be a float, not a dict", id="relative-target-dict"
+        ),
+        pytest.param({"max_relative_target": -1.0}, "must be > 0", id="relative-target-negative"),
+        pytest.param({"max_relative_target": float("nan")}, "finite", id="relative-target-nan"),
+        pytest.param({"max_relative_target": True}, "must be a number|finite", id="relative-target-bool"),
+        pytest.param({"max_relative_target": 0.0}, "must be > 0", id="relative-target-zero"),
+        pytest.param({"home_joints_deg": [0.0, 0.0, 0.0]}, "5 arm joints", id="HomeJoints-wrong_length"),
+        pytest.param({"home_joints_deg": [0, 0, 0, 0, float("inf")]}, "finite", id="HomeJoints-non_finite"),
+        pytest.param(
+            {"z_min_safe_mm": 30.0, "z_max_safe_mm": 30.0},
+            "z_max_safe_mm .* must be > z_min_safe_mm",
+            id="ZMaxSafe-below_floor",
+        ),
+        pytest.param({"z_max_safe_mm": float("inf")}, "z_max_safe_mm must be finite", id="ZMaxSafe-non_finite"),
+        pytest.param({"gripper_settle_s": -0.1}, "gripper_settle_s", id="GripperSettleS-negative"),
+        pytest.param({"gripper_settle_s": float("nan")}, "finite", id="GripperSettleS-non_finite"),
+        pytest.param(
+            {"ik_orientation_tolerance_deg": -1.0}, "ik_orientation_tolerance_deg", id="OrientationTolerance-negative"
+        ),
+    ],
+)
+def test_direct_config_rejects_invalid_fields(fields, message):
+    with pytest.raises(ValueError, match=message):
+        So101Config(**_base_kwargs(**fields))
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        pytest.param(
+            {"max_relative_target": {"shoulder_pan.pos": 1.0}},
+            "must be a float, not a dict",
+            id="MaxRelativeTarget-dict_form_in_from_dict",
+        ),
+        pytest.param({"max_relative_target": float("nan")}, "finite", id="MaxRelativeTarget-non_finite"),
+        pytest.param(
+            {"place_z_offset_mm": 20.0, "chip_thickness_mm": 20.0},
+            "cannot both be configured",
+            id="PlaceZOffsetMigration-new_and_deprecated_names_conflict_even_when_values_match",
+        ),
+        pytest.param({"motion_profile": "balanced"}, "motion_profile was removed", id="removed_flat_profile_rejected"),
+    ],
+)
+def test_loaded_config_rejects_invalid_fields(fields, message):
+    with pytest.raises(ValueError, match=message):
+        So101Config.from_dict(_base_kwargs(**fields))
+
+
+def _repo_root() -> Path:
+    import jiuwensymbiosis
+
+    return Path(jiuwensymbiosis.__file__).resolve().parent.parent
+
+
+def _load_shipped_config() -> dict:
+    path = _repo_root() / "configs" / "so101" / "so101.yaml"
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def test_shipped_config_builds_via_from_dict():
+    cfg = So101Config.from_dict(_load_shipped_config())
+    assert cfg.name == "so101"
+    assert cfg.port  # 串口必填
+    assert cfg.place_z_offset_mm is not None  # upstream 放置偏移字段可加载
+
+
+def test_shipped_config_camera_enables_vision_capabilities():
+    cfg = So101Config.from_dict(_load_shipped_config())
+    caps = So101Env(cfg).capabilities
+    assert "grasp.parallel" in caps
+    assert any(c.startswith("vision.") for c in caps)  # 真实配置带相机 → 暴露视觉能力

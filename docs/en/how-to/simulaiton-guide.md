@@ -642,7 +642,7 @@ CPU media tests need no Genesis/CUDA and can use an independent test environment
 
 ```bash
 python -m pip install -e '.[dev,simulator-scenes,simulator-media]'
-python -m pytest tests/unit_tests/simulators/genesis/test_stream.py -q
+python -m pytest tests/unit_tests/simulators/common/test_stream.py -q
 node --test tests/unit_tests/simulators/genesis/metrics.test.mjs
 ```
 

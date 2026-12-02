@@ -40,8 +40,7 @@ class _Device:
         self.values = np.asarray(values, dtype=np.float64)
 
 
-def test_execute_calibration_is_independently_callable_in_dry_run(tmp_path):
-    archive = tmp_path / "waypoints.npz"
+def _write_joint_waypoints(archive, *, mount):
     dump_waypoint_archive(
         archive,
         space="joint",
@@ -50,9 +49,14 @@ def test_execute_calibration_is_independently_callable_in_dry_run(tmp_path):
         joint_order=("j1", "j2"),
         joint_periodic=(False, False),
         adapter_module="unknown",
-        mount="eye_to_hand",
+        mount=mount,
         config=None,
     )
+
+
+def test_execute_calibration_is_independently_callable_in_dry_run(tmp_path):
+    archive = tmp_path / "waypoints.npz"
+    _write_joint_waypoints(archive, mount="eye_to_hand")
     outcome = execute_calibration(_Device(), archive, CalibrationRunOptions(dry_run=True))
     assert outcome.artifact_path is None
     assert outcome.candidate is False
@@ -60,17 +64,7 @@ def test_execute_calibration_is_independently_callable_in_dry_run(tmp_path):
 
 def test_dry_run_validates_live_joint_metadata(tmp_path):
     archive = tmp_path / "waypoints.npz"
-    dump_waypoint_archive(
-        archive,
-        space="joint",
-        joint_values=np.array([[0.0, 0.0], [5.0, 0.0]]),
-        joint_unit="deg",
-        joint_order=("j1", "j2"),
-        joint_periodic=(False, False),
-        adapter_module="unknown",
-        mount="eye_to_hand",
-        config=None,
-    )
+    _write_joint_waypoints(archive, mount="eye_to_hand")
     device = _Device()
     device.get_joint_state = lambda: JointState(  # type: ignore[method-assign]
         values=np.zeros(2),
@@ -85,17 +79,7 @@ def test_dry_run_validates_live_joint_metadata(tmp_path):
 
 def test_dynamic_camera_preflight_runs_before_first_motion(tmp_path):
     archive = tmp_path / "waypoints.npz"
-    dump_waypoint_archive(
-        archive,
-        space="joint",
-        joint_values=np.array([[0.0, 0.0], [5.0, 0.0]]),
-        joint_unit="deg",
-        joint_order=("j1", "j2"),
-        joint_periodic=(False, False),
-        adapter_module="unknown",
-        mount="eye_to_hand",
-        config=None,
-    )
+    _write_joint_waypoints(archive, mount="eye_to_hand")
     events: list[str] = []
 
     class _CameraFailureDevice(_Device):
@@ -236,17 +220,7 @@ def test_collect_waypoints_accepts_eye_in_hand(tmp_path):
 def test_execute_calibration_accepts_eye_in_hand_dry_run(tmp_path):
     # execute is mount-neutral — an eye-in-hand archive dry-runs fine.
     archive = tmp_path / "waypoints.npz"
-    dump_waypoint_archive(
-        archive,
-        space="joint",
-        joint_values=np.array([[0.0, 0.0], [5.0, 0.0]]),
-        joint_unit="deg",
-        joint_order=("j1", "j2"),
-        joint_periodic=(False, False),
-        adapter_module="unknown",
-        mount="eye_in_hand",
-        config=None,
-    )
+    _write_joint_waypoints(archive, mount="eye_in_hand")
     device = _Device()
     device.camera_mount = "eye_in_hand"
 
@@ -275,17 +249,7 @@ def test_import_waypoints_accepts_eye_in_hand(tmp_path):
     from jiuwensymbiosis.calibration.workflows.collect import import_waypoints
 
     archive = tmp_path / "eye-in-hand.npz"
-    dump_waypoint_archive(
-        archive,
-        space="joint",
-        joint_values=np.array([[0.0, 0.0], [5.0, 0.0]]),
-        joint_unit="deg",
-        joint_order=("j1", "j2"),
-        joint_periodic=(False, False),
-        adapter_module="unknown",
-        mount="eye_in_hand",
-        config=None,
-    )
+    _write_joint_waypoints(archive, mount="eye_in_hand")
 
     out = import_waypoints(archive, tmp_path / "normalised.npz")
     loaded = load_waypoint_archive(out)
@@ -334,12 +298,6 @@ def test_solve_stations_dispatches_eye_in_hand_solver(monkeypatch):
                 ),
                 target_consistency=SimpleNamespace(translation_residual_mm=SimpleNamespace(std=0.5)),
             ),
-        )
-
-    def fake_eih_policy(*_a, **_k):
-        calls["policy"] = "eih"
-        return SimpleNamespace(
-            _decide_calls=0,
         )
 
     # Monkeypatch the solver and policy used by publication.solve_stations.
@@ -499,3 +457,20 @@ class TestReprojectionAdvice:
         )
         assert decision.accept is True
         assert "reproj" not in decision.failed_checks
+
+
+class TestNCaptureStations:
+    def test_even_indices_include_first_last(self):
+        from jiuwensymbiosis.calibration.workflows.execute import _capture_indices
+
+        idx = _capture_indices(100, 20)
+        assert idx[0] == 0
+        assert idx[-1] == 99
+        assert len(idx) == 20
+
+    def test_short_dense_captures_all(self):
+        from jiuwensymbiosis.calibration.workflows.execute import _capture_indices
+
+        # fewer dense points than requested -> capture all, no truncation to zero.
+        idx = _capture_indices(5, 20)
+        assert idx == [0, 1, 2, 3, 4]

@@ -512,7 +512,7 @@ OpenJiuwen 的 Transformers 间接依赖也仍存在。精简 Agent 的无 Torch
 
 | 需要保持的约束 | 主要测试入口 |
 | --- | --- |
-| 配置选择明确，remote 不启动模型，维护连接无推理 I/O | [test_detector_config.py](../tests/unit_tests/perception/test_detector_config.py)、[test_remote_perception.py](../tests/unit_tests/adapters/common/test_remote_perception.py) |
+| 配置选择明确，remote 不启动模型，维护连接无推理 I/O | [test_detector_client.py](../tests/unit_tests/perception/test_detector_client.py)、[test_remote_perception.py](../tests/unit_tests/adapters/common/test_remote_perception.py) |
 | HTTP 请求有界，启动期与活动请求可取消，清理不遗漏工作 | [test_service_http.py](../tests/unit_tests/utils/test_service_http.py) |
 | 视觉契约一致，帧与 mask 匹配，服务断连/取消不提前释放模型槽位 | [test_remote_vision.py](../tests/unit_tests/serving/test_remote_vision.py)、[test_detector_client.py](../tests/unit_tests/perception/test_detector_client.py) |
 | 过期/取消结果不发布，服务故障不成为漏检，跟踪保留清理证据 | [test_completion_guards.py](../tests/unit_tests/perception/test_completion_guards.py)、[test_remote_failures.py](../tests/unit_tests/fast/test_remote_failures.py)、[test_tracking.py](../tests/unit_tests/fast/test_tracking.py) |

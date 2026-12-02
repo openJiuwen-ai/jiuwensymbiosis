@@ -11,12 +11,7 @@ import numpy as np
 import pytest
 
 from jiuwensymbiosis.rails.visual_feedback import VisualFeedbackRail, _encode_jpeg_b64
-from tests.helpers import FakeCtx, RecordingModelContext, RecordingRailSink, make_mock_session
-
-
-@pytest.fixture
-def mock_session():
-    return make_mock_session()
+from tests.helpers import FakeCtx, RecordingModelContext, RecordingRailSink
 
 
 class TestShouldTrigger:

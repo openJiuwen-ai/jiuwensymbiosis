@@ -23,11 +23,6 @@ def mobile_ready():
 
 
 @pytest.fixture
-def page_slot():
-    return ui.column()
-
-
-@pytest.fixture
 async def panel(monkeypatch, page_slot):
     monkeypatch.setattr(ui, "run_javascript", Mock())
     with page_slot:

@@ -14,10 +14,12 @@ from typing import Any
 
 import numpy as np
 
+from jiuwensymbiosis.adapters.so101.config import So101Config
 from jiuwensymbiosis.adapters.so101.geometry import (
     matrix_m_to_pose_mm_deg,
     pose_mm_deg_to_matrix_m,
 )
+from jiuwensymbiosis.adapters.so101.lowlevel import So101Driver
 
 
 class FakeKinematics:
@@ -64,6 +66,13 @@ class FakeKinematics:
             [target_pose.x / 10.0, target_pose.y / 10.0, target_pose.z / 10.0, 0.0, 0.0],
             dtype=float,
         )
+
+
+class ZeroSolutionKinematics(FakeKinematics):
+    """Return an all-zero solution so the driver observes a position residual."""
+
+    def inverse_kinematics(self, current, desired, position_weight=1.0, orientation_weight=0.01):
+        return np.zeros(5)
 
 
 def _pose_from_array(arr: np.ndarray):
@@ -202,9 +211,86 @@ class FakeRobotConfig:
 def fake_lerobot_import() -> tuple[Any, Any, Any, str]:
     """Return the 4-tuple ``connect()`` consumes without importing lerobot.
 
-    Lets ``test_lowlevel.py`` exercise the connect/motion/settle control flow
+    Lets the low-level driver suites exercise the connect/motion/settle control flow
     in an environment without the optional ``so101`` extra. The kinematics
     slot reuses :class:`FakeKinematics`; the SOFollower slot is a placeholder
     that is short-circuited by the injected ``so_follower_factory``.
     """
     return _FakeSOFollower, FakeRobotConfig, FakeKinematics, "0.7.0"
+
+
+ARM_LIMITS = {
+    "shoulder_pan": (-90.0, 90.0),
+    "shoulder_lift": (-90.0, 90.0),
+    "elbow_flex": (-90.0, 90.0),
+    "wrist_flex": (-90.0, 90.0),
+    "wrist_roll": (-180.0, 180.0),
+}
+
+
+def make_driver_config(**overrides) -> So101Config:
+    base: dict = {
+        "port": "/dev/fake",
+        "home_joints_deg": [0.0, 0.0, 0.0, 0.0, 0.0],
+        "joint_limits": ARM_LIMITS,
+        "max_relative_target": 5.0,
+        "gripper_settle_s": 0.0,  # avoid real sleep in tests by default
+        "trajectory_hz": 1000.0,  # near-zero period so settle loop is fast
+        "servo_min_send_period_s": 0.02,
+        "servo_max_joint_vel_dps": 30.0,
+        "servo_max_joint_step_deg": 1.0,
+        "cartesian_interp_step_mm": 1.0,
+        "settle_samples": 1,
+        "move_timeout_s": 5.0,
+        "max_joint_step_deg": 2.0,
+        "joint_tolerance_deg": 0.5,
+        "settle_soft_samples": 3,
+        # FakeKinematics maps elbow_flex=0 to z=0.  Motion-specific floor
+        # tests override this explicitly; the generic control-flow tests use a
+        # deliberately disabled floor so they exercise interpolation/settle.
+        "z_min_safe_mm": -500.0,
+        "safety_validated": True,  # tests use validated configs; connect() is fail-closed
+    }
+    base.update(overrides)
+    # Preserve the historical strict-only behavior for existing tests;
+    # dedicated soft-settle tests opt into a wider band explicitly.
+    if "settle_soft_tolerance_deg" not in overrides:
+        base["settle_soft_tolerance_deg"] = base["joint_tolerance_deg"]
+    return So101Config(**base)
+
+
+def make_driver(
+    cfg: So101Config,
+    tmp_path,
+    follower: FakeFollower | None = None,
+    *,
+    monotonic=None,
+):
+    calib = make_calib_file(tmp_path)
+    if follower is None:
+        follower = FakeFollower(config=None)
+    follower.calibration_fpath = calib
+    sleep_log: list[float] = []
+
+    def fake_sleep(seconds: float) -> None:
+        sleep_log.append(float(seconds))
+
+    driver = So101Driver(
+        cfg,
+        sleep=fake_sleep,
+        so_follower_factory=lambda robot_cfg: follower,
+        kinematics_factory=lambda urdf, target_frame_name="gripper_frame_link", joint_names=None: FakeKinematics(
+            urdf, target_frame_name, joint_names
+        ),
+        lerobot_import=fake_lerobot_import,
+        monotonic=monotonic,
+    )
+    return driver, follower, sleep_log
+
+
+def connected_driver(tmp_path, *, follower=None, monotonic=None, **config_overrides):
+    """Build and connect a driver with synthetic calibration and hardware."""
+    cfg = make_driver_config(**config_overrides)
+    driver, follower, sleep_log = make_driver(cfg, tmp_path, follower, monotonic=monotonic)
+    driver.connect()
+    return driver, follower, sleep_log

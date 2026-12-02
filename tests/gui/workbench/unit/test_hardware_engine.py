@@ -11,10 +11,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
+from jiuwensymbiosis.agent.lifecycle import CleanupReport
 from jiuwensymbiosis.env.protocol import HandGuidingRecoveryError
 from jiuwensymbiosis.runtime.resources import ResourceBusyError
 from jiuwensymbiosis_gui.workbench.hardware_engine import HardwareEngine, HardwareSetup, limit_violations
+
+from .maintenance_helpers import (
+    Admission,
+    Binding,
+)
 
 _LIMITS = {"shoulder_pan": (-110.0, 110.0), "elbow_flex": (-96.83, 96.83)}
 
@@ -69,32 +74,6 @@ class _Session:
 
     def cleanup_report(self) -> CleanupReport:
         return self.report if not self.report.released else CleanupReport(connected=self.entered)
-
-
-class _Binding:
-    def __init__(self, session: _Session) -> None:
-        self.session = session
-
-    def build_session(self):
-        return self.session
-
-
-class _Admission:
-    def __init__(self, *, binding=None, error: Exception | None = None) -> None:
-        self.binding = binding
-        self.error = error
-        self.calls: list[tuple[dict, str, object]] = []
-        self.reports: list[CleanupReport] = []
-
-    def acquire(self, config_snapshot, operation, *, stop=None):
-        self.calls.append((config_snapshot, operation, stop))
-        if self.error is not None:
-            raise self.error
-        return self.binding, object()
-
-    def finish(self, _lease, report: CleanupReport) -> bool:
-        self.reports.append(report)
-        return report.released
 
 
 def _engine(env: _Env, *, admission=None) -> tuple[HardwareEngine, dict]:
@@ -289,7 +268,7 @@ def test_engine_start_is_idempotent(supported):
 
 def test_admission_busy_does_not_connect_or_start_a_session():
     env = _Env(joints=[0.0, 0.0])
-    admission = _Admission(error=ResourceBusyError("task already owns the robot"))
+    admission = Admission(error=ResourceBusyError("task already owns the robot"))
     engine, seen = _engine(env, admission=admission)
 
     engine.start()
@@ -303,38 +282,10 @@ def test_admission_busy_does_not_connect_or_start_a_session():
     assert any(tag == "error" and "task already owns" in payload["reason"] for tag, payload in events)
 
 
-def test_thread_start_failure_finishes_the_reservation(monkeypatch):
-    from jiuwensymbiosis_gui.workbench import hardware_engine as hardware_module
-
-    class FailedThread:
-        def __init__(self, **_kwargs) -> None:
-            pass
-
-        def start(self) -> None:
-            raise RuntimeError("thread start failed")
-
-        def is_alive(self) -> bool:
-            return False
-
-    env = _Env(joints=[0.0, 0.0], supported=False)
-    session = _Session(env)
-    admission = _Admission(binding=_Binding(session))
-    monkeypatch.setattr(hardware_module, "Thread", FailedThread)
-    engine, _seen = _engine(env, admission=admission)
-
-    engine.start()
-    engine.stop()
-    engine.join(timeout=1.0)
-
-    assert not engine.is_running()
-    assert admission.reports == [CleanupReport()]
-    assert any(tag == "error" for tag, _ in engine.drain())
-
-
 def test_release_failure_is_reported_and_keeps_the_resource_blocked():
     env = _Env(joints=[0.0, 0.0], supported=False)
     session = _Session(env, CleanupReport(errors=("driver close failed",)))
-    admission = _Admission(binding=_Binding(session))
+    admission = Admission(binding=Binding(session))
     engine, _seen = _engine(env, admission=admission)
 
     engine.start()
@@ -349,7 +300,7 @@ def test_torque_recovery_failure_blocks_lease_even_if_session_disconnects_cleanl
     env = _Env(joints=[0.0, 0.0])
     env.low_level.fail_restore = True
     session = _Session(env)
-    admission = _Admission(binding=_Binding(session))
+    admission = Admission(binding=Binding(session))
     engine, _seen = _engine(env, admission=admission)
 
     engine.start()
@@ -364,22 +315,3 @@ def test_torque_recovery_failure_blocks_lease_even_if_session_disconnects_cleanl
     assert any("torque recovery state is unknown" in error for error in admission.reports[0].errors)
     assert admission.reports[0].connected is False
     assert not admission.reports[0].released
-
-
-def test_binding_cleanup_error_without_a_session_keeps_the_lease_blocked():
-    class BrokenBinding:
-        def build_session(self):
-            raise HardwareCleanupError("build hardware session", cleanup_errors=(RuntimeError("env rollback"),))
-
-    env = _Env(joints=[0.0, 0.0], supported=False)
-    admission = _Admission(binding=BrokenBinding())
-    engine, _seen = _engine(env, admission=admission)
-
-    engine.start()
-    engine.join(timeout=2.0)
-
-    assert admission.reports
-    assert not admission.reports[0].released
-    assert "hardware cleanup unconfirmed" in admission.reports[0].errors[-1]
-    assert "env rollback" in admission.reports[0].errors[-1]
-    assert engine._lease is not None

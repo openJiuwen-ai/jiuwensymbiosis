@@ -1,15 +1,18 @@
-# coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Tests for the headless agent task-event rail."""
+"""Task event facts, frame sharing and output summaries."""
 
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
+from jiuwensymbiosis.agent.trace import TraceRail
+from jiuwensymbiosis.rails.visual_feedback import VisualFeedbackRail
 from jiuwensymbiosis.runtime.events import TaskEventRail, _result_ok_error, summarize_output
+from tests.helpers import FakeCtx, FakeInputs, make_mock_session
 
 
 class _Inputs:
@@ -278,3 +281,24 @@ def test_summary_is_truncated_only_after_limit():
     summary = summarize_output("x" * 17000)
     assert len(summary) == 16001
     assert summary.endswith("…")
+
+
+async def test_trace_feedback_and_task_events_share_each_post_action_frame(tmp_path, monkeypatch):
+    session = make_mock_session()
+    capture = Mock(wraps=session.env.get_observation)
+    monkeypatch.setattr(session.env, "get_observation", capture)
+    trace = TraceRail(session, workspace=str(tmp_path), save_frames=True)
+    feedback = VisualFeedbackRail(session)
+    events = TaskEventRail(Mock(), session)
+    await trace.before_invoke(FakeCtx(FakeInputs(conversation_id="sharing", query="test")))
+    capture.reset_mock()
+    ctx = FakeCtx(FakeInputs(tool_name="goto_xyzr", tool_args={}, tool_result={"ok": True}))
+    try:
+        for _ in range(2):
+            for rail in (trace, feedback, events):
+                await rail.before_tool_call(ctx)
+            for rail in (trace, feedback, events):
+                await rail.after_tool_call(ctx)
+        assert capture.call_count == 2
+    finally:
+        trace.close()

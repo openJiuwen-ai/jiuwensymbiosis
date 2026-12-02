@@ -1,13 +1,15 @@
-# coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Tests for jiuwensymbiosis.api.base."""
+"""Base robot API capabilities and reachability discovery."""
 
 from __future__ import annotations
+
+from types import SimpleNamespace
 
 from jiuwensymbiosis.api import defaults
 from jiuwensymbiosis.api.actions import GET_IMAGE, GET_POSE, GOTO_XYZR, ActionSpec, implements
 from jiuwensymbiosis.api.base import BaseRobotApi
+from jiuwensymbiosis.api.reachability import Reachability
 from jiuwensymbiosis.env.mock import MockArmEnv
 
 
@@ -25,8 +27,9 @@ class MotionVisionApi(BaseRobotApi):
         return defaults.get_pose(self)
 
     @implements(GOTO_XYZR)
-    def goto_xyzr(self, x: float, y: float, z: float, r: float | None = None,
-                  orientation_policy: str = "top_down") -> None:
+    def goto_xyzr(
+        self, x: float, y: float, z: float, r: float | None = None, orientation_policy: str = "top_down"
+    ) -> None:
         self.env.move(x, y, z, r)
 
     @implements(GET_IMAGE)
@@ -59,3 +62,32 @@ class TestBaseRobotApiCapabilities:
         assert "name" in desc
         assert "env_capabilities" in desc
         assert "api_capabilities" in desc
+
+
+def _Api(env):
+    """A body holds the judge; the component reads the env through it."""
+    return Reachability(SimpleNamespace(env=env))
+
+
+def test_degrades_to_none_without_urdf():
+    api = _Api(SimpleNamespace(urdf_path=None, arm_chains=None))
+    assert api.check_reachable({"center_mm": [500, 0, 600]}) is None
+    assert api.describe_reach() is None
+
+
+def test_degrades_when_arm_chains_missing():
+    api = _Api(SimpleNamespace(urdf_path="/some.urdf", arm_chains=None))
+    assert api.check_reachable({"center_mm": [500, 0, 600]}) is None
+    assert api.describe_reach() is None
+
+
+def test_bad_target_returns_none():
+    api = _Api(SimpleNamespace(urdf_path="/some.urdf", arm_chains={"l": ("base_link", "leaf")}))
+    assert api.check_reachable({"center_mm": None}) is None
+    assert api.check_reachable({}) is None
+
+
+def test_the_component_declares_no_capability_of_its_own():
+    """Holding a judge is not the same as having a URDF prior: the body declares
+    planning.reachability itself, so the claim tracks the hardware, not the class list."""
+    assert not hasattr(Reachability, "capability")

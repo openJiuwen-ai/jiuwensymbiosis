@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.webrtc_helpers import connect_video_peer, make_video_peer
+
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(os.environ.get("JIUWEN_GENESIS_INTEGRATION") != "1", reason="Opt-in CUDA/Nyx acceptance"),
@@ -22,7 +24,6 @@ pytestmark = [
 
 async def test_real_nyx_motion_camera_reconnect_and_cleanup(tmp_path):
     import numpy as np
-    from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
     from PIL import Image
 
     from jiuwensymbiosis.simulators.common.preview import SimulationPreview
@@ -43,15 +44,9 @@ async def test_real_nyx_motion_camera_reconnect_and_cleanup(tmp_path):
                 await asyncio.sleep(0.05)
 
     async def connect():
-        pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
+        pc = make_video_peer()
         clients.append(pc)
-        incoming = asyncio.Queue()
-        pc.on("track", incoming.put_nowait)
-        pc.addTransceiver("video", direction="recvonly")
-        await pc.setLocalDescription(await pc.createOffer())
-        answer = await service.offer(pc.localDescription.sdp)
-        await pc.setRemoteDescription(RTCSessionDescription(sdp=answer["sdp"], type="answer"))
-        track = await asyncio.wait_for(incoming.get(), 5)
+        answer, track = await connect_video_peer(pc, service, track_timeout=5)
         frame = await asyncio.wait_for(track.recv(), 10)
         assert (frame.width, frame.height) == (1280, 720)
         return answer["session_id"], track
@@ -170,7 +165,6 @@ def test_real_nvenc_quality_and_forced_idr():
 async def test_real_hot_switch_keeps_worker_peer_and_physics(tmp_path):
     """Same PID/RTP session across FPS, resolution, USD and failed-scene changes."""
     import numpy as np
-    from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
     from PIL import Image
 
     from jiuwensymbiosis.simulators.common.preview import SimulationPreview
@@ -180,9 +174,7 @@ async def test_real_hot_switch_keeps_worker_peer_and_physics(tmp_path):
     await asyncio.to_thread(evidence.mkdir, parents=True, exist_ok=True)
     preview = SimulationPreview(state_dir=tmp_path / "hot-runtime")
     service = PreviewStream(preview)
-    pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
-    incoming = asyncio.Queue()
-    pc.on("track", incoming.put_nowait)
+    pc = make_video_peer()
     arrivals = []
     latest = None
     session = None
@@ -213,12 +205,8 @@ async def test_real_hot_switch_keeps_worker_peer_and_physics(tmp_path):
         await wait_ready()
         pid = preview.status()["pid"]
         report["pid"] = pid
-        pc.addTransceiver("video", direction="recvonly")
-        await pc.setLocalDescription(await pc.createOffer())
-        answer = await service.offer(pc.localDescription.sdp)
+        answer, track = await connect_video_peer(pc, service, track_timeout=10)
         session = answer["session_id"]
-        await pc.setRemoteDescription(RTCSessionDescription(sdp=answer["sdp"], type="answer"))
-        track = await asyncio.wait_for(incoming.get(), 10)
         pump = asyncio.create_task(consume(track))
         heartbeat = asyncio.create_task(keepalive())
         await asyncio.sleep(1)
@@ -309,7 +297,6 @@ async def test_real_hot_switch_keeps_worker_peer_and_physics(tmp_path):
 
 async def test_real_asset_library_sources_render_and_switch(tmp_path):
     """Real indexed USD/URDF → Genesis/Nyx → NVENC → decoded WebRTC, same worker."""
-    from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
     from PIL import Image
 
     from jiuwensymbiosis.simulators.assets import AssetLibrary
@@ -334,9 +321,7 @@ async def test_real_asset_library_sources_render_and_switch(tmp_path):
     await asyncio.to_thread(evidence.mkdir, parents=True, exist_ok=True)
     preview = SimulationPreview(state_dir=tmp_path / "library-runtime")
     service = PreviewStream(preview)
-    pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
-    incoming = asyncio.Queue()
-    pc.on("track", incoming.put_nowait)
+    pc = make_video_peer()
     latest = None
     arrivals = []
     pump = heartbeat = None
@@ -365,11 +350,7 @@ async def test_real_asset_library_sources_render_and_switch(tmp_path):
         await service.start({"scene_id": identifiers[0], "resolution": "1280x720", "fps": 60})
         await ready()
         pid = preview.status()["pid"]
-        pc.addTransceiver("video", direction="recvonly")
-        await pc.setLocalDescription(await pc.createOffer())
-        answer = await service.offer(pc.localDescription.sdp)
-        await pc.setRemoteDescription(RTCSessionDescription(sdp=answer["sdp"], type="answer"))
-        track = await asyncio.wait_for(incoming.get(), 10)
+        answer, track = await connect_video_peer(pc, service, track_timeout=10)
         pump = asyncio.create_task(consume(track))
         heartbeat = asyncio.create_task(keepalive(answer["session_id"]))
         for index, identifier in enumerate(identifiers):

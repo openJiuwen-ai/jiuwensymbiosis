@@ -1,12 +1,15 @@
-"""Camera color settings reach the SDK without loading GPU libraries."""
+"""Rendering, appearance and raster fallbacks on synthetic scenes."""
 
 import sys
+from dataclasses import replace
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
+from jiuwensymbiosis.simulators.common.camera import OrbitCamera, PreviewSettings
 from jiuwensymbiosis.simulators.genesis import appearance, source_lighting
-from jiuwensymbiosis.simulators.genesis.rendering import SceneRenderer
+from jiuwensymbiosis.simulators.genesis.rendering import RasterRenderer, SceneRenderer
 
 
 @pytest.mark.parametrize("tone_mapper, expected", [("reinhard", 11), ("neutral", 22), ("aces_1_3", 33)])
@@ -150,3 +153,119 @@ def test_renderer_exports_effective_color_without_changing_lights(
     renderer.close()
     renderer.close()
     assert captured["destroyed"] == 1
+
+
+def test_raster_observer_resize_reuses_scene_cameras_and_rejects_robot_views():
+    pytest.importorskip("torch")
+    created = []
+
+    class Camera:
+        def __init__(self, **options):
+            self.options, self.renders, self.pose = options, 0, {}
+            self.width, self.height = options["res"]
+
+        def set_pose(self, **pose):
+            self.pose = pose
+
+        def render(self, **kwargs):
+            self.renders += 1
+            return np.zeros((self.height, self.width, 3), dtype=np.uint8), None, None, None
+
+    def add_camera(**kwargs):
+        camera = Camera(**kwargs)
+        created.append(camera)
+        return camera
+
+    pose = OrbitCamera().snapshot()
+    renderer = RasterRenderer(SimpleNamespace(add_camera=add_camera), pose)
+    renderer.configure(PreviewSettings(), pose)
+    assert renderer.read_rgb().shape == (720, 1280, 3)
+    renderer.close()
+    renderer.configure(replace(PreviewSettings(), width=960, height=540), pose)
+    assert renderer.read_rgb().shape == (540, 960, 3)
+    assert len(created) == 3
+    assert renderer.render_counts == {"observer": 2}
+    with pytest.raises(ValueError, match="observer"):
+        renderer.read_rgb("head_cam")
+
+
+def test_unsupported_raster_size_is_rejected_without_replacing_camera():
+    from unittest.mock import Mock
+
+    scene = SimpleNamespace(add_camera=Mock(side_effect=lambda **kwargs: Mock()))
+    pose = OrbitCamera().snapshot()
+    renderer = RasterRenderer(scene, pose)
+    original = renderer._camera
+    with pytest.raises(ValueError, match="540p"):
+        renderer.configure(SimpleNamespace(width=1024, height=768), pose)
+    assert renderer._camera is original
+    assert scene.add_camera.call_count == 3
+    with pytest.raises(ValueError, match="540p"):
+        PreviewSettings(width=1024, height=768)
+
+
+def test_home_profile_selects_neutral_and_preserves_source_exposure():
+    from jiuwensymbiosis.simulators.genesis.appearance import load_appearance_profile
+
+    profile = load_appearance_profile("library://geniesim/background/home/home_0/background")
+    assert profile.color_management.effective_parameters(-8) == {
+        "tone_mapper": "neutral",
+        "base_exposure_ev": -8.0,
+        "exposure_adjust_ev": 0.0,
+        "effective_exposure_ev": -8.0,
+    }
+
+
+def test_scene_color_profile_preserves_defaults_and_reads_only_once(monkeypatch, tmp_path):
+    from jiuwensymbiosis.simulators.genesis import appearance
+
+    path = tmp_path / "appearance.yaml"
+    path.write_text(
+        "scenes:\n  indoor:\n    color_management:\n      tone_mapper: neutral\n      exposure_adjust_ev: 0.25\n"
+    )
+    monkeypatch.setattr(appearance, "PROFILE_PATH", path)
+    default = appearance.load_appearance_profile("other")
+    assert default.color_management.effective_parameters(-8) == {
+        "tone_mapper": "reinhard",
+        "base_exposure_ev": -8.0,
+        "exposure_adjust_ev": 0.0,
+        "effective_exposure_ev": -8.0,
+    }
+    profile = appearance.load_appearance_profile("indoor")
+    # The parsed profile is the render build's snapshot, even if the file changes.
+    path.write_text("invalid: document")
+    assert profile.color_management.effective_parameters(-8) == {
+        "tone_mapper": "neutral",
+        "base_exposure_ev": -8.0,
+        "exposure_adjust_ev": 0.25,
+        "effective_exposure_ev": -7.75,
+    }
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        None,
+        {"scenes": [], "extra": True},
+        {"scenes": {"indoor": None}},
+        {"scenes": {"indoor": {"typo": True}}},
+        {"scenes": {"indoor": {"color_management": None}}},
+        {"scenes": {"indoor": {"color_management": {"tonemapper": "neutral"}}}},
+        {"scenes": {"indoor": {"color_management": {"tone_mapper": "DLSS"}}}},
+        {"scenes": {"indoor": {"color_management": {"tone_mapper": []}}}},
+        {"scenes": {"indoor": {"color_management": {"exposure_adjust_ev": "1"}}}},
+        {"scenes": {"indoor": {"color_management": {"exposure_adjust_ev": True}}}},
+        {"scenes": {"indoor": {"color_management": {"exposure_adjust_ev": float("inf")}}}},
+        {"scenes": {"indoor": {"color_management": {"exposure_adjust_ev": float("nan")}}}},
+    ],
+)
+def test_invalid_appearance_profile_is_rejected(monkeypatch, tmp_path, document):
+    import yaml
+
+    from jiuwensymbiosis.simulators.genesis import appearance
+
+    path = tmp_path / "appearance.yaml"
+    path.write_text(yaml.safe_dump(document))
+    monkeypatch.setattr(appearance, "PROFILE_PATH", path)
+    with pytest.raises(ValueError):
+        appearance.load_appearance_profile("indoor")

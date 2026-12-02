@@ -16,6 +16,8 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
+from jiuwensymbiosis.calibration.domain.validation import validate_intrinsics
+from jiuwensymbiosis.calibration.workflows.capture import CaptureResult
 from jiuwensymbiosis.utils.geometry import make_transform
 
 
@@ -251,7 +253,7 @@ class TestReplayMountAuthority:
     """Replay treats station-archive mount metadata as the authority."""
 
     @staticmethod
-    def _station_archive(tmp_path, *, mount="eye_to_hand"):
+    def _station_archive(tmp_path, *, mount="eye_to_hand", adapter="m"):
         from jiuwensymbiosis.calibration.artifacts.archives import dump_station_archive
         from jiuwensymbiosis.calibration.domain.models import Station, ViewDetection
 
@@ -276,8 +278,24 @@ class TestReplayMountAuthority:
             for R, t in poses
         ]
         archive = tmp_path / "stations.npz"
-        dump_station_archive(archive, stations, np.eye(3) * 800, adapter_module="m", mount=mount)
+        dump_station_archive(archive, stations, np.eye(3) * 800, adapter_module=adapter, mount=mount)
         return archive
+
+    def test_adapter_mismatch_replay_hard_fails(self, tmp_path):
+        from jiuwensymbiosis.calibration.workflows.replay import replay_calibration
+        from jiuwensymbiosis.calibration.workflows.workflows import CalibrationRunOptions, WorkflowDependencies
+
+        archive = self._station_archive(tmp_path, adapter="jiuwensymbiosis.adapters.piper")
+        out = tmp_path / "out.json"
+        dependencies = WorkflowDependencies(
+            options=CalibrationRunOptions(config=tmp_path / "so101.yaml", out=out),
+            adapter_package="jiuwensymbiosis.adapters.so101",
+        )
+
+        with pytest.raises(ValueError, match=r"archive adapter=.*piper.* != this robot=.*so101"):
+            replay_calibration(archive, dependencies=dependencies)
+
+        assert not out.exists()
 
     def test_no_config_rejects_mount_mismatch_before_solver(self, tmp_path):
         from jiuwensymbiosis.calibration.workflows.replay import replay_calibration
@@ -378,3 +396,46 @@ class TestReplayMountAuthority:
         np.savez(str(archive), **data)
         with pytest.raises(ValueError, match="metadata.mount is required"):
             replay_calibration(archive)
+
+
+class TestIntrinsicsValidation:
+    """``validate_intrinsics`` never falls back to np.eye(3) — it fails closed."""
+
+    def test_none_raises(self):
+        with pytest.raises(RuntimeError, match="unavailable"):
+            validate_intrinsics(None, source="t")
+
+    def test_wrong_shape_raises(self):
+        with pytest.raises(RuntimeError, match="invalid"):
+            validate_intrinsics(np.eye(4), source="t")
+
+    def test_non_finite_raises(self):
+        k = np.eye(3)
+        k[0, 0] = np.nan
+        with pytest.raises(RuntimeError, match="invalid"):
+            validate_intrinsics(k, source="t")
+
+    def test_non_positive_focal_raises(self):
+        k = np.eye(3)  # fx=1, fy=1 -> ok; make fx<=0 to trigger
+        k[0, 0] = 0.0
+        with pytest.raises(RuntimeError, match="non-positive focal length"):
+            validate_intrinsics(k, source="t")
+
+    def test_valid_returns_copy(self):
+        k = np.array([[800.0, 0.0, 320.0], [0.0, 800.0, 240.0], [0.0, 0.0, 1.0]])
+        out = validate_intrinsics(k, source="t")
+        np.testing.assert_allclose(out, k)
+        out[0, 0] = -1.0
+        assert k[0, 0] == 800.0  # caller's array untouched
+
+
+class TestCaptureResultContract:
+    """CaptureResult is the fixed shape solve/publish reads intrinsics from."""
+
+    def test_dry_run_fields(self):
+        r = CaptureResult(stations=[], intrinsics=None, dry_run=True)
+        assert r.dry_run is True
+        assert r.stations == []
+        assert r.intrinsics is None
+        assert r.capture_meta == []
+        assert r.joint_meta is None

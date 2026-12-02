@@ -11,20 +11,7 @@ import pytest
 
 from jiuwensymbiosis.agent.config import ModelSpec
 from jiuwensymbiosis_gui.workbench import model_preferences as preferences
-
-
-class MemoryKeyring:
-    def __init__(self):
-        self.entries = {}
-
-    def get_password(self, service, account):
-        return self.entries.get((service, account))
-
-    def set_password(self, service, account, password):
-        self.entries[service, account] = password
-
-    def delete_password(self, service, account):
-        del self.entries[service, account]
+from tests.gui.workbench.keyring_helper import MemoryKeyring
 
 
 @pytest.fixture

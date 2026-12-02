@@ -125,8 +125,3 @@ class MockApi(BaseRobotApi):
     @implements(ANALYZE_SCENE)
     def analyze_scene(self, object_name: str | None = None) -> dict:
         return {"ok": True, "objects": []}
-
-    # -- joint motion (not actually in mixins, but added for strategy tests) --
-    def goto_xyzr_joint(self, x: float, y: float, z: float, r: float | None = None) -> None:
-        self._call_log.append(f"goto_xyzr_joint({x},{y},{z},{r})")
-        self.env.move(x, y, z, r)

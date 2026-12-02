@@ -1,16 +1,20 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""app:重开自检的端口让出等待(区分健康实例 vs 正在关停的旧实例)。"""
+"""Workbench startup, dependency preflight, and import boundaries."""
 
 from __future__ import annotations
 
 import io
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 from jiuwensymbiosis_gui.plugin import LaunchOptions
-from jiuwensymbiosis_gui.workbench import app
+from jiuwensymbiosis_gui.workbench import app, preflight
 
 
 def test_instance_identity_requires_matching_live_response(tmp_path, monkeypatch):
@@ -143,3 +147,46 @@ def test_spawn_replacement_clears_marker_and_launches_entry(tmp_path, monkeypatc
     assert calls[0][0][0][3:5] == ["--gui", "workbench"]
     assert "--no-browser" in calls[0][0][0]  # 接替进程不再开新标签页,原页面自行重连刷新
     assert calls[0][1].get("start_new_session") is True  # 分离式,不随本进程退出被带走
+
+
+def test_no_message_when_nicegui_present(monkeypatch):
+    monkeypatch.setattr(preflight, "nicegui_installed", lambda: True)
+    assert preflight.preflight_message() is None
+
+
+def test_message_when_nicegui_missing_gives_pip_install_hint(monkeypatch):
+    monkeypatch.setattr(preflight, "nicegui_installed", lambda: False)
+    message = preflight.preflight_message()
+    assert message is not None
+    assert "NiceGUI" in message
+    assert 'pip install -e ".[gui]"' in message
+
+
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+def test_importing_workbench_calibration_pages_keeps_calibration_lazy() -> None:
+    """The calibration tool reports missing [calib] dependencies on use, not app import."""
+    probe = """
+import sys
+import jiuwensymbiosis_gui.workbench
+import jiuwensymbiosis_gui.workbench.pages.tools_view
+import jiuwensymbiosis_gui.workbench.pages.calibration_view
+import jiuwensymbiosis_gui.workbench.pages.genesis_view
+import jiuwensymbiosis.simulators.common.web.routes
+offenders = sorted(name for name in sys.modules if name == 'jiuwensymbiosis.calibration' or name.startswith('jiuwensymbiosis.calibration.'))
+assert not offenders, offenders
+assert 'cv2' not in sys.modules, 'importing the workbench must not pull in OpenCV'
+assert not ({'genesis', 'gs_nyx', 'gs_nyx_plugin', 'aiortc', 'av'} & sys.modules.keys())
+"""
+    env = os.environ.copy()
+    existing = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = os.pathsep.join(value for value in (str(_REPO_ROOT), existing) if value)
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -18,10 +18,6 @@ def test_detector_startup_failure_offers_model_fixes():
     d = diagnose("RuntimeError: detector server did not start on 127.0.0.1:8114 within 300s")
     assert "超时" in d.title
     assert FIX_USE_LOCAL_MODEL in d.fixes and FIX_USE_HF_MIRROR in d.fixes
-
-
-def test_detector_startup_cause_covers_missing_model_not_only_network():
-    d = diagnose("RuntimeError: detector server did not start on 127.0.0.1:8114 within 300s")
     assert "模型" in d.cause and "huggingface" in d.cause  # 不把成因写死成"网络不通"
 
 
@@ -31,15 +27,43 @@ def test_port_in_use():
     assert d.fixes == ()
 
 
-def test_port_word_in_a_message_is_not_port_in_use():
-    # "port" + "in use" 两个泛词凑巧同现不足以判端口占用
-    d = diagnose("RuntimeError: serial port /dev/ttyACM0 is in use by another process")
-    assert "端口被占用" not in d.title
+@pytest.mark.parametrize(
+    "error,excluded",
+    [
+        pytest.param(
+            "RuntimeError: serial port /dev/ttyACM0 is in use by another process",
+            "端口被占用",
+            id="port_word_in_a_message_is_not_port_in_use",
+        ),
+        pytest.param(
+            "RuntimeError: detector service at http://127.0.0.1:8114 unreachable: 3 attempts failed",
+            "可达",
+            id="detector_service_unreachable_is_not_blamed_on_arm_reach",
+        ),
+    ],
+)
+def test_generic_words_do_not_select_unrelated_card(error, excluded):
+    assert excluded not in diagnose(error).title
 
 
-def test_llm_auth_failure():
-    d = diagnose("openai.AuthenticationError: Invalid API key provided")
-    assert "鉴权" in d.title
+@pytest.mark.parametrize(
+    "error,expected",
+    [
+        pytest.param("openai.AuthenticationError: Invalid API key provided", "鉴权", id="llm_auth_failure"),
+        pytest.param(
+            "httpx.ConnectError: [Errno -2] Name or service not known",
+            "连不上",
+            id="llm_endpoint_unreachable_not_confused_with_detector",
+        ),
+        pytest.param(
+            "RuntimeError: [Piper] EndPose target OUT OF REACH — Arm Status=TARGET_POS_EXCEEDS_LIMIT",
+            "可达",
+            id="out_of_reach_is_reach_card",
+        ),
+    ],
+)
+def test_error_text_selects_card(error, expected):
+    assert expected in diagnose(error).title
 
 
 def test_missing_api_key_is_auth_not_fallback():
@@ -51,11 +75,6 @@ def test_missing_api_key_is_auth_not_fallback():
     assert "API Key" in d.title or "API Key" in d.cause
 
 
-def test_llm_endpoint_unreachable_not_confused_with_detector():
-    d = diagnose("httpx.ConnectError: [Errno -2] Name or service not known")
-    assert "连不上" in d.title
-
-
 def test_detection_miss_is_no_detection_card():
     # fast 路径检测未命中中止:错误诊断给中文卡,而非把英文糊在相机下方
     d = diagnose(
@@ -64,11 +83,6 @@ def test_detection_miss_is_no_detection_card():
     )
     assert d.title == "没识别到目标物体"
     assert d.fixes == ()
-
-
-def test_out_of_reach_is_reach_card():
-    d = diagnose("RuntimeError: [Piper] EndPose target OUT OF REACH — Arm Status=TARGET_POS_EXCEEDS_LIMIT")
-    assert "可达" in d.title
 
 
 # 真机原始报错(2026-09-22)。它同时踩了两个坑:驱动的措辞是 "UNREACHABLE / out of
@@ -109,12 +123,6 @@ def test_real_http_auth_codes_still_match():
         assert "鉴权" in diagnose(text).title, text
 
 
-def test_detector_service_unreachable_is_not_blamed_on_arm_reach():
-    # detector_client 的连不上也含 "unreachable",但那是检测服务,不是机械臂到不了。
-    d = diagnose("RuntimeError: detector service at http://127.0.0.1:8114 unreachable: 3 attempts failed")
-    assert "可达" not in d.title
-
-
 @pytest.mark.parametrize(
     "error",
     (
@@ -148,10 +156,23 @@ def test_adapter_reachability_failures_keep_the_reach_card(error):
     assert "可达" in diagnose(error).title
 
 
-def test_no_camera_is_camera_card_not_no_detection():
-    # 相机没连上时 reason=no_camera 也被包进 "produced no usable result",不能误诊成"没识别到物体"
-    d = diagnose("RuntimeError: detection for 'black box' produced no usable result (reason=no_camera); aborting")
-    assert d.title == "没读到相机画面"
+@pytest.mark.parametrize(
+    "error,expected",
+    [
+        pytest.param(
+            "RuntimeError: detection for 'black box' produced no usable result (reason=no_camera); aborting",
+            "没读到相机画面",
+            id="no_camera_is_camera_card_not_no_detection",
+        ),
+        pytest.param(
+            "RuntimeError: camera serial 34AB no frames; detection produced no usable result (reason=no_camera)",
+            "没读到相机画面",
+            id="structured_reason_beats_generic_hardware_wording",
+        ),
+    ],
+)
+def test_camera_reason_selects_card(error, expected):
+    assert diagnose(error).title == expected
 
 
 def test_detector_unavailable_routes_to_model_not_ready():
@@ -172,30 +193,58 @@ def test_module_exports_fix_keys():
     assert diagnostics.FIX_USE_HF_MIRROR == "use_hf_mirror"
 
 
-def test_track_grasp_timeout_reads_as_camera_not_object():
-    # track_grasp collapses a dead camera into "not detected"; a frame-timeout in
-    # the log tail must route it to the camera card, not "没识别到目标物体".
-    d = diagnose(
-        "RuntimeError: target 'banana' not detected",
-        log_tail="[SO-101 vision] grab_frames error: Frame didn't arrive within 2000ms",
-    )
-    assert d.title == "没读到相机画面"
+@pytest.mark.parametrize(
+    "error,log_tail,expected",
+    [
+        pytest.param(
+            "RuntimeError: target 'banana' not detected",
+            "[SO-101 vision] grab_frames error: Frame didn't arrive within 2000ms",
+            "没读到相机画面",
+            id="track_grasp_timeout_reads_as_camera_not_object",
+        ),
+        pytest.param(
+            "RuntimeError: target 'banana' not detected",
+            "[runner] track_grasp 'banana' approach",
+            "没识别到目标物体",
+            id="not_detected_without_camera_evidence_stays_no_detection",
+        ),
+    ],
+)
+def test_camera_evidence_refines_detection_failure(error, log_tail, expected):
+    assert diagnose(error, log_tail=log_tail).title == expected
 
 
-def test_not_detected_without_camera_evidence_stays_no_detection():
-    d = diagnose("RuntimeError: target 'banana' not detected", log_tail="[runner] track_grasp 'banana' approach")
-    assert d.title == "没识别到目标物体"
-
-
-def test_code_wins_over_the_text_rules():
-    # 源头已经写下 code,就不该再由文本猜:这里文本明明是"检测没结果"
-    d = diagnose("RuntimeError: detection produced no usable result", code="no_camera")
-    assert d.title == "没读到相机画面"
-
-
-def test_code_lookup_survives_a_text_that_looks_like_something_else():
-    d = diagnose("RuntimeError: serial port /dev/ttyACM0 error", code="grasp_not_confirmed")
-    assert d.title == "夹爪合拢后没夹到东西"
+@pytest.mark.parametrize(
+    "error,code,expected",
+    [
+        pytest.param(
+            "RuntimeError: detection produced no usable result",
+            "no_camera",
+            "没读到相机画面",
+            id="code_wins_over_the_text_rules",
+        ),
+        pytest.param(
+            "RuntimeError: serial port /dev/ttyACM0 error",
+            "grasp_not_confirmed",
+            "夹爪合拢后没夹到东西",
+            id="code_lookup_survives_a_text_that_looks_like_something_else",
+        ),
+        pytest.param(
+            "RuntimeError: target 'banana' not detected",
+            "hardware_send_mismatch",
+            "没识别到目标物体",
+            id="unknown_code_falls_back_to_the_text_rules",
+        ),
+        pytest.param(
+            "So101CartesianServoError: cartesian_bounds_rejected: servo_to_pose target: z=-9 below driver z_min_safe=0",
+            "cartesian_bounds_rejected",
+            "动作被安全护栏拦下",
+            id="servo_cartesian_bounds_rejection_shares_the_safety_card",
+        ),
+    ],
+)
+def test_structured_code_selects_card(error, code, expected):
+    assert diagnose(error, code=code).title == expected
 
 
 def test_safety_rejection_code_gets_its_own_card():
@@ -204,25 +253,11 @@ def test_safety_rejection_code_gets_its_own_card():
     assert d.steps  # 给出可操作的下一步,而不是只报错
 
 
-def test_unknown_code_falls_back_to_the_text_rules():
-    # 适配器自带的 code 没有对应卡时,不能吃掉文本判断
-    d = diagnose("RuntimeError: target 'banana' not detected", code="hardware_send_mismatch")
-    assert d.title == "没识别到目标物体"
-
-
 def test_every_framework_code_has_a_card():
     # errors.ERROR_CODES 是框架自己写得出来的码,每一个都必须有卡,否则源头明明报了准
     # 信、界面却只能显示兜底。反向不成立:适配器自带的码(cartesian_bounds_rejected)
     # 也可以映射进来,它们不在 ERROR_CODES 里。
     assert errors.ERROR_CODES <= set(diagnostics._CODE_TABLE)
-
-
-def test_servo_cartesian_bounds_rejection_shares_the_safety_card():
-    d = diagnose(
-        "So101CartesianServoError: cartesian_bounds_rejected: servo_to_pose target: z=-9 below driver z_min_safe=0",
-        code="cartesian_bounds_rejected",
-    )
-    assert d.title == "动作被安全护栏拦下"
 
 
 def test_the_two_cards_word_the_same_check_the_same_way():
@@ -267,12 +302,6 @@ def test_noisy_log_tail_alone_does_not_hijack_an_unknown_error():
     )
     d = diagnose("RuntimeError: something we have no rule for", log_tail=noisy)
     assert d.title == "运行失败"
-
-
-def test_structured_reason_beats_generic_hardware_wording():
-    # 相机报错里带 "serial"(相机序列号),不能被"机械臂连接失败"那条泛词规则抢走
-    d = diagnose("RuntimeError: camera serial 34AB no frames; detection produced no usable result (reason=no_camera)")
-    assert d.title == "没读到相机画面"
 
 
 def test_non_detection_failure_not_hijacked_by_stray_frame_timeout():

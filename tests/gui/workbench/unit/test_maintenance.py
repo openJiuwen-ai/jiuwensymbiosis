@@ -14,11 +14,15 @@ import pytest
 
 from jiuwensymbiosis.agent.lifecycle import CleanupReport
 from jiuwensymbiosis.runtime.resources import ResourceBusyError, ResourceManager
+from jiuwensymbiosis_gui.workbench import calibration_engine, hardware_engine, perception_engine
+from jiuwensymbiosis_gui.workbench.board_print import BoardParams
 from jiuwensymbiosis_gui.workbench.maintenance import (
     BoundedEventQueue,
     MaintenanceOwner,
     cleanup_report_for,
 )
+
+from .maintenance_helpers import Admission, BrokenBinding, FailedThread
 
 
 class _RuntimeWithResources:
@@ -132,3 +136,63 @@ def test_missing_public_cleanup_report_keeps_session_blocked() -> None:
     assert not report.released
     assert report.connected is True
     assert "no public cleanup_report" in report.errors[0]
+
+
+@pytest.fixture(params=["calibration", "hardware", "perception"])
+def maintenance_engine(request, tmp_path):
+    kind = request.param
+    error = {"calibration": "rollback", "hardware": "env rollback", "perception": "sidecar stop"}[kind]
+    binding = BrokenBinding(f"build {kind} session", error)
+    admission = Admission(binding=binding)
+
+    def unsupported_fallback(*args, **kwargs):
+        pytest.fail("the admitted binding owns the session")
+
+    if kind == "calibration":
+        setup = calibration_engine.CalibrationSetup(
+            adapter_module="jiuwensymbiosis.adapters.so101",
+            config_data={},
+            board=BoardParams(),
+            out_path=tmp_path / "calib.json",
+            waypoint_path=tmp_path / "wp.npz",
+            calibration_profile={"profile": {"trajectory": {"space": "joint"}}},
+        )
+        engine = calibration_engine.CalibrationEngine(setup, admission=admission)
+        engine._run_teaching = lambda: engine._guarded(binding.build_session)
+        try:
+            yield engine, engine.start_teaching, calibration_engine, admission, error
+        finally:
+            engine.close()
+    elif kind == "hardware":
+        engine = hardware_engine.HardwareEngine(
+            hardware_engine.HardwareSetup(unsupported_fallback, {}), admission=admission
+        )
+        yield engine, engine.start, hardware_engine, admission, error
+    else:
+        engine = perception_engine.PerceptionEngine(
+            unsupported_fallback, admission=admission, config_snapshot={"adapter": "fake"}
+        )
+        yield engine, engine.start, perception_engine, admission, error
+
+
+def test_thread_start_failure_releases_lease(maintenance_engine, monkeypatch):
+    engine, start, module, admission, _ = maintenance_engine
+    monkeypatch.setattr(module, "Thread", FailedThread)
+    start()
+    engine.stop()
+    engine.join(timeout=1.0)
+    assert not engine.is_running()
+    assert admission.reports == [CleanupReport()]
+    assert any(tag == "error" and "thread start failed" in payload["reason"] for tag, payload in engine.drain())
+
+
+def test_failed_construction_retains_lease(maintenance_engine):
+    engine, start, _, admission, error = maintenance_engine
+    start()
+    engine.join(timeout=2.0)
+    assert not engine.is_running()
+    (report,) = admission.reports
+    assert not report.released
+    assert "hardware cleanup unconfirmed" in report.errors[-1]
+    assert error in report.errors[-1]
+    assert engine._lease is admission.lease

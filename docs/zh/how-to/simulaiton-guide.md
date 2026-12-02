@@ -910,7 +910,7 @@ CPU 媒体回归可在独立测试环境执行，不需要 Genesis/CUDA：
 
 ```bash
 python -m pip install -e '.[dev,simulator-scenes,simulator-media]'
-python -m pytest tests/unit_tests/simulators/genesis/test_stream.py -q
+python -m pytest tests/unit_tests/simulators/common/test_stream.py -q
 node --test tests/unit_tests/simulators/genesis/metrics.test.mjs
 ```
 

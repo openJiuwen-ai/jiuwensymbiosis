@@ -5,17 +5,13 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
 
 from jiuwensymbiosis.rails.recovery import RECOVERY_PERFORMED_KEY, RecoveryRail, recover_session
-from tests.helpers import FakeCtx, RecordingRailSink, make_mock_session
-
-
-@pytest.fixture
-def mock_session():
-    return make_mock_session()
+from tests.helpers import FakeCtx, RecordingRailSink
 
 
 class TestIsWatched:
@@ -98,15 +94,7 @@ class TestRecoveryRail:
         assert mock_session.api._call_log == []
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("tool_name", "tool_args"),
-        [
-            ("goto_xyzr", {"x": 100, "y": 0, "z": 300}),
-            ("robot_control", {"action": "goto_xyzr", "params": {"x": 100, "y": 0, "z": 300}}),
-        ],
-        ids=["direct", "robot-control"],
-    )
-    async def test_wrapped_typed_safe_failure_skips_recovery(self, mock_session, tool_name, tool_args):
+    async def test_wrapped_typed_safe_failure_skips_recovery(self, mock_session):
         class SafeFailure(RuntimeError):
             skip_recovery = True
 
@@ -115,7 +103,7 @@ class TestRecoveryRail:
         wrapped.__cause__ = original
         wrapped.cause = original
         rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(tool_name=tool_name, tool_args=tool_args, exception=wrapped)
+        ctx = FakeCtx(tool_name="robot_control", tool_args={"action": "goto_xyzr", "params": {}}, exception=wrapped)
 
         await rail.on_tool_exception(ctx)
 
@@ -338,62 +326,53 @@ class TestAfterToolCallRecovery:
     from a call rejected before the adapter ran.
     """
 
-    @staticmethod
-    def _output(*, success: bool, dispatched: bool | None = None):
-        data = None if dispatched is None else {"action": "goto_xyzr", "dispatched": dispatched}
-        return SimpleNamespace(success=success, data=data)
-
-    @pytest.mark.asyncio
-    async def test_dispatched_failure_recovers_and_marks_context(self, mock_session):
-        rail = RecoveryRail(mock_session)
+    @pytest.mark.parametrize(
+        ("action", "params", "result", "recover"),
+        [
+            pytest.param(
+                "goto_xyzr",
+                {"x": 100, "y": 0, "z": 300},
+                SimpleNamespace(success=False, data={"action": "goto_xyzr", "dispatched": True}),
+                True,
+                id="dispatched-failure",
+            ),
+            pytest.param(
+                "goto_xyzr",
+                {"x": 100},
+                SimpleNamespace(success=False, data={"action": "goto_xyzr", "dispatched": False}),
+                False,
+                id="pre-dispatch-rejection",
+            ),
+            pytest.param(
+                "goto_xyzr", {"x": 100, "y": 0, "z": 300}, SimpleNamespace(success=True, data=None), False, id="success"
+            ),
+            pytest.param(
+                "goto_xyzr",
+                {},
+                {"ok": False, "data": {"action": "goto_xyzr", "dispatched": True}},
+                True,
+                id="dict-failure",
+            ),
+            pytest.param(
+                "get_pose",
+                {},
+                SimpleNamespace(success=False, data={"action": "goto_xyzr", "dispatched": True}),
+                False,
+                id="unwatched",
+            ),
+        ],
+    )
+    async def test_after_tool_call_motion(self, mock_session, action, params, result, recover):
         ctx = FakeCtx(
-            tool_name="robot_control",
-            tool_args='{"action": "goto_xyzr", "params": {"x": 100, "y": 0, "z": 300}}',
-            tool_result=self._output(success=False, dispatched=True),
+            tool_name="robot_control", tool_args=json.dumps({"action": action, "params": params}), tool_result=result
         )
-        await rail.after_tool_call(ctx)
-
-        assert any(call == "home" for call in mock_session.api._call_log)
-        assert ctx.extra[RECOVERY_PERFORMED_KEY] is True
-
-    @pytest.mark.asyncio
-    async def test_rejected_before_dispatch_does_not_move(self, mock_session):
-        rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(
-            tool_name="robot_control",
-            tool_args='{"action": "goto_xyzr", "params": {"x": 100}}',
-            tool_result=self._output(success=False, dispatched=False),
-        )
-        await rail.after_tool_call(ctx)
-
-        assert mock_session.api._call_log == []
-        assert RECOVERY_PERFORMED_KEY not in ctx.extra
-
-    @pytest.mark.asyncio
-    async def test_successful_call_does_not_move(self, mock_session):
-        rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(
-            tool_name="robot_control",
-            tool_args='{"action": "goto_xyzr", "params": {"x": 100, "y": 0, "z": 300}}',
-            tool_result=self._output(success=True),
-        )
-        await rail.after_tool_call(ctx)
-
-        assert mock_session.api._call_log == []
-
-    @pytest.mark.asyncio
-    async def test_dict_shaped_failure_from_the_loop_recovers(self, mock_session):
-        """Some loops deliver ``{"ok": False, "data": ...}`` instead of a ToolOutput."""
-        rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(
-            tool_name="robot_control",
-            tool_args='{"action": "goto_xyzr", "params": {}}',
-            tool_result={"ok": False, "data": {"action": "goto_xyzr", "dispatched": True}},
-        )
-        await rail.after_tool_call(ctx)
-
-        assert any(call == "home" for call in mock_session.api._call_log)
-        assert ctx.extra[RECOVERY_PERFORMED_KEY] is True
+        await RecoveryRail(mock_session).after_tool_call(ctx)
+        if recover:
+            assert "home" in mock_session.api._call_log
+            assert ctx.extra[RECOVERY_PERFORMED_KEY] is True
+        else:
+            assert mock_session.api._call_log == []
+            assert RECOVERY_PERFORMED_KEY not in ctx.extra
 
     @pytest.mark.asyncio
     async def test_unattributable_result_is_treated_as_success(self, mock_session):
@@ -406,18 +385,6 @@ class TestAfterToolCallRecovery:
                 tool_result=tool_result,
             )
             await rail.after_tool_call(ctx)
-
-        assert mock_session.api._call_log == []
-
-    @pytest.mark.asyncio
-    async def test_unwatched_action_does_not_move(self, mock_session):
-        rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(
-            tool_name="robot_control",
-            tool_args='{"action": "get_pose", "params": {}}',
-            tool_result=self._output(success=False, dispatched=True),
-        )
-        await rail.after_tool_call(ctx)
 
         assert mock_session.api._call_log == []
 

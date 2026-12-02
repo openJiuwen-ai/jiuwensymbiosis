@@ -243,7 +243,7 @@ Consumers probe support with `isinstance(env.low_level, HandGuidingDriver)`, nev
 name. `So101Env.hand_guiding()` is a convenience passthrough. Calibration's own
 `ManualGuidance` / `GuidanceHold` ports (`calibration/domain/ports.py`) stay
 calibration-owned and delegate down to this driver protocol — the Env deliberately does **not**
-satisfy them (`tests/unit_tests/calibration/test_adapter_conformance.py`).
+satisfy them (`tests/unit_tests/calibration/adapter_conformance.py`).
 
 ### Hand-Eye Calibration Subsystem
 
@@ -252,7 +252,7 @@ CLI (`scripts/calibrate/`) and the workbench calibration wizard. Dependency dire
 one-way: calibration may import core, core must not import calibration (the core source
 guard is `tests/unit_tests/calibration/test_dependency_direction.py`). The workbench lives
 outside the core package and must keep calibration imports lazy; this is checked in
-`tests/gui/workbench/components/test_import_boundaries.py`.
+`tests/gui/workbench/unit/test_app.py`.
 
 ```
 domain/       models · ports (hardware Protocols) · solver · quality · trajectory
@@ -356,7 +356,7 @@ templates/xxx_adapter/    # Adapter skeleton for new hardware
 tests/
   unit_tests/             # Core/domain tests; mirrors jiuwensymbiosis package structure
   gui/                    # Launcher and workbench GUI tests (requires .[gui] for page collection)
-  mocks/                  # MockApi, MockArmEnvWrapper, MockPiperDriver, MockDualArm*, MockScene
+  mocks/                  # MockApi, MockDualArm*, MockScene
   integration/            # Hardware/GPU-dependent tests
 scripts/validate_adapter.py  # Static compatibility checker for new adapters
 scripts/smoke_test_adapter.py # Runtime smoke test: drive each action with a stub driver
