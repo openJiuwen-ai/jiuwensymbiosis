@@ -322,7 +322,7 @@ class RunView:
         # 未完成且带详细原因(fast 内层步骤失败,原因多为英文):相机下方只留简短「未完成」,
         # 详细原因交给「错误诊断」+ 原始日志,而不是糊在主视觉区。
         if outcome.detail:
-            self._route_to_diagnosis(outcome.detail, result, "WARNING 未完成", outcome.error_code)
+            self._route_to_diagnosis(outcome.detail, result, f"WARNING {outcome.status}", outcome.error_code)
             return
         payload = result.get("result")
         summary = payload.get("output") if isinstance(payload, dict) else payload

@@ -41,7 +41,9 @@ from jiuwensymbiosis.runtime.results import normalize_result
             "incomplete",
         ),
         ({"ok": True, "result": {"ok": False, "reason": "no_model_spec", "query": "pick"}}, "incomplete"),
+        # Inner ok=False with no reason still maps to incomplete (not success).
         ({"ok": True, "result": {"ok": False}}, "incomplete"),
+        ({"ok": True, "result": {"ok": 0}}, "incomplete"),
         ({"ok": True, "result": "plain output"}, "succeeded"),
         (None, "failed"),
     ],

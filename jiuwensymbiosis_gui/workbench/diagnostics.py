@@ -278,4 +278,12 @@ def diagnose(error_text: str, log_tail: str = "", *, code: str = "") -> Diagnosi
     for rule in _RULES:
         if rule.matches(err, log):
             return rule.diagnosis
+    err_display = (error_text or "").strip()
+    if err_display:
+        return Diagnosis(
+            title=_FALLBACK.title,
+            cause=err_display,
+            steps=_FALLBACK.steps,
+            fixes=_FALLBACK.fixes,
+        )
     return _FALLBACK

@@ -96,13 +96,31 @@ def outcome_from_result(result: dict[str, Any]) -> Outcome:
         return Outcome("未完成", "未完成", False, detail="动作序列未跑完。")
     summary = payload.get("output") if isinstance(payload, dict) else payload
     reason = str(payload.get("reason") or "").strip() if isinstance(payload, dict) else ""
+    error_text = str(payload.get("error") or "").strip() if isinstance(payload, dict) else ""
+    result_type = payload.get("result_type") if isinstance(payload, dict) else ""
     # None must not become the literal "None" in "未完成:None".
     summary = "" if summary is None else str(summary)
     if phase == "cancelled":
-        return Outcome("已停止", f"已停止:{summary}" if summary else "已停止", False)
+        return Outcome(
+            "已停止",
+            f"已停止:{summary}" if summary else "已停止",
+            False,
+            detail=reason,
+        )
     if phase == "incomplete":
         # Technical reasons such as compile_failed belong in detail (错误诊断), not
-        # the short line under the camera.
+        # the short line under the camera. result_type=error stores the same
+        # technical string in output/error, not reason.
+        if result_type == "error":
+            detail_parts = []
+            for text in (summary, error_text):
+                if text and text not in detail_parts:
+                    detail_parts.append(text)
+            detail = "\n".join(detail_parts)
+            narration = (
+                incomplete_message(summary) if "Max iterations reached without completion" in summary else "未完成"
+            )
+            return Outcome("未完成", narration, False, detail=detail)
         if summary:
             return Outcome("未完成", incomplete_message(summary), False, detail=reason)
         if reason:

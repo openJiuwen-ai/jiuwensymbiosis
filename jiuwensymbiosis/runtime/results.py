@@ -39,6 +39,8 @@ def normalize_result(wrapped_result: Any) -> RunPhase:
     # or no_model_spec) has no steps_done and no result_type. The worker still
     # wraps it as ok=True because nothing was thrown. Treating that as success
     # shows a green badge for a plan that never ran.
-    if isinstance(payload, Mapping) and payload.get("ok") is False:
+    # Treat a present but falsy ok (False/0) like the steps_done branch, without
+    # treating a missing ok as failure: answer-style payloads have no ok field.
+    if isinstance(payload, Mapping) and "ok" in payload and not payload.get("ok"):
         return "incomplete"
     return "succeeded"

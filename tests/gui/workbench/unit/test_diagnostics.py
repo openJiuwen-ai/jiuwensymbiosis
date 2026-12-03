@@ -283,3 +283,9 @@ def test_non_detection_failure_not_hijacked_by_stray_frame_timeout():
         log_tail="[SO-101 vision] grab_frames error: Frame didn't arrive within 2000ms",
     )
     assert d.title != "没读到相机画面"
+
+
+def test_fallback_includes_original_error_in_cause():
+    d = diagnose("compile_failed: planner down")
+    assert d.title == "运行失败"
+    assert d.cause == "compile_failed: planner down"
