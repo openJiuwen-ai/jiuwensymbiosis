@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import pytest
 
 from jiuwensymbiosis.kinematics.ik import ik_solve_5dof
 from jiuwensymbiosis.kinematics.urdf_chain import Chain, Joint, parse_chain
@@ -15,29 +16,55 @@ from jiuwensymbiosis.kinematics.urdf_chain import Chain, Joint, parse_chain
 
 def _continuous_arm() -> Chain:
     # 0.1 m link. q = 0 points along +x; q = pi/2 points along +y.
+    # lower/upper are unset: the joint has no declared position range.
     return Chain(
         joints=[
-            Joint("spin", "continuous", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.0, 0.0),
-            Joint("tip", "fixed", (0.1, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.0, 0.0),
+            Joint("spin", "continuous", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), None, None),
+            Joint("tip", "fixed", (0.1, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), None, None),
         ]
     )
 
 
-def test_missing_continuous_limit_is_one_full_turn():
+def _parse_spin(tmp_path, inner: str = "") -> Chain:
+    urdf = tmp_path / "cont.urdf"
+    urdf.write_text(
+        f"""<?xml version="1.0"?>
+        <robot name="cont">
+          <link name="base"/>
+          <link name="tip"/>
+          <joint name="spin" type="continuous">
+            <parent link="base"/>
+            <child link="tip"/>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+            <axis xyz="0 0 1"/>
+            {inner}
+          </joint>
+        </robot>
+        """,
+        encoding="utf-8",
+    )
+    return parse_chain(str(urdf), "base", "tip")
+
+
+def test_missing_continuous_limit_is_omitted_from_limits():
+    """Safety envelope: undeclared continuous range is a missing key, not ±π."""
     limits = _continuous_arm().limits()
-    assert limits["spin"] == (-math.pi, math.pi)
+    assert "spin" not in limits
     assert "tip" not in limits
+    assert _continuous_arm().ik_search_bounds()["spin"] == (-math.pi, math.pi)
 
 
 def test_explicit_continuous_limits_are_kept():
     chain = Chain(joints=[Joint("wheel", "continuous", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), -1.0, 2.0)])
     assert chain.limits()["wheel"] == (-1.0, 2.0)
+    assert chain.ik_search_bounds()["wheel"] == (-1.0, 2.0)
 
 
-def test_revolute_without_limits_stays_frozen():
-    """A revolute joint is required to declare limits. (0, 0) stays fail-closed."""
-    chain = Chain(joints=[Joint("j", "revolute", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.0, 0.0)])
-    assert chain.limits()["j"] == (0.0, 0.0)
+def test_revolute_without_limits_stays_frozen_in_ik():
+    """A revolute joint is required to declare limits. IK stays fail-closed at (0, 0)."""
+    chain = Chain(joints=[Joint("j", "revolute", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), None, None)])
+    assert "j" not in chain.limits()
+    assert chain.ik_search_bounds()["j"] == (0.0, 0.0)
 
 
 def test_ik_can_leave_zero_on_a_limitless_continuous_joint():
@@ -51,25 +78,25 @@ def test_ik_can_leave_zero_on_a_limitless_continuous_joint():
         max_iters=80,
     )
     assert result.converged
-    assert abs(result.q["spin"]) > 0.5
+    assert result.q["spin"] == pytest.approx(math.pi / 2, abs=0.05)
 
 
-def test_parsed_continuous_joint_without_limit_element(tmp_path):
-    urdf = tmp_path / "cont.urdf"
-    urdf.write_text(
-        """<?xml version="1.0"?>
-        <robot name="cont">
-          <link name="base"/>
-          <link name="tip"/>
-          <joint name="spin" type="continuous">
-            <parent link="base"/>
-            <child link="tip"/>
-            <origin xyz="0 0 0" rpy="0 0 0"/>
-            <axis xyz="0 0 1"/>
-          </joint>
-        </robot>
-        """,
-        encoding="utf-8",
-    )
-    limits = parse_chain(str(urdf), "base", "tip").limits()
-    assert limits["spin"][0] < 0 < limits["spin"][1]
+def test_omit_limit_element_is_undeclared(tmp_path):
+    chain = _parse_spin(tmp_path, "")
+    assert chain.joints[0].lower is None and chain.joints[0].upper is None
+    assert "spin" not in chain.limits()
+    assert chain.ik_search_bounds()["spin"] == (-math.pi, math.pi)
+
+
+def test_limit_with_only_effort_and_velocity_is_undeclared(tmp_path):
+    chain = _parse_spin(tmp_path, '<limit effort="10" velocity="1"/>')
+    assert chain.joints[0].lower is None and chain.joints[0].upper is None
+    assert "spin" not in chain.limits()
+    assert chain.ik_search_bounds()["spin"] == (-math.pi, math.pi)
+
+
+def test_explicit_zero_range_is_kept(tmp_path):
+    chain = _parse_spin(tmp_path, '<limit lower="0" upper="0" effort="10" velocity="1"/>')
+    assert chain.joints[0].lower == 0.0 and chain.joints[0].upper == 0.0
+    assert chain.limits()["spin"] == (0.0, 0.0)
+    assert chain.ik_search_bounds()["spin"] == (0.0, 0.0)

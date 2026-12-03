@@ -2,8 +2,10 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """极简 URDF 解析：抽出 root→leaf 的关节链（origin/axis/limit）。
 
-只读取 FK/IK 需要的字段，不依赖 ros/urdf_parser。所有 revolute 关节几何旋转
-均折进 origin rpy，但解析保留真实 axis 以通用支持任意 URDF。
+读取 FK/IK 需要的字段，以及关节是否声明了位置限位。声明过的范围进入
+``Chain.limits()``，供 Cruzr 的 ``joint_limits`` 安全包线和 ``turn_waist``
+裁剪使用；未声明则缺键，不编造硬件没有写过的边界。不依赖 ros/urdf_parser。
+所有 revolute 关节几何旋转均折进 origin rpy，但解析保留真实 axis 以通用支持任意 URDF。
 """
 
 from __future__ import annotations
@@ -20,8 +22,22 @@ class Joint:
     xyz: tuple[float, float, float]
     rpy: tuple[float, float, float]
     axis: tuple[float, float, float]
-    lower: float
-    upper: float
+    # None means the URDF did not declare that bound (no <limit>, or no lower/upper).
+    lower: float | None
+    upper: float | None
+
+    @property
+    def has_range(self) -> bool:
+        """True when the URDF stated at least one of lower/upper."""
+        return self.lower is not None or self.upper is not None
+
+    def declared_range(self) -> tuple[float, float] | None:
+        """Return the declared ``(lower, upper)``, defaulting a missing side to 0."""
+        if not self.has_range:
+            return None
+        lo = 0.0 if self.lower is None else self.lower
+        hi = 0.0 if self.upper is None else self.upper
+        return (lo, hi)
 
 
 @dataclass(frozen=True)
@@ -34,23 +50,49 @@ class Chain:
         return [j.name for j in self.joints if j.jtype in ("revolute", "continuous", "prismatic")]
 
     def limits(self) -> dict[str, tuple[float, float]]:
-        """Movable joint ranges used by IK clipping and joint soft limits.
+        """Declared movable-joint ranges, for SafetyRail and command clipping.
 
-        A missing URDF ``<limit>`` is stored as ``(0, 0)``. That freezes a
-        revolute joint whose description forgot its range, which is fail-closed.
-        A continuous joint is allowed to omit limits; treating that omission as
-        ``(0, 0)`` pins the joint at zero, so IK cannot turn it and the solved
-        pose is the q = 0 pose. Give that joint one full turn instead.
-        Explicit limits, including a continuous joint that states them, are kept.
+        Only joints that stated a position limit are included. A missing key
+        means SafetyRail does not range-check that joint — the envelope never
+        invents a bound the URDF did not write. Cruzr ``joint_limits`` and
+        ``turn_waist`` read this mapping, not an IK search window.
+
+        A continuous joint with no position limit is therefore omitted here.
+        The DLS IK fallback uses :meth:`ik_search_bounds` to give that joint a
+        ±π search window; that window is not a hardware limit and is not
+        applied on the pinocchio IK path.
         """
         out: dict[str, tuple[float, float]] = {}
         for joint in self.joints:
             if joint.jtype == "fixed":
                 continue
-            lo, hi = joint.lower, joint.upper
-            if joint.jtype == "continuous" and lo == 0.0 and hi == 0.0:
-                lo, hi = -math.pi, math.pi
-            out[joint.name] = (lo, hi)
+            declared = joint.declared_range()
+            if declared is not None:
+                out[joint.name] = declared
+        return out
+
+    def ik_search_bounds(self) -> dict[str, tuple[float, float]]:
+        """Finite search window for the DLS IK fallback.
+
+        Declared ranges are kept as stated, including an explicit ``(0, 0)``.
+        A continuous joint with no position limit gets one full turn (±π) so
+        DLS can leave zero; this is a solver window, not a SafetyRail envelope.
+        Revolute and prismatic joints that omitted ``<limit>`` stay frozen at
+        ``(0, 0)`` (fail-closed) in this search window only.
+
+        The pinocchio IK path does not use this mapping.
+        """
+        out: dict[str, tuple[float, float]] = {}
+        for joint in self.joints:
+            if joint.jtype == "fixed":
+                continue
+            declared = joint.declared_range()
+            if declared is not None:
+                out[joint.name] = declared
+            elif joint.jtype == "continuous":
+                out[joint.name] = (-math.pi, math.pi)
+            else:
+                out[joint.name] = (0.0, 0.0)
         return out
 
 
@@ -87,8 +129,12 @@ def parse_chain(urdf_path: str, root_link: str, leaf_link: str) -> Chain:
         origin = j.find("origin")
         axis_el = j.find("axis")
         limit_el = j.find("limit")
-        lo = float(limit_el.get("lower", "0.0")) if limit_el is not None else 0.0
-        hi = float(limit_el.get("upper", "0.0")) if limit_el is not None else 0.0
+        lo = hi = None
+        if limit_el is not None:
+            if "lower" in limit_el.attrib:
+                lo = float(limit_el.attrib["lower"])
+            if "upper" in limit_el.attrib:
+                hi = float(limit_el.attrib["upper"])
         rev.append(
             Joint(
                 name=j.get("name"),

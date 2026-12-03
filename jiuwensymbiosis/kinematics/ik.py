@@ -58,7 +58,7 @@ def ik_solve_5dof(
     step_clip: float = 0.2,
 ) -> IKResult:
     """Solve 7-DoF arm for a 5-DoF (position + palm-normal) task via DLS."""
-    limits = chain.limits()
+    limits = chain.ik_search_bounds()
     target_pos = np.asarray(target_pos_m, dtype=np.float64)
     target_n = np.asarray(target_normal, dtype=np.float64)
     target_n = target_n / max(np.linalg.norm(target_n), 1e-12)
@@ -143,7 +143,7 @@ def ik_solve_pose(
     solved with a damped least-squares step and a finite-difference Jacobian.
     ``normal_err`` in the result holds the combined orientation error norm.
     """
-    limits = chain.limits()
+    limits = chain.ik_search_bounds()
     target_pos = np.asarray(target_pos_m, dtype=np.float64)
     a_tgt = np.asarray(approach_target, dtype=np.float64)
     a_tgt = a_tgt / max(np.linalg.norm(a_tgt), 1e-12)
