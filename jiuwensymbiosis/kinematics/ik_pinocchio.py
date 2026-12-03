@@ -98,6 +98,20 @@ def scalar_angle_capability(urdf_path: str, arm_joints: list[str], q_fixed: dict
     return kind
 
 
+def scalar_angle_non_scalar_detail(
+    urdf_path: str, arm_joints: list[str], q_fixed: dict | None = None
+) -> str:
+    """Joint names and ``nq`` for a ``non_scalar`` capability, or empty."""
+    try:
+        model, _data = _model(urdf_path)
+    except Exception:
+        return ""
+    kind = _scalar_q_kind(model, arm_joints, q_fixed)
+    if kind.startswith("non_scalar:"):
+        return kind.split(":", 1)[1]
+    return ""
+
+
 def _require_scalar_q(model, arm_joints: list[str], q_fixed: dict | None) -> None:
     """Refuse to write ``idx_q`` unless every commanded joint is a scalar angle."""
     kind = _scalar_q_kind(model, arm_joints, q_fixed)
@@ -186,9 +200,9 @@ def solve_pose_ik_pin(
 
     def _base_q() -> np.ndarray:
         q = pin.neutral(model)
-        for name, val in q_fixed.items():
-            if model.existJointName(name):
-                q[model.joints[model.getJointId(name)].idx_q] = float(val)
+        from jiuwensymbiosis.kinematics import self_collision as _sc_write
+
+        _sc_write.write_joint_angles(model, q, q_fixed)
         return q
 
     q_warm = None

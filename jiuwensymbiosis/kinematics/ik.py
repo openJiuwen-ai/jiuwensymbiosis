@@ -154,10 +154,10 @@ def ik_solve_pose(
     ``limits`` is the angle window (normally :meth:`Chain.ik_search_bounds`).
     Pass a window already parsed by the caller so a fallback does not parse
     it again. When ``check_collision`` is set, a converged pose that
-    self-collides is returned with ``converged=False``. The gate uses the
-    pinocchio configuration only when every written joint has ``nq == 1``;
-    a non-scalar joint skips the gate rather than writing an angle into the
-    cosine slot.
+    self-collides is returned with ``converged=False``. The gate writes
+    ``nq == 1`` joints as a scalar angle and ``nq == 2`` joints as
+    ``(cos θ, sin θ)``. If a commanded joint cannot be written, the pose
+    is treated as unusable (``converged=False``) rather than skipping the gate.
     """
     if limits is None:
         limits = chain.ik_search_bounds()
@@ -234,25 +234,26 @@ def ik_solve_pose(
 
 
 def _converged_pose_self_collides(chain: Chain, joint_values: dict, package_dir: str | None) -> bool:
-    """True when ``joint_values`` is a known self-collision.
+    """True when ``joint_values`` is a known self-collision, or cannot be checked.
 
-    ``full_q`` writes each value at ``idx_q``. That index is the joint angle
-    only when ``nq == 1``. A non-scalar joint skips the gate: applying it
-    would test the cosine slot, not the angle DLS solved.
+    The configuration write stores ``nq == 1`` as an angle and ``nq == 2`` as
+    ``(cos θ, sin θ)``. A missing collision model still degrades to
+    "unchecked" (False). A joint that cannot be written fails closed (True)
+    so a required check does not silently let a pose through.
     """
     urdf = getattr(chain, "urdf_path", "") or ""
     if not urdf:
         return False
-    from jiuwensymbiosis.kinematics import ik_pinocchio as _pik
     from jiuwensymbiosis.kinematics import self_collision as _sc
 
-    if _pik.pin_available() and _pik.scalar_angle_capability(urdf, list(joint_values), {}) == "non_scalar":
-        logger.warning(
-            "DLS self-collision gate skipped for %s: a commanded joint has pinocchio nq!=1",
-            urdf,
-        )
-        return False
-    q_full = _sc.full_q(urdf, package_dir, joint_values)
+    q_full, unwritten = _sc.full_q_result(urdf, package_dir, joint_values)
     if q_full is None:
         return False
+    if unwritten:
+        logger.warning(
+            "DLS self-collision gate cannot write %s on %s; treating the pose as unusable",
+            ", ".join(unwritten),
+            urdf,
+        )
+        return True
     return bool(_sc.in_self_collision(urdf, package_dir, q_full))

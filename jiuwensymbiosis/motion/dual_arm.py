@@ -113,9 +113,10 @@ def solve_arm_ik(
     enter that solver: it writes ``idx_q`` as a scalar angle. That case uses DLS directly,
     not an exception from a missing limit key. ``q_init`` warm-starts either solver.
 
-    The search window is parsed once and reused. DLS keeps ``check_collision`` when the
-    pinocchio model is scalar (or the model could not be classified). The gate is not
-    applied for ``nq != 1``: the collision check would make the same scalar write.
+    The search window is parsed once and reused. DLS keeps ``check_collision``
+    even when a joint has ``nq != 1``: the collision write stores those
+    joints as ``(cos θ, sin θ)``. Pinocchio pose IK is still skipped on
+    that chain, because that solver itself writes ``idx_q`` as a scalar.
     """
     from jiuwensymbiosis.kinematics import ik_pinocchio as _pik
 
@@ -126,11 +127,12 @@ def solve_arm_ik(
     if pin_ready:
         capability = _pik.scalar_angle_capability(chain.urdf_path, joint_names, q_fixed)
         if capability == "non_scalar":
+            detail = _pik.scalar_angle_non_scalar_detail(chain.urdf_path, joint_names, q_fixed)
             logger.warning(
-                "pinocchio IK skipped: a commanded joint has nq!=1 "
-                "(not a scalar angle); using DLS without the self-collision gate"
+                "pinocchio IK skipped: a commanded joint is not a scalar angle%s; "
+                "using DLS with the self-collision gate",
+                f" ({detail})" if detail else "",
             )
-            dls_collision = False
         else:
             try:
                 return _pik.solve_pose_ik_pin(
@@ -142,14 +144,13 @@ def solve_arm_ik(
                     check_collision=check_collision, package_dir=package_dir,
                 )
             except _pik.PinocchioScalarQUnsupported as exc:
-                # Probe said unknown/ok and the entry assert disagreed. Same explicit
-                # fallback: do not run the scalar collision write either.
+                # Probe said unknown/ok and the entry assert disagreed. Fall
+                # back to DLS; keep the collision gate (nq==2 writes cos/sin).
                 logger.warning(
                     "pinocchio IK refused non-scalar joint (%s); falling back to DLS "
-                    "without the self-collision gate",
+                    "with the self-collision gate",
                     exc,
                 )
-                dls_collision = False
             except Exception as exc:  # never let IK-backend errors abort a grasp; fall back
                 logger.warning("pinocchio IK failed (%s); falling back to legacy DLS", exc)
 

@@ -174,7 +174,7 @@ def test_ik_solve_pose_reuses_a_supplied_window():
 def test_dls_collision_gate_rejects_a_converged_pose(monkeypatch):
     import jiuwensymbiosis.kinematics.self_collision as sc
 
-    monkeypatch.setattr(sc, "full_q", lambda *a, **k: np.zeros(3))
+    monkeypatch.setattr(sc, "full_q_result", lambda *a, **k: (np.zeros(3), []))
     monkeypatch.setattr(sc, "in_self_collision", lambda *a, **k: True)
     chain = Chain(joints=_continuous_arm().joints, urdf_path="/not-a-real.urdf", leaf_link="tip")
     result = ik_solve_pose(
@@ -192,20 +192,18 @@ def test_dls_collision_gate_rejects_a_converged_pose(monkeypatch):
     assert result.converged is False
 
 
-def test_dls_collision_gate_skips_non_scalar_joints(monkeypatch):
-    import jiuwensymbiosis.kinematics.ik_pinocchio as pik
+def test_dls_collision_gate_runs_for_non_scalar_joints(monkeypatch):
+    """nq != 1 still goes through the gate; (cos, sin) write lives in full_q_result."""
     import jiuwensymbiosis.kinematics.self_collision as sc
 
-    calls = {"full_q": 0}
+    calls = {"full_q_result": 0}
 
-    def _full_q(*_a, **_k):
-        calls["full_q"] += 1
-        return np.zeros(2)
+    def _full_q_result(*_a, **_k):
+        calls["full_q_result"] += 1
+        return np.zeros(2), []
 
-    monkeypatch.setattr(sc, "full_q", _full_q)
+    monkeypatch.setattr(sc, "full_q_result", _full_q_result)
     monkeypatch.setattr(sc, "in_self_collision", lambda *_a, **_k: True)
-    monkeypatch.setattr(pik, "pin_available", lambda: True)
-    monkeypatch.setattr(pik, "scalar_angle_capability", lambda *_a, **_k: "non_scalar")
     chain = Chain(joints=_continuous_arm().joints, urdf_path="/not-a-real.urdf", leaf_link="tip")
     result = ik_solve_pose(
         chain,
@@ -217,5 +215,59 @@ def test_dls_collision_gate_skips_non_scalar_joints(monkeypatch):
         max_iters=80,
         check_collision=True,
     )
-    assert calls["full_q"] == 0
-    assert result.converged is True
+    assert calls["full_q_result"] == 1
+    assert result.converged is False
+
+
+def test_dls_collision_gate_fails_closed_when_a_joint_cannot_be_written(monkeypatch):
+    import jiuwensymbiosis.kinematics.self_collision as sc
+
+    monkeypatch.setattr(sc, "full_q_result", lambda *_a, **_k: (np.zeros(3), ["spin (nq=3)"]))
+    monkeypatch.setattr(sc, "in_self_collision", lambda *_a, **_k: False)
+    chain = Chain(joints=_continuous_arm().joints, urdf_path="/not-a-real.urdf", leaf_link="tip")
+    result = ik_solve_pose(
+        chain,
+        {},
+        ["spin"],
+        np.array([0.0, 0.1, 0.0]),
+        approach_target=np.array([0.0, 0.0, 1.0]),
+        paddle_target=np.array([0.0, 1.0, 0.0]),
+        max_iters=80,
+        check_collision=True,
+    )
+    assert result.converged is False
+
+
+def test_write_joint_angles_stores_cos_sin_for_nq_two():
+    from jiuwensymbiosis.kinematics.self_collision import write_joint_angles
+
+    class _Joint:
+        def __init__(self, idx_q, nq):
+            self.idx_q = idx_q
+            self.nq = nq
+
+    class _Model:
+        def __init__(self):
+            self.joints = {"spin": _Joint(0, 2), "elbow": _Joint(2, 1)}
+
+        def existJointName(self, name):
+            return name in self.joints
+
+        def getJointId(self, name):
+            return name
+
+    q = np.zeros(3)
+    unwritten = write_joint_angles(_Model(), q, {"spin": math.pi / 2, "elbow": 0.5, "missing": 1.0})
+    assert unwritten == []
+    assert q[0] == pytest.approx(0.0)
+    assert q[1] == pytest.approx(1.0)
+    assert q[2] == pytest.approx(0.5)
+
+
+def test_non_finite_limit_is_rejected(tmp_path):
+    with pytest.raises(MalformedJointLimit, match="non-finite") as caught:
+        _parse_spin(tmp_path, '<limit lower="nan" upper="nan"/>')
+    assert "spin" in str(caught.value)
+    assert "cont.urdf" in str(caught.value)
+    with pytest.raises(MalformedJointLimit, match="non-finite"):
+        _parse_spin(tmp_path, '<limit lower="-inf" upper="inf"/>')

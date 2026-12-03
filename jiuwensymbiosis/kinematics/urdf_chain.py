@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 
 class MalformedJointLimit(ValueError):
-    """A URDF ``<limit>`` states only one of lower/upper, or lower > upper."""
+    """A URDF ``<limit>`` states only one of lower/upper, is non-finite, or lower > upper."""
 
 
 def _reject_malformed_bounds(
@@ -26,12 +26,16 @@ def _reject_malformed_bounds(
     *,
     urdf_path: str = "",
 ) -> None:
-    """Reject a one-sided or inverted limit. Both sides absent is undeclared, not an error."""
+    """Reject a one-sided, non-finite, or inverted limit. Both sides absent is undeclared, not an error."""
     if lower is None and upper is None:
         return
     where = f"{urdf_path}: " if urdf_path else ""
     if lower is None or upper is None:
         raise MalformedJointLimit(f"{where}joint {name!r} has a one-sided <limit> (lower={lower!r}, upper={upper!r})")
+    if not math.isfinite(lower) or not math.isfinite(upper):
+        raise MalformedJointLimit(
+            f"{where}joint {name!r} has a non-finite <limit> (lower={lower!r}, upper={upper!r})"
+        )
     if lower > upper:
         raise MalformedJointLimit(f"{where}joint {name!r} has inverted limits (lower={lower}, upper={upper})")
 

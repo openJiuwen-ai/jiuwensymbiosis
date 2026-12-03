@@ -174,7 +174,7 @@ def test_dispatch_skips_pinocchio_when_nq_is_not_one(monkeypatch):
     assert seen["capability"] == "non_scalar"
     assert recorded["pin"] is False
     assert recorded["calls"] == 1
-    assert recorded["check_collision"] is False
+    assert recorded["check_collision"] is True
     assert recorded["limits"] == chain.ik_search_bounds()
 
 

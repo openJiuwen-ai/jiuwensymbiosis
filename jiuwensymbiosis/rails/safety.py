@@ -52,6 +52,7 @@ from openjiuwen.core.runner.callback.errors import AbortError
 from jiuwensymbiosis.agent.abstractions import AgentRail
 from jiuwensymbiosis.agent.trace import TraceEventSink
 from jiuwensymbiosis.errors import SAFETY_ERROR_CODE_KEY, SafetyViolationError
+from jiuwensymbiosis.kinematics.urdf_chain import MalformedJointLimit
 from jiuwensymbiosis.rails.tool_args import coerce_tool_args
 
 logger = logging.getLogger(__name__)
@@ -426,12 +427,22 @@ class SafetyRail(AgentRail):
         except (TypeError, ValueError):
             return None
 
-    def _resolve_joint_limits(self) -> dict[str, tuple[float, float]] | None:
-        """Joint limits: explicit ``joint_limits``, else the env's, else None."""
+    def _resolve_joint_limits(self, *, tool_name: str = "motion") -> dict[str, tuple[float, float]] | None:
+        """Joint limits: explicit ``joint_limits``, else the env's, else None.
+
+        A malformed URDF envelope (``MalformedJointLimit``) is fail-closed: the
+        rail refuses this call rather than letting the exception escape the
+        before-hook (the framework would log it and still run the tool body).
+        """
         if self.joint_limits is not None:
             return self.joint_limits
         env = getattr(self.session, "env", None)
-        limits = getattr(env, "joint_limits", None)
+        try:
+            limits = getattr(env, "joint_limits", None)
+        except MalformedJointLimit as exc:
+            reason = f"joint envelope is unreadable: {exc}"
+            self._notify_reject(tool_name, reason)
+            raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.") from exc
         if limits is None:
             return None
         return cast("dict[str, tuple[float, float]] | None", limits)
@@ -459,7 +470,7 @@ class SafetyRail(AgentRail):
             self._notify_reject(tool_name, reason)
             raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.")
 
-        limits = self._resolve_joint_limits() or {}
+        limits = self._resolve_joint_limits(tool_name=tool_name) or {}
         for name, raw in targets.items():
             if not isinstance(name, str) or not name:
                 reason = f"joint name must be a non-empty string, got {name!r}"
@@ -507,7 +518,7 @@ class SafetyRail(AgentRail):
             self._notify_reject(tool_name, reason)
             raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.")
 
-        limits = self._resolve_joint_limits() or {}
+        limits = self._resolve_joint_limits(tool_name=tool_name) or {}
         bounds = limits.get(name)
         if bounds is None:
             return
