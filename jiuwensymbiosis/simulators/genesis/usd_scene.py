@@ -117,7 +117,9 @@ def _mutation_target(stage, mutation, paths):
         raise ValueError(f"Overlapping scene mutation paths: {name}")
     paths.add(name)
     prim = stage.GetPrimAtPath(path)
-    if not prim or not prim.IsActive() or prim.IsInstanceProxy() or prim.IsInPrototype():
+    if not prim or not prim.IsActive():
+        raise ValueError(f"Scene mutation requires an active prim: {name}")
+    if prim.IsInstanceProxy() or prim.IsInPrototype():
         raise ValueError(f"Scene mutation requires an active, editable prim: {name}")
     return prim
 
