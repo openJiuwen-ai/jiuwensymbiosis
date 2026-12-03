@@ -19,12 +19,13 @@ import pytest
 from jiuwensymbiosis.api.actions import ActionSpec, implements
 from jiuwensymbiosis.api.base import BaseRobotApi
 from jiuwensymbiosis.api.world_state import WorldState, current_tokens
-from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
+from jiuwensymbiosis.env.base import RobotObservation
 from jiuwensymbiosis.tools.builder import build_robot_tools
 from jiuwensymbiosis.tools.robot_control_tool import RobotControlTool
+from tests.helpers import StubRobotEnv
 
 
-class _Env(BaseRobotEnv):
+class _Env(StubRobotEnv):
     """A mobile body that reports pose, joints and (optionally) payload state."""
 
     capabilities = frozenset({"motion.base", "vision.detection", "grasp.parallel"})
@@ -32,12 +33,6 @@ class _Env(BaseRobotEnv):
 
     def __init__(self) -> None:
         self.holding_payload: bool | None = None
-
-    def connect(self) -> None: ...
-
-    def disconnect(self) -> None: ...
-
-    def home(self) -> None: ...
 
     def get_observation(self) -> RobotObservation:
         return RobotObservation(pose={"x": 1.0, "y": 2.0, "z": 3.0}, joints=[0.1, 0.2], extra={"battery": 88})

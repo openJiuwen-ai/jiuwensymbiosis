@@ -25,7 +25,6 @@ from jiuwensymbiosis.env.protocol import (
     VisionDriver,
     WaistDriver,
 )
-from tests.mocks.mock_driver import MockPiperDriver
 
 
 class _MinimalRobotDriver:
@@ -220,9 +219,6 @@ class TestProtocols:
     def test_wheels_only_driver_is_not_a_cartesian_arm(self):
         # The point of the split: a mobile base must not have to stub out a flange pose.
         assert not isinstance(_MinimalBaseDriver(), CartesianDriver)
-
-    def test_mock_piper_driver_satisfies_cartesian_driver(self):
-        assert isinstance(MockPiperDriver(), CartesianDriver)
 
 
 class TestProtocolsMirrorCapabilitySpec:

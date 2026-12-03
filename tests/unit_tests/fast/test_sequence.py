@@ -51,27 +51,6 @@ def test_parse_arbitrary_ops_from_vocabulary():
     assert [s.op for s in steps] == ["wave", "honk"]
 
 
-def test_parse_rejects_non_list():
-    with pytest.raises(SequenceError):
-        parse_sequence({"op": "home"}, allowed_ops=_ALLOWED, special_ops=frozenset())
-
-
-def test_parse_rejects_unknown_op():
-    with pytest.raises(SequenceError, match="unknown op"):
-        parse_sequence([{"op": "fly_to_moon"}], allowed_ops=_ALLOWED, special_ops=frozenset())
-
-
-def test_parse_allows_track_detect_even_if_not_in_api():
-    # track_detect is the runner-implemented compound op; it must be explicitly
-    # authorized via special_ops (no implicit default).
-    steps = parse_sequence(
-        [{"op": "track_detect", "params": {"object_name": "x"}, "bind": "p"}],
-        allowed_ops=frozenset(),
-        special_ops={"track_detect"},
-    )
-    assert steps[0].op == "track_detect"
-
-
 def test_parse_track_grasp_requires_explicit_special_op_and_validates_approach():
     raw = [{"op": "track_grasp", "params": {"object_name": "banana", "approach_mm": 40}, "bind": "banana"}]
     # A known special op must be explicitly authorized via special_ops; it
@@ -108,42 +87,36 @@ def test_parse_special_ops_default_does_not_implicitly_authorize():
         )
 
 
-def test_parse_rejects_track_detect_without_object():
-    with pytest.raises(SequenceError, match="object_name"):
-        parse_sequence(
+@pytest.mark.parametrize(
+    "raw,special_ops,message",
+    [
+        pytest.param({"op": "home"}, frozenset(), None, id="not-a-list"),
+        pytest.param([{"op": "fly_to_moon"}], frozenset(), "unknown op", id="unknown-op"),
+        pytest.param([{"params": {}}], frozenset(), "op", id="missing-op"),
+        pytest.param([{"op": "home", "params": [1, 2]}], frozenset(), "params", id="invalid-params"),
+        pytest.param(
             [{"op": "track_detect", "params": {}, "bind": "p"}],
-            allowed_ops=_ALLOWED,
-            special_ops={"track_detect"},
-        )
-
-
-def test_parse_rejects_bad_bind_identifier():
-    with pytest.raises(SequenceError, match="bind"):
-        parse_sequence(
+            {"track_detect"},
+            "object_name",
+            id="missing-target",
+        ),
+        pytest.param(
             [{"op": "track_detect", "params": {"object_name": "x"}, "bind": "1bad"}],
-            allowed_ops=_ALLOWED,
-            special_ops={"track_detect"},
-        )
-
-
-def test_parse_rejects_missing_op():
-    with pytest.raises(SequenceError, match="op"):
-        parse_sequence([{"params": {}}], allowed_ops=_ALLOWED, special_ops=frozenset())
-
-
-def test_parse_rejects_bad_params_type():
-    with pytest.raises(SequenceError, match="params"):
-        parse_sequence([{"op": "home", "params": [1, 2]}], allowed_ops=_ALLOWED, special_ops=frozenset())
-
-
-def test_parse_rejects_track_detect_without_bind():
-    # track_detect's whole purpose is to bind a detection for later reference.
-    with pytest.raises(SequenceError, match="bind"):
-        parse_sequence(
+            {"track_detect"},
+            "bind",
+            id="invalid-binding",
+        ),
+        pytest.param(
             [{"op": "track_detect", "params": {"object_name": "black box"}}],
-            allowed_ops=_ALLOWED,
-            special_ops={"track_detect"},
-        )
+            {"track_detect"},
+            "bind",
+            id="missing-binding",
+        ),
+    ],
+)
+def test_parse_rejects_invalid_shape_or_action(raw, special_ops, message):
+    with pytest.raises(SequenceError, match=message):
+        parse_sequence(raw, allowed_ops=_ALLOWED, special_ops=special_ops)
 
 
 def test_parse_rejects_reference_to_unbound_binding():
@@ -209,29 +182,19 @@ def test_eval_attribute_and_subscript():
     assert evaluate_expr("t.position[1]", env) == 90.0
 
 
-def test_eval_rejects_unknown_name():
-    with pytest.raises(ExprError, match="unknown name"):
-        evaluate_expr("missing + 1", {})
-
-
-def test_eval_rejects_missing_field():
-    with pytest.raises(ExprError):
-        evaluate_expr("t.nope", {"t": {"x": 1.0}})
-
-
-def test_eval_rejects_function_call():
-    with pytest.raises(ExprError):
-        evaluate_expr("abs(-3)", {"abs": abs})
-
-
-def test_eval_rejects_non_numeric_result():
-    with pytest.raises(ExprError, match="number"):
-        evaluate_expr("name", {"name": "字符串"})
-
-
-def test_eval_rejects_string_literal():
-    with pytest.raises(ExprError):
-        evaluate_expr("'hi'", {})
+@pytest.mark.parametrize(
+    "expression,env,message",
+    [
+        pytest.param("missing + 1", {}, "unknown name", id="unknown-name"),
+        pytest.param("t.nope", {"t": {"x": 1.0}}, None, id="unknown-field"),
+        pytest.param("abs(-3)", {"abs": abs}, None, id="function-call"),
+        pytest.param("name", {"name": "字符串"}, "number", id="non-numeric-result"),
+        pytest.param("'hi'", {}, None, id="string-literal"),
+    ],
+)
+def test_eval_rejects_invalid_expression(expression, env, message):
+    with pytest.raises(ExprError, match=message):
+        evaluate_expr(expression, env)
 
 
 def test_eval_rejects_attribute_chain_injection():

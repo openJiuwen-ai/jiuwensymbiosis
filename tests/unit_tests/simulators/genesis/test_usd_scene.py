@@ -1,6 +1,10 @@
-"""Asset boundaries and USD preparation; no Genesis/CUDA runtime required."""
+"""USD scene selection, import isolation and worker-side scene probing."""
 
 import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 import yaml
@@ -8,6 +12,8 @@ import yaml
 from jiuwensymbiosis.simulators.assets import build_index, load_config
 from jiuwensymbiosis.simulators.assets import index as asset_index
 from jiuwensymbiosis.simulators.common.scene_catalog import scene_catalog, scene_path
+from jiuwensymbiosis.simulators.genesis import usd_probe
+from jiuwensymbiosis.simulators.genesis.selection import UsdPickIndex
 from jiuwensymbiosis.simulators.genesis.usd_scene import initial_camera, inspect_stage, prepare_static_stage
 
 
@@ -134,3 +140,121 @@ def test_room_camera_stays_in_scene_bounds_after_pan():
     panned = camera.command("pan", dx=0.1)
     assert panned.target[0] > 10  # no snap back to the tabletop's [-2,2] limits
     assert panned.distance == camera.distance
+
+
+def test_standalone_catalog_ignores_unrelated_assets_package(tmp_path):
+    directory = Path(usd_probe.__file__).parent.parent / "common"
+    script = """
+import sys
+from types import ModuleType
+sys.path.insert(0, sys.argv[1])
+foreign = ModuleType('assets')
+sys.modules['assets'] = foreign
+before = list(sys.path)
+import scene_catalog
+assert scene_catalog.AssetLibrary.__module__ != 'assets'
+assert sys.modules['assets'] is foreign
+assert sys.path == before
+assert not {'jiuwensymbiosis', 'openjiuwen', 'torch', 'genesis'} & sys.modules.keys()
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", script, str(directory)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("succeeds", [False, True])
+def test_probe_writes_json_result_and_failure_exit(tmp_path, monkeypatch, capsys, succeeds):
+    def render(*args, **kwargs):
+        if not succeeds:
+            raise ValueError("test render failure")
+        return {"ok": True, "scene_id": "test"}
+
+    monkeypatch.setattr(usd_probe, "render", render)
+    monkeypatch.setattr(sys, "argv", ["usd_probe", "--scene", "test", "--output", str(tmp_path)])
+    if succeeds:
+        usd_probe.main()
+    else:
+        with pytest.raises(SystemExit) as error:
+            usd_probe.main()
+        assert error.value.code == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["ok"] is succeeds
+    assert result == json.loads((tmp_path / "report.json").read_text())
+    if not succeeds:
+        assert result["error"] == "test render failure"
+
+
+def test_surface_resolution_does_not_select_empty_space_inside_a_box(tmp_path):
+    pytest.importorskip("pxr")
+    from pxr import Gf, Usd, UsdGeom
+
+    source = tmp_path / "objects.usda"
+    stage = Usd.Stage.CreateNew(str(source))
+    UsdGeom.SetStageUpAxis(stage, "Y")
+    UsdGeom.SetStageMetersPerUnit(stage, 0.01)
+    model = UsdGeom.Xform.Define(stage, "/World/chair")
+    model.GetPrim().SetMetadata("kind", "component")
+    model.AddTranslateOp().Set(Gf.Vec3d(100, 200, 300))
+    mesh = UsdGeom.Mesh.Define(stage, "/World/chair/mesh")
+    mesh.CreatePointsAttr([(0, 0, 0), (100, 0, 0), (0, 100, 0)])
+    mesh.CreateFaceVertexCountsAttr([3])
+    mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+    mesh.CreateExtentAttr([(0, 0, 0), (100, 100, 0)])
+    hidden = UsdGeom.Mesh.Define(stage, "/World/hidden")
+    hidden.CreateVisibilityAttr("invisible")
+    stage.GetRootLayer().Save()
+    before = source.read_bytes()
+    index = UsdPickIndex(source)
+    hit = index.resolve([1.2, -3, 2.2])
+    assert hit["path"] == "/World/chair"
+    assert hit["name"] == "chair"
+    assert hit["bounds_m"] == [[1, -3, 2], [2, -3, 3]]
+    assert hit["surface_error_m"] < 1e-6
+    with pytest.raises(ValueError, match="未能对应"):
+        index.resolve([1.9, -3, 2.9])  # In the AABB, outside the triangle.
+    assert len(index.meshes) == 1
+    assert source.read_bytes() == before
+
+
+def test_export_loader_isolated_from_core_and_same_named_modules(tmp_path):
+    root = Path(__file__).resolve().parents[4]
+    helper = root / "scripts/simulator/genesis/_bootstrap.py"
+    probe = """
+import importlib.util
+import sys
+from pathlib import Path
+from types import ModuleType
+
+entry = Path(sys.argv[1])
+original_path = list(sys.path)
+for name in ('camera', 'indoor', 'occupancy', 'scene_catalog', 'genesis'):
+    sys.modules[name] = ModuleType(name)
+spec = importlib.util.spec_from_file_location('export_bootstrap', entry)
+bootstrap = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bootstrap)
+for name, attribute in (
+    ('camera', 'OrbitCamera'), ('indoor', 'read_room_meshes'),
+    ('occupancy', 'build_occupancy'), ('scene_catalog', 'AssetLibrary'),
+    ('rendering', 'SceneRenderer'),
+):
+    module = bootstrap.load_genesis_module(name)
+    assert hasattr(module, attribute), (name, attribute)
+    assert module is bootstrap.load_genesis_module(name)
+assert sys.path == original_path
+assert 'openjiuwen' not in sys.modules
+assert 'jiuwensymbiosis' not in sys.modules
+assert not hasattr(sys.modules['genesis'], 'OrbitCamera')
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", probe, str(helper)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

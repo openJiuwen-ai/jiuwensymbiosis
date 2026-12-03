@@ -1,7 +1,6 @@
-# coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Tests for jiuwensymbiosis.perception.vision."""
+"""Frame detection, calibration, color verification and multi-object geometry."""
 
 from __future__ import annotations
 
@@ -12,7 +11,10 @@ from jiuwensymbiosis.perception.vision import (
     _mask_centroid,
     _median_depth_window,
     apply_xy_correction,
+    detect_all_object_geometry,
     detect_and_centroid,
+    extract_color_word,
+    region_color_matches,
 )
 
 
@@ -311,6 +313,7 @@ class TestDefaultEyeInHandHelpers:
         assert abs(result["y"]) < 1e-6
         assert abs(result["z"] - 500.0) < 1e-6
 
+
 class TestGraspDebugIndex:
     """Each run gets its own output dir, so the artifact index resets to 1
     whenever the target directory changes — every run's folder starts at det_001."""
@@ -329,3 +332,89 @@ class TestGraspDebugIndex:
         assert vision._next_grasp_index(run_a) == 2
         assert vision._next_grasp_index(run_b) == 1  # new run dir → reset
         assert vision._next_grasp_index(run_b) == 2
+
+
+def _region(rgb_tuple, shape=(20, 20)):
+    rgb = np.zeros((*shape, 3), np.uint8)
+    rgb[:] = rgb_tuple
+    return rgb, np.ones(shape, bool)
+
+
+def test_extract_color_word():
+    assert extract_color_word("white table") == "white"
+    assert extract_color_word("brown cardboard box") == "brown"
+    assert extract_color_word("box") is None
+    assert extract_color_word("grey bin") == "gray"
+    assert extract_color_word("silver tray") == "gray"
+
+
+def test_white_region_matches_white_not_brown():
+    rgb, mask = _region((113, 120, 125))  # measured white-bin mean
+    assert region_color_matches(rgb, mask, "white") is True
+    assert region_color_matches(rgb, mask, "brown") is False
+
+
+def test_brown_region_rejects_white():
+    rgb, mask = _region((64, 62, 46))  # measured brown-box mean (the false positive)
+    assert region_color_matches(rgb, mask, "white") is False
+    assert region_color_matches(rgb, mask, "brown") is True
+
+
+def test_unknown_color_or_tiny_region_not_rejected():
+    rgb, mask = _region((64, 62, 46))
+    assert region_color_matches(rgb, mask, "teal") is True  # unknown color → never reject
+    tiny = np.zeros((20, 20), bool)
+    tiny[0, 0] = True
+    assert region_color_matches(rgb, tiny, "white") is True  # too few pixels → don't judge
+
+
+def _pinhole():
+    return np.array([[345.0, 0, 320.0], [0, 345.0, 180.0], [0, 0, 1]])
+
+
+def _scene_two():
+    h, w = 360, 640
+    depth = np.zeros((h, w), dtype=np.float32)
+    depth[160:200, 100:140] = 0.5
+    depth[160:200, 300:340] = 0.5
+    rgb = np.zeros((h, w, 3), dtype=np.uint8)
+    m1 = np.zeros((h, w), dtype=bool)
+    m1[160:200, 300:340] = True
+    m2 = np.zeros((h, w), dtype=bool)
+    m2[160:200, 100:140] = True
+    seg = [
+        {"score": 0.9, "label": "cup", "box": [300, 160, 340, 200], "mask": m1},
+        {"score": 0.8, "label": "cup", "box": [100, 160, 140, 200], "mask": m2},
+    ]
+    return rgb, depth, seg
+
+
+def test_detect_all_multi_instances():
+    rgb, depth, seg = _scene_two()
+    seg_fn = lambda image, text_prompt="": seg  # noqa: E731 - test stub, any object
+    objs = detect_all_object_geometry(rgb, depth, _pinhole(), np.eye(4), seg_fn=seg_fn, object_name="cup")
+    assert len(objs) == 2
+    for o in objs:
+        assert o["object"] == "cup"
+        assert len(o["center_mm"]) == 3
+        assert o["distance_mm"] > 0
+        assert "score" in o
+    # nearest-first (smaller forward-x distance first) — spec §8 Q1 default
+    assert objs[0]["distance_mm"] <= objs[1]["distance_mm"]
+
+
+def test_detect_all_empty():
+    rgb, depth, _ = _scene_two()
+    seg_fn = lambda image, text_prompt="": []  # noqa: E731
+    objs = detect_all_object_geometry(rgb, depth, _pinhole(), np.eye(4), seg_fn=seg_fn, object_name="cup")
+    assert objs == []
+
+
+def test_detect_all_score_filter():
+    rgb, depth, seg = _scene_two()
+    seg[1]["score"] = 0.01  # below threshold → dropped
+    seg_fn = lambda image, text_prompt="": seg  # noqa: E731
+    objs = detect_all_object_geometry(
+        rgb, depth, _pinhole(), np.eye(4), seg_fn=seg_fn, object_name="cup", score_threshold=0.05
+    )
+    assert len(objs) == 1

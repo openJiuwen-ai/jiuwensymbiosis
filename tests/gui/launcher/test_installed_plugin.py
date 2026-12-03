@@ -6,9 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
 from pathlib import Path
-from types import ModuleType
 
 import pytest
 
@@ -83,71 +81,6 @@ assert \"jiuwensymbiosis_gui.workbench.app\" not in sys.modules
     assert result.returncode == 0, f"external plugin launch failed:\n{result.stdout}\n{result.stderr}"
     assert '"gui": "example"' in result.stdout
     assert '"runtime_closed": true' in result.stdout
-
-
-def test_runtime_public_task_flow_uses_mock_session_without_private_registry(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    from jiuwensymbiosis.adapters._common.builder import make_builder
-    from jiuwensymbiosis.env.mock import MockArmEnv
-    from jiuwensymbiosis.runtime import Runtime, worker
-    from tests.mocks.mock_api import MockApi
-
-    adapter_name = "installed_plugin_smoke"
-    module_name = f"jiuwensymbiosis.adapters.{adapter_name}"
-
-    @dataclass(frozen=True)
-    class MockConfig:
-        name: str = "installed-plugin-smoke"
-
-        @classmethod
-        def from_dict(cls, data: dict) -> MockConfig:
-            return cls(name=str(data.get("name", "installed-plugin-smoke")))
-
-        @classmethod
-        def from_yaml(cls, _path: str | Path) -> MockConfig:
-            return cls()
-
-    class MockEnv(MockArmEnv):
-        def __init__(self, _config: MockConfig) -> None:
-            super().__init__()
-
-    module = ModuleType(module_name)
-    builder = make_builder(
-        MockConfig,
-        MockEnv,
-        MockApi,
-        resource_keys=lambda _config: ("device:installed-plugin-smoke",),
-    )
-    setattr(module, f"build_{adapter_name}_session", builder)
-    monkeypatch.setitem(sys.modules, module_name, module)
-    monkeypatch.chdir(tmp_path)
-
-    config = tmp_path / "robot.yaml"
-    config.write_text(
-        "adapter: installed_plugin_smoke\nname: installed-plugin-smoke\nagent:\n  execution:\n    mode: stepagent\n",
-        encoding="utf-8",
-    )
-    runtime = Runtime(tmp_path / "workspace", resource_directory=tmp_path / "resource-locks")
-    monkeypatch.setattr(
-        worker,
-        "run_robot_task",
-        lambda *_args, **_kwargs: {"result_type": "success", "output": "mock task completed"},
-    )
-    try:
-        binding = runtime.prepare_binding(config)
-        accepted = runtime.submit_task(binding.binding_id, "installed-plugin-request", "test task")
-        final = runtime.wait_for_job(accepted["job_id"], timeout=10)
-
-        assert final["phase"] == "succeeded"
-        assert final["cleanup"]["released"]
-        assert final["result"]["result"] == {"result_type": "success", "output": "mock task completed"}
-        event_kinds = {event["kind"] for event in runtime.read_events(accepted["job_id"], limit=128)["events"]}
-        assert {"accepted", "run_started", "run_finished"} <= event_kinds
-        assert not runtime.get_runtime_state()["busy"]
-    finally:
-        runtime.close(timeout=10)
-        runtime.store.close()
 
 
 def test_example_server_and_task_share_one_console_handler(monkeypatch, tmp_path, capsys, isolated_framework_logging):

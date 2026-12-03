@@ -9,8 +9,25 @@ import time
 from typing import Any
 
 from jiuwensymbiosis.agent.session import RobotSession
+from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
 from jiuwensymbiosis.env.mock import MockArmEnv
 from tests.mocks.mock_api import MockApi
+
+
+class StubRobotEnv(BaseRobotEnv):
+    """Concrete hardware-free environment for testing capabilities and API wiring."""
+
+    def connect(self):
+        pass
+
+    def disconnect(self):
+        pass
+
+    def home(self):
+        pass
+
+    def get_observation(self):
+        return RobotObservation()
 
 
 class FakeInputs:

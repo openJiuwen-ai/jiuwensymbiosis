@@ -5,11 +5,14 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+from jiuwensymbiosis.trace_feedback.analysis import FailureEvidence, FailureSignature
 
 
 def make_entry(
@@ -83,3 +86,32 @@ def write_trace(tmp_path: Path):
         return p
 
     return _write
+
+
+def make_signature(**over) -> FailureSignature:
+    base = FailureSignature(
+        skill_hint=None,
+        tool_name="goto_xyzr",
+        rail_name="SafetyRail",
+        kind="reject",
+        reason_norm="z=<num> below z_floor=<num>",
+        param_bucket=(("z", "neg/10-100"),),
+    )
+    return dataclasses.replace(base, **over)
+
+
+def make_evidence(step=1, *, tool_name="goto_xyzr", error="boom", rail=None, params=None, cid="conv-1"):
+    return FailureEvidence(
+        trace_path=Path("/tmp/t.json"),
+        conversation_id=cid,
+        step=step,
+        tool_name=tool_name,
+        input_params=params or {},
+        error=error,
+        output_summary="",
+        rail_events=rail or [],
+        log_events=[],
+        frame_path=None,
+        before_context=[],
+        after_context=[],
+    )

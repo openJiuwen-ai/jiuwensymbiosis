@@ -183,7 +183,7 @@ class TraceRail(AgentRail):
 - **安全性**：并行 tracing 被显式拒绝；trace 关闭时不创建 rail、文件或 handler。
 - **可恢复性**：观察、编码、写帧或 finalize 失败记录 warning，不改写工具业务结果。
 - **测试证据**：`tests/unit_tests/rails/test_trace.py` 覆盖采集、事件、帧、日志与生命周期；
-  `tests/unit_tests/agent/test_builder_parallel.py` 覆盖并行互斥；
+  `tests/unit_tests/agent/test_builder.py` 覆盖并行互斥；
   `tests/unit_tests/agent/test_trace_html.py` 覆盖持久化数据的回放消费。
 
 ## 7. 变更历史

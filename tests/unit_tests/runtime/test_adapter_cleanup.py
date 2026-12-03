@@ -105,88 +105,52 @@ def test_cruzr_close_stops_uncollected_continuous_worker(monkeypatch):
     proc.communicate.assert_called_once_with(input="stop\n", timeout=15.0)
 
 
-class _FailOnce:
-    def __init__(self, method: str, *, error: str = "close failed") -> None:
+class _CallRecorder:
+    def __init__(self, method, *, error=None):
         self.method = method
         self.error = error
         self.calls = 0
 
-    def __getattr__(self, name: str):
+    def __getattr__(self, name):
         if name != self.method:
             raise AttributeError(name)
 
         def run(*_args, **_kwargs):
             self.calls += 1
-            if self.calls == 1:
+            if self.error and self.calls == 1:
                 raise RuntimeError(self.error)
 
         return run
 
 
-class _CallRecorder:
-    def __init__(self, method: str) -> None:
-        self.method = method
-        self.calls = 0
-
-    def __getattr__(self, name: str):
-        if name != self.method:
-            raise AttributeError(name)
-
-        def run(*_args, **_kwargs):
-            self.calls += 1
-
-        return run
-
-
-def test_piper_close_retries_only_camera_after_can_close_succeeds():
+@pytest.mark.parametrize(
+    "failed_stage,error",
+    [("camera", "camera still streaming"), ("can", "CAN disconnect failed")],
+    ids=["camera", "can"],
+)
+def test_piper_close_retries_only_failed_stage(failed_stage, error):
     from jiuwensymbiosis.adapters.piper.lowlevel import PiperLowLevel
 
     driver = PiperLowLevel.__new__(PiperLowLevel)
-    camera = _FailOnce("stop", error="camera still streaming")
-    arm = _CallRecorder("DisconnectPort")
+    camera_failed = failed_stage == "camera"
+    camera = _CallRecorder("stop", error=error if camera_failed else None)
+    arm = _CallRecorder("DisconnectPort", error=None if camera_failed else error)
     driver._camera = camera
     driver._arm = arm
     driver._can_may_be_open = True
     driver._closed = False
 
-    with pytest.raises(HardwareCleanupError) as failed:
+    with pytest.raises(HardwareCleanupError, match=error):
         driver.close()
-
-    assert "camera still streaming" in str(failed.value)
-    assert camera.calls == 1
-    assert arm.calls == 1
-    assert driver._camera is camera
-    assert driver._can_may_be_open is False
+    assert camera.calls == arm.calls == 1
+    assert driver._camera is (camera if camera_failed else None)
+    assert driver._can_may_be_open is (not camera_failed)
     assert driver._closed is False
 
     driver.close()
-    assert camera.calls == 2
-    assert arm.calls == 1
+    assert (camera.calls, arm.calls) == ((2, 1) if camera_failed else (1, 2))
     assert driver._camera is None
     assert driver._arm is None
-    assert driver._closed is True
-
-
-def test_piper_close_does_not_repeat_camera_after_can_disconnect_failure():
-    from jiuwensymbiosis.adapters.piper.lowlevel import PiperLowLevel
-
-    driver = PiperLowLevel.__new__(PiperLowLevel)
-    camera = _CallRecorder("stop")
-    arm = _FailOnce("DisconnectPort", error="CAN disconnect failed")
-    driver._camera = camera
-    driver._arm = arm
-    driver._can_may_be_open = True
-    driver._closed = False
-
-    with pytest.raises(HardwareCleanupError):
-        driver.close()
-    assert camera.calls == 1
-    assert driver._camera is None
-    assert driver._can_may_be_open is True
-
-    driver.close()
-    assert camera.calls == 1
-    assert arm.calls == 2
     assert driver._closed is True
 
 
@@ -258,55 +222,17 @@ def test_realsense_failed_start_retains_pipeline_for_retry(monkeypatch):
     assert pipeline.stop_calls == 2
 
 
-def test_so101_disconnect_retains_camera_but_not_closed_robot():
+@pytest.mark.parametrize(
+    "failed_stage,error",
+    [("camera", "camera stop failed"), ("robot", "serial disconnect failed")],
+    ids=["camera", "robot"],
+)
+def test_so101_disconnect_retries_only_failed_stage(failed_stage, error):
     from jiuwensymbiosis.adapters.so101.lowlevel import So101Driver
 
-    class _Robot:
-        def __init__(self):
-            self.disconnect_calls = 0
-
-        def disconnect(self):
-            self.disconnect_calls += 1
-
-    driver = So101Driver.__new__(So101Driver)
-    driver._settle_cleanup_errors = []
-    driver._cfg = SimpleNamespace(disable_torque_on_disconnect=True)
-    driver._camera = _FailOnce("stop", error="camera stop failed")
-    robot = _Robot()
-    driver._robot = robot
-    driver._kin = object()
-    driver._connected = True
-    driver._servo_last_send_t = 0.0
-    driver._servo_planned_matrix = object()
-    driver._servo_planned_q = object()
-    driver._servo_endpoint_state = object()
-
-    with pytest.raises(HardwareCleanupError):
-        driver.disconnect()
-
-    assert driver._camera is not None
-    assert driver._robot is None
-    assert driver._connected is False
-    assert robot.disconnect_calls == 1
-
-    driver.disconnect()
-    assert driver._camera is None
-    assert driver._robot is None
-    assert robot.disconnect_calls == 1
-
-
-def test_so101_disconnect_retains_robot_but_does_not_repeat_camera_stop():
-    from jiuwensymbiosis.adapters.so101.lowlevel import So101Driver
-
-    class _Camera:
-        def __init__(self):
-            self.stop_calls = 0
-
-        def stop(self):
-            self.stop_calls += 1
-
-    camera = _Camera()
-    robot = _FailOnce("disconnect", error="serial disconnect failed")
+    camera_failed = failed_stage == "camera"
+    camera = _CallRecorder("stop", error=error if camera_failed else None)
+    robot = _CallRecorder("disconnect", error=None if camera_failed else error)
     driver = So101Driver.__new__(So101Driver)
     driver._settle_cleanup_errors = []
     driver._cfg = SimpleNamespace(disable_torque_on_disconnect=True)
@@ -319,62 +245,46 @@ def test_so101_disconnect_retains_robot_but_does_not_repeat_camera_stop():
     driver._servo_planned_q = object()
     driver._servo_endpoint_state = object()
 
-    with pytest.raises(HardwareCleanupError):
+    with pytest.raises(HardwareCleanupError, match=error):
         driver.disconnect()
-
-    assert driver._camera is None
-    assert camera.stop_calls == 1
-    assert driver._robot is robot
-    assert driver._connected is True
+    assert camera.calls == robot.calls == 1
+    assert driver._camera is (camera if camera_failed else None)
+    assert driver._robot is (None if camera_failed else robot)
+    assert driver._connected is (not camera_failed)
 
     driver.disconnect()
-    assert camera.stop_calls == 1
-    assert robot.calls == 2
+    assert (camera.calls, robot.calls) == ((2, 1) if camera_failed else (1, 2))
+    assert driver._camera is None
     assert driver._robot is None
     assert driver._connected is False
 
 
-def test_env_disconnect_keeps_driver_bound_until_close_succeeds():
-    from jiuwensymbiosis.adapters.piper.config import PiperConfig
-    from jiuwensymbiosis.adapters.piper.env import PiperEnv
-
-    env = PiperEnv(PiperConfig())
-    driver = _FailOnce("close")
-    env._inner = driver
-    env._connected = True
-
-    with pytest.raises(RuntimeError, match="close failed"):
-        env.disconnect()
-    assert env._inner is driver
-    assert env._connected is True
-
-    env.disconnect()
-    assert env._inner is None
-    assert env._connected is False
-    assert driver.calls == 2
-
-
-def test_so101_env_disconnect_keeps_driver_bound_until_close_succeeds():
+def _so101_config():
     from jiuwensymbiosis.adapters.so101.config import So101Config
-    from jiuwensymbiosis.adapters.so101.env import So101Env
 
     joint_names = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")
-    cfg = So101Config(
+    return So101Config(
         port="/dev/fake",
         home_joints_deg=[0.0] * 5,
         joint_limits=dict.fromkeys(joint_names, (-90.0, 90.0)),
         safety_validated=True,
     )
-    env = So101Env(cfg)
-    driver = _FailOnce("close")
+
+
+@pytest.mark.parametrize("body", ["piper", "so101"])
+def test_env_disconnect_keeps_driver_bound_until_close_succeeds(body):
+    from jiuwensymbiosis.adapters.piper.config import PiperConfig
+    from jiuwensymbiosis.adapters.piper.env import PiperEnv
+    from jiuwensymbiosis.adapters.so101.env import So101Env
+
+    env = PiperEnv(PiperConfig()) if body == "piper" else So101Env(_so101_config())
+    driver = _CallRecorder("close", error="close failed")
     env._inner = driver
     env._connected = True
-
     with pytest.raises(RuntimeError, match="close failed"):
         env.disconnect()
     assert env._inner is driver
     assert env._connected is True
-
     env.disconnect()
     assert env._inner is None
     assert env._connected is False
@@ -383,16 +293,7 @@ def test_so101_env_disconnect_keeps_driver_bound_until_close_succeeds():
 
 def test_so101_env_keeps_driver_when_connect_rollback_is_uncertain(monkeypatch):
     from jiuwensymbiosis.adapters.so101 import lowlevel
-    from jiuwensymbiosis.adapters.so101.config import So101Config
     from jiuwensymbiosis.adapters.so101.env import So101Env
-
-    joint_names = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")
-    cfg = So101Config(
-        port="/dev/fake",
-        home_joints_deg=[0.0] * 5,
-        joint_limits=dict.fromkeys(joint_names, (-90.0, 90.0)),
-        safety_validated=True,
-    )
 
     class _Driver:
         camera_available = False
@@ -412,7 +313,7 @@ def test_so101_env_keeps_driver_when_connect_rollback_is_uncertain(monkeypatch):
 
     driver = _Driver()
     monkeypatch.setattr(lowlevel, "So101Driver", lambda _cfg: driver)
-    env = So101Env(cfg)
+    env = So101Env(_so101_config())
 
     with pytest.raises(HardwareCleanupError):
         env.connect()
@@ -469,7 +370,7 @@ def test_cruzr_close_retries_failed_stages_without_repeating_completed_ones():
             self.shutdown_calls += 1
 
     driver = CruzrLowLevel.__new__(CruzrLowLevel)
-    camera = _FailOnce("close", error="camera worker stop unconfirmed")
+    camera = _CallRecorder("close", error="camera worker stop unconfirmed")
     nav = _CallRecorder("close")
     executor = _Executor()
     thread = _Thread()
@@ -515,7 +416,7 @@ def test_cruzr_close_retries_failed_stages_without_repeating_completed_ones():
 def test_cruzr_camera_retries_only_failed_resident_workers():
     from jiuwensymbiosis.adapters.cruzr.lowlevel import CruzrCamera
 
-    failed_worker = _FailOnce("stop", error="camera process state unknown")
+    failed_worker = _CallRecorder("stop", error="camera process state unknown")
     stopped_worker = _CallRecorder("stop")
     camera = CruzrCamera.__new__(CruzrCamera)
     camera._resident = {"failed": failed_worker, "stopped": stopped_worker}
@@ -659,7 +560,7 @@ def test_cruzr_env_retains_driver_after_close_failure():
 
     env = CruzrEnv.__new__(CruzrEnv)
     env.cfg = SimpleNamespace(camera_grab_timeout_s=0.0)
-    env._inner = _FailOnce("close", error="ROS shutdown uncertain")
+    env._inner = _CallRecorder("close", error="ROS shutdown uncertain")
     env._connected = True
     env._warm_camera_thread = None
 

@@ -184,8 +184,8 @@ git push origin feat/<short-description>
 作用范围：`tests/**/*.py`。
 
 - 单测路径镜像源码：`jiuwensymbiosis/tools/builder.py` → `tests/unit_tests/tools/test_builder.py`。
-- `tests/unit_tests/`：核心层快、确定性、无硬件/GPU、无 GUI 依赖，运行 `make test-core`；`tests/gui/`：GUI 启动器、插件和界面套件，运行 `make test-gui`；`tests/integration/`：需真硬件/GPU/外部服务，CI 常跳过；`tests/mocks/`：共享 `MockApi` / `MockArmEnvWrapper` / `MockPiperDriver` / `MockScene`，单测用它保持无硬件。
-- 选型：碰 serial/CAN/socket / 真相机 / 检测子进程 → integration；单函数 / 组件（`perception/scene3d.py`、`motion/approach.py`）/ rail 隔离 → unit（用 `MockArmEnvWrapper` / `MockApi`）；改 capability gating 或 tool emission → 在 `tests/unit_tests/api/` 与 `tests/unit_tests/tools/` 补测。
+- `tests/unit_tests/`：核心层快、确定性、无硬件/GPU、无 GUI 依赖，运行 `make test-core`；`tests/gui/`：GUI 启动器、插件和界面套件，运行 `make test-gui`；`tests/integration/`：需真硬件/GPU/外部服务，CI 常跳过；`tests/mocks/`：共享 `MockApi` / `MockDualArmSession` / `MockScene`，单测用它保持无硬件。
+- 选型：碰 serial/CAN/socket / 真相机 / 检测子进程 → integration；单函数 / 组件（`perception/scene3d.py`、`motion/approach.py`）/ rail 隔离 → unit（用 `jiuwensymbiosis.env.mock.MockArmEnv` / `MockApi`）；改 capability gating 或 tool emission → 在 `tests/unit_tests/api/` 与 `tests/unit_tests/tools/` 补测。
 - `pytest` + `asyncio_mode = "auto"`（无需 `@pytest.mark.asyncio` 模板）；`pytest-mock` 可用，优先 `mocker` fixture；测试类命名 `Test<Feature>`。
 - 凭据：库代码无真实凭据面，保持如此；测试 LLM 用离线 mock 模型（`build_mock_model()`，来自 `jiuwensymbiosis.agent.mock_model`），通过 `RobotAgentConfig(model=build_mock_model())` 传入 `build_robot_agent`，禁硬编码真实硬件端点。
 - 新公共 API（新 `ActionSpec` / `@implements` 绑定 / env 属性）需对应测试更新；用户可见行为变更需同步更新 `examples/` 与 `docs/`。

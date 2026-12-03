@@ -13,6 +13,7 @@ import json
 import numpy as np
 import pytest
 
+from jiuwensymbiosis.calibration.artifacts import archives
 from jiuwensymbiosis.calibration.artifacts.archives import (
     dump_station_archive,
     dump_waypoint_archive,
@@ -86,13 +87,7 @@ class TestStationArchiveRoundTrip:
     """Station archive round-trips stations + intrinsics."""
 
     def test_round_trip(self, tmp_path):
-        stations = [
-            Station(
-                tf_base_flange=make_transform(np.eye(3), [i * 10.0, 0, 500.0]),
-                detection=ViewDetection(ok=True, tf_cam_target=np.eye(4), reproj_rms_px=0.1),
-            )
-            for i in range(3)
-        ]
+        stations = self._stations()
         k = np.array([[800.0, 0, 320], [0, 800.0, 240], [0, 0, 1]])
         p = tmp_path / "s.npz"
         dump_station_archive(p, stations, k, adapter_module="m", mount="eye_to_hand")
@@ -195,3 +190,24 @@ class TestWaypointArchiveValidation:
         np.savez(path, **arrays)
         with pytest.raises(ValueError, match=r"metadata\.n=10"):
             load_waypoint_archive(path)
+
+
+class TestArchiveAdapterIdentity:
+    @pytest.mark.parametrize(
+        "adapter", ["jiuwensymbiosis.adapters.piper.config", "m"], ids=["config-module", "synthetic"]
+    )
+    def test_archive_stores_opaque_adapter_identity(self, tmp_path, adapter):
+        p = tmp_path / "w.npz"
+        archives.dump_waypoint_archive(
+            p,
+            space="joint",
+            joint_values=np.zeros((2, 1)),
+            joint_unit="deg",
+            joint_order=("j1",),
+            joint_periodic=(False,),
+            adapter_module=adapter,
+            mount="eye_to_hand",
+            config=None,
+        )
+        loaded = archives.load_waypoint_archive(p)
+        assert loaded["metadata"]["adapter_module"] == adapter

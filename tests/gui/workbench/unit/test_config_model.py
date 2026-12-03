@@ -123,24 +123,20 @@ def test_from_yaml_text_reports_invalid_agent_mapping_as_edit_error():
         ConfigModel.from_yaml_text("agent: [invalid]")
 
 
-def test_from_yaml_text_rejects_invalid_yaml():
-    with pytest.raises(ValueError):
-        ConfigModel.from_yaml_text("a: [1, 2\nb: broken")
-
-
 def test_replace_from_yaml_keeps_old_data_on_error():
     cm = ConfigModel.from_dict({"agent": {"execution": {"stepagent": {"mode": "tool"}}}})
-    with pytest.raises(ValueError):
+    before = copy.deepcopy(cm.data)
+    with pytest.raises(ValueError, match="YAML 解析失败"):
         cm.replace_from_yaml("not: [valid")
-    assert cm.get("agent.execution.stepagent.mode") == "tool"
+    assert cm.data == before
 
 
-def test_field_value_falls_back_to_default():
+def test_explicit_stepagent_mode_replaces_the_form_default():
     cm = ConfigModel.from_dict({})
     spec = next(s for s in FIELD_GROUPS if s.path == "agent.execution.stepagent.mode")
-    # 未设置时返回 spec.default(此处为 None),设置后返回实际值
-    cm.set("agent.execution.stepagent.mode", "hybrid")
     assert cm.field_value(spec) == "hybrid"
+    cm.set(spec.path, "tool")
+    assert cm.field_value(spec) == "tool"
 
 
 def test_validate_flags_out_of_range():
@@ -150,9 +146,13 @@ def test_validate_flags_out_of_range():
     assert any("温度" in w for w in warnings)
 
 
-def test_every_field_group_is_declared_in_group_order():
-    for spec in FIELD_GROUPS:
-        assert spec.group in GROUP_ORDER
+@pytest.mark.parametrize(
+    "fields",
+    [FIELD_GROUPS, DETECTOR_FIELDS, [field for specs in ROBOT_PARAM_FIELDS.values() for field in specs]],
+    ids=["shared", "detector", "robot"],
+)
+def test_group_order_covers_all_form_fields(fields):
+    assert {spec.group for spec in fields} <= set(GROUP_ORDER)
 
 
 def test_shared_field_groups_have_no_body_specific_robot_params():
@@ -161,43 +161,34 @@ def test_shared_field_groups_have_no_body_specific_robot_params():
     assert "env.cfg.low_level.move_speed" not in shared_paths
 
 
-def test_field_groups_for_body_so101_exposes_so101_params():
-    paths = {spec.path for spec in field_groups_for_body("so101")}
-    assert "env.cfg.low_level.port" in paths
-    assert "env.cfg.low_level.safety_validated" in paths
-    # motion_profile 已被 upstream So101Config 移除(from_dict 会拒绝),表单不得再暴露它;
-    # 速度/到位等进阶旋钮走「原始 YAML」兜底。
-    assert "env.cfg.low_level.motion_profile" not in paths
-    # 共享组仍在。
-    assert "env.cfg.prompt" in paths and "model.model_name" in paths
-
-
-def test_field_groups_for_body_piper_keeps_move_speed():
-    paths = {spec.path for spec in field_groups_for_body("piper")}
-    assert "env.cfg.low_level.move_speed" in paths
+@pytest.mark.parametrize(
+    ("body", "required", "excluded"),
+    [
+        (
+            "so101",
+            {
+                "env.cfg.low_level.port",
+                "env.cfg.low_level.safety_validated",
+                "env.cfg.low_level.camera_serial",
+                "env.cfg.low_level.calib_path",
+                "env.cfg.prompt",
+                "model.model_name",
+                "gui.disable_vision",
+            },
+            {"env.cfg.low_level.motion_profile"},
+        ),
+        ("piper", {"env.cfg.low_level.move_speed", "gui.disable_vision"}, set()),
+    ],
+    ids=["so101", "piper"],
+)
+def test_body_form_fields(body, required, excluded):
+    paths = {spec.path for spec in field_groups_for_body(body)}
+    assert required <= paths
+    assert paths.isdisjoint(excluded)
 
 
 def test_field_groups_for_unknown_body_is_shared_only():
     assert field_groups_for_body("nope") == FIELD_GROUPS
-
-
-def test_all_robot_param_specs_declared_in_group_order():
-    for specs in ROBOT_PARAM_FIELDS.values():
-        for spec in specs:
-            assert spec.group in GROUP_ORDER
-
-
-def test_disable_vision_toggle_present_for_all_bodies():
-    # 「禁用视觉服务」是本体无关的共享开关,任何本体的配置页都应有。
-    for body in ("piper", "so101"):
-        paths = {s.path for s in field_groups_for_body(body)}
-        assert "gui.disable_vision" in paths
-
-
-def test_so101_form_exposes_camera_and_calib_for_full_vision_setup():
-    paths = {s.path for s in field_groups_for_body("so101")}
-    assert "env.cfg.low_level.camera_serial" in paths
-    assert "env.cfg.low_level.calib_path" in paths  # 视觉三要素全在表单,不用碰 YAML
 
 
 def test_patch_detector_writes_into_gdino_server_entry():
@@ -349,8 +340,3 @@ def test_field_groups_for_config_omits_detector_fields_when_absent():
     model = ConfigModel.from_dict({"env": {"cfg": {"prompt": "hi"}}})
     paths = {s.path for s in field_groups_for_config("so101", model)}
     assert "detector.gdino_model_id" not in paths
-
-
-def test_detector_fields_declared_in_group_order():
-    for spec in DETECTOR_FIELDS:
-        assert spec.group in GROUP_ORDER

@@ -11,8 +11,6 @@ from pathlib import Path
 
 from jiuwensymbiosis.trace_feedback.analysis import (
     FailureCluster,
-    FailureEvidence,
-    FailureSignature,
     TraceCorpus,
     TraceRecord,
 )
@@ -20,42 +18,14 @@ from jiuwensymbiosis.trace_feedback.report import (
     render_clusters_json,
     render_failure_report,
 )
-
-
-def _sig(**over) -> FailureSignature:
-    base = FailureSignature(
-        skill_hint=None,
-        tool_name="goto_xyzr",
-        rail_name="SafetyRail",
-        kind="reject",
-        reason_norm="z=<num> below z_floor=<num>",
-        param_bucket=(("z", "neg/10-100"),),
-    )
-    return dataclasses.replace(base, **over) if over else base
-
-
-def _ev(step: int = 1, *, error: str = "boom", cid: str = "conv-1") -> FailureEvidence:
-    return FailureEvidence(
-        trace_path=Path("/tmp/t.json"),
-        conversation_id=cid,
-        step=step,
-        tool_name="goto_xyzr",
-        input_params={},
-        error=error,
-        output_summary="",
-        rail_events=[],
-        log_events=[],
-        frame_path=None,
-        before_context=[],
-        after_context=[],
-    )
+from tests.unit_tests.trace_feedback.conftest import make_evidence, make_signature
 
 
 def _cluster(**over) -> FailureCluster:
     base = FailureCluster(
-        signature=_sig(),
+        signature=make_signature(),
         count=3,
-        examples=[_ev(1), _ev(2)],
+        examples=[make_evidence(1), make_evidence(2)],
         affected_conversations={"c1", "c2"},
     )
     return dataclasses.replace(base, **over) if over else base
@@ -101,6 +71,6 @@ class TestRenderFailureReport:
         assert "goto_xyzr / SafetyRail / reject" in md
 
     def test_tool_failure_when_no_rail(self):
-        c = _cluster(signature=_sig(rail_name=None, kind=None))
+        c = _cluster(signature=make_signature(rail_name=None, kind=None))
         md = render_failure_report([c])
         assert "tool failure" in md

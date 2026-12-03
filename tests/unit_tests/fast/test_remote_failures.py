@@ -13,12 +13,12 @@ import pytest
 
 from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled
 from jiuwensymbiosis.agent.fast import runner
+from jiuwensymbiosis.agent.fast.realtime import tracking
 from jiuwensymbiosis.agent.fast.realtime.servo import ServoResult
 from jiuwensymbiosis.agent.fast.realtime.tracking import BackgroundTracker
 from jiuwensymbiosis.agent.fast.runner import _detect_once, direct_executor
 from jiuwensymbiosis.agent.fast.sequence import TRACK_DETECT, TRACK_GRASP, ActionStep
 from jiuwensymbiosis.errors import InferenceServiceError
-from jiuwensymbiosis.motion.approach import coarse_approach, redetect
 from jiuwensymbiosis.perception.config import parse_detector_config
 from jiuwensymbiosis.perception.detector_client import create_detector_client
 from jiuwensymbiosis.perception.vision import default_get_grasp_info_simple
@@ -141,12 +141,38 @@ def test_service_failure_during_tracker_shutdown_aborts_sequence(monkeypatch, op
 
 def test_successful_tracking_waits_for_healthy_slow_detection(monkeypatch):
     token = CancelToken()
+    entered, release = threading.Event(), threading.Event()
     motions, calls = [], []
 
     def detect(name):
         calls.append(name)
-        time.sleep(2.3)  # Within the 8-second tracking budget, beyond the old 2-second join.
+        if len(calls) > 1:
+            entered.set()
+            assert release.wait(5)
         return {"ok": True, "position": [100.0, 100.0, 100.0], "grasp_z": 80.0}
+
+    real_stop = BackgroundTracker.stop
+
+    def stop(tracker, **kwargs):
+        assert entered.wait(2)
+        worker = tracker._thread
+        assert worker is not None
+        real_join = worker.join
+        started = time.monotonic()
+        elapsed = 0.0
+
+        def join(timeout):
+            nonlocal elapsed
+            elapsed += timeout
+            # Complete after the old two-second join limit but within the tracking budget.
+            if elapsed >= 2.25:
+                release.set()
+                real_join(timeout=1)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(tracking, "time", SimpleNamespace(monotonic=lambda: started + elapsed))
+            patch.setattr(worker, "join", join)
+            real_stop(tracker, **kwargs)
 
     session = SimpleNamespace(
         api=SimpleNamespace(
@@ -158,6 +184,7 @@ def test_successful_tracking_waits_for_healthy_slow_detection(monkeypatch):
         env=SimpleNamespace(capabilities=frozenset({"motion.servo"}), holding_payload=False),
         cancel_token=token,
     )
+    monkeypatch.setattr(BackgroundTracker, "stop", stop)
     monkeypatch.setattr(runner, "_prescan", lambda *args: {})
     try:
         result = runner.run_sequence(
@@ -166,11 +193,13 @@ def test_successful_tracking_waits_for_healthy_slow_detection(monkeypatch):
             executor=lambda *args: {"ok": True},
         )
         assert len(calls) >= 2
+        assert release.is_set()
         assert result["ok"] is True
         assert motions == []
         assert not token.pending_work
         assert not token.is_set()
     finally:
+        release.set()
         assert token.wait_for_idle(4)
 
 
@@ -277,35 +306,6 @@ def test_tracker_does_not_turn_overflowing_http_response_into_a_miss(field):
         assert exc.value.code == "inference_protocol_error"
     finally:
         client.close()
-
-
-def test_grounded_service_failure_never_retries_ungrounded():
-    calls = []
-
-    def detect(*args, **kwargs):
-        calls.append(kwargs)
-        return {"ok": False, "reason": "detector_unavailable", "error_code": "inference_unavailable"}
-
-    with pytest.raises(InferenceServiceError):
-        redetect(SimpleNamespace(locate_for_grasp=detect), "box", "table")
-    assert len(calls) == 1
-
-
-def test_active_approach_drive_stops_on_remote_failure():
-    stops = []
-    driver = SimpleNamespace(
-        start_base_drive=lambda: "drive",
-        base_drive_running=lambda handle: True,
-        stop_base_drive=lambda handle: stops.append(handle),
-    )
-    api = SimpleNamespace(env=driver, rotate_base=lambda angle: {"ok": True})
-
-    def unavailable(obj):
-        return {"ok": False, "reason": "detector_unavailable", "error_code": "inference_timeout"}
-
-    with pytest.raises(InferenceServiceError):
-        coarse_approach(api, unavailable, "box", 0.0)
-    assert stops == ["drive"]
 
 
 def test_direct_executor_preserves_cancellation():

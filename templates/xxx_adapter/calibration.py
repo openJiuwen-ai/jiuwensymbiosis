@@ -20,7 +20,8 @@ Requirement checklist (see docs/zh/how-to/port-hardware-adapter.md):
   3. joint metadata via ``build_joint_state(order/unit/periodic/limits)``.
   4. optional cartesian motion + ManualGuidance.
   5. a runtime artifact loader ``load_calibration_artifact(path, *, mount)``.
-  6. passes tests/unit_tests/calibration/test_adapter_conformance.py and
+  6. adapter tests call ``assert_calibration_conformance`` from
+     ``tests/unit_tests/calibration/adapter_conformance.py``. Validate the adapter with
      ``python scripts/validate_adapter.py --module jiuwensymbiosis.adapters.xxx``.
 """
 

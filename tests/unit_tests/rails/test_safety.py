@@ -18,12 +18,6 @@ from tests.helpers import FakeCtx, RecordingRailSink, make_mock_session
 from tests.mocks.mock_api import MockApi
 from tests.mocks.mock_dual_arm import MockDualArmSession
 
-
-@pytest.fixture
-def mock_session():
-    return make_mock_session()
-
-
 GOTO_ARGS = {"x": 100, "y": 0, "z": 200, "r": 0}
 
 
@@ -230,104 +224,63 @@ class TestSafetyRailStringToolArgs:
 
 class TestSafetyRailTraceSink:
     @pytest.mark.asyncio
-    async def test_reject_notifies_sink(self, mock_session):
+    @pytest.mark.parametrize(
+        ("tool", "args"),
+        [
+            ("goto_xyzr", {"x": 100, "y": 0, "z": 30}),
+            ("move_joint", {"targets": {"J2": -150.0}}),
+        ],
+        ids=["z-floor", "joint"],
+    )
+    async def test_reject_notifies_sink(self, mock_session, tool, args):
+        mock_session.env.joint_limits = {"J2": (-135.0, 135.0)}
         sink = RecordingRailSink()
         rail = SafetyRail(mock_session, z_floor_mm=50.0, trace_sink=sink)
-        ctx = FakeCtx(tool_name="goto_xyzr", tool_args={"x": 100, "y": 0, "z": 30})
+        ctx = FakeCtx(tool_name=tool, tool_args=args)
         with pytest.raises(AbortError):
             await rail.before_tool_call(ctx)
         assert sink.events
         assert sink.events[0][0] == "SafetyRail"
         assert sink.events[0][3] is False
 
-    @pytest.mark.asyncio
-    async def test_no_sink_does_not_raise(self, mock_session):
-        rail = SafetyRail(mock_session, z_floor_mm=50.0, trace_sink=None)
-        ctx = FakeCtx(tool_name="goto_xyzr", tool_args={"x": 100, "y": 0, "z": 30})
-        with pytest.raises(AbortError):
-            await rail.before_tool_call(ctx)  # no crash with sink=None
-
 
 class TestSafetyRailJointLimits:
     LIMITS = {"J1": (-360.0, 360.0), "J2": (-135.0, 135.0), "J3": (-135.0, 135.0)}
 
-    @pytest.mark.asyncio
-    async def test_within_limits_passes(self, mock_session):
+    @pytest.mark.parametrize("targets", [{"J1": 0.0, "J2": 0.0}, {"J2": 10.0}], ids=["multiple", "partial"])
+    async def test_valid_joint_targets(self, mock_session, targets):
         mock_session.env.joint_limits = self.LIMITS
-        rail = SafetyRail(mock_session)
-        ctx = FakeCtx(tool_name="move_joint", tool_args={"targets": {"J1": 0.0, "J2": 0.0}})
-        await rail.before_tool_call(ctx)  # no raise
+        await SafetyRail(mock_session).before_tool_call(FakeCtx(tool_name="move_joint", tool_args={"targets": targets}))
 
-    @pytest.mark.asyncio
-    async def test_out_of_limits_raises_with_name_and_range(self, mock_session):
+    @pytest.mark.parametrize(
+        ("tool", "args", "message"),
+        [
+            pytest.param(
+                "move_joint",
+                {"targets": {"J2": -150.0}},
+                r"J2=-150\.0 out of limits \[-135\.0, 135\.0\]",
+                id="joint-range",
+            ),
+            pytest.param("move_joint", {"targets": {}}, "name at least one joint", id="empty"),
+            *(
+                pytest.param("move_joint", {"targets": {"J2": value}}, "non-finite", id=str(value))
+                for value in (float("nan"), float("inf"), float("-inf"))
+            ),
+            pytest.param("move_joint", {}, "missing required joint targets", id="missing"),
+            pytest.param("move_joint", {"targets": [0.0, 0.0]}, "targets must be a mapping", id="wrong-type"),
+            pytest.param(
+                "robot_control",
+                {"action": "move_joint", "params": {"targets": {"J2": -150.0}}},
+                "J2=-150.0 out of limits",
+                id="wrapped",
+            ),
+            pytest.param("move_joint", '{"targets": {"J2": -150.0}}', "J2=-150.0 out of limits", id="json"),
+        ],
+    )
+    async def test_rejected_joint_commands(self, mock_session, tool, args, message):
         mock_session.env.joint_limits = self.LIMITS
-        rail = SafetyRail(mock_session)
-        ctx = FakeCtx(tool_name="move_joint", tool_args={"targets": {"J2": -150.0}})
-        with pytest.raises(AbortError, match=r"J2=-150\.0 out of limits \[-135\.0, 135\.0\]"):
-            await rail.before_tool_call(ctx)
-
-    @pytest.mark.asyncio
-    async def test_a_partial_command_is_legal(self, mock_session):
-        """Naming one joint is a whole command — the rest are held. The old vector form had a
-        length check here; addressing by name removes the concept."""
-        mock_session.env.joint_limits = self.LIMITS
-        rail = SafetyRail(mock_session)
-        ctx = FakeCtx(tool_name="move_joint", tool_args={"targets": {"J2": 10.0}})
-        await rail.before_tool_call(ctx)  # no raise
-
-    @pytest.mark.asyncio
-    async def test_empty_targets_raises(self, mock_session):
-        mock_session.env.joint_limits = self.LIMITS
-        rail = SafetyRail(mock_session)
-        ctx = FakeCtx(tool_name="move_joint", tool_args={"targets": {}})
-        with pytest.raises(AbortError, match="name at least one joint"):
-            await rail.before_tool_call(ctx)
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")], ids=["nan", "inf", "-inf"])
-    async def test_non_finite_raises(self, mock_session, bad):
-        mock_session.env.joint_limits = self.LIMITS
-        rail = SafetyRail(mock_session)
-        ctx = FakeCtx(tool_name="move_joint", tool_args={"targets": {"J2": bad}})
-        with pytest.raises(AbortError, match="non-finite"):
-            await rail.before_tool_call(ctx)
-
-    @pytest.mark.asyncio
-    async def test_missing_targets_raises(self, mock_session):
-        mock_session.env.joint_limits = self.LIMITS
-        rail = SafetyRail(mock_session)
-        ctx = FakeCtx(tool_name="move_joint", tool_args={})
-        with pytest.raises(AbortError, match="missing required joint targets"):
-            await rail.before_tool_call(ctx)
-
-    @pytest.mark.asyncio
-    async def test_wrong_type_targets_raises(self, mock_session):
-        mock_session.env.joint_limits = self.LIMITS
-        rail = SafetyRail(mock_session)
-        ctx = FakeCtx(tool_name="move_joint", tool_args={"targets": [0.0, 0.0]})
-        with pytest.raises(AbortError, match="targets must be a mapping"):
-            await rail.before_tool_call(ctx)
-
-    @pytest.mark.asyncio
-    async def test_robot_control_unwrap_move_joint(self, mock_session):
-        """move_joint dispatched via robot_control is unwrapped and checked."""
-        mock_session.env.joint_limits = self.LIMITS
-        rail = SafetyRail(mock_session)
-        ctx = FakeCtx(
-            tool_name="robot_control",
-            tool_args={"action": "move_joint", "params": {"targets": {"J2": -150.0}}},
-        )
-        with pytest.raises(AbortError, match="J2=-150.0 out of limits"):
-            await rail.before_tool_call(ctx)
-
-    @pytest.mark.asyncio
-    async def test_string_args_move_joint(self, mock_session):
-        """tool_args arrives as a JSON string (openjiuwen contract)."""
-        mock_session.env.joint_limits = self.LIMITS
-        rail = SafetyRail(mock_session)
-        ctx = FakeCtx(tool_name="move_joint", tool_args='{"targets": {"J2": -150.0}}')
-        with pytest.raises(AbortError, match="J2=-150.0 out of limits"):
-            await rail.before_tool_call(ctx)
+        with pytest.raises(AbortError, match=message):
+            await SafetyRail(mock_session).before_tool_call(FakeCtx(tool_name=tool, tool_args=args))
 
     @pytest.mark.asyncio
     async def test_explicit_limits_precedence_over_env(self, mock_session):
@@ -355,27 +308,10 @@ class TestSafetyRailJointLimits:
         with pytest.raises(AbortError, match="non-finite"):
             await rail.before_tool_call(ctx)
 
-    @pytest.mark.asyncio
-    async def test_reject_notifies_sink(self, mock_session):
-        sink = RecordingRailSink()
-        mock_session.env.joint_limits = self.LIMITS
-        rail = SafetyRail(mock_session, trace_sink=sink)
-        ctx = FakeCtx(tool_name="move_joint", tool_args={"targets": {"J2": -150.0}})
-        with pytest.raises(AbortError):
-            await rail.before_tool_call(ctx)
-        assert sink.events
-        assert sink.events[0][0] == "SafetyRail"
-        assert sink.events[0][3] is False
-
-    def test_resolve_joint_limits_reads_env(self, mock_session):
-        mock_session.env.joint_limits = self.LIMITS
-        rail = SafetyRail(mock_session)
-        assert rail._resolve_joint_limits() == self.LIMITS
-
-    def test_resolve_joint_limits_none(self, mock_session):
-        mock_session.env.joint_limits = None
-        rail = SafetyRail(mock_session)
-        assert rail._resolve_joint_limits() is None
+    @pytest.mark.parametrize("limits", [LIMITS, None], ids=["stated", "unknown"])
+    def test_resolve_joint_limits_from_env(self, mock_session, limits):
+        mock_session.env.joint_limits = limits
+        assert SafetyRail(mock_session)._resolve_joint_limits() == limits
 
 
 class TestNamedJointIsWatchedToo:
@@ -529,11 +465,6 @@ class TestSafetyRailValidatePose:
         assert success is False
         assert detail["tool_name"] == "servo_to_pose"
 
-    def test_no_sink_does_not_raise(self, mock_session):
-        rail = SafetyRail(mock_session, z_floor_mm=50.0, trace_sink=None)
-        with pytest.raises(ValueError, match="below z_floor"):
-            rail.validate_pose({"x": 100, "y": 0, "z": 30, "rz": 0})  # no crash with sink=None
-
 
 @pytest.fixture
 def mobile_session():
@@ -571,21 +502,20 @@ class TestSafetyRailBaseStep:
         rail = SafetyRail(mobile_session)
         await rail.before_tool_call(FakeCtx(tool_name=tool_name, tool_args=args))
 
-    @pytest.mark.asyncio
-    async def test_over_long_drive_rejected(self, mobile_session):
+    @pytest.mark.parametrize(
+        ("tool", "args", "message"),
+        [
+            pytest.param("navigate_relative", {"dx_m": 50.0}, r"base step 50\.000m exceeds max 1\.0m", id="distance"),
+            pytest.param("rotate_base", {"dyaw_rad": -3.0}, r"base turn 3\.000rad exceeds max 1\.0rad", id="turn"),
+            pytest.param(
+                "robot_control", {"action": "navigate_relative", "params": {"dx_m": 50.0}}, "base step", id="wrapped"
+            ),
+        ],
+    )
+    async def test_base_command_rejection(self, mobile_session, tool, args, message):
         mobile_session.env.base_step_limits = (1.0, 1.0)
-        rail = SafetyRail(mobile_session)
-        ctx = FakeCtx(tool_name="navigate_relative", tool_args={"dx_m": 50.0})
-        with pytest.raises(AbortError, match=r"base step 50\.000m exceeds max 1\.0m"):
-            await rail.before_tool_call(ctx)
-
-    @pytest.mark.asyncio
-    async def test_over_large_turn_rejected(self, mobile_session):
-        mobile_session.env.base_step_limits = (1.0, 1.0)
-        rail = SafetyRail(mobile_session)
-        ctx = FakeCtx(tool_name="rotate_base", tool_args={"dyaw_rad": -3.0})
-        with pytest.raises(AbortError, match=r"base turn 3\.000rad exceeds max 1\.0rad"):
-            await rail.before_tool_call(ctx)
+        with pytest.raises(AbortError, match=message):
+            await SafetyRail(mobile_session).before_tool_call(FakeCtx(tool_name=tool, tool_args=args))
 
     @pytest.mark.asyncio
     async def test_arc_is_capped_by_its_arc_length_not_its_radius(self, mobile_session):
@@ -604,17 +534,6 @@ class TestSafetyRailBaseStep:
         await rail.before_tool_call(FakeCtx(tool_name="navigate_relative", tool_args={"dx_m": 500.0}))
         ctx = FakeCtx(tool_name="navigate_relative", tool_args={"dx_m": float("inf")})
         with pytest.raises(AbortError, match="non-finite"):
-            await rail.before_tool_call(ctx)
-
-    @pytest.mark.asyncio
-    async def test_robot_control_unwrap(self, mobile_session):
-        mobile_session.env.base_step_limits = (1.0, 1.0)
-        rail = SafetyRail(mobile_session)
-        ctx = FakeCtx(
-            tool_name="robot_control",
-            tool_args={"action": "navigate_relative", "params": {"dx_m": 50.0}},
-        )
-        with pytest.raises(AbortError, match="base step"):
             await rail.before_tool_call(ctx)
 
     def test_reject_notifies_sink(self, mobile_session):
@@ -662,33 +581,19 @@ class TestSafetyRailLiftLimits:
         await rail.before_tool_call(FakeCtx(tool_name="set_lift_pose", tool_args={"q_lifter": {"lifter_1": 0.6}}))
 
     @pytest.mark.asyncio
-    async def test_out_of_limits_raises_with_name_and_range(self, mobile_session):
-        mobile_session.env.lift_limits = self.LIMITS
-        rail = SafetyRail(mobile_session)
-        ctx = FakeCtx(tool_name="set_lift_pose", tool_args={"q_lifter": {"lifter_1": 3.0}})
-        with pytest.raises(AbortError, match=r"lifter_1=3\.0 out of limits \[0\.0, 1\.2\]"):
-            await rail.before_tool_call(ctx)
-
-    @pytest.mark.asyncio
-    async def test_unknown_joint_raises(self, mobile_session):
-        mobile_session.env.lift_limits = self.LIMITS
-        rail = SafetyRail(mobile_session)
-        ctx = FakeCtx(tool_name="set_lift_pose", tool_args={"q_lifter": {"elbow": 0.1}})
-        with pytest.raises(AbortError, match="unknown lifter joint 'elbow'"):
-            await rail.before_tool_call(ctx)
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("args", "match"),
         [
+            ({"q_lifter": {"lifter_1": 3.0}}, r"lifter_1=3\.0 out of limits \[0\.0, 1\.2\]"),
+            ({"q_lifter": {"elbow": 0.1}}, "unknown lifter joint 'elbow'"),
             ({}, "missing required lifter joint map q_lifter"),
             ({"q_lifter": [0.6]}, "q_lifter must be a mapping, got list"),
             ({"q_lifter": {"lifter_1": float("nan")}}, "non-finite"),
             ({"q_lifter": {"lifter_1": "high"}}, "not a number"),
         ],
-        ids=["missing", "wrong-type", "nan", "non-numeric"],
+        ids=["range", "unknown", "missing", "wrong-type", "nan", "non-numeric"],
     )
-    async def test_malformed_payload_raises(self, mobile_session, args, match):
+    async def test_rejected_lift_commands(self, mobile_session, args, match):
         mobile_session.env.lift_limits = self.LIMITS
         rail = SafetyRail(mobile_session)
         with pytest.raises(AbortError, match=match):

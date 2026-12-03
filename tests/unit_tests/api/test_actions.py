@@ -1,18 +1,20 @@
-# coding: utf-8
-"""动作词表（`api/actions.py`）的不变量。
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-这些不是覆盖率测试，每一条守住一个"改坏了就静默出事"的性质：契约只有一份、
-形状可被校验器读、规划器词表只含共享动作。它们是这层重构存在的理由。
-"""
+"""Shared action contracts, per-body capabilities and planner vocabulary."""
 
 from __future__ import annotations
 
+import importlib
 import inspect
+import itertools
+import re
 
 import pytest
 
+from jiuwensymbiosis.api import defaults
 from jiuwensymbiosis.api.actions import (
     ACTIONS,
+    LOCATE_FOR_GRASP,
     ActionSpec,
     ContractViolation,
     UnknownCapability,
@@ -20,9 +22,14 @@ from jiuwensymbiosis.api.actions import (
     implements,
     planner_vocabulary,
 )
+from jiuwensymbiosis.api.base import BaseRobotApi
 from jiuwensymbiosis.api.decorators import schema_from_typeddict
 from jiuwensymbiosis.api.state import KNOWN_STATE_TOKENS
 from jiuwensymbiosis.env.base import KNOWN_CAPABILITIES
+from jiuwensymbiosis.env.mock import MockArmEnv
+from jiuwensymbiosis.introspect import build_session
+from jiuwensymbiosis.tools.builder import list_tool_meta
+from jiuwensymbiosis.tools.robot_control_tool import _build_action_index
 
 
 class TestVocabularyWellFormed:
@@ -43,9 +50,7 @@ class TestVocabularyWellFormed:
     def test_required_params_are_declared_params(self, spec):
         assert set(spec.required_params) <= set(spec.params)
 
-    @pytest.mark.parametrize(
-        "spec", [s for s in ACTIONS.values() if s.produces_location], ids=lambda s: s.name
-    )
+    @pytest.mark.parametrize("spec", [s for s in ACTIONS.values() if s.produces_location], ids=lambda s: s.name)
     def test_location_producers_declare_a_result_shape(self, spec):
         """A step that senses something must say what fields it returns.
 
@@ -214,7 +219,7 @@ class TestPlannerVocabulary:
         from jiuwensymbiosis.api.actions import SEARCH_TARGET
 
         assert SEARCH_TARGET.produces_location is False
-        assert SEARCH_TARGET.invalidates_locations is False   # reading a frame moves nothing
+        assert SEARCH_TARGET.invalidates_locations is False  # reading a frame moves nothing
         assert "bearing_rad" in schema_from_typeddict(SEARCH_TARGET.result)["properties"]
 
 
@@ -351,3 +356,210 @@ class TestGotoXyzrOrientationIsBodyDeclared:
         api.env = SimpleNamespace()
         with pytest.raises(ValueError):
             api.goto_xyzr(200.0, 0.0, 250.0, orientation_policy="not_a_policy")
+
+
+class OneActionBody(BaseRobotApi):
+    """A body that wants the 3-D measurement and nothing else."""
+
+    @implements(LOCATE_FOR_GRASP)
+    def locate_for_grasp(self, object_name: str = "box", reference: str | None = None, relation: str = "on") -> dict:
+        return defaults.locate_for_grasp(self, object_name, reference, relation)
+
+
+def test_one_action_body_only_exposes_its_declared_action_and_home():
+    api = OneActionBody(MockArmEnv())
+    assert {meta["name"] for meta in list_tool_meta(api)} == {"locate_for_grasp", "home"}
+    inherited = {
+        name
+        for cls in OneActionBody.__mro__[1:]
+        for name, value in vars(cls).items()
+        if hasattr(value, "__tool_meta__")
+    }
+    assert inherited == {"home"}
+
+
+def test_capability_follows_the_action_not_the_component():
+    """Reaching the shared pipeline is not evidence of a detector — implementing an action is."""
+    api = OneActionBody(MockArmEnv())
+    assert api.capabilities == frozenset({"vision.detection"})
+
+    class HoldsButDeclaresNothing(BaseRobotApi):
+        def __init__(self, env):
+            super().__init__(env)
+
+    assert HoldsButDeclaresNothing(MockArmEnv()).capabilities == frozenset()
+
+
+class TestSharedImplementationsDeclareNoContract:
+    """A shared implementation is REACHED, never inherited, so it is not in any Api's MRO and
+    ``build_robot_tools`` never sees it. An ``@implements`` down there was therefore a second
+    copy of the contract that nothing read — the same "declared twice" problem the ActionSpec
+    vocabulary exists to remove, surviving in the last place.
+
+    The contract is declared once, on the adapter method that forwards to ``api.defaults``."""
+
+    def test_no_shared_implementation_carries_a_tool_meta(self):
+        from jiuwensymbiosis.api import defaults
+        from jiuwensymbiosis.motion import approach
+        from jiuwensymbiosis.perception import scene3d
+
+        offenders = [
+            f"{mod.__name__}.{name}"
+            for mod in (defaults, approach, scene3d)
+            for name, value in vars(mod).items()
+            if getattr(value, "__tool_meta__", None) is not None
+        ]
+        assert not offenders, (
+            f"{offenders} declare a contract they cannot expose. Move the @implements onto "
+            "the adapter method that forwards here."
+        )
+
+    def test_the_holder_declares_every_action_it_forwards(self):
+        """What the component would have advertised must still be advertised — by the body."""
+        from jiuwensymbiosis.adapters.cruzr.api import CruzrApi
+
+        declared = {
+            meta.name
+            for value in vars(CruzrApi).values()
+            if (meta := getattr(value, "__tool_meta__", None)) is not None
+        }
+        forwarded = {
+            "locate_for_grasp",
+            "locate_for_place",
+            "analyze_scene",
+            "search_target",
+            "approach_for_grasp",
+            "approach_for_place",
+        }
+        assert forwarded <= declared
+
+
+# The shipped bodies. A new adapter belongs here the day it ships.
+_BODIES = (("piper", "PiperApi", "PiperEnv"), ("so101", "So101Api", "So101Env"), ("cruzr", "CruzrApi", "CruzrEnv"))
+
+# Known forks, each with the decision that has been made about it. Kept as an explicit
+# waiver list rather than a silent skip: the entry is where the reasoning lives, and
+# deleting it is what "we fixed it" looks like.
+_ACCEPTED_FORKS: dict[str, str] = {
+    "vision.detection": (
+        "get_grasp_info_simple (piper/so101) vs locate_for_grasp/locate_for_place (cruzr). "
+        "The contracts genuinely differ — one returns a ready-to-descend grasp_z for a single "
+        "gripper, the other returns face normals and a landing footprint for a body that must "
+        "square up and clamp. Under review: this may be a gate too coarse (the cruzr pair only "
+        "makes sense with motion.base + grasp.dual_arm) rather than a naming fork."
+    ),
+}
+
+
+def _bodies() -> dict[str, tuple[frozenset[str], set[str]]]:
+    """``{body: (declared capabilities, implemented action names)}``."""
+    out: dict[str, tuple[frozenset[str], set[str]]] = {}
+    for name, api_cls, env_cls in _BODIES:
+        api = getattr(importlib.import_module(f"jiuwensymbiosis.adapters.{name}.api"), api_cls)
+        env = getattr(importlib.import_module(f"jiuwensymbiosis.adapters.{name}.env"), env_cls)
+        implemented = {
+            meta.name
+            for cls in api.__mro__
+            for value in vars(cls).values()
+            if (meta := getattr(value, "__tool_meta__", None)) is not None
+        }
+        out[name] = (frozenset(env.capabilities), implemented)
+    return out
+
+
+def _capabilities_under_test() -> list[str]:
+    """Capabilities at least two shipped bodies declare — only there can a fork exist."""
+    bodies = _bodies()
+    declared = {s.capability for s in ACTIONS.values() if s.capability}
+    return sorted(cap for cap in declared if sum(1 for caps, _ in bodies.values() if cap in caps) >= 2)
+
+
+@pytest.mark.parametrize("capability", _capabilities_under_test())
+def test_no_body_specific_action_names_under_a_shared_capability(capability: str) -> None:
+    bodies = _bodies()
+    holders = {name: impl for name, (caps, impl) in bodies.items() if capability in caps}
+    under_cap = {
+        name: {a for a in impl if ACTIONS[a].capability == capability if a in ACTIONS} for name, impl in holders.items()
+    }
+
+    forks = [
+        (a, b, sorted(under_cap[a] - under_cap[b]), sorted(under_cap[b] - under_cap[a]))
+        for a, b in itertools.combinations(sorted(under_cap), 2)
+        if not (under_cap[a] <= under_cap[b] or under_cap[b] <= under_cap[a])
+    ]
+    if not forks:
+        assert capability not in _ACCEPTED_FORKS, (
+            f"'{capability}' is on the accepted-forks list but no longer forks — delete the entry."
+        )
+        return
+
+    detail = "; ".join(
+        f"{a} has {only_a} that {b} lacks, {b} has {only_b} that {a} lacks" for a, b, only_a, only_b in forks
+    )
+    if capability in _ACCEPTED_FORKS:
+        pytest.xfail(f"known fork under '{capability}': {_ACCEPTED_FORKS[capability]} ({detail})")
+    pytest.fail(
+        f"the vocabulary forks under '{capability}': {detail}.\n"
+        "Two names for one concept, chosen by which robot you are standing in front of. Either "
+        "converge them onto one action name (body difference belongs in the parameter values), or "
+        "split the capability so the gate — not the name — carries the difference. If they really "
+        "are two different actions, record why in _ACCEPTED_FORKS."
+    )
+
+
+CONFIGS = ["configs/piper/piper.yaml", "configs/so101/so101.yaml", "configs/cruzr/cruzr.yaml"]
+
+
+def _ids(path: str) -> str:
+    return path.split("/")[1]
+
+
+@pytest.mark.parametrize("config", CONFIGS, ids=_ids)
+def test_planner_only_actions_all_come_from_the_shared_vocabulary(config):
+    session = build_session(config)
+    visible = _build_action_index(session.api, env=session.env, planner_only=True)
+    stray = sorted(set(visible) - set(ACTIONS))
+    assert not stray, (
+        f"{_ids(config)} exposes {stray} to the planner but they are not in the shared "
+        f"vocabulary. A body-specific tool must stay planner-invisible, or be promoted "
+        f"to an ActionSpec so every body means the same thing by it."
+    )
+
+
+@pytest.mark.parametrize("config", CONFIGS, ids=_ids)
+def test_dispatch_index_still_carries_the_body_specific_tools(config):
+    """Invisible ≠ unavailable: robot_control and scripts must still reach them."""
+    session = build_session(config)
+    dispatchable = _build_action_index(session.api, env=session.env)
+    visible = _build_action_index(session.api, env=session.env, planner_only=True)
+    assert set(visible) < set(dispatchable)
+
+
+def test_builtin_skills_only_name_actions_the_vocabulary_defines():
+    """Every ``action`` a SKILL.md prescribes must exist as a shared action.
+
+    A name that has drifted (renamed, merged away, demoted to a private method)
+    makes ``parse_sequence`` reject the whole expansion with ``unknown op`` — at
+    run time, on the robot. Catch it here instead.
+    """
+    from jiuwensymbiosis.agent.fast import DEFAULT_REGISTRY
+    from jiuwensymbiosis.agent.fast.sequence import KNOWN_SPECIAL_OPS
+
+    known = set(ACTIONS) | set(KNOWN_SPECIAL_OPS)
+    offenders: dict[str, set[str]] = {}
+    for skill in DEFAULT_REGISTRY.skills_markdown():
+        # Action names appear as `backticked_identifier` in the workflow tables.
+        named = set(re.findall(r"`([a-z_][a-z0-9_]*)`", skill["markdown"]))
+        # Only judge names that look like actions we might have moved: anything the
+        # vocabulary once had. Free prose (`robot_control`, `motion.base`, …) is not
+        # an action and must not be flagged.
+        suspects = {n for n in named if n in known or n in _RETIRED_ACTION_NAMES}
+        gone = {n for n in suspects if n not in known}
+        if gone:
+            offenders[skill["name"]] = gone
+    assert not offenders, f"SKILL.md names actions that no longer exist: {offenders}"
+
+
+# Names that used to be actions and were deliberately retired. Listing them keeps the
+# check above honest: a SKILL.md still mentioning one is a real bug, not free prose.
+_RETIRED_ACTION_NAMES = {"face_object", "face_surface"}

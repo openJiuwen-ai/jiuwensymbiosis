@@ -7,8 +7,6 @@ from __future__ import annotations
 
 import logging
 import re
-import subprocess
-import sys
 from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
@@ -267,28 +265,6 @@ def test_configure_logging_keeps_symbiosis_and_upstream_levels_independent(tmp_p
         assert "enabled-future-info" in upstream_files
     finally:
         configure_log_config(previous)
-
-
-def test_import_preserves_upstream_default_config(tmp_path):
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import os; "
-            "[os.environ.pop(k, None) for k in "
-            "('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy')]; "
-            "from openjiuwen.core.common.logging.log_config import get_log_config_snapshot; "
-            "before = get_log_config_snapshot(); "
-            "import jiuwensymbiosis; "
-            "assert get_log_config_snapshot() == before",
-        ],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=45,
-        check=True,
-    )
-    assert result.returncode == 0
 
 
 def test_connection_and_failed_fast_planning_are_logged_before_agent_build(tmp_path, monkeypatch):

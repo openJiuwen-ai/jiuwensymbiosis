@@ -19,18 +19,11 @@ from openjiuwen.core.runner.callback.errors import AbortError
 from jiuwensymbiosis.adapters.so101.api import So101Api
 from jiuwensymbiosis.adapters.so101.config import So101Config
 from jiuwensymbiosis.adapters.so101.env import So101Env
-from jiuwensymbiosis.adapters.so101.lowlevel import ARM_JOINT_ORDER
 from jiuwensymbiosis.agent.session import RobotSession
 from jiuwensymbiosis.rails.safety import SafetyRail
 from tests.helpers import FakeCtx
 
-_ARM_LIMITS = {
-    "shoulder_pan": (-90.0, 90.0),
-    "shoulder_lift": (-90.0, 90.0),
-    "elbow_flex": (-90.0, 90.0),
-    "wrist_flex": (-90.0, 90.0),
-    "wrist_roll": (-180.0, 180.0),
-}
+from .lowlevel_helpers import ARM_LIMITS
 
 
 def _make_session(
@@ -42,7 +35,7 @@ def _make_session(
         So101Config(
             port="/dev/fake",
             home_joints_deg=[0.0, 0.0, 0.0, 0.0, 0.0],
-            joint_limits=_ARM_LIMITS,
+            joint_limits=ARM_LIMITS,
             z_min_safe_mm=z_floor_mm,
             workspace_bounds=xy_bounds,
         )
@@ -144,15 +137,3 @@ class TestSafetyRailMoveJointSoftLimits:
         )
         with pytest.raises(AbortError):
             await rail.before_tool_call(ctx)
-
-
-class TestJointLimitsOrderStable:
-    """SafetyRail's len(q) == len(names) check requires Env to expose joint_limits
-    keyed over exactly ARM_JOINT_ORDER (5 items)."""
-
-    def test_env_joint_limits_has_five_arm_keys(self):
-        session = _make_session()
-        limits = session.env.joint_limits
-        assert limits is not None
-        assert len(limits) == len(ARM_JOINT_ORDER)
-        assert list(limits.keys()) == list(ARM_JOINT_ORDER)

@@ -8,10 +8,12 @@ import os
 import sys
 import tempfile
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+
+from tests.model_server import model_server, tool_call
+from tests.webrtc_helpers import connect_video_peer, make_video_peer
 
 pytestmark = [
     pytest.mark.integration,
@@ -32,7 +34,6 @@ async def test_jumper_shared_agent_motion_camera_video_and_stop(tmp_path, monkey
     if os.environ.get(prefix + "_INTEGRATION") != "1":
         pytest.skip("Opt-in " + body + " acceptance")
     import numpy as np
-    from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
     from PIL import Image
 
     from jiuwensymbiosis.agent.config import ModelSpec
@@ -58,7 +59,7 @@ async def test_jumper_shared_agent_motion_camera_video_and_stop(tmp_path, monkey
     runtime_directory = tempfile.TemporaryDirectory(prefix="sym-policy-", dir="/tmp")
     preview = preview_type(state_dir=Path(runtime_directory.name))
     service = PreviewStream(preview)
-    peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
+    peer = make_video_peer()
     report = {"model_service": "deterministic local HTTP fixture; real Agent and physics", "source": str(source)}
 
     async def wait(predicate, seconds=60):
@@ -100,45 +101,13 @@ async def test_jumper_shared_agent_motion_camera_video_and_stop(tmp_path, monkey
             ("capture_camera", {"camera_name": "head_cam"}),
         ]
 
-    class Model(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            count = sum(m.get("role") == "tool" for m in body.get("messages", []))
-            call = bool(body.get("tools")) and count < len(sequence)
-            if body.get("tools"):
-                requests.append(body)
-            message = {"role": "assistant", "content": "已完成测试动作并重新观察。"}
-            if call:
-                name, params = sequence[count]
-                message = {
-                    "role": "assistant",
-                    "content": None,
-                    "tool_calls": [
-                        {
-                            "id": f"call-{count}",
-                            "type": "function",
-                            "function": {"name": name, "arguments": json.dumps(params)},
-                        }
-                    ],
-                }
-            payload = json.dumps(
-                {
-                    "id": "jumper-test",
-                    "object": "chat.completion",
-                    "created": 1,
-                    "model": "jumper-test",
-                    "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls" if call else "stop"}],
-                    "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
-                }
-            ).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
+    def respond(_path, request):
+        if request.get("tools"):
+            requests.append(request)
+            count = sum(m.get("role") == "tool" for m in request["messages"])
+            if count < len(sequence):
+                return tool_call(f"call-{count}", *sequence[count])
+        return {"role": "assistant", "content": "已完成测试动作并重新观察。"}
 
     try:
         preview.configure(width=960, height=540, fps=30, scene_id=scene_id, backend="mujoco", robot_mode=body)
@@ -185,28 +154,22 @@ async def test_jumper_shared_agent_motion_camera_video_and_stop(tmp_path, monkey
                     assert camera["up"][2] > 0.8  # Exported camera must not look back into its own lens.
 
         # Real shared RobotSession, SDK tool dispatch and camera image injection.
-        with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            try:
-                model = ModelSpec(api_base=f"http://127.0.0.1:{server.server_port}/v1", model_name="jumper-test")
-                if rollers:
-                    chat = SimulationChat(service.status, preview=preview)
-                    chat.actions_enabled = True
-                    assert await chat.send("看一眼前方，向前滑行一秒并停稳，张开鸟喙，再看相机。", model)
-                    result = chat.last_execution
-                    assert result is not None
-                else:
-                    result = await asyncio.to_thread(
-                        run_agent_query,
-                        preview,
-                        model,
-                        "观察后依次前进20厘米、左移15厘米、左转0.5弧度、后退15厘米，再看相机。",
-                        output_dir=evidence / "agent",
-                    )
-            finally:
-                server.shutdown()
-                thread.join(2)
+        with model_server("jumper-test", respond) as api_base:
+            model = ModelSpec(api_base=api_base, model_name="jumper-test")
+            if rollers:
+                chat = SimulationChat(service.status, preview=preview)
+                chat.actions_enabled = True
+                assert await chat.send("看一眼前方，向前滑行一秒并停稳，张开鸟喙，再看相机。", model)
+                result = chat.last_execution
+                assert result is not None
+            else:
+                result = await asyncio.to_thread(
+                    run_agent_query,
+                    preview,
+                    model,
+                    "观察后依次前进20厘米、左移15厘米、左转0.5弧度、后退15厘米，再看相机。",
+                    output_dir=evidence / "agent",
+                )
         assert result["execution_status"] == "completed" and result["control_released"]
         assert len(result["actions"]) == len(sequence) - 2 and len(result["frames"]) == 2
         for action in result["actions"]:
@@ -264,19 +227,14 @@ async def test_jumper_shared_agent_motion_camera_video_and_stop(tmp_path, monkey
             camera_name="head_cam",
         )
         await wait(lambda: preview.status().get("config_revision") == configured["requested_config_revision"])
-        incoming = asyncio.Queue()
-        peer.on("track", incoming.put_nowait)
-        peer.addTransceiver("video", direction="recvonly")
-        await peer.setLocalDescription(await peer.createOffer())
-        answer = await service.offer(peer.localDescription.sdp)
-        await peer.setRemoteDescription(RTCSessionDescription(answer["sdp"], answer["type"]))
-        track = await asyncio.wait_for(incoming.get(), 15)
+        answer, track = await connect_video_peer(peer, service, track_timeout=15)
+        session_id = answer["session_id"]
         video = await asyncio.wait_for(track.recv(), 15)
         assert (video.width, video.height) == (640, 480)
         if body == "microduck" and "head_pose" in controls:
             live = preview.status()
             manual = await service.policy_action(
-                answer["session_id"],
+                session_id,
                 "head_pose",
                 {"head_yaw": -0.2},
                 live["scene"]["instance_id"],
@@ -284,7 +242,7 @@ async def test_jumper_shared_agent_motion_camera_video_and_stop(tmp_path, monkey
             )
             assert manual["ok"] and manual["settled"]
             report["manual_policy_action"] = manual
-        await service.disconnect(answer["session_id"])
+        await service.disconnect(session_id)
         report["head_camera_webrtc"] = True
 
         # Cancelling a moving Agent session must command zero and confirm a stop.

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import sys
 import textwrap
@@ -192,6 +193,29 @@ def test_file_only_routes_do_not_gain_console_output(upstream, tmp_path, capsys)
     assert "file-only-route" in _contents(tmp_path / "upstream")
 
 
+def _run_logging_probe(tmp_path, script, *args):
+    env = os.environ.copy()
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        env.pop(name, None)
+    result = subprocess.run(
+        [sys.executable, "-c", script, *args], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=45
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result
+
+
+def test_import_preserves_upstream_default_config(tmp_path):
+    _run_logging_probe(
+        tmp_path,
+        textwrap.dedent("""\
+            from openjiuwen.core.common.logging.log_config import get_log_config_snapshot
+            before = get_log_config_snapshot()
+            import jiuwensymbiosis
+            assert get_log_config_snapshot() == before
+        """),
+    )
+
+
 @pytest.mark.parametrize("host_console", [False, True])
 def test_plain_loggers_use_upstream_level_without_changing_host_root(tmp_path, host_console):
     script = textwrap.dedent(
@@ -226,14 +250,7 @@ def test_plain_loggers_use_upstream_level_without_changing_host_root(tmp_path, h
         upstream.removeHandler(own_console)
         """
     )
-    result = subprocess.run(
-        [sys.executable, "-c", script, str(host_console)],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=45,
-        check=True,
-    )
+    result = _run_logging_probe(tmp_path, script, str(host_console))
     output = result.stdout + result.stderr
     for marker in ("upstream-info", "upstream-warning", "own-console-warning", "sym-warning"):
         assert output.count(marker) == 1
@@ -251,9 +268,6 @@ def test_import_preserves_preconfigured_upstream_backend(backend, console, tmp_p
     config = _upstream_config(backend, tmp_path / "upstream", console)
     script = textwrap.dedent("""\
         import logging
-        import os
-        for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'):
-            os.environ.pop(key, None)
         # Isolate the adapter from pymilvus's unrelated import-time dictConfig.
         import pymilvus
         from openjiuwen.core.common.logging import LogManager, llm_logger
@@ -281,10 +295,7 @@ def test_import_preserves_preconfigured_upstream_backend(backend, console, tmp_p
         configure_openjiuwen_logging(20)
         llm_logger.info('visible-info')
     """).replace("CONFIG", repr(config))
-    result = subprocess.run(
-        [sys.executable, "-c", script], cwd=tmp_path, capture_output=True, text=True, timeout=45, check=False
-    )
-    assert result.returncode == 0, result.stderr
+    result = _run_logging_probe(tmp_path, script)
     output = result.stdout + result.stderr
     files = _contents(tmp_path)
     assert "hidden-" not in output + files

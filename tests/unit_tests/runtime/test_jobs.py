@@ -1,12 +1,15 @@
 """Runtime uses its real store/admission with fake sessions and task execution."""
 
+from __future__ import annotations
+
 import gc
 import logging
+import sys
 import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -271,3 +274,67 @@ def test_next_job_cannot_enter_until_finalization_and_logs_are_detached(runtime,
     first_events = str(runtime.read_events(first["job_id"], limit=1000))
     assert "message for first-job" in first_events
     assert "second-job" not in first_events
+
+
+def test_runtime_public_task_flow_uses_mock_session_without_private_registry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from jiuwensymbiosis.adapters._common.builder import make_builder
+    from jiuwensymbiosis.env.mock import MockArmEnv
+    from tests.mocks.mock_api import MockApi
+
+    adapter_name = "runtime_public_smoke"
+    module_name = f"jiuwensymbiosis.adapters.{adapter_name}"
+
+    @dataclass(frozen=True)
+    class MockConfig:
+        name: str = "runtime-public-smoke"
+
+        @classmethod
+        def from_dict(cls, data: dict) -> MockConfig:
+            return cls(name=str(data.get("name", "runtime-public-smoke")))
+
+        @classmethod
+        def from_yaml(cls, _path: str | Path) -> MockConfig:
+            return cls()
+
+    class MockEnv(MockArmEnv):
+        def __init__(self, _config: MockConfig) -> None:
+            super().__init__()
+
+    module = ModuleType(module_name)
+    builder = make_builder(
+        MockConfig,
+        MockEnv,
+        MockApi,
+        resource_keys=lambda _config: ("device:runtime-public-smoke",),
+    )
+    setattr(module, f"build_{adapter_name}_session", builder)
+    monkeypatch.setitem(sys.modules, module_name, module)
+    monkeypatch.chdir(tmp_path)
+
+    config = tmp_path / "robot.yaml"
+    config.write_text(
+        "adapter: runtime_public_smoke\nname: runtime-public-smoke\nagent:\n  execution:\n    mode: stepagent\n",
+        encoding="utf-8",
+    )
+    runtime = Runtime(tmp_path / "workspace", resource_directory=tmp_path / "resource-locks")
+    monkeypatch.setattr(
+        worker,
+        "run_robot_task",
+        lambda *_args, **_kwargs: {"result_type": "success", "output": "mock task completed"},
+    )
+    try:
+        binding = runtime.prepare_binding(config)
+        accepted = runtime.submit_task(binding.binding_id, "runtime-public-request", "test task")
+        final = runtime.wait_for_job(accepted["job_id"], timeout=10)
+
+        assert final["phase"] == "succeeded"
+        assert final["cleanup"]["released"]
+        assert final["result"]["result"] == {"result_type": "success", "output": "mock task completed"}
+        event_kinds = {event["kind"] for event in runtime.read_events(accepted["job_id"], limit=128)["events"]}
+        assert {"accepted", "run_started", "run_finished"} <= event_kinds
+        assert not runtime.get_runtime_state()["busy"]
+    finally:
+        runtime.close(timeout=10)
+        runtime.store.close()

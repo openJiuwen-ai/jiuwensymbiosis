@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.webrtc_helpers import connect_video_peer, make_video_peer
+
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(
@@ -20,7 +22,6 @@ pytestmark = [
 
 async def test_macos_demo_video_camera_resize_reconnect_and_cleanup(tmp_path):
     import numpy as np
-    from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
     from PIL import Image
 
     from jiuwensymbiosis.simulators.common.preview import SimulationPreview
@@ -41,15 +42,9 @@ async def test_macos_demo_video_camera_resize_reconnect_and_cleanup(tmp_path):
                 await asyncio.sleep(0.1)
 
     async def connect():
-        pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
+        pc = make_video_peer()
         clients.append(pc)
-        incoming = asyncio.Queue()
-        pc.on("track", incoming.put_nowait)
-        pc.addTransceiver("video", direction="recvonly")
-        await pc.setLocalDescription(await pc.createOffer())
-        answer = await service.offer(pc.localDescription.sdp)
-        await pc.setRemoteDescription(RTCSessionDescription(sdp=answer["sdp"], type="answer"))
-        track = await asyncio.wait_for(incoming.get(), 10)
+        answer, track = await connect_video_peer(pc, service, track_timeout=10)
         frame = await asyncio.wait_for(track.recv(), 30)
         return answer["session_id"], track, frame
 

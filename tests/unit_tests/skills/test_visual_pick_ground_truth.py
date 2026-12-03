@@ -1,33 +1,50 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Ground-truth visual_pick end-to-end test: real perception pipeline vs mock scene.
+"""Ground-truth visual_pick tests using synthetic scenes and the Fast runner.
 
 Verifies the full perception → projection → motion closed loop against known
 ground truth, using ``SceneMockApi`` which runs the real ``detect_and_centroid``
 + ``pixel_and_depth_to_camera_xyz`` pipeline against a ``MockScene``'s rendered
 frames. No hardware, no detector subprocess — purely synthetic and deterministic.
 
-The workflow driver (``run_visual_pick_flow``) is imported from
-``test_visual_pick_flow`` to avoid duplication.
+The cases run a fixed plan for the parallel-gripper branch of visual_pick.
 """
 
 from __future__ import annotations
 
 import pytest
 
+from jiuwensymbiosis.agent.fast.runner import TrackingConfig, run_sequence
+from jiuwensymbiosis.agent.fast.sequence import parse_sequence
+from jiuwensymbiosis.agent.session import RobotSession
 from jiuwensymbiosis.env.mock import MockArmEnv
 from tests.mocks.mock_scene import MockObject, MockScene
 from tests.mocks.scene_api import SceneMockApi
-from tests.unit_tests.skills.test_visual_pick_flow import run_visual_pick_flow
 
 
-def _make_scene_api(obj: MockObject) -> tuple[MockArmEnv, SceneMockApi]:
+def _make_scene_api(obj: MockObject, *, grasp_z_offset_mm: float = 0.0) -> tuple[MockArmEnv, SceneMockApi]:
     """Build a MockArmEnv + SceneMockApi with one object in the scene."""
     scene = MockScene(objects=[obj])
     env = MockArmEnv(scene=scene)
-    api = SceneMockApi(env)
+    api = SceneMockApi(env, grasp_z_offset_mm=grasp_z_offset_mm)
     return env, api
+
+
+def _run_visual_pick_plan(api: SceneMockApi, object_name: str) -> dict:
+    xy = {"x": "target.x", "y": "target.y"}
+    raw = [
+        {"op": "home"},
+        {"op": "open_gripper"},
+        {"op": "get_grasp_info_simple", "params": {"object_name": object_name}, "bind": "target"},
+        {"op": "goto_xyzr", "params": {**xy, "z": "target.grasp_z + 40"}},
+        {"op": "goto_xyzr", "params": {**xy, "z": "target.grasp_z"}},
+        {"op": "close_gripper"},
+        {"op": "goto_xyzr", "params": {**xy, "z": "target.grasp_z + 60"}},
+    ]
+    steps = parse_sequence(raw, allowed_ops={step["op"] for step in raw})
+    session = RobotSession(env=api.env, api=api, name="visual-pick-scene")
+    return run_sequence(session, steps, config=TrackingConfig(settle_grip_s=0.0))
 
 
 class TestGroundTruthProjection:
@@ -104,8 +121,8 @@ class TestGroundTruthVisualPickFlow:
             color=(255, 0, 0),
         )
         env, api = _make_scene_api(obj)
-        det = run_visual_pick_flow(api, "red box")
-        assert det["ok"] is True
+        result = _run_visual_pick_plan(api, "red box")
+        assert result["ok"] is True and result["steps_done"] == 7
         log = env._move_log
         assert len(log) == 4  # [home, approach, descend, lift]
         descend = log[-2]
@@ -115,17 +132,40 @@ class TestGroundTruthVisualPickFlow:
         # descend z must match grasp_z = object height + offset(0)
         assert descend["z"] == pytest.approx(30.0, abs=3.0)
 
-    def test_lift_step_above_descend(self):
+    def test_approach_descend_and_lift_use_grasp_height(self):
         obj = MockObject(
             name="red box",
             base_xy_mm=(230.0, 0.0),
-            size_mm=(40.0, 40.0, 30.0),
+            size_mm=(40.0, 40.0, 50.0),
             color=(255, 0, 0),
         )
+        env, api = _make_scene_api(obj, grasp_z_offset_mm=-5.0)
+
+        result = _run_visual_pick_plan(api, "red box")
+
+        assert result["ok"] is True
+        home, approach, descend, lift = env._move_log
+        assert home["x"] == pytest.approx(env._home["x"])
+        assert home["z"] == pytest.approx(env._home["z"])
+        # The object top is 50 mm and grasp_z is 45 mm.
+        assert [approach["z"], descend["z"], lift["z"]] == pytest.approx([85.0, 45.0, 105.0], abs=2.0)
+        assert env._pose == lift
+        assert [lift["x"], lift["y"]] == pytest.approx([230.0, 0.0], abs=3.0)
+
+    def test_missing_target_releases_and_homes_without_approaching(self):
+        obj = MockObject("red box", (230.0, 0.0), (40.0, 40.0, 30.0), (255, 0, 0))
         env, api = _make_scene_api(obj)
-        run_visual_pick_flow(api, "red box")
-        log = env._move_log
-        assert log[-1]["z"] > log[-2]["z"]
+
+        result = _run_visual_pick_plan(api, "yellow sphere")
+
+        assert result["ok"] is False
+        assert [step["op"] for step in result["steps"]] == ["home", "open_gripper", "get_grasp_info_simple"]
+        assert not result["steps"][-1]["ok"]
+        assert "target" not in result["env_keys"]
+        assert len(env._move_log) == 2
+        assert all(move["x"] == pytest.approx(env._home["x"]) for move in env._move_log)
+        assert api._call_log[-2] in ("deactivate_suction", "open_gripper")
+        assert not env._suction
 
 
 class TestMultiObjectScene:

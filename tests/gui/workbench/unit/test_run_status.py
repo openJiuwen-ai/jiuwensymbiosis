@@ -1,11 +1,18 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""run_status:结束结果 → 徽章/叙述判定(纯逻辑,不实例化任何 UI 控件)。"""
+"""Presentation of run status, tool results, and image previews."""
 
 from __future__ import annotations
 
-from jiuwensymbiosis_gui.workbench import run_status
+import base64
+import io
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from jiuwensymbiosis_gui.workbench import humanize, imaging, run_status
 
 
 def test_incomplete_message_explains_max_iterations_in_chinese():
@@ -121,3 +128,110 @@ def test_outcome_fast_path_success_is_green():
     result = {"ok": True, "result": {"ok": True, "steps_done": 13, "steps": [{"i": 0, "op": "home", "ok": True}]}}
     outcome = run_status.outcome_from_result(result)
     assert outcome.status == "成功" and outcome.narration == "完成"
+
+
+def test_friendly_label_known_tool():
+    assert humanize.friendly_label("goto_xyzr", {"x": 1}) == "移动机械臂"
+    assert humanize.friendly_label("home") == "回到初始位置"
+    assert humanize.friendly_label("close_gripper") == "闭合夹爪抓取"
+
+
+def test_friendly_label_unknown_falls_back_to_name():
+    assert humanize.friendly_label("some_new_tool") == "some_new_tool"
+
+
+def test_object_hint_appended_for_detection():
+    label = humanize.friendly_label("get_grasp_info_simple", {"object_name": "black box"})
+    assert label == "识别并定位物体「black box」"
+
+
+def test_unwrap_robot_control():
+    name, params = humanize.unwrap_robot_control("robot_control", {"action": "goto_xyzr", "params": {"x": 5}})
+    assert name == "goto_xyzr"
+    assert params == {"x": 5}
+
+
+def test_unwrap_passthrough_for_plain_tool():
+    name, params = humanize.unwrap_robot_control("home", {})
+    assert name == "home"
+    assert params == {}
+
+
+def test_label_unwraps_robot_control():
+    assert humanize.friendly_label("robot_control", {"action": "close_gripper", "params": {}}) == "闭合夹爪抓取"
+
+
+def test_narration_is_a_sentence():
+    assert humanize.narration("home").startswith("正在")
+    assert "回到初始位置" in humanize.narration("home")
+
+
+def test_frame_after_tools_contains_motion_and_grasp():
+    assert "goto_xyzr" in humanize.FRAME_AFTER_TOOLS
+    assert "close_gripper" in humanize.FRAME_AFTER_TOOLS
+    assert "get_pose" not in humanize.FRAME_AFTER_TOOLS
+
+
+def test_unwrap_parses_json_string_tool_args():
+    """openjiuwen 常以 JSON 字符串传 tool_args;应解析出真实参数而非丢成 {}。"""
+    name, params = humanize.unwrap_robot_control("goto_xyzr", '{"x": 385.8, "y": -6.0, "z": 148.0}')
+    assert name == "goto_xyzr"
+    assert params == {"x": 385.8, "y": -6.0, "z": 148.0}
+
+
+def test_unwrap_parses_json_string_robot_control():
+    """robot_control 以 JSON 字符串传入时也应解包出 action + params。"""
+    name, params = humanize.unwrap_robot_control(
+        "robot_control", '{"action": "goto_xyzr", "params": {"x": 1, "y": 2, "z": 80}}'
+    )
+    assert name == "goto_xyzr"
+    assert params == {"x": 1, "y": 2, "z": 80}
+
+
+def test_unwrap_bad_json_string_falls_back_to_empty():
+    """非法 JSON 字符串不应抛异常,回落到空参数。"""
+    name, params = humanize.unwrap_robot_control("goto_xyzr", "not json{")
+    assert name == "goto_xyzr"
+    assert params == {}
+
+
+def test_friendly_label_from_json_string_args():
+    """标签也应能从 JSON 字符串参数里提取物体名。"""
+    label = humanize.friendly_label("get_grasp_info_simple", '{"object_name": "black box"}')
+    assert label == "识别并定位物体「black box」"
+
+
+def test_jpeg_bytes_have_jpeg_magic():
+    frame = np.zeros((4, 6, 3), dtype=np.uint8)
+    data = imaging.ndarray_to_jpeg_bytes(frame)
+    assert data[:2] == b"\xff\xd8"  # JPEG SOI marker
+
+
+def test_data_uri_prefix_and_roundtrip_size():
+    frame = np.zeros((8, 5, 3), dtype=np.uint8)
+    uri = imaging.to_data_uri(frame)
+    assert uri.startswith("data:image/jpeg;base64,")
+    decoded = base64.b64decode(uri.split(",", 1)[1])
+    img = Image.open(io.BytesIO(decoded))
+    assert img.size == (5, 8)  # PIL size is (width, height)
+
+
+def test_grayscale_frame_supported():
+    frame = np.zeros((4, 4), dtype=np.uint8)
+    uri = imaging.to_data_uri(frame)
+    assert uri.startswith("data:image/jpeg;base64,")
+
+
+def test_rgba_frame_flattened_to_rgb():
+    frame = np.zeros((4, 4, 4), dtype=np.uint8)
+    assert imaging.ndarray_to_jpeg_bytes(frame)[:2] == b"\xff\xd8"
+
+
+def test_non_uint8_frame_is_clipped():
+    frame = np.full((3, 3, 3), 300, dtype=np.int32)
+    assert imaging.ndarray_to_jpeg_bytes(frame)[:2] == b"\xff\xd8"
+
+
+def test_unsupported_shape_raises():
+    with pytest.raises(ValueError, match="unsupported frame shape"):
+        imaging.ndarray_to_jpeg_bytes(np.zeros((2, 2, 5), dtype=np.uint8))

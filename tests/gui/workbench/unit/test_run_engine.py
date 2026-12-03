@@ -18,7 +18,7 @@ from jiuwensymbiosis_gui.workbench.run_engine import (
     default_workspace,
     strip_vision_services,
 )
-from tests.mocks.mock_session import make_mock_session
+from tests.helpers import make_mock_session
 
 
 @pytest.fixture(autouse=True)
@@ -48,7 +48,7 @@ class Binding:
 @pytest.fixture
 def running_engine(tmp_path, monkeypatch):
     runtime = Runtime(tmp_path, resource_directory=tmp_path / "locks")
-    binding = Binding(str(tmp_path), make_mock_session())
+    binding = Binding(str(tmp_path), make_mock_session(name="test_mock"))
 
     def prepare(*args, **kwargs):
         runtime._bindings[binding.binding_id] = binding

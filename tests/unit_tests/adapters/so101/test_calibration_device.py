@@ -20,7 +20,7 @@ from jiuwensymbiosis.calibration.domain.ports import (
     ManualGuidanceRecoveryError,
 )
 from jiuwensymbiosis.calibration.integration.integration import load_adapter_spec
-from tests.unit_tests.calibration.test_adapter_conformance import (
+from tests.unit_tests.calibration.adapter_conformance import (
     AdapterConformanceCase,
     assert_calibration_conformance,
 )
@@ -28,7 +28,7 @@ from tests.unit_tests.calibration.test_adapter_conformance import (
 
 class _Driver:
     """Fake of the driver's ``HandGuidingDriver`` surface — the orchestration it
-    stands in for is covered by ``test_lowlevel.TestHandGuiding``."""
+    stands in for is covered by ``test_lowlevel_lifecycle.TestHandGuiding``."""
 
     intrinsics = np.array([[600.0, 0.0, 320.0], [0.0, 600.0, 240.0], [0.0, 0.0, 1.0]])
 

@@ -1,6 +1,8 @@
-# coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""Client -> HTTP application contract using a deterministic model stub."""
+
+"""Vision server schema, inference admission and client/server integration."""
+
+from __future__ import annotations
 
 import asyncio
 import threading
@@ -209,3 +211,47 @@ def test_edge_boxes_are_clipped_before_segmentation_and_client_validation(monkey
     assert [result["label"] for result in results] == ["chair", "bed"]
     assert all(result["mask"].any() and result["mask"].shape == (10, 10) for result in results)
     assert sam_boxes == (expected if use_sam2 else [])
+
+
+class TestNormalizePrompt:
+    def test_lowercase(self):
+        assert server._normalize_prompt("A Box") == "a box ."
+
+    def test_adds_period(self):
+        assert server._normalize_prompt("box") == "box ."
+
+    def test_already_has_period(self):
+        result = server._normalize_prompt("a box.")
+        assert result.endswith(".")
+
+
+class TestBoxToMask:
+    def test_basic(self):
+        mask = server._box_to_mask(np.array([10.0, 20.0, 50.0, 60.0]), 100, 100)
+        assert mask.shape == (100, 100)
+        assert mask[20:60, 10:50].any()
+
+
+class TestEndpoints:
+    @pytest.mark.asyncio
+    async def test_health(self):
+        from httpx import ASGITransport, AsyncClient
+
+        transport = ASGITransport(app=server.app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            resp = await ac.get("/v1/health", headers={"X-Request-ID": "health-check"})
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["schema_version"] == 1
+            assert data["request_id"] == "health-check"
+            assert data["result"]["service"] == "vision"
+            assert data["result"]["status"] in {"ready", "loading"}
+
+    @pytest.mark.asyncio
+    async def test_segment_missing_fields(self):
+        from httpx import ASGITransport, AsyncClient
+
+        transport = ASGITransport(app=server.app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            resp = await ac.post("/v1/segment", json={})
+            assert resp.status_code == 422

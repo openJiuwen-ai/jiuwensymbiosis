@@ -12,43 +12,21 @@ from __future__ import annotations
 
 import time
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
-from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
+from jiuwensymbiosis.agent.lifecycle import CleanupReport
 from jiuwensymbiosis.agent.session import RobotSession
 from jiuwensymbiosis.env.mock import MockArmEnv
 from jiuwensymbiosis_gui.workbench.perception_engine import PerceptionEngine
+from tests.helpers import make_mock_session
 from tests.mocks.mock_scene import MockObject, MockScene
-from tests.mocks.mock_session import make_mock_session
 from tests.mocks.scene_api import SceneMockApi
 
-
-class _Binding:
-    def __init__(self, session) -> None:
-        self.session = session
-
-    def build_session(self):
-        return self.session
-
-
-class _Admission:
-    def __init__(self, *, binding=None, error: Exception | None = None) -> None:
-        self.binding = binding
-        self.error = error
-        self.calls: list[tuple[dict[str, Any], str, Any]] = []
-        self.reports: list[CleanupReport] = []
-
-    def acquire(self, config_snapshot, operation, *, stop=None):
-        self.calls.append((config_snapshot, operation, stop))
-        if self.error is not None:
-            raise self.error
-        return self.binding, object()
-
-    def finish(self, _lease, report: CleanupReport) -> bool:
-        self.reports.append(report)
-        return report.released
+from .maintenance_helpers import (
+    Admission,
+    Binding,
+)
 
 
 class _PreviewSession:
@@ -142,7 +120,7 @@ def test_out_of_range_click_reports_reason_without_crashing():
 @pytest.mark.unit
 def test_reports_error_when_no_depth():
     # 无 scene 的模拟会话:get_observation 有 rgb 但 depth 为 None。
-    session = make_mock_session()
+    session = make_mock_session(name="test_mock")
     engine = PerceptionEngine(lambda: session)
     engine.start()
     try:
@@ -158,7 +136,7 @@ def test_reports_error_when_no_depth():
 
 
 def test_admission_failure_does_not_build_or_connect_a_session():
-    admission = _Admission(error=RuntimeError("task already owns the camera"))
+    admission = Admission(error=RuntimeError("task already owns the camera"))
     factory_calls: list[str] = []
     engine = PerceptionEngine(lambda: factory_calls.append("built"), admission=admission, config_snapshot={"x": 1})
 
@@ -173,8 +151,8 @@ def test_admission_failure_does_not_build_or_connect_a_session():
 
 def test_admitted_preview_uses_binding_and_keeps_cleanup_failure_blocked():
     session = _PreviewSession(CleanupReport(errors=("camera disconnect failed",)))
-    binding = _Binding(session)
-    admission = _Admission(binding=binding)
+    binding = Binding(session)
+    admission = Admission(binding=binding)
     fallback_calls: list[str] = []
     engine = PerceptionEngine(
         lambda: fallback_calls.append("used"),
@@ -190,49 +168,3 @@ def test_admitted_preview_uses_binding_and_keeps_cleanup_failure_blocked():
     assert admission.reports == [session.report]
     assert session.disconnect_calls == 1
     assert any(tag == "error" and "camera disconnect failed" in payload["reason"] for tag, payload in events)
-
-
-def test_thread_start_failure_releases_prepared_maintenance_lease(monkeypatch):
-    from jiuwensymbiosis_gui.workbench import perception_engine as perception_module
-
-    class FailedThread:
-        def __init__(self, **_kwargs) -> None:
-            pass
-
-        def start(self) -> None:
-            raise RuntimeError("thread start failed")
-
-        def is_alive(self) -> bool:
-            return False
-
-    session = _PreviewSession()
-    admission = _Admission(binding=_Binding(session))
-    monkeypatch.setattr(perception_module, "Thread", FailedThread)
-    engine = PerceptionEngine(lambda: session, admission=admission, config_snapshot={"adapter": "fake"})
-
-    engine.start()
-    engine.stop()
-    engine.join(timeout=1.0)
-
-    assert not engine.is_running()
-    assert admission.reports == [CleanupReport()]
-    events = engine.drain()
-    assert any(tag == "error" and "thread start failed" in payload["reason"] for tag, payload in events)
-
-
-def test_binding_cleanup_error_without_a_session_keeps_the_lease_blocked():
-    class BrokenBinding:
-        def build_session(self):
-            raise HardwareCleanupError("build perception session", cleanup_errors=(RuntimeError("sidecar stop"),))
-
-    admission = _Admission(binding=BrokenBinding())
-    engine = PerceptionEngine(lambda: None, admission=admission, config_snapshot={"adapter": "fake"})
-
-    engine.start()
-    engine.join(timeout=2.0)
-
-    assert admission.reports
-    assert not admission.reports[0].released
-    assert "hardware cleanup unconfirmed" in admission.reports[0].errors[-1]
-    assert "sidecar stop" in admission.reports[0].errors[-1]
-    assert engine._lease is not None

@@ -1,39 +1,29 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Tests for jiuwensymbiosis.adapters.so101.env and api (no LeRobot).
-
-Covers:
-- So101Env capabilities, read-only property setters (AttributeError), joint_limits
-  ordering over ARM_JOINT_ORDER, observation extra.
-- So101Api structure: every declared action present and carrying its contract.
-- So101Api delegates: open/close_gripper -> set_end_effector, goto_pose(pose) ->
-  move_to_flange(So101Pose), goto_xyzr preserves r.
-- build_robot_tools gating: SO-101 tools emitted only for the milestone-A caps.
-"""
+"""So101 env api tests."""
 
 from __future__ import annotations
 
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from xml.etree import ElementTree
 
 import numpy as np
 import pytest
 
+from jiuwensymbiosis.adapters.so101 import lowlevel
 from jiuwensymbiosis.adapters.so101.api import So101Api
 from jiuwensymbiosis.adapters.so101.config import So101Config
 from jiuwensymbiosis.adapters.so101.env import So101Env
 from jiuwensymbiosis.adapters.so101.geometry import So101Pose
 from jiuwensymbiosis.adapters.so101.lowlevel import ARM_JOINT_ORDER, So101PreDispatchError
+from jiuwensymbiosis.errors import error_code
+from scripts.smoke_test_adapter import smoke_test_api
 
-_ARM_LIMITS = {
-    "shoulder_pan": (-90.0, 90.0),
-    "shoulder_lift": (-90.0, 90.0),
-    "elbow_flex": (-90.0, 90.0),
-    "wrist_flex": (-90.0, 90.0),
-    "wrist_roll": (-180.0, 180.0),
-}
+from .lowlevel_helpers import ARM_LIMITS
 
 
 def _make_env(*, camera_serial: str | None = None) -> So101Env:
@@ -41,7 +31,7 @@ def _make_env(*, camera_serial: str | None = None) -> So101Env:
         So101Config(
             port="/dev/fake",
             home_joints_deg=[0.0, 0.0, 0.0, 0.0, 0.0],
-            joint_limits=_ARM_LIMITS,
+            joint_limits=ARM_LIMITS,
             safety_validated=True,
             camera_serial=camera_serial,
         )
@@ -489,6 +479,13 @@ class TestSo101ApiDelegates:
         pose = [c for c in driver.log if c[0] == "move"][0][1]
         assert (pose.rx, pose.ry, pose.rz) == (180.0, 0.0, 7.0)
 
+    def test_goto_xyzr_rejects_nonnumeric_orientation_before_motion(self):
+        api, _env, driver = _build_api()
+        with pytest.raises(So101PreDispatchError, match="orientation overrides must be numeric") as exc_info:
+            api.goto_xyzr(10.0, 20.0, 30.0, r="bad")
+        assert error_code(exc_info.value) == ""
+        assert not any(call[0] == "move" for call in driver.log)
+
     def test_goto_xyzr_grasp_policy_uses_calibrated_orientation(self):
         api, env, driver = _build_api()
         env.cfg.grasp_orientation = {"rx": 150.0, "ry": -12.0, "rz": 80.0}
@@ -615,3 +612,63 @@ class TestSo101ReverseProjection:
         api, _env, _driver = _build_api()
         # tf_base_cam = eye → base z<=0 ⇒ camera-frame z<=0 ⇒ not projectable.
         assert api._project_base_to_pixel([10.0, 20.0, -5.0]) is None
+
+
+@pytest.fixture(scope="module")
+def smoke_results():
+    """Exercise the tool surface once with detection kept fully in-process."""
+    api, env, _driver = _build_api()
+    api._seg_fn = lambda _image, *, text_prompt: []
+    return smoke_test_api(api, env=env)
+
+
+class TestSmokeEveryTool:
+    def test_all_emitted_tools_run_and_serialize(self, smoke_results):
+        failures = [r for r in smoke_results if r["status"] == "fail"]
+        assert not failures, "smoke_test_api failures: " + "; ".join(f"{r['name']}: {r.get('error')}" for r in failures)
+
+        # The milestone-A tool set must have been exercised (pass or skip).
+        names = {r["name"] for r in smoke_results}
+        for expected in ("home", "goto_xyzr", "goto_pose", "open_gripper", "close_gripper"):
+            assert expected in names, f"smoke harness did not visit tool {expected}"
+
+    def test_expected_tool_names(self, smoke_results):
+        names = {r["name"] for r in smoke_results}
+        # Motion + grasp + vision tools all emitted (capabilities intersect).
+        for expected in (
+            "home",
+            "goto_xyzr",
+            "goto_pose",
+            "open_gripper",
+            "close_gripper",
+            "get_grasp_info_simple",
+            "pixel_to_base_xyz",
+            "get_image",
+            "analyze_scene",
+        ):
+            assert expected in names, f"smoke harness did not visit tool {expected}"
+
+
+def test_packaged_urdf_is_kinematics_only():
+    urdf_path = Path(lowlevel.__file__).resolve().parent / "description" / "so101_new_calib.urdf"
+    root = ElementTree.parse(urdf_path).getroot()
+
+    assert {link.attrib["name"] for link in root.findall("./link")} == {
+        "base_link",
+        "shoulder_link",
+        "upper_arm_link",
+        "lower_arm_link",
+        "wrist_link",
+        "gripper_link",
+        "gripper_frame_link",
+    }
+    assert {joint.attrib["name"] for joint in root.findall("./joint")} == {
+        "shoulder_pan",
+        "shoulder_lift",
+        "elbow_flex",
+        "wrist_flex",
+        "wrist_roll",
+        "gripper_frame_joint",
+    }
+    for tag in ("inertial", "visual", "collision", "mesh", "transmission", "material"):
+        assert root.find(f".//{tag}") is None

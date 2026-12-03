@@ -12,6 +12,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from jiuwensymbiosis.calibration.artifacts import artifacts
+from jiuwensymbiosis.calibration.domain.models import Station, ViewDetection
 from jiuwensymbiosis.utils.geometry import make_transform
 
 
@@ -196,3 +198,134 @@ class TestAdapterSpecDiscovery:
         from jiuwensymbiosis.calibration.integration.integration import CalibrationAdapterSpec
 
         assert isinstance(module.CALIBRATION_ADAPTER_SPEC, CalibrationAdapterSpec)
+
+
+class TestAdapterPackage:
+    """The Jiuwen integration bridge owns adapter package normalization."""
+
+    def test_normalises_config_submodule_to_package(self):
+        from jiuwensymbiosis.calibration.integration.integration import adapter_package
+
+        assert adapter_package("jiuwensymbiosis.adapters.piper.config") == "jiuwensymbiosis.adapters.piper"
+        assert adapter_package("jiuwensymbiosis.adapters.so101") == "jiuwensymbiosis.adapters.so101"
+
+    def test_normalises_env_submodule_to_package(self):
+        from jiuwensymbiosis.calibration.integration.integration import adapter_package
+
+        assert adapter_package("jiuwensymbiosis.adapters.piper.env") == "jiuwensymbiosis.adapters.piper"
+
+    def test_rejects_unrelated_prefix(self):
+        from jiuwensymbiosis.calibration.integration.integration import adapter_package
+
+        with pytest.raises(ValueError, match="not under"):
+            adapter_package("some.other.module")
+        with pytest.raises(ValueError):
+            adapter_package("jiuwensymbiosis.env.base")
+
+
+class TestAdapterLoaderHook:
+    """Adapters expose load_calibration_artifact; the reload gate uses it."""
+
+    def _good_stations(self, n=6):
+        import numpy as np
+        from scipy.spatial.transform import Rotation
+
+        from jiuwensymbiosis.utils.geometry import make_transform
+
+        rng = np.random.default_rng(1)
+        tf_base_cam = np.eye(4)
+        tf_base_cam[:3, 3] = [300, 0, 500]
+        tf_ft = np.eye(4)
+        tf_ft[:3, 3] = [0, 0, 150]
+        out = []
+        for _ in range(n):
+            R = Rotation.random(random_state=rng).as_matrix()
+            t = rng.uniform([-100, -100, 300], [100, 100, 500])
+            tf_bf = make_transform(R, t)
+            tf_cam = np.linalg.inv(tf_base_cam) @ tf_bf @ tf_ft
+            out.append(Station(tf_base_flange=tf_bf, detection=ViewDetection(ok=True, tf_cam_target=tf_cam)))
+        return out, tf_base_cam
+
+    def test_piper_hook_loads_schema2(self, tmp_path):
+        """Piper publishes and reloads its wrist-camera frame (``T_flange_cam``)."""
+        from jiuwensymbiosis.calibration.domain.solver import save_calibration
+        from jiuwensymbiosis.calibration_schema import EYE_IN_HAND_FRAME_FIELD
+
+        _stations, x = self._good_stations()
+        p = tmp_path / "c.json"
+        save_calibration(p, x, np.eye(3) * 800, None, frame_field=EYE_IN_HAND_FRAME_FIELD)
+        from jiuwensymbiosis.adapters.piper import load_calibration_artifact
+
+        calib = load_calibration_artifact(str(p), mount="eye_in_hand")
+        np.testing.assert_allclose(calib[EYE_IN_HAND_FRAME_FIELD]["matrix_4x4"], x)
+
+    def test_so101_hook_loads_schema2(self, tmp_path):
+        stations, x = self._good_stations()
+        p = tmp_path / "c.json"
+        artifacts.save_eye_to_hand_calibration(p, x, np.eye(3) * 800, mount="eye_to_hand", n_stations=len(stations))
+        from jiuwensymbiosis.adapters.so101 import load_calibration_artifact
+
+        calib = load_calibration_artifact(str(p), mount="eye_to_hand")
+        np.testing.assert_allclose(calib["T_base_cam"]["matrix_4x4"], x)
+
+    def test_reload_smoke_passes_on_good_data(self, tmp_path):
+        from jiuwensymbiosis.calibration.integration.integration import (
+            SolvedCalibration,
+            load_adapter_spec,
+            validate_adapter_reload,
+        )
+
+        calibration_adapter = load_adapter_spec("jiuwensymbiosis.adapters.so101")
+
+        stations, x = self._good_stations()
+        validate_adapter_reload(
+            calibration_adapter,
+            tmp_path / "reload.json",
+            SolvedCalibration(x, np.eye(3) * 800, "eye_to_hand"),
+            stations,
+        )
+
+    def test_reload_smoke_fails_on_wrong_matrix(self, tmp_path):
+        from jiuwensymbiosis.calibration.integration.integration import (
+            SolvedCalibration,
+            load_adapter_spec,
+            validate_adapter_reload,
+        )
+
+        calibration_adapter = load_adapter_spec("jiuwensymbiosis.adapters.so101")
+
+        stations, x = self._good_stations()
+        bad_x = np.eye(4)  # wrong camera pose -> projection/rigidity fails
+        with pytest.raises(RuntimeError, match="projection"):
+            validate_adapter_reload(
+                calibration_adapter,
+                tmp_path / "reload.json",
+                SolvedCalibration(bad_x, np.eye(3) * 800, "eye_to_hand"),
+                stations,
+            )
+
+    def test_spec_without_loader_fails_closed(self, tmp_path):
+        # §6 / §11#28: validate_adapter_reload calls spec.load_calibration_artifact
+        # directly. A spec whose loader is None/missing must fail closed — no
+        # generic central-loader fallback publishes formal.
+        from dataclasses import replace
+
+        import numpy as np
+
+        from jiuwensymbiosis.calibration.integration.integration import (
+            SolvedCalibration,
+            load_adapter_spec,
+            validate_adapter_reload,
+        )
+
+        so101_spec = load_adapter_spec("jiuwensymbiosis.adapters.so101")
+
+        stations, x = self._good_stations()
+        spec = replace(so101_spec, load_calibration_artifact=None)  # type: ignore[arg-type]
+        with pytest.raises((RuntimeError, TypeError, AttributeError)):
+            validate_adapter_reload(
+                spec,
+                tmp_path / "c.json",
+                SolvedCalibration(x, np.eye(3) * 800, "eye_to_hand"),
+                stations,
+            )
