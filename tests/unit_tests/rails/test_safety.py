@@ -77,35 +77,78 @@ class TestMoveDirectionPolicy:
         rail = SafetyRail(mock_session, z_floor_mm=50.0, xy_bounds_mm=(0, -300, 500, 300))
         rail.validate_motion("move_direction", {"direction": "left", "distance_mm": 20})
 
-    def test_tip_pose_wins_over_the_flange(self):
-        session = SimpleNamespace(
-            env=SimpleNamespace(
-                capabilities=frozenset({"motion.cartesian"}),
-                get_flange_pose=lambda: SimpleNamespace(x=0.0, y=0.0, z=200.0),
-            ),
-            api=SimpleNamespace(
-                capabilities=frozenset({"motion.cartesian"}),
-                get_pose=lambda: {"x": 0.0, "y": 0.0, "z": 30.0},
-            ),
-        )
-        rail = SafetyRail(session, z_floor_mm=20.0)
-        with pytest.raises(SafetyViolationError, match="below z_floor"):
-            rail.validate_motion("move_direction", {"direction": "down", "distance_mm": 15})
+    @pytest.mark.asyncio
+    async def test_independent_get_pose_does_not_choose_a_different_target(self):
+        """An independent tip read must not change the target the rail approved."""
+        from jiuwensymbiosis.api import defaults
 
-    def test_unreadable_pose_fails_closed(self):
+        class _Env:
+            z_min_safe = 0.0
+            workspace_bounds = None
+            tool_offset_mm = 0
+            capabilities = frozenset({"motion.cartesian"})
+
+            def __init__(self):
+                self.dispatched = []
+
+            def get_flange_pose(self):
+                return SimpleNamespace(x=0.0, y=0.0, z=200.0, rx=180.0, ry=0.0, rz=0.0)
+
+            def move_to_flange(self, pose):
+                self.dispatched.append(pose)
+
+        class _Api:
+            capabilities = frozenset({"motion.cartesian"})
+
+            def __init__(self, env):
+                self.env = env
+
+            def get_pose(self):
+                # Would land at z=15, under a 20 mm floor, if the rail trusted it.
+                return {"x": 0.0, "y": 0.0, "z": 30.0}
+
+        env = _Env()
+        api = _Api(env)
+        rail = SafetyRail(SimpleNamespace(env=env, api=api), z_floor_mm=20.0)
+        ctx = FakeCtx(tool_name="move_direction", tool_args={"direction": "down", "distance_mm": 15})
+        await rail.before_tool_call(ctx)
+        result = defaults.move_direction(api, "down", 15)
+        await rail.after_tool_call(ctx)
+        assert len(env.dispatched) == 1
+        assert env.dispatched[0].z == 185.0
+        assert result["pose"]["z"] == 185.0
+
+    def test_unreadable_flange_pose_fails_closed(self):
         def _boom():
             raise RuntimeError("link down")
 
         session = SimpleNamespace(
             env=SimpleNamespace(
                 capabilities=frozenset({"motion.cartesian"}),
-                get_flange_pose=lambda: SimpleNamespace(x=0.0, y=0.0, z=200.0),
+                get_flange_pose=_boom,
             ),
-            api=SimpleNamespace(capabilities=frozenset({"motion.cartesian"}), get_pose=_boom),
+            api=SimpleNamespace(
+                capabilities=frozenset({"motion.cartesian"}),
+                get_pose=lambda: {"x": 0.0, "y": 0.0, "z": 200.0},
+            ),
         )
         rail = SafetyRail(session, z_floor_mm=0.0)
         with pytest.raises(SafetyViolationError, match="unreadable"):
             rail.validate_motion("move_direction", {"direction": "up", "distance_mm": 10})
+
+    def test_get_pose_failure_is_ignored_when_the_flange_is_readable(self):
+        def _boom():
+            raise RuntimeError("link down")
+
+        session = SimpleNamespace(
+            env=SimpleNamespace(
+                capabilities=frozenset({"motion.cartesian"}),
+                get_flange_pose=lambda: SimpleNamespace(x=0.0, y=0.0, z=200.0, rx=180.0, ry=0.0, rz=0.0),
+            ),
+            api=SimpleNamespace(capabilities=frozenset({"motion.cartesian"}), get_pose=_boom),
+        )
+        rail = SafetyRail(session, z_floor_mm=0.0)
+        rail.validate_motion("move_direction", {"direction": "up", "distance_mm": 10})
 
     def test_falls_back_to_flange_when_the_api_has_no_get_pose(self):
         session = SimpleNamespace(
@@ -242,6 +285,141 @@ class TestMoveDirectionPolicy:
         assert env.dispatched == []
         assert env.homed is False
         assert env.released is False
+
+    def test_nonzero_offset_without_converter_fails_closed_even_with_get_pose(self):
+        session = SimpleNamespace(
+            env=SimpleNamespace(
+                capabilities=frozenset({"motion.cartesian"}),
+                tool_offset_mm=135.8,
+                get_flange_pose=lambda: SimpleNamespace(x=0.0, y=0.0, z=200.0, rx=180.0, ry=0.0, rz=0.0),
+            ),
+            api=SimpleNamespace(
+                capabilities=frozenset({"motion.cartesian"}),
+                get_pose=lambda: {"x": 0.0, "y": 0.0, "z": 200.0},
+            ),
+        )
+        rail = SafetyRail(session, z_floor_mm=0.0)
+        with pytest.raises(SafetyViolationError, match="tool_offset_mm"):
+            rail.validate_motion("move_direction", {"direction": "up", "distance_mm": 5})
+
+    @pytest.mark.asyncio
+    async def test_after_tool_call_restores_the_original_flange_getter(self):
+        from jiuwensymbiosis.api import defaults
+
+        class _Env:
+            z_min_safe = 0.0
+            workspace_bounds = None
+            tool_offset_mm = 0
+            capabilities = frozenset({"motion.cartesian"})
+
+            def get_flange_pose(self):
+                return SimpleNamespace(x=0.0, y=0.0, z=200.0, rx=180.0, ry=0.0, rz=0.0)
+
+            def move_to_flange(self, pose):
+                pass
+
+        class _Api:
+            capabilities = frozenset({"motion.cartesian"})
+
+            def __init__(self, env):
+                self.env = env
+
+        env = _Env()
+        orig_func = env.get_flange_pose.__func__
+        api = _Api(env)
+        rail = SafetyRail(SimpleNamespace(env=env, api=api), z_floor_mm=0.0)
+        ctx = FakeCtx(tool_name="move_direction", tool_args={"direction": "down", "distance_mm": 15})
+        await rail.before_tool_call(ctx)
+        assert getattr(env.get_flange_pose, "__name__", "") == "_jw_cached_flange_pose"
+        defaults.move_direction(api, "down", 15)
+        await rail.after_tool_call(ctx)
+        assert getattr(env.get_flange_pose, "__name__", "") != "_jw_cached_flange_pose"
+        assert env.get_flange_pose.__func__ is orig_func
+
+    @pytest.mark.asyncio
+    async def test_cancelled_before_after_does_not_reuse_a_stale_sample(self):
+        from jiuwensymbiosis.api import defaults
+
+        class _Env:
+            z_min_safe = 0.0
+            workspace_bounds = None
+            tool_offset_mm = 0
+            capabilities = frozenset({"motion.cartesian"})
+
+            def __init__(self):
+                self.z = 200.0
+                self.dispatched = []
+
+            def get_flange_pose(self):
+                return SimpleNamespace(x=0.0, y=0.0, z=self.z, rx=180.0, ry=0.0, rz=0.0)
+
+            def move_to_flange(self, pose):
+                self.dispatched.append(pose)
+
+        class _Api:
+            capabilities = frozenset({"motion.cartesian"})
+
+            def __init__(self, env):
+                self.env = env
+
+        env = _Env()
+        api = _Api(env)
+        rail = SafetyRail(SimpleNamespace(env=env, api=api), z_floor_mm=0.0)
+        first = FakeCtx(tool_name="move_direction", tool_args={"direction": "down", "distance_mm": 15})
+        await rail.before_tool_call(first)
+        # Simulate CancelledError skipping after_tool_call: cache still installed.
+        env.z = 250.0
+        second = FakeCtx(tool_name="move_direction", tool_args={"direction": "down", "distance_mm": 15})
+        await rail.before_tool_call(second)
+        defaults.move_direction(api, "down", 15)
+        await rail.after_tool_call(second)
+        assert len(env.dispatched) == 1
+        assert env.dispatched[0].z == 235.0
+
+    @pytest.mark.asyncio
+    async def test_reinstall_unwraps_a_leftover_cache_wrapper(self):
+        from jiuwensymbiosis.api import defaults
+
+        class _Env:
+            z_min_safe = 0.0
+            workspace_bounds = None
+            tool_offset_mm = 0
+            capabilities = frozenset({"motion.cartesian"})
+
+            def __init__(self):
+                self.z = 200.0
+                self.dispatched = []
+
+            def get_flange_pose(self):
+                return SimpleNamespace(x=0.0, y=0.0, z=self.z, rx=180.0, ry=0.0, rz=0.0)
+
+            def move_to_flange(self, pose):
+                self.dispatched.append(pose)
+
+        class _Api:
+            capabilities = frozenset({"motion.cartesian"})
+
+            def __init__(self, env):
+                self.env = env
+
+        env = _Env()
+        api = _Api(env)
+        rail = SafetyRail(SimpleNamespace(env=env, api=api), z_floor_mm=0.0)
+        first = FakeCtx(tool_name="move_direction", tool_args={"direction": "down", "distance_mm": 15})
+        await rail.before_tool_call(first)
+        leftover = env.get_flange_pose
+        assert getattr(leftover, "__name__", "") == "_jw_cached_flange_pose"
+        # Lose the restore pointer so cleanup cannot unwrap; reinstall must.
+        rail._restore_flange_cache = None
+        env.z = 250.0
+        second = FakeCtx(tool_name="move_direction", tool_args={"direction": "down", "distance_mm": 15})
+        await rail.before_tool_call(second)
+        defaults.move_direction(api, "down", 15)
+        await rail.after_tool_call(second)
+        assert len(env.dispatched) == 1
+        assert env.dispatched[0].z == 235.0
+        assert getattr(env.get_flange_pose, "__name__", "") != "_jw_cached_flange_pose"
+        assert env.get_flange_pose.__func__ is _Env.get_flange_pose
 
 
 class TestSafetyRailXYBounds:
