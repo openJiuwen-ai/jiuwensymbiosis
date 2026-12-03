@@ -19,9 +19,9 @@ if TYPE_CHECKING:
     from jiuwensymbiosis.simulators.genesis.truth import EntityRegistry
 
 from ..common.camera import OrbitCamera, PreviewSettings
-from ..common.scene_catalog import resolve_genesis_world_assets, validate_material_bundle
+from ..common.scene_catalog import validate_material_bundle
 from .rendering import SceneRenderer
-from .scene_catalog import material_rules_for_asset
+from .scene_catalog import material_rules_for_asset, resolve_genesis_world_assets
 from .selection import UsdPickIndex
 from .source_lighting import load_source_lighting, make_environment
 from .usd_scene import initial_camera, prepare_static_stage, publish_stage_audit
@@ -78,7 +78,7 @@ class RuntimeScene:
             with self._phase("asset_resolve"):
                 self.asset, self.robot_asset = resolve_genesis_world_assets(settings)
             if scene_mutations_json is not None and (not self.asset or self.asset.asset.preview_mode != "static_usd"):
-                raise ValueError("Scene mutations require a static USD scene")
+                raise ValueError("场景编辑需要静态 USD 背景。")
             mobile = settings.robot_mode == "moz1_wheels"
             if self.asset and self.asset.asset.preview_mode == "urdf":
                 self.info = {
@@ -94,9 +94,7 @@ class RuntimeScene:
                     audit = prepare_static_stage(
                         self.asset.preview_path, self.source, scene_mutations_json=scene_mutations_json
                     )
-                    audit = publish_stage_audit(
-                        audit, self._evidence_directory / "scene-audits" / f"{uuid.uuid4().hex}.json"
-                    )
+                    audit = publish_stage_audit(audit, self.directory / "asset-audit.json")
                 self.info = {
                     "id": settings.scene_id,
                     "mode": "robot_mobile" if mobile else "static_background",

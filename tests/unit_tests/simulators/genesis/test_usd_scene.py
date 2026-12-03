@@ -139,22 +139,33 @@ def test_room_camera_stays_in_scene_bounds_after_pan():
 def test_large_asset_diagnostics_are_preserved_without_overflowing_ipc(tmp_path):
     import json
 
+    from jiuwensymbiosis.simulators.common.ipc import Mailbox
     from jiuwensymbiosis.simulators.genesis.usd_scene import publish_stage_audit
 
     audit = {"missing_assets": [f"materials/{i}/" + "x" * 200 for i in range(500)], "visible_meshes": 42}
+    audit["shaders"] = {"长" * 2048: 42}
     audit["mdl_modules"] = ["module/" + "x" * 800]
     path = tmp_path / "audit.json"
     public = publish_stage_audit(audit, path)
-    assert len(json.dumps(public).encode()) < 4096
+    mailbox_path = tmp_path / "mailbox"
+    mailbox_path.touch()
+    mailbox = Mailbox(mailbox_path, frame_bytes=64)
+    try:
+        mailbox.write_status({"scene": public})
+        assert mailbox.read_status()["scene"] == public
+    finally:
+        mailbox.close()
     assert public["missing_assets_count"] == 500
     assert public["missing_assets_truncated"] is True
+    assert public["shaders_truncated"] and public["shaders"] == {}
     assert public["mdl_modules_count"] == 1
     assert public["mdl_modules_truncated"]
     assert len(public["mdl_modules"][0]) == 512
     assert json.loads(path.read_text()) == audit
 
 
-def test_scene_mutation_moves_nested_scaled_mesh_in_world_metres_and_deactivates_peer(usd, tmp_path):
+@pytest.mark.parametrize("axis, reset", [("Y", False), ("Z", True)])
+def test_scene_mutation_moves_nested_scaled_mesh_in_world_metres_and_deactivates_peer(usd, tmp_path, axis, reset):
     import json
 
     import numpy as np
@@ -164,9 +175,11 @@ def test_scene_mutation_moves_nested_scaled_mesh_in_world_metres_and_deactivates
 
     stage = Usd.Stage.Open(str(usd))
     parent = UsdGeom.Xform(stage.GetDefaultPrim())
+    UsdGeom.SetStageUpAxis(stage, axis)
     parent.AddRotateZOp().Set(90)
     parent.AddScaleOp().Set((2, 3, 4))
     table = stage.GetPrimAtPath("/World/Table")
+    UsdGeom.Xformable(table).SetResetXformStack(reset)
     UsdGeom.Xformable(table).AddTranslateOp().Set((100, -10, 20))
     UsdGeom.Xform.Define(stage, "/World/Other")
     stage.GetRootLayer().Save()
@@ -196,6 +209,7 @@ def test_scene_mutation_moves_nested_scaled_mesh_in_world_metres_and_deactivates
 @pytest.mark.parametrize(
     "mutation",
     [
+        {"op": "deactivate", "prim_path": "/World/Table"},
         {"op": "deactivate", "prim_path": "/World/Missing"},
         {"op": "deactivate", "prim_path": "Table"},
         {"op": "translate_delta", "prim_path": "/World/Table", "delta_m": [0, True, 1]},
@@ -247,10 +261,15 @@ def test_runtime_lighting_uses_mutated_stage(usd, tmp_path, monkeypatch):
     mutation.write_text('[{"op":"deactivate","prim_path":"/World/Lamp"}]')
     world = scene_runtime.RuntimeScene(PreviewSettings(scene_id="room"), tmp_path, scene_mutations_json=mutation)
     try:
+        from pathlib import Path
+
+        audit_path = Path(world.info["asset_audit_path"])
+        assert audit_path.is_file()
         assert world.lighting.rectangles == ()
         assert usd.read_bytes() == source_before
     finally:
         world.close()
+    assert not audit_path.exists()
 
 
 @pytest.mark.parametrize("edited", [False, True])
@@ -291,3 +310,25 @@ def test_collision_cache_reads_selected_geometry(usd, tmp_path, monkeypatch, edi
         scene_runtime.RuntimeScene(
             PreviewSettings(scene_id="room"), tmp_path, scene_mutations_json=mutation if edited else None
         )
+
+
+def test_genesis_asset_pair_admission(monkeypatch):
+    from types import SimpleNamespace
+
+    from jiuwensymbiosis.simulators.common import scene_catalog
+    from jiuwensymbiosis.simulators.common.camera import PreviewSettings
+    from jiuwensymbiosis.simulators.genesis.scene_catalog import resolve_genesis_world_assets
+
+    def resolve(name, engine):
+        assert engine == "genesis"
+        return SimpleNamespace(asset=SimpleNamespace(preview_mode=name))
+
+    monkeypatch.setattr(scene_catalog, "resolve_scene", resolve)
+    asset, robot = resolve_genesis_world_assets(
+        PreviewSettings(scene_id="static_usd", robot_id="urdf", robot_mode="moz1_wheels")
+    )
+    assert (asset.asset.preview_mode, robot.asset.preview_mode) == ("static_usd", "urdf")
+    with pytest.raises(ValueError, match="USD"):
+        resolve_genesis_world_assets(PreviewSettings(scene_id="urdf", robot_id="urdf"))
+    with pytest.raises(ValueError, match="URDF"):
+        resolve_genesis_world_assets(PreviewSettings(scene_id="static_usd", robot_mode="moz1_wheels"))

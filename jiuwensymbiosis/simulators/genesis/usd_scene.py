@@ -83,12 +83,15 @@ def _apply_scene_mutations(stage: Any, config: Path) -> str:
     from pxr import UsdGeom
 
     raw = config.read_bytes()
-    mutations = json.loads(raw)
+    try:
+        mutations = json.loads(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"场景编辑文件 {config} 无法解析：{exc}") from exc
     if not isinstance(mutations, list) or not mutations:
-        raise ValueError("Scene mutations must be a nonempty JSON array")
+        raise ValueError("场景编辑文件必须包含非空 JSON 数组")
     scale = UsdGeom.GetStageMetersPerUnit(stage)
     if not math.isfinite(scale) or scale <= 0:
-        raise ValueError("Scene mutations require a positive metres-per-unit scale")
+        raise ValueError("场景单位必须为有限正数")
     paths: set[str] = set()
     for mutation in mutations:
         prim = _mutation_target(stage, mutation, paths)
@@ -103,24 +106,24 @@ def _mutation_target(stage, mutation, paths):
     from pxr import Sdf
 
     if not isinstance(mutation, dict):
-        raise ValueError("Each scene mutation must be an object")
+        raise ValueError("每项场景编辑都必须是 JSON 对象")
     op, name = mutation.get("op"), mutation.get("prim_path")
     keys = {"op", "prim_path", "delta_m"} if op == "translate_delta" else {"op", "prim_path"}
     if op not in ("deactivate", "translate_delta") or set(mutation) != keys:
-        raise ValueError(f"Invalid fields or operation in scene mutation: {op!r}")
+        raise ValueError(f"编辑操作或字段无效：{op!r}，收到字段 {sorted(mutation)}")
     if not isinstance(name, str) or not Sdf.Path.IsValidPathString(name):
-        raise ValueError(f"Invalid scene mutation prim_path: {name!r}")
+        raise ValueError(f"场景编辑 prim_path 无效： {name!r}")
     path = Sdf.Path(name)
     if not path.IsAbsolutePath() or not path.IsPrimPath() or not path.HasPrefix(stage.GetDefaultPrim().GetPath()):
-        raise ValueError(f"Expected an absolute prim path in the scene: {name!r}")
+        raise ValueError(f"需要场景根节点下的绝对 prim 路径： {name!r}")
     if any(name == other or name.startswith(other + "/") or other.startswith(name + "/") for other in paths):
-        raise ValueError(f"Overlapping scene mutation paths: {name}")
+        raise ValueError(f"场景编辑路径重叠： {name}")
     paths.add(name)
     prim = stage.GetPrimAtPath(path)
     if not prim or not prim.IsActive():
-        raise ValueError(f"Scene mutation requires an active prim: {name}")
+        raise ValueError(f"目标 prim 不存在或未激活： {name}")
     if prim.IsInstanceProxy() or prim.IsInPrototype():
-        raise ValueError(f"Scene mutation requires an active, editable prim: {name}")
+        raise ValueError(f"不能编辑实例代理或原型中的 prim： {name}")
     return prim
 
 
@@ -133,23 +136,26 @@ def _translate_prim(stage, prim, xyz, scale):
         or len(xyz) != 3
         or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in xyz)
     ):
-        raise ValueError("delta_m must be three finite numbers in Z-up world metres")
+        raise ValueError("delta_m 需要三个有限数值，单位为米，使用 Z 向上的世界坐标")
     xform = UsdGeom.Xformable(prim)
     if not xform:
-        raise ValueError(f"Cannot translate a non-transformable prim: {name}")
+        raise ValueError(f"目标 prim 不支持平移： {name}")
     x, y, z = xyz
     direction = Gf.Vec3d(x, z, -y) if UsdGeom.GetStageUpAxis(stage) == "Y" else Gf.Vec3d(x, y, z)
     local = direction / scale
     reset = xform.GetResetXformStack()
     if not reset:
         parent = UsdGeom.XformCache(Usd.TimeCode.Default()).GetParentToWorldTransform(prim)
-        if abs(parent.GetDeterminant()) < 1e-15:
-            raise ValueError(f"Scene mutation parent transform is singular: {name}")
+        row_scale = math.prod(math.hypot(*parent[row][:3]) for row in range(3))
+        if abs(parent.GetDeterminant()) <= 1e-15 * row_scale:
+            raise ValueError(f"父节点变换不可逆： {name}")
         local = parent.GetInverse().TransformDir(local)
+    if not all(math.isfinite(value) for value in local):
+        raise ValueError(f"局部位移超出有限数值范围：{name}")
     ops = xform.GetOrderedXformOps()
     suffix = "sceneMutation"
     if prim.HasAttribute(f"xformOp:translate:{suffix}"):
-        raise ValueError(f"Scene mutation translation op already exists: {name}")
+        raise ValueError(f"场景平移操作已存在： {name}")
     translate = xform.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble, suffix)
     translate.Set(local)
     xform.SetXformOpOrder([translate, *ops], resetXformStack=reset)
@@ -192,7 +198,9 @@ def prepare_static_stage(source: Path, output: Path, *, scene_mutations_json: Pa
         if scene_mutations_json is not None:
             report = inspect_stage(staged)
             if not report["visible_triangles"]:
-                raise ValueError("Scene mutations removed all visible scene geometry")
+                raise ValueError("编辑后场景没有可见几何体")
+            if not all(math.isfinite(v) for point in report["bounds_m"] for v in point):
+                raise ValueError("编辑后场景的包围盒无效。")
             report["scene_override"] = {
                 "mutations_sha256": digest,
                 "layer_sha256": hashlib.sha256(staged.read_bytes()).hexdigest(),
@@ -231,12 +239,19 @@ def initial_camera(scene_id: str, bounds: list[list[float]]) -> dict[str, Any]:
 def publish_stage_audit(audit: dict, destination: Path) -> dict:
     """Retain complete diagnostics on disk; bound asset paths sent over worker IPC."""
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(json.dumps(audit, ensure_ascii=False, indent=2))
+    destination.write_text(json.dumps(audit, ensure_ascii=False, allow_nan=False, indent=2))
     public = {**audit, "asset_audit_path": str(destination)}
     for field in ("missing_assets", "mdl_modules"):
         paths = audit.get(field, [])
         sample = [path[:512] for path in paths[:8]]
+        while len(json.dumps(sample, ensure_ascii=False).encode()) > 1024:
+            sample.pop()
         public[field] = sample
         public[f"{field}_count"] = len(paths)
         public[f"{field}_truncated"] = len(paths) > len(sample) or sample != paths
+    shaders = audit.get("shaders", {})
+    public["shaders_count"] = len(shaders)
+    public["shaders_truncated"] = len(json.dumps(shaders, ensure_ascii=False).encode()) > 1024
+    if public["shaders_truncated"]:
+        public["shaders"] = {}
     return public

@@ -38,7 +38,6 @@ __all__ = [
     "DEMO",
     "scene_catalog",
     "resolve_scene",
-    "resolve_genesis_world_assets",
     "scene_path",
     "validate_material_bundle",
 ]
@@ -80,16 +79,3 @@ def resolve_scene(scene_id: str, backend: str | None = None) -> ResolvedAsset:
 
 def scene_path(scene_id: str, backend: str | None = None):
     return resolve_scene(scene_id, backend).preview_path
-
-
-def resolve_genesis_world_assets(settings) -> tuple[ResolvedAsset | None, ResolvedAsset | None]:
-    """Check the selected scene and robot together before changing the active world."""
-    asset = None if settings.scene_id == DEMO else resolve_scene(settings.scene_id, "genesis")
-    kind = asset.asset.preview_mode if asset else DEMO
-    mode = settings.robot_mode
-    robot = resolve_scene(settings.robot_id, "genesis") if settings.robot_id else asset
-    if settings.robot_id and kind != "static_usd":
-        raise AssetError("组合场景需要 USD 背景资产。")
-    elif mode == "moz1_wheels" and (robot is None or robot.asset.preview_mode != "urdf"):
-        raise AssetError("底盘物理模式需要选择 MOZ1 URDF 机器人。")
-    return asset, robot
