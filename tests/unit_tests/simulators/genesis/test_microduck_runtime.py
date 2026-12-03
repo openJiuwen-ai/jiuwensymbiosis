@@ -98,7 +98,7 @@ def test_out_of_envelope_request_never_reaches_policy(robot, command):
 
 
 def test_native_yaw_envelope_does_not_expand_generic_manual_limits(robot):
-    from jiuwensymbiosis.simulators.genesis.omni_base import validate_twist
+    from jiuwensymbiosis.simulators.common.base_motion import validate_twist
 
     with pytest.raises(ValueError, match="0.6"):
         validate_twist(0, 0, 1.5)
@@ -144,6 +144,34 @@ def test_native_runtime_reports_unsupported_interfaces_explicitly(robot):
         robot.query_truth("robot_state", {})
     with pytest.raises(ValueError, match="RGB-D"):
         MujocoRenderer.read_rgbd("head_cam")
+
+
+def test_valid_sit_propagates_backend_failure_after_transition(robot, monkeypatch):
+    from jiuwensymbiosis.simulators.mujoco.microduck_motion import MicroduckMotion
+
+    robot.actions = ["sit"]
+    robot.base_body = "body"
+    robot.specs = {"alpha_sitstand": {}}
+    robot.policy.head_offset = np.zeros(4)
+    robot.policy.body_cmd = np.zeros(6)
+    robot.policy.command = np.zeros(13)
+    robot.policy.toggle_sit = lambda: setattr(robot.policy, "sit_mode", True)
+    monkeypatch.setattr(robot, "observe_base", lambda: {})
+    motion = MicroduckMotion(robot, SimpleNamespace(active=False))
+    request = {
+        "id": "sit-1",
+        "kind": "sit",
+        "params": {},
+        "scene_instance_id": "scene",
+        "config_revision": 2,
+        "lease_until": 2.0,
+        "cancelled": False,
+    }
+
+    with pytest.raises(KeyError, match="ramp_s"):
+        motion.accept_request(request, scene_id="scene", revision=2, now=1.0, step=1)
+    assert robot.policy.sit_mode and motion.active
+    assert motion.result["status"] == "running"
 
 
 @pytest.mark.parametrize(

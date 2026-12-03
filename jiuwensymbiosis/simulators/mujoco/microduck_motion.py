@@ -6,8 +6,8 @@ import math
 
 import numpy as np
 
-from .policy_actions import ARENA_GAITS, validate_action
-from .policy_motion import PolicyMotion
+from .policy_actions import ARENA_GAITS
+from .policy_motion import InvalidPolicyRequest, PolicyMotion, validate_policy_payload
 
 # At this phase the published roller crouch holds both wheels level under the lowered body.
 ROLLER_SEATED_PHASE = 0.28
@@ -21,6 +21,9 @@ class MicroduckMotion(PolicyMotion):
     def start(self, request: dict, step: int) -> None:
         r, p = self.robot, self.robot.policy
         kind = request.get("kind", "navigate")
+        if not isinstance(kind, str):
+            raise InvalidPolicyRequest("Microduck action kind must be a string")
+        values = validate_policy_payload(request) if kind == "navigate" or kind in r.actions else {}
         before = r.observe_base()
         self._navigation = False
         self._result = {
@@ -46,7 +49,6 @@ class MicroduckMotion(PolicyMotion):
         if kind not in r.actions:
             self.task["failure"] = "policy_unavailable"
             return
-        values = validate_action(kind, request.get("params", {}))
         if kind == "mouth":
             r.set_mouth(values["opening"])
         elif kind in {"head_pose", "body_pose"}:

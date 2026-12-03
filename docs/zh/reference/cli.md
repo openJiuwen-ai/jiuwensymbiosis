@@ -60,6 +60,10 @@ python -m jiuwensymbiosis_gui --gui workbench
 
 `python -m jiuwensymbiosis.gui` 暂时作为兼容转发入口保留，转发到统一启动器。
 
+## 仿真资产
+
+`python -m jiuwensymbiosis.simulators.assets --help` 列出子命令。`doctor` 和 `profiles` 检查环境及资产，`install-profile` 与 `install-item` 支持 `--storage-dir`，前者支持 `--include-optional`。`import-local --replace` 显式替换已有登记。管理命令使用 `--home`，拒绝 `--config` 和 `--index`。查询使用 `--index`，`build` 从 YAML 读取索引位置。操作失败时 stderr 输出 JSON 错误，退出码为 1。
+
 ## 手眼标定
 
 安装 `.[calib]` 后提供三个入口：

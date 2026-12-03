@@ -26,3 +26,13 @@ out.write_text(json.dumps(load_profile(Path("configs/simulators/planning/moz1.ya
 碰撞球只作近似和覆盖诊断；FCL检查实际加载几何及引擎允许碰撞对，外部忽略列表不能绕过。仅配置支撑链节可触地；自由支撑关节须为连续、无下游关节且原点球形碰撞的叶节点。动态障碍须静止并持续监测；负载使用实测工具相对变换/网格，规划器用保守球。已测固定支撑可从粗模型移除，FCL仍只允许负载与它近竖直法向、穿透≤1 mm且接触数未截断的接触，本体不豁免；新支撑面可能被拒绝。离散采样和SDK adjacent/neutral过滤不是连续碰撞或稳定接触证明。历史单物体实验不代表本提交、双臂独立持物、LLM自主任务或硬件验收。
 
 为持续检测滑移，逐 tick 读取夹爪接触与负载状态；大型场景开销尚未测量，当前不承诺实时性能。
+
+## 模型规划包装配置
+
+schema 1 包装配置用 `arm_profile` 引用独立规划配置，可用 `robot_collision_policy` 引用碰撞准备策略。路径相对包装文件解析，可引用可信的同级目录。未知包装字段会报错。`collision_source_sha256` 绑定碰撞球文件，`collision_model_sha256` 绑定准备后的模型内容，任一不匹配都会拒绝加载。使用相同策略及包路径映射生成模型摘要：
+
+```bash
+python -m jiuwensymbiosis.simulators.genesis.robot_model robot.urdf --output derived --policy policy.yaml --print-digest
+```
+
+相同网格、变换与缩放在搬迁后保留内容摘要。清单另存本机派生 URDF 的字节摘要，用于文件完整性检查。

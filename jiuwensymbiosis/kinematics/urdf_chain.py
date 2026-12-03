@@ -39,9 +39,7 @@ def _reject_malformed_bounds(
     if lower is None or upper is None:
         raise MalformedJointLimit(f"{where}joint {name!r} has a one-sided <limit> (lower={lower!r}, upper={upper!r})")
     if not math.isfinite(lower) or not math.isfinite(upper):
-        raise MalformedJointLimit(
-            f"{where}joint {name!r} has a non-finite <limit> (lower={lower!r}, upper={upper!r})"
-        )
+        raise MalformedJointLimit(f"{where}joint {name!r} has a non-finite <limit> (lower={lower!r}, upper={upper!r})")
     if lower > upper:
         raise MalformedJointLimit(f"{where}joint {name!r} has inverted limits (lower={lower}, upper={upper})")
 
@@ -154,6 +152,19 @@ def _triple(text: str | None, default: tuple[float, float, float]) -> tuple[floa
     return (parts[0], parts[1], parts[2])
 
 
+def _required_attribute(element: ET.Element | None, attribute: str, location: str) -> str:
+    value = element.get(attribute) if element is not None else None
+    if value is None or not value.strip():
+        raise ValueError(f"URDF {location} requires a non-blank '{attribute}' attribute")
+    return value
+
+
+def parse_chain_xml(urdf_xml: str, root_link: str, leaf_link: str, *, urdf_path: str = "") -> Chain:
+    """Parse the kinematic chain from ``root_link`` down to ``leaf_link`` from URDF XML text."""
+    root = ET.fromstring(urdf_xml)
+    return _parse_chain_root(root, root_link, leaf_link, urdf_path=urdf_path)
+
+
 def parse_chain(urdf_path: str, root_link: str, leaf_link: str) -> Chain:
     """Parse the kinematic chain from ``root_link`` down to ``leaf_link``.
 
@@ -169,13 +180,21 @@ def parse_chain(urdf_path: str, root_link: str, leaf_link: str) -> Chain:
             the joint type is unsupported, or a non-fixed joint has a
             zero-length axis.
     """
-    root = ET.parse(urdf_path).getroot()
-    # child_link -> joint element
-    by_child: dict[str, ET.Element] = {}
-    for j in root.findall("joint"):
-        child = j.find("child")
-        if child is not None:
-            by_child[child.get("link")] = j
+    return _parse_chain_root(ET.parse(urdf_path).getroot(), root_link, leaf_link, urdf_path=urdf_path)
+
+
+def _parse_chain_root(root: ET.Element, root_link: str, leaf_link: str, *, urdf_path: str) -> Chain:
+    # Index each child by its joint element and validated identity and parent.
+    by_child: dict[str, tuple[ET.Element, str, str, str]] = {}
+    for index, joint in enumerate(root.findall("joint"), start=1):
+        name = _required_attribute(joint, "name", f"joint #{index}")
+        location = f"joint {name!r}"
+        joint_type = _required_attribute(joint, "type", location)
+        parent_link = _required_attribute(joint.find("parent"), "link", f"{location} <parent>")
+        child_link = _required_attribute(joint.find("child"), "link", f"{location} <child>")
+        if child_link in by_child:
+            raise ValueError(f"multiple joints for child link: {child_link}")
+        by_child[child_link] = (joint, name, joint_type, parent_link)
 
     # Walk from leaf up to root, collecting joints.
     rev: list[Joint] = []
@@ -185,30 +204,29 @@ def parse_chain(urdf_path: str, root_link: str, leaf_link: str) -> Chain:
         if link in visited:
             raise ValueError(f"cycle detected in URDF chain at link {link!r}")
         visited.add(link)
-        j = by_child.get(link)
-        if j is None:
+        entry = by_child.get(link)
+        if entry is None:
             raise ValueError(f"no joint produces link {link!r}; chain to {root_link!r} is broken")
-        origin = j.find("origin")
-        axis_el = j.find("axis")
-        limit_el = j.find("limit")
+        joint, name, joint_type, parent_link = entry
+        origin = joint.find("origin")
+        axis_el = joint.find("axis")
+        limit_el = joint.find("limit")
         lo = hi = None
         if limit_el is not None:
             if "lower" in limit_el.attrib:
                 lo = float(limit_el.attrib["lower"])
             if "upper" in limit_el.attrib:
                 hi = float(limit_el.attrib["upper"])
-        name = j.get("name")
-        jtype = j.get("type")
         axis = _triple(axis_el.get("xyz") if axis_el is not None else None, _DEFAULT_AXIS)
-        if jtype not in _SUPPORTED_JOINT_TYPES:
-            raise ValueError(f"unsupported URDF joint type: {jtype} ({name})")
-        if jtype != "fixed" and sum(v * v for v in axis) < _ZERO_AXIS:
+        if joint_type not in _SUPPORTED_JOINT_TYPES:
+            raise ValueError(f"unsupported URDF joint type: {joint_type} ({name})")
+        if joint_type != "fixed" and sum(v * v for v in axis) < _ZERO_AXIS:
             raise ValueError(f"zero URDF joint axis: {name}")
-        _reject_malformed_bounds(name or "", lo, hi, urdf_path=urdf_path)
+        _reject_malformed_bounds(name, lo, hi, urdf_path=urdf_path)
         rev.append(
             Joint(
                 name=name,
-                jtype=jtype,
+                jtype=joint_type,
                 xyz=_triple(origin.get("xyz") if origin is not None else None, (0.0, 0.0, 0.0)),
                 rpy=_triple(origin.get("rpy") if origin is not None else None, (0.0, 0.0, 0.0)),
                 axis=axis,
@@ -216,7 +234,7 @@ def parse_chain(urdf_path: str, root_link: str, leaf_link: str) -> Chain:
                 upper=hi,
             )
         )
-        link = j.find("parent").get("link")
+        link = parent_link
 
     rev.reverse()  # root→leaf
     return Chain(joints=rev, urdf_path=urdf_path, leaf_link=leaf_link)

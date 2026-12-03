@@ -129,3 +129,31 @@ test('engine selection filters scenes and clears the previous controller and cam
   assert.equal(ui.byId('robot-mode').value, 'inspection');
   assert.equal(ui.byId('camera-source').value, 'observer');
 });
+
+const presetSource = source.slice(source.indexOf('async function fetchSceneCatalog('),
+  source.indexOf("window.addEventListener('message'"));
+for (const [change, error] of [
+  [{scene_id: 'deleted-scene'}, /deleted-scene/],
+  [{robot_id: 'deleted-robot'}, /deleted-robot/],
+  [{robot_mode: 'other-mode'}, /other-mode/],
+  [{robot_mode: 'jumper'}, /jumper/],
+]) {
+  test(`invalid preset preserves controls and never reconfigures: ${JSON.stringify(change)}`, async () => {
+    const ui = viewer();
+    ui.state = [{id: 'room', preview_mode: 'static_usd'}, {id: 'moz1', preview_mode: 'urdf'}];
+    ui.byId('robot-mode').options.find(o => o.value === 'jumper').dataset.engines = 'mujoco';
+    const ids = ['engine', 'scene', 'robot', 'robot-mode', 'camera-source', 'render-quality'];
+    const before = ids.map(id => ui.byId(id).value);
+    vm.runInContext(presetSource, ui);
+    await assert.rejects(ui.applyPreset({backend:'genesis', scene_id:'room', robot_id:'moz1', robot_mode:'moz1_wheels', ...change}), error);
+    assert.deepEqual(ids.map(id => ui.byId(id).value), before);
+    assert.equal(ui.sent, undefined);
+  });
+}
+test('ready viewer applies the full selected preset to the backend', async () => {
+  const ui = viewer();
+  ui.state = [{id:'room', label:'room', preview_mode:'static_usd'}, {id:'moz1', label:'robot', preview_mode:'urdf'}];
+  vm.runInContext(presetSource, ui);
+  await ui.applyPreset({backend:'genesis', scene_id:'room', robot_id:'moz1', robot_mode:'moz1_wheels'});
+  assert.deepEqual([ui.sent.scene_id, ui.sent.robot_id, ui.sent.robot_mode], ['room','moz1','moz1_wheels']);
+});

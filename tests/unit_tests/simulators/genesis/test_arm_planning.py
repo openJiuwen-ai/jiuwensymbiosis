@@ -396,3 +396,84 @@ def test_tick_readback_or_artifact_failure_stops_and_reports_unknown():
     assert motion.follower.terminal and motion.phase == "completed"
     assert not motion.result["ok"] and not motion.result["settled"]
     assert motion.result["stop_confirmation"] == "unknown"
+
+
+@pytest.mark.parametrize("field", ["content_sha256", "model_sha256", "invalid"])
+def test_asset_spheres_require_matching_prepared_model(tmp_path, field):
+    manifest, profile = model(tmp_path)
+    profile["collision_model_sha256"] = manifest.get(field, "0" * 64)
+    path = tmp_path / "base.json"
+    path.write_text(json.dumps(profile))
+    wrapper = tmp_path / "grasp.json"
+    wrapper.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "arm_profile": "base.json",
+                "collision_model_sha256": profile["collision_model_sha256"],
+            }
+        )
+    )
+    loaded = load_profile(wrapper)
+    if field != "invalid":
+        CuroboPlanner(manifest, loaded, tmp_path / "plans").close()
+    else:
+        with pytest.raises(ValueError, match="do not match the prepared model"):
+            CuroboPlanner(manifest, loaded, tmp_path / "plans")
+
+
+def test_wrapper_resolves_model_and_policy_relative_to_their_owners(tmp_path):
+    import hashlib
+
+    _, profile = model(tmp_path)
+    base = tmp_path / "profiles"
+    base.mkdir()
+    source = base / "spheres.json"
+    spheres = profile.pop("collision_spheres")
+    source.write_text(
+        json.dumps({"robot_cfg": {"kinematics": {"collision_spheres": spheres, "self_collision_ignore": {}}}})
+    )
+    profile["collision_source"] = {
+        "format": "curobo",
+        "path": source.name,
+        "ignore_rationale": "Fixture contains no excluded links",
+    }
+    (base / "arm.json").write_text(json.dumps(profile))
+    policy = {"schema_version": 1, "name": "fixture", "disabled_links": {}, "decomposed_links": []}
+    (tmp_path / "policy.json").write_text(json.dumps(policy))
+    wrapper = tmp_path / "model.json"
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    wrapper.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "arm_profile": "profiles/arm.json",
+                "robot_collision_policy": "policy.json",
+                "collision_source_sha256": digest,
+            }
+        )
+    )
+    loaded = load_profile(wrapper)
+    assert loaded["robot_collision_policy"] == policy
+    assert loaded["collision_spheres"] == spheres
+    assert loaded["collision_provenance"]["sha256"] == digest
+    source.write_text(source.read_text() + "\n")
+    with pytest.raises(ValueError, match="collision source SHA-256 mismatch"):
+        load_profile(wrapper)
+
+
+@pytest.mark.parametrize(
+    "changes,expected",
+    [
+        ({"limits": {}}, "unexpected fields"),
+        ({"collision_source_sha256": "0" * 64}, "requires a collision source"),
+        ({"arm_profile": "model.json"}, "standalone base arm profile"),
+    ],
+)
+def test_wrapper_rejects_ambiguous_or_unverifiable_model_settings(tmp_path, changes, expected):
+    _, profile = model(tmp_path)
+    (tmp_path / "arm.json").write_text(json.dumps(profile))
+    path = tmp_path / "model.json"
+    path.write_text(json.dumps({"schema_version": 1, "arm_profile": "arm.json", **changes}))
+    with pytest.raises(ValueError, match=expected):
+        load_profile(path)

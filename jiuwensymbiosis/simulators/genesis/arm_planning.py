@@ -127,6 +127,9 @@ class CuroboPlanner:
             source = Path(provenance["path"])
             if hashlib.sha256(source.read_bytes()).hexdigest() != provenance["sha256"]:
                 raise ValueError("collision profile source changed")
+        fitted_model = profile.get("collision_model_sha256")
+        if fitted_model is not None and fitted_model not in (manifest.get("content_sha256"), manifest["model_sha256"]):
+            raise ValueError("collision spheres do not match the prepared model")
         spheres = profile["collision_spheres"]
         if not spheres or set(spheres) - links:
             raise ValueError("unknown collision sphere links")

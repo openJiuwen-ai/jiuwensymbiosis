@@ -62,6 +62,10 @@ workbench's NiceGUI dependencies.
 
 `python -m jiuwensymbiosis.gui` remains as a temporary compatibility shim and forwards to the unified launcher.
 
+## Simulation assets
+
+`python -m jiuwensymbiosis.simulators.assets --help` lists commands. Use `doctor` and `profiles` for inspection, `install-profile` or `install-item` for downloads (`--storage-dir`, plus `--include-optional` for a profile), and `import-local --replace` to explicitly replace an existing registration. Management commands use `--home` and reject `--config` and `--index`. Queries use `--index`; `build` reads the output path from YAML. Operation failures emit a JSON error on stderr and exit with status 1.
+
 ## Hand-eye calibration
 
 Installing `.[calib]` provides three entry points:

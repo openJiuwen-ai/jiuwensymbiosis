@@ -79,6 +79,16 @@ def test_package_resolution_and_dependency_hash(tmp_path):
         prepare_robot_model(source, tmp_path / "derived")
     model = prepare_robot_model(source, tmp_path / "derived", packages={"p": package})
     assert model["links"][0]["collisions"][0]["scale"] == [2, 3, 4]
+    moved = tmp_path / "relocated"
+    moved.mkdir()
+    relocated_mesh = moved / mesh.name
+    relocated_mesh.write_bytes(mesh.read_bytes())
+    relocated = prepare_robot_model(source, moved / "output", packages={"p": moved})
+    assert relocated["content_sha256"] == model["content_sha256"]
+    assert relocated["model_sha256"] != model["model_sha256"]
+    relocated_mesh.write_text(mesh.read_text().replace("v 1 0 0", "v 2 0 0"))
+    changed = prepare_robot_model(source, moved / "output", packages={"p": moved})
+    assert changed["content_sha256"] != model["content_sha256"]
     mesh.write_text("changed")
     with pytest.raises(ValueError, match="resource changed"):
         verify_model_files(model)

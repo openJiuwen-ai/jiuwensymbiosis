@@ -29,6 +29,7 @@ from jiuwensymbiosis_gui.workbench.pages.home_view import HomeView
 from jiuwensymbiosis_gui.workbench.pages.model_view import ModelView
 from jiuwensymbiosis_gui.workbench.pages.run_view import RunView
 from jiuwensymbiosis_gui.workbench.pages.settings_view import SettingsView
+from jiuwensymbiosis_gui.workbench.pages.simulation_assets_view import SimulationAssetsView
 from jiuwensymbiosis_gui.workbench.pages.tools_view import ToolsView
 from jiuwensymbiosis_gui.workbench.run_engine import RunEngine
 
@@ -38,6 +39,7 @@ _HISTORY = "历史"
 _CONFIG = "配置"
 _TOOLS = "工具"
 _SIMULATION = "仿真"
+_SIMULATION_ASSETS = "仿真资产"
 
 _APPLY_ONLY = "apply"
 _APPLY_AND_SAVE = "save"
@@ -54,11 +56,17 @@ class Layout:
     """一个客户端连接的整页布局。"""
 
     def __init__(
-        self, state: AppState, *, genesis_status: Callable[[], dict[str, Any]] | None = None, genesis_preview=None
+        self,
+        state: AppState,
+        *,
+        genesis_status: Callable[[], dict[str, Any]] | None = None,
+        genesis_preview=None,
+        asset_provisioner: Any = None,
     ) -> None:
         self._state = state
         self._genesis_status = genesis_status or (lambda: {"state": "unavailable"})
         self._genesis_preview = genesis_preview
+        self._asset_provisioner = asset_provisioner
         self._build()
 
     def _build(self) -> None:
@@ -80,6 +88,7 @@ class Layout:
             self._config_tab = ui.tab("配置")
             self._run_tab = ui.tab("运行")
             self._simulation_tab = ui.tab(_SIMULATION)
+            self._simulation_assets_tab = ui.tab(_SIMULATION_ASSETS)
             self._tools_tab = ui.tab(_TOOLS)
             self._history_tab = ui.tab(_HISTORY)
             self._model_tab = ui.tab("模型")
@@ -107,9 +116,18 @@ class Layout:
             with ui.tab_panel(self._simulation_tab):
                 self._genesis = GenesisView(
                     status=self._genesis_status,
-                    model=lambda: self._models.selected(),
+                    model=self._selected_model,
                     open_models=lambda: self._goto(self._model_tab),
+                    open_assets=lambda: self._goto(self._simulation_assets_tab),
                     preview=self._genesis_preview,
+                )
+            with ui.tab_panel(self._simulation_assets_tab):
+                self._simulation_assets = SimulationAssetsView(
+                    provisioner=self._asset_provisioner,
+                    model=self._selected_model,
+                    open_simulation=self._open_simulation_preset,
+                    open_models=lambda: self._goto(self._model_tab),
+                    on_assets_changed=self._genesis.refresh_scenes,
                 )
             with ui.tab_panel(self._model_tab):
                 self._models = ModelView(model_config=self._current_model_config)
@@ -127,6 +145,13 @@ class Layout:
     def _current_model_config(self) -> dict[str, Any]:
         cfg = self._state.current_config()
         return (cfg.data.get("model") or {}) if cfg else {}
+
+    def _selected_model(self) -> ModelSpec:
+        return self._models.selected() if hasattr(self, "_models") else ModelSpec()
+
+    def _open_simulation_preset(self, preset: dict[str, Any], prompt: str | None = None) -> None:
+        self._goto(self._simulation_tab)
+        self._genesis.apply_preset(preset, prompt=prompt)
 
     def _sync_shared_run(self) -> None:
         engine = self._state.engine
@@ -283,6 +308,8 @@ class Layout:
         elif val == _TOOLS:
             # 进工具页按当前选中任务/配置重算前置校验(主页改动后据此更新引导)。
             self._tools.refresh()
+        elif val == _SIMULATION_ASSETS or val is self._simulation_assets_tab:
+            ui.timer(0, self._simulation_assets.refresh, once=True)
 
     # ------------------------------------------------------------------ 配置 / 运行
     def _open_config(self, task_key: str) -> None:
@@ -494,7 +521,16 @@ class Layout:
 
 
 def build_layout(
-    state: AppState, *, genesis_status: Callable[[], dict[str, Any]] | None = None, genesis_preview=None
+    state: AppState,
+    *,
+    genesis_status: Callable[[], dict[str, Any]] | None = None,
+    genesis_preview=None,
+    asset_provisioner: Any = None,
 ) -> Layout:
     """在当前客户端页面里构建整页布局。"""
-    return Layout(state, genesis_status=genesis_status, genesis_preview=genesis_preview)
+    return Layout(
+        state,
+        genesis_status=genesis_status,
+        genesis_preview=genesis_preview,
+        asset_provisioner=asset_provisioner,
+    )

@@ -37,7 +37,7 @@ class AgentIdleTimeout(ChatError):
 
 
 def _tool_timeout(tool_name: str, default: float) -> float:
-    from ..mujoco.policy_actions import ACTIONS, action_wait_s
+    from .policy_actions import ACTIONS, action_wait_s
 
     # Give simulator tools at least the time already allowed by their own RPCs.
     if tool_name in ACTIONS:

@@ -330,7 +330,7 @@ def policy_motion(monkeypatch):
         policy=policy,
         stop=Mock(),
         model=NS(geom_bodyid=np.asarray([0, 1])),
-        data=NS(qpos=np.asarray([0.0, 0.0, 0.105, 0.0, 0.0]), qvel=np.zeros(2), contact=[contact] * 3),
+        data=NS(time=0.0, qpos=np.asarray([0.0, 0.0, 0.105, 0.0, 0.0]), qvel=np.zeros(2), contact=[contact] * 3),
         qids=np.asarray([3, 4]),
         vids=np.asarray([0, 1]),
         targets=np.zeros(2),
@@ -677,3 +677,71 @@ async def test_simulation_jump_tool_requires_open_claw_and_invalidates_sensing(c
     assert not simulation_tools(api)
     with pytest.raises(RuntimeError, match="仿真控制已关闭"):
         await tool.invoke({})
+
+
+@pytest.mark.parametrize(
+    ("platform_name", "machine", "expected"),
+    [("darwin", "arm64", "macosx-universal2"), ("linux", "X86_64", "linux-x86_64"), ("linux", "aarch64", None)],
+)
+def test_controller_extension_selected_for_platform(tmp_path, monkeypatch, platform_name, machine, expected):
+    from types import ModuleType
+    from unittest.mock import Mock
+
+    from jiuwensymbiosis.simulators.mujoco import jumper_policy
+
+    contract = {"wire_joint_order": ["joint"], "joint_limits": {}, "control": {"control_hz": 50, "sim_dt": 0.002}}
+    contents = {
+        "contract.json": json.dumps(contract),
+        "controller.toml": "",
+        "model.onnx": "fixture",
+        "macosx-universal2.so": "macos",
+        "linux-x86_64.so": "linux",
+    }
+    manifest = {
+        "schema": "kk-policy-bundle/1",
+        "modes": {"locomotion": {"contract": "contract.json", "models": {"onnx": "model.onnx"}}},
+        "runtimes": {
+            "mjlab": {"extensions": {key: {"file": key + ".so"} for key in ("macosx-universal2", "linux-x86_64")}}
+        },
+        "files": {},
+    }
+    for name, content in contents.items():
+        data = content.encode()
+        (tmp_path / name).write_bytes(data)
+        manifest["files"][name] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(manifest))
+    monkeypatch.setitem(sys.modules, "onnxruntime", ModuleType("onnxruntime"))
+    monkeypatch.setattr(jumper_policy.sys, "platform", platform_name)
+    monkeypatch.setattr(jumper_policy.platform, "machine", lambda: machine)
+    loader = Mock(side_effect=ImportError("fixture native extension"))
+    monkeypatch.setattr(jumper_policy.importlib.machinery, "ExtensionFileLoader", loader)
+    if expected is None:
+        with pytest.raises(ValueError, match="no controller for linux-aarch64"):
+            JumperPolicy(path)
+        loader.assert_not_called()
+    else:
+        with pytest.raises(ImportError, match="fixture native extension"):
+            JumperPolicy(path)
+        loader.assert_called_once_with("mjrl_fsm", str(tmp_path / (expected + ".so")))
+
+
+def test_policy_execution_groups_share_the_public_action_contract():
+    from jiuwensymbiosis.simulators.common import policy_actions as catalog
+    from jiuwensymbiosis.simulators.mujoco import policy_actions as native
+
+    assert native.ACTIONS is catalog.ACTIONS
+    assert list(native.JUMPER_ACTIONS) + list(native.DUCK_ACTIONS) == list(catalog.ACTIONS)
+    assert all(
+        action is catalog.ACTIONS[name]
+        for group in (native.JUMPER_ACTIONS, native.DUCK_ACTIONS)
+        for name, action in group.items()
+    )
+    assert all(catalog.action_wait_s(name) == 600 for name in native.RECORDINGS)
+    assert catalog.action_wait_s("jump") == 100
+    (control,) = catalog.action_controls(["set_gripper"])
+    assert control["parameters"]["properties"]["side"]["enum"] == ["left", "right"]
+    assert native.validate_action("set_gripper", {}) == {"side": "left", "closed": False}
+    with pytest.raises(ValueError):
+        native.validate_action("set_gripper", {"side": "both"})
+    assert "forward_displacement_m" in catalog.action_description("sprint_2m")

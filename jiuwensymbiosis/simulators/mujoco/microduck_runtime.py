@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from ..assets.policy_files import MICRODUCK_ARENA, MICRODUCK_FILES
-from ..common.base_motion import MotionTuning, RelativeMotion
+from ..common.base_motion import MotionTuning, RelativeMotion, validate_twist
 from ..common.camera import OrbitCamera
 from ..common.scene_catalog import resolve_scene
 from .microduck_motion import ROLLER_SEATED_PHASE, MicroduckMotion
@@ -383,8 +383,6 @@ class MicroduckRuntime(MujocoPolicyRuntime):
         return False
 
     def command(self, vx, vy, wz, duration):
-        from ..genesis.omni_base import validate_twist
-
         validate_twist(vx, vy, wz, max_linear=self.max_linear_rate, max_angular=self.max_yaw_rate)
         if not math.isfinite(duration) or not 0 < duration <= 1:
             raise ValueError("Invalid Microduck command duration")
@@ -392,14 +390,13 @@ class MicroduckRuntime(MujocoPolicyRuntime):
             raise ValueError("轮滑策略仅支持前进、制动和航向指令。")
         if any((vx, vy, wz)) and (self.policy.sit_mode or not self.upright()):
             raise ValueError("请先让 Microduck 站稳。")
-        self._command = (vx, vy, wz)
-        self._command_until = self.data.time + duration
+        self._set_pulse(vx, vy, wz, duration)
 
     def _physics_step(self):
         import mujoco as mj
 
         if self.physics_steps % 4 == 0:
-            command = self._command if self.data.time < self._command_until else (0.0, 0.0, 0.0)
+            command = self._active_pulse()
             # Commands keep their validated SI magnitude; never boost small requests.
             # Velstand's zero twist is its native fall-recovery input.
             if not self.upright() and not self.rollers:

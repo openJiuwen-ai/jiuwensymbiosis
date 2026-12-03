@@ -237,6 +237,8 @@ class RuntimeScene:
                     render_urdf=validate_material_bundle(self.robot_asset),
                     spawn=spawn,
                     model_directory=self._model_directory,
+                    collision_policy=self._planning_profile.get("robot_collision_policy"),
+                    collision_cache=self._evidence_directory / "robot-model-cache",
                 )
         elif self.info["mode"] == "robot_preview":
             from .robot_preview import RobotPreview

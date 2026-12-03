@@ -28,6 +28,7 @@ class GenesisView:
         status: Callable[[], dict[str, Any]],
         model: Callable[[], ModelSpec],
         open_models: Callable[[], None],
+        open_assets: Callable[[], None] | None = None,
         preview=None,
     ) -> None:
         self._status = status
@@ -56,6 +57,8 @@ class GenesisView:
                         .classes("genesis-stop")
                     )
                     self._robot_stop.set_visibility(False)
+                    if open_assets is not None:
+                        ui.button("仿真资产", icon="inventory_2", on_click=open_assets).props("flat dense")
                     ui.button("状态检查", icon="monitor_heart", on_click=self._query_status).props("flat dense")
                     self._collapse_button = (
                         ui.button(icon="chevron_right", on_click=self._toggle_chat)
@@ -597,3 +600,23 @@ class GenesisView:
             f"document.getElementById('{self._frame_id}')?.contentWindow"
             "?.postMessage({type:'genesis-disconnect'}, location.origin)"
         )
+
+    def refresh_scenes(self) -> None:
+        """Ask the embedded viewer to reload /simulation/scenes after asset updates."""
+        ui.run_javascript(
+            f"document.getElementById('{self._frame_id}')?.contentWindow"
+            "?.postMessage({type:'genesis-refresh-scenes'}, location.origin)"
+        )
+
+    def apply_preset(self, preset: dict[str, Any], *, prompt: str | None = None) -> None:
+        """Refresh viewer scene list, pre-select a profile preset, and optionally prefill chat."""
+        payload = json.dumps({"type": "genesis-select-preset", "preset": preset}, ensure_ascii=False)
+        ui.run_javascript(
+            f"const frame = document.getElementById('{self._frame_id}');"
+            f"if (frame) {{ frame.pendingGenesisPreset = {payload};"
+            "if (frame.contentDocument?.documentElement.dataset.genesisReady) {"
+            "frame.contentWindow.postMessage(frame.pendingGenesisPreset, location.origin);"
+            "delete frame.pendingGenesisPreset; } }"
+        )
+        if prompt:
+            self._input.set_value(prompt)
