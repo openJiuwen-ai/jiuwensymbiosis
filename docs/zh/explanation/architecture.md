@@ -60,10 +60,15 @@ API、Env 和 Driver 是职责分组，具体本体的 `api.py`、`env.py`、`lo
 `jiuwensymbiosis/env/base.py` 定义硬件接入接口。适配器实现连接、断开和观测，并通过 `low_level` 驱动访问设备。硬件能力由 Env 显式声明，例如当前 `MockArmEnv`：
 
 ```python
-capabilities = frozenset({
-    "motion.cartesian", "motion.servo", "grasp.parallel",
-    "vision.camera", "vision.detection",
-})
+capabilities = frozenset(
+    {
+        "motion.cartesian",
+        "motion.servo",
+        "grasp.parallel",
+        "vision.camera",
+        "vision.detection",
+    }
+)
 ```
 
 `BaseRobotEnv` 提供运动、末端控制和图像读取等接口；部分接口有委托驱动的默认实现，`home()` 等接口由适配器实现。Driver 按硬件能力实现 `env/protocol.py` 中对应的协议，如 `CartesianDriver`、`JointDriver`、`BaseDriver`、`CameraDriver`；移动底盘不需要实现机械臂的笛卡尔运动接口。
@@ -123,8 +128,7 @@ capabilities = frozenset({
 ```python
 class CruzrApi(BaseRobotApi):
     @implements(SEARCH_TARGET)
-    def search_target(self, object_name: str = "box", reference: str | None = None,
-                      relation: str = "on") -> dict:
+    def search_target(self, object_name: str = "box", reference: str | None = None, relation: str = "on") -> dict:
         return defaults.search_target(self, object_name, reference, relation)
 ```
 
@@ -283,7 +287,7 @@ Rails 由配置和适用能力决定是否启用，各自在不同事件上工�
 
 `VisualFeedbackRail` 需要相机能力，图像在下一次模型调用前注入；没有逐步模型调用的 `fastagent` 不会因此自动获得逐步 VLM 核验。`DiagnosisRail` 依赖启用 Trace，详见 [Trace Feedback Loop](../how-to/use-trace-feedback.md)。
 
-`parallel_tool_calls` 默认关闭。当前构建器在 Env 声明 `motion.cartesian`、`motion.joint`、`grasp.suction`、`grasp.parallel` 中任一能力时拒绝开启；同时启用 Trace 也会被拒绝。这项检查尚未覆盖全部运动与抓取能力，不能据此认定其他能力可以安全并行。软件边界检查不替代设备急停与硬件保护。
+`parallel_tool_calls` 默认关闭。构建器在 Env 声明任一 `motion.*` 或 `grasp.*` 能力时拒绝开启，包括底盘、升降、腰、伺服、目标点、双臂、工具位姿，以及吸盘、平行夹爪和桨式夹持。`planning.reachability`、视觉、语音、`simulation.truth` 和分拣指令不在此列。同时启用 Trace 也会被拒绝。软件边界检查不替代设备急停与硬件保护。
 
 <a id="execution-trace"></a>
 
@@ -363,7 +367,9 @@ flowchart LR
 
 ```python
 build_xxx_session = make_builder(
-    XxxConfig, XxxEnv, XxxApi,
+    XxxConfig,
+    XxxEnv,
+    XxxApi,
     api_kwargs_from_cfg=["z_correction_mm"],
     sidecar_builders=[make_detector_sidecar()],
     managed_detector=True,

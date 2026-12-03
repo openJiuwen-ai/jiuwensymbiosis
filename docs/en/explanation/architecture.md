@@ -60,10 +60,15 @@ The diagram shows one task. A Session can run multiple tasks; devices disconnect
 `jiuwensymbiosis/env/base.py` defines the hardware access interface. Adapters implement connection, disconnection, and observation, and access devices through the `low_level` driver. Env explicitly declares hardware capabilities. For example, the current `MockArmEnv` declares:
 
 ```python
-capabilities = frozenset({
-    "motion.cartesian", "motion.servo", "grasp.parallel",
-    "vision.camera", "vision.detection",
-})
+capabilities = frozenset(
+    {
+        "motion.cartesian",
+        "motion.servo",
+        "grasp.parallel",
+        "vision.camera",
+        "vision.detection",
+    }
+)
 ```
 
 `BaseRobotEnv` exposes motion, end-effector control, and image acquisition interfaces. Some have default implementations that delegate to the driver; adapters implement interfaces such as `home()`. Drivers implement the protocols in `env/protocol.py` that match their hardware capabilities, such as `CartesianDriver`, `JointDriver`, `BaseDriver`, and `CameraDriver`. A mobile base does not need to implement an arm's Cartesian motion interface.
@@ -123,8 +128,7 @@ For example, Cruzr's `search_target` reuses a shared implementation:
 ```python
 class CruzrApi(BaseRobotApi):
     @implements(SEARCH_TARGET)
-    def search_target(self, object_name: str = "box", reference: str | None = None,
-                      relation: str = "on") -> dict:
+    def search_target(self, object_name: str = "box", reference: str | None = None, relation: str = "on") -> dict:
         return defaults.search_target(self, object_name, reference, relation)
 ```
 
@@ -284,7 +288,7 @@ Coverage also depends on the action name and parameter format. For example, SO-1
 
 `VisualFeedbackRail` requires camera capability and injects images before the next model call. `fastagent` rejects this module because it has no per-step model call. `DiagnosisRail` requires Trace to be enabled; see [Trace Feedback Loop](../how-to/use-trace-feedback.md).
 
-`parallel_tool_calls` is disabled by default. The current builder rejects it when Env declares any of `motion.cartesian`, `motion.joint`, `grasp.suction`, or `grasp.parallel`; combining it with Trace is also rejected. This check does not yet cover every motion and grasp capability, so its acceptance does not establish that other capabilities are safe to run concurrently. Software boundary checks do not replace device emergency stops or hardware protection.
+`parallel_tool_calls` is disabled by default. The builder rejects it when Env declares any `motion.*` or `grasp.*` capability, including base, lift, waist, servo, goal, dual-arm, and tool-pose motion, and suction, parallel, and paddle grippers. `planning.reachability`, vision, speech, `simulation.truth`, and sorting commands stay eligible. Combining parallel calls with Trace is also rejected. Software boundary checks do not replace device emergency stops or hardware protection.
 
 <a id="execution-trace"></a>
 
@@ -364,7 +368,9 @@ See [remote inference services](../how-to/remote-inference.md) for deployment, i
 
 ```python
 build_xxx_session = make_builder(
-    XxxConfig, XxxEnv, XxxApi,
+    XxxConfig,
+    XxxEnv,
+    XxxApi,
     api_kwargs_from_cfg=["z_correction_mm"],
     sidecar_builders=[make_detector_sidecar()],
     managed_detector=True,
