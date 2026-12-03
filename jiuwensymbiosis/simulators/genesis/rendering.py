@@ -158,11 +158,16 @@ class SceneRenderer:
         self.entity_pairs = entity_pairs
         self.appearance = {"color_management": color_management}
         if source is not None:
-            # Without rules prepare_materials converts nothing and returns the
-            # source unchanged, so skip it: the default preview path must not
-            # require pxr just to report what it would leave untouched.
+            glass_groups: list[dict] = []
             if material_rules:
+                if TYPE_CHECKING or __package__:
+                    from .native_glass import append_glass_instances, prepare_glass_layers
+                else:
+                    from native_glass import append_glass_instances, prepare_glass_layers
+
                 source = self._repair_materials(source, directory, material_rules, material_directory)
+                source, glass_groups, audit = prepare_glass_layers(source, directory / "native-glass")
+                self.appearance["native_glass"] = audit
             asset = nps.SceneAsset()
             if not nps.import_scene_file(path, asset):
                 raise RuntimeError("无法创建 Nyx 背景场景。")
@@ -178,6 +183,8 @@ class SceneRenderer:
             instance.convertAxis = False  # USD carries its own upAxis/metersPerUnit.
             instance.enabled = True
             asset.set_instance(background_index, instance)
+            if glass_groups:
+                append_glass_instances(asset, glass_groups)
             nps.export_scene_file(path, asset)
         if source_lighting is not None:
             if TYPE_CHECKING or __package__:
@@ -208,7 +215,7 @@ class SceneRenderer:
             raise
 
     def _repair_materials(
-        self, source: Path, directory: Path, rules: MaterialRules, material_directory: Path | None
+        self, source: Path, directory: Path, rules: MaterialRules | None, material_directory: Path | None
     ) -> Path:
         """Return the material-repaired source layer and record a compact summary."""
         if TYPE_CHECKING or __package__:

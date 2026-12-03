@@ -112,3 +112,14 @@ def test_diffuser_reads_composed_units_and_ignores_nonemissive_meshes(tmp_path):
     assert len(ds) == 1
     assert ds[0].vertices.min(axis=0) == pytest.approx([-0.2, -0.3, 2.5])
     assert ds[0].vertices.max(axis=0) == pytest.approx([0.2, 0.3, 2.5])
+
+
+def test_disk_peak_limits_all_fitted_emitters():
+    from dataclasses import replace
+
+    rig, diffuser = sample()
+    disk = replace(rig.rectangles[0], radiance=(120000, 100, 200))
+    fitted = fit_rectangles(replace(rig, disks=(disk,)), [diffuser])
+    assert fitted.disks[0].radiance == pytest.approx((60000, 50, 100))
+    assert fitted.emitter_gain == 0.5
+    assert np.asarray(fitted.rectangles[0].radiance) * fitted.rectangles[0].area_m2 == pytest.approx([20, 18, 16])

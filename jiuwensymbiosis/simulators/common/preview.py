@@ -376,6 +376,7 @@ class SimulationPreview:
         cancelled: threading.Event | None = None,
         include_depth: bool = False,
         depth_stride: int = 8,
+        capture_mode: str = "action",
     ) -> dict[str, Any]:
         """Capture a named camera JPEG and calibration, independently of video.
 
@@ -394,6 +395,8 @@ class SimulationPreview:
             state = self.status()
             if state["state"] != "ready" or time.monotonic() - state.get("measured_at", 0) > 2:
                 raise RuntimeError("请启动 仿真后台并等待就绪后再识别画面。")
+            if include_depth and state.get("backend_features", {}).get("depth") is False:
+                raise ValueError("当前仿真后端不支持 RGB-D 深度采样。")
             if self._capture_request is not None:
                 raise RuntimeError("另一张画面正在采样，请稍后重试。")
             if camera_name != "observer" and camera_name not in {c["name"] for c in state.get("cameras", [])}:
@@ -405,6 +408,7 @@ class SimulationPreview:
                 camera_revision=self._camera.revision,
                 camera_name=camera_name,
                 include_depth=include_depth,
+                capture_mode=capture_mode,
                 depth_stride=depth_stride,
                 expires_at=time.monotonic() + 12,
             )
@@ -437,6 +441,8 @@ class SimulationPreview:
                 raise RuntimeError("相机采样失败，请等待画面稳定后重试。")
             if not capture_reply_matches(result, request, now=time.monotonic()):
                 raise RuntimeError("相机采样已过期，请重新识别。")
+            if capture_mode == "spatial_memory" and result.get("capture_mode") != capture_mode:
+                raise RuntimeError("后台未确认同步 RGB-D 采集。")
             observation = {**result, "jpeg": path.read_bytes()}
             if include_depth:
                 import numpy as np
