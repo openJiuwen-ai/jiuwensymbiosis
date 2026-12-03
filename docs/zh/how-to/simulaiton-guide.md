@@ -83,6 +83,8 @@ Genesis 的已验证依赖以 [`pyproject.toml`](../../../pyproject.toml) 为准
 
 ## 添加资产
 
+加载静态 USD 场景时，worker 在当前世界的临时目录中写入完整审计文件，地址见 `asset_audit_path`。需要留存时，请在替换或关闭世界前复制；写入失败将中止建场。状态中的 `missing_assets` 和 `mdl_modules` 仅返回有限样本，过大的 `shaders` 映射返回空字典。各字段的 `_count` 和 `_truncated` 分别表示总数和是否省略内容。内部编辑场景的 `scene_override` 记录编辑输入与导出层的 SHA-256 摘要。
+
 内置「动态物理演示」由代码生成，无需外部模型。资产索引只保存路径与元数据，加载仍需本地文件。
 本机配置为 `configs/simulators/assets.yaml`，默认索引为 `outputs/simulator-assets/index.sqlite`；
 不将本机路径或下载资产纳入 Git。数据根优先使用绝对路径环境变量

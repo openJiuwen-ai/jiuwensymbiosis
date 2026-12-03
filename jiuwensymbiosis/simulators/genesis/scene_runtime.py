@@ -19,12 +19,12 @@ if TYPE_CHECKING:
     from jiuwensymbiosis.simulators.genesis.truth import EntityRegistry
 
 from ..common.camera import OrbitCamera, PreviewSettings
-from ..common.scene_catalog import resolve_scene, validate_material_bundle
+from ..common.scene_catalog import validate_material_bundle
 from .rendering import SceneRenderer
-from .scene_catalog import material_rules_for_asset
+from .scene_catalog import material_rules_for_asset, resolve_genesis_world_assets
 from .selection import UsdPickIndex
 from .source_lighting import load_source_lighting, make_environment
-from .usd_scene import initial_camera, prepare_static_stage
+from .usd_scene import initial_camera, prepare_static_stage, publish_stage_audit
 
 
 class RuntimeScene:
@@ -37,6 +37,7 @@ class RuntimeScene:
         revision: int = 0,
         *,
         startup: StartupDiagnostics | None = None,
+        scene_mutations_json: Path | None = None,
     ) -> None:
         self.settings = settings
         self._model_directory: Path | None = None
@@ -75,15 +76,10 @@ class RuntimeScene:
         self.info = {"id": "demo", "mode": "dynamic_demo", "collision": True, "reset_interval_steps": 480}
         try:
             with self._phase("asset_resolve"):
-                self.asset = resolve_scene(settings.scene_id) if settings.scene_id != "demo" else None
-                self.robot_asset = resolve_scene(settings.robot_id) if settings.robot_id else self.asset
-            if self.asset and self.asset.asset.preview_mode not in {"urdf", "static_usd"}:
-                raise ValueError("策略机器人需要选择对应的步态物理模式。")
+                self.asset, self.robot_asset = resolve_genesis_world_assets(settings)
+            if scene_mutations_json is not None and (not self.asset or self.asset.asset.preview_mode != "static_usd"):
+                raise ValueError("场景编辑需要静态 USD 背景。")
             mobile = settings.robot_mode == "moz1_wheels"
-            if settings.robot_id and (self.asset is None or self.asset.asset.preview_mode != "static_usd"):
-                raise ValueError("组合场景需要 USD 背景资产。")
-            if mobile and (self.robot_asset is None or self.robot_asset.asset.preview_mode != "urdf"):
-                raise ValueError("底盘物理模式需要选择 MOZ1 URDF 机器人。")
             if self.asset and self.asset.asset.preview_mode == "urdf":
                 self.info = {
                     "id": self.asset.asset.id,
@@ -95,7 +91,10 @@ class RuntimeScene:
             elif settings.scene_id != "demo":
                 self.source = self.directory / "background.usda"
                 with self._phase("static_stage_prepare"):
-                    audit = prepare_static_stage(self.asset.preview_path, self.source)
+                    audit = prepare_static_stage(
+                        self.asset.preview_path, self.source, scene_mutations_json=scene_mutations_json
+                    )
+                    audit = publish_stage_audit(audit, self.directory / "asset-audit.json")
                 self.info = {
                     "id": settings.scene_id,
                     "mode": "robot_mobile" if mobile else "static_background",
@@ -113,7 +112,7 @@ class RuntimeScene:
             self.pose = self.initial_pose
             if self.source is not None:
                 with self._phase("source_lighting"):
-                    self.lighting = load_source_lighting(self.asset.preview_path, settings.scene_id)
+                    self.lighting = load_source_lighting(self.source, settings.scene_id)
                 if self.lighting is not None:
                     self.info["lighting"] = self.lighting.summary()
                     self.info["preview_exposure_ev"] = self.lighting.exposure_ev
@@ -184,8 +183,10 @@ class RuntimeScene:
         if self.source is not None:
             from .scene_cache import RoomSceneCache
 
-            prepared = RoomSceneCache().prepare(
-                self.asset.preview_path,
+            edited = "scene_override" in self.info
+            cache = RoomSceneCache(self.directory / "collision-cache") if edited else RoomSceneCache()
+            prepared = cache.prepare(
+                self.source if edited else self.asset.preview_path,
                 options,
                 self.directory,
                 phase=self._phase,

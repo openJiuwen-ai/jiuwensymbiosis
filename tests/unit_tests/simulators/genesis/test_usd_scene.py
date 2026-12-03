@@ -134,3 +134,201 @@ def test_room_camera_stays_in_scene_bounds_after_pan():
     panned = camera.command("pan", dx=0.1)
     assert panned.target[0] > 10  # no snap back to the tabletop's [-2,2] limits
     assert panned.distance == camera.distance
+
+
+def test_large_asset_diagnostics_are_preserved_without_overflowing_ipc(tmp_path):
+    import json
+
+    from jiuwensymbiosis.simulators.common.ipc import Mailbox
+    from jiuwensymbiosis.simulators.genesis.usd_scene import publish_stage_audit
+
+    audit = {"missing_assets": [f"materials/{i}/" + "x" * 200 for i in range(500)], "visible_meshes": 42}
+    audit["shaders"] = {"长" * 2048: 42}
+    audit["mdl_modules"] = ["module/" + "x" * 800]
+    path = tmp_path / "audit.json"
+    public = publish_stage_audit(audit, path)
+    mailbox_path = tmp_path / "mailbox"
+    mailbox_path.touch()
+    mailbox = Mailbox(mailbox_path, frame_bytes=64)
+    try:
+        mailbox.write_status({"scene": public})
+        assert mailbox.read_status()["scene"] == public
+    finally:
+        mailbox.close()
+    assert public["missing_assets_count"] == 500
+    assert public["missing_assets_truncated"] is True
+    assert public["shaders_truncated"] and public["shaders"] == {}
+    assert public["mdl_modules_count"] == 1
+    assert public["mdl_modules_truncated"]
+    assert len(public["mdl_modules"][0]) == 512
+    assert json.loads(path.read_text()) == audit
+
+
+@pytest.mark.parametrize("axis, reset", [("Y", False), ("Z", True)])
+def test_scene_mutation_moves_nested_scaled_mesh_in_world_metres_and_deactivates_peer(usd, tmp_path, axis, reset):
+    import json
+
+    import numpy as np
+    from pxr import Usd, UsdGeom
+
+    from jiuwensymbiosis.simulators.genesis.indoor import read_room_meshes
+
+    stage = Usd.Stage.Open(str(usd))
+    parent = UsdGeom.Xform(stage.GetDefaultPrim())
+    UsdGeom.SetStageUpAxis(stage, axis)
+    parent.AddRotateZOp().Set(90)
+    parent.AddScaleOp().Set((2, 3, 4))
+    table = stage.GetPrimAtPath("/World/Table")
+    UsdGeom.Xformable(table).SetResetXformStack(reset)
+    UsdGeom.Xformable(table).AddTranslateOp().Set((100, -10, 20))
+    UsdGeom.Xform.Define(stage, "/World/Other")
+    stage.GetRootLayer().Save()
+    before = {m.path: m.mesh.bounds for m in read_room_meshes(usd)}
+    source_digest = hashlib.sha256(usd.read_bytes()).hexdigest()
+    config = tmp_path / "changes.json"
+    delta = [1.2, -0.5, 0.25]
+    config.write_text(
+        json.dumps(
+            [
+                {"op": "deactivate", "prim_path": "/World/Other"},
+                {"op": "translate_delta", "prim_path": "/World/Table", "delta_m": delta},
+            ]
+        )
+    )
+    output = tmp_path / "changed.usda"
+    report = prepare_static_stage(usd, output, scene_mutations_json=config)
+    assert hashlib.sha256(usd.read_bytes()).hexdigest() == source_digest
+    assert report["scene_override"]["mutations_sha256"] == hashlib.sha256(config.read_bytes()).hexdigest()
+    assert report["scene_override"]["layer_sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
+    assert not Usd.Stage.Open(str(output)).GetPrimAtPath("/World/Other").IsActive()
+    after = {m.path: m.mesh.bounds for m in read_room_meshes(output)}
+    assert np.allclose(after["/World/Table"], before["/World/Table"] + np.asarray(delta))
+    assert np.allclose(report["bounds_m"], after["/World/Table"])
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        {"op": "deactivate", "prim_path": "/World/Table"},
+        {"op": "deactivate", "prim_path": "/World/Missing"},
+        {"op": "deactivate", "prim_path": "Table"},
+        {"op": "translate_delta", "prim_path": "/World/Table", "delta_m": [0, True, 1]},
+        {"op": "translate_delta", "prim_path": "/World/Table", "delta_m": [0, 1, float("inf")]},
+        {"op": "translate_delta", "prim_path": "/World/Table", "delta_m": [0, 1]},
+    ],
+)
+def test_invalid_scene_mutation_preserves_source_and_prior_output(usd, tmp_path, mutation):
+    import json
+
+    source_before = usd.read_bytes()
+    output = tmp_path / "background.usda"
+    prepare_static_stage(usd, output)
+    before = output.read_bytes()
+    config = tmp_path / "changes.json"
+    config.write_text(json.dumps([mutation]))
+    with pytest.raises(ValueError):
+        prepare_static_stage(usd, output, scene_mutations_json=config)
+    assert output.read_bytes() == before
+    assert usd.read_bytes() == source_before
+
+
+def test_runtime_lighting_uses_mutated_stage(usd, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from pxr import Usd, UsdLux
+
+    from jiuwensymbiosis.simulators.common.camera import PreviewSettings
+    from jiuwensymbiosis.simulators.genesis import scene_runtime
+
+    stage = Usd.Stage.Open(str(usd))
+    (tmp_path / "indoor.hdr").touch()
+    UsdLux.DomeLight.Define(stage, "/World/Sky").CreateTextureFileAttr("indoor.hdr")
+    UsdLux.RectLight.Define(stage, "/World/Lamp")
+    stage.GetRootLayer().Save()
+    source_before = usd.read_bytes()
+    asset = SimpleNamespace(
+        root=tmp_path, preview_path=usd, asset=SimpleNamespace(preview_mode="static_usd", category="test", name="room")
+    )
+    monkeypatch.setattr(scene_runtime, "resolve_genesis_world_assets", lambda settings: (asset, None))
+    monkeypatch.setattr(scene_runtime.RuntimeScene, "_build_physics", lambda self: None)
+    monkeypatch.setattr(scene_runtime.RuntimeScene, "build_renderer", lambda self, settings: None)
+    from jiuwensymbiosis.simulators.genesis.source_lighting import read_source_lighting
+
+    monkeypatch.setattr(
+        scene_runtime, "load_source_lighting", lambda path, scene_id: read_source_lighting(path, exposure_ev=0)
+    )
+    mutation = tmp_path / "edit.json"
+    mutation.write_text('[{"op":"deactivate","prim_path":"/World/Lamp"}]')
+    world = scene_runtime.RuntimeScene(PreviewSettings(scene_id="room"), tmp_path, scene_mutations_json=mutation)
+    try:
+        from pathlib import Path
+
+        audit_path = Path(world.info["asset_audit_path"])
+        assert audit_path.is_file()
+        assert world.lighting.rectangles == ()
+        assert usd.read_bytes() == source_before
+    finally:
+        world.close()
+    assert not audit_path.exists()
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_collision_cache_reads_selected_geometry(usd, tmp_path, monkeypatch, edited):
+    import sys
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from jiuwensymbiosis.simulators.common.camera import PreviewSettings
+    from jiuwensymbiosis.simulators.genesis import scene_runtime
+    from jiuwensymbiosis.simulators.genesis.indoor import read_room_meshes
+    from jiuwensymbiosis.simulators.genesis.scene_cache import RoomSceneCache
+
+    class CollisionInputChecked(Exception):
+        pass
+
+    baseline = read_room_meshes(usd)[0].mesh.bounds
+    asset = SimpleNamespace(
+        preview_path=usd, asset=SimpleNamespace(preview_mode="static_usd", category="test", name="room")
+    )
+    monkeypatch.setattr(scene_runtime, "resolve_genesis_world_assets", lambda settings: (asset, None))
+    monkeypatch.setitem(sys.modules, "genesis", SimpleNamespace())
+    shared_cache = tmp_path / "shared"
+    monkeypatch.setenv("JIUWENSYMBIOSIS_GENESIS_SCENE_CACHE", str(shared_cache))
+
+    def check_cache(cache, source, options, directory, **kwargs):
+        assert cache.root == (directory / "collision-cache" if edited else shared_cache)
+        assert source == (directory / "background.usda" if edited else usd)
+        expected = baseline + [0.5, 0, 0] if edited else baseline
+        np.testing.assert_allclose(read_room_meshes(source)[0].mesh.bounds, expected)
+        raise CollisionInputChecked
+
+    monkeypatch.setattr(RoomSceneCache, "prepare", check_cache)
+    mutation = tmp_path / "edit.json"
+    mutation.write_text('[{"op":"translate_delta","prim_path":"/World/Table","delta_m":[0.5,0,0]}]')
+    with pytest.raises(CollisionInputChecked):
+        scene_runtime.RuntimeScene(
+            PreviewSettings(scene_id="room"), tmp_path, scene_mutations_json=mutation if edited else None
+        )
+
+
+def test_genesis_asset_pair_admission(monkeypatch):
+    from types import SimpleNamespace
+
+    from jiuwensymbiosis.simulators.common import scene_catalog
+    from jiuwensymbiosis.simulators.common.camera import PreviewSettings
+    from jiuwensymbiosis.simulators.genesis.scene_catalog import resolve_genesis_world_assets
+
+    def resolve(name, engine):
+        assert engine == "genesis"
+        return SimpleNamespace(asset=SimpleNamespace(preview_mode=name))
+
+    monkeypatch.setattr(scene_catalog, "resolve_scene", resolve)
+    asset, robot = resolve_genesis_world_assets(
+        PreviewSettings(scene_id="static_usd", robot_id="urdf", robot_mode="moz1_wheels")
+    )
+    assert (asset.asset.preview_mode, robot.asset.preview_mode) == ("static_usd", "urdf")
+    with pytest.raises(ValueError, match="USD"):
+        resolve_genesis_world_assets(PreviewSettings(scene_id="urdf", robot_id="urdf"))
+    with pytest.raises(ValueError, match="URDF"):
+        resolve_genesis_world_assets(PreviewSettings(scene_id="static_usd", robot_mode="moz1_wheels"))
