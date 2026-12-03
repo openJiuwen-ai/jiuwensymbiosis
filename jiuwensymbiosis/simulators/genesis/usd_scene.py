@@ -80,7 +80,7 @@ def inspect_stage(source: Path) -> dict[str, Any]:
 
 def _apply_scene_mutations(stage: Any, config: Path) -> str:
     """Author static object edits in the composed stage's strongest layer, in Z-up world metres."""
-    from pxr import Gf, Sdf, Usd, UsdGeom
+    from pxr import UsdGeom
 
     raw = config.read_bytes()
     mutations = json.loads(raw)
@@ -91,54 +91,66 @@ def _apply_scene_mutations(stage: Any, config: Path) -> str:
         raise ValueError("Scene mutations require a positive metres-per-unit scale")
     paths: set[str] = set()
     for mutation in mutations:
-        if not isinstance(mutation, dict):
-            raise ValueError("Each scene mutation must be an object")
-        op, name = mutation.get("op"), mutation.get("prim_path")
-        keys = {"op", "prim_path", "delta_m"} if op == "translate_delta" else {"op", "prim_path"}
-        if op not in ("deactivate", "translate_delta") or set(mutation) != keys:
-            raise ValueError(f"Invalid fields or operation in scene mutation: {op!r}")
-        if not isinstance(name, str) or not Sdf.Path.IsValidPathString(name):
-            raise ValueError(f"Invalid scene mutation prim_path: {name!r}")
-        path = Sdf.Path(name)
-        if not path.IsAbsolutePath() or not path.IsPrimPath() or not path.HasPrefix(stage.GetDefaultPrim().GetPath()):
-            raise ValueError(f"Expected an absolute prim path in the scene: {name!r}")
-        if any(name == other or name.startswith(other + "/") or other.startswith(name + "/") for other in paths):
-            raise ValueError(f"Overlapping scene mutation paths: {name}")
-        paths.add(name)
-        prim = stage.GetPrimAtPath(path)
-        if not prim or not prim.IsActive() or prim.IsInstanceProxy() or prim.IsInPrototype():
-            raise ValueError(f"Scene mutation requires an active, editable prim: {name}")
-        if op == "deactivate":
+        prim = _mutation_target(stage, mutation, paths)
+        if mutation["op"] == "deactivate":
             prim.SetActive(False)
-            continue
-
-        xyz = mutation["delta_m"]
-        if (
-            not isinstance(xyz, list)
-            or len(xyz) != 3
-            or any(type(v) not in (int, float) or not math.isfinite(v) for v in xyz)
-        ):
-            raise ValueError("delta_m must be three finite numbers in Z-up world metres")
-        xform = UsdGeom.Xformable(prim)
-        if not xform:
-            raise ValueError(f"Cannot translate a non-transformable prim: {name}")
-        x, y, z = xyz
-        direction = Gf.Vec3d(x, z, -y) if UsdGeom.GetStageUpAxis(stage) == "Y" else Gf.Vec3d(x, y, z)
-        local = direction / scale
-        reset = xform.GetResetXformStack()
-        if not reset:
-            parent = UsdGeom.XformCache(Usd.TimeCode.Default()).GetParentToWorldTransform(prim)
-            if abs(parent.GetDeterminant()) < 1e-15:
-                raise ValueError(f"Scene mutation parent transform is singular: {name}")
-            local = parent.GetInverse().TransformDir(local)
-        ops = xform.GetOrderedXformOps()
-        suffix = "sceneMutation"
-        if prim.HasAttribute(f"xformOp:translate:{suffix}"):
-            raise ValueError(f"Scene mutation translation op already exists: {name}")
-        translate = xform.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble, suffix)
-        translate.Set(local)
-        xform.SetXformOpOrder([translate, *ops], resetXformStack=reset)
+        else:
+            _translate_prim(stage, prim, mutation["delta_m"], scale)
     return hashlib.sha256(raw).hexdigest()
+
+
+def _mutation_target(stage, mutation, paths):
+    from pxr import Sdf
+
+    if not isinstance(mutation, dict):
+        raise ValueError("Each scene mutation must be an object")
+    op, name = mutation.get("op"), mutation.get("prim_path")
+    keys = {"op", "prim_path", "delta_m"} if op == "translate_delta" else {"op", "prim_path"}
+    if op not in ("deactivate", "translate_delta") or set(mutation) != keys:
+        raise ValueError(f"Invalid fields or operation in scene mutation: {op!r}")
+    if not isinstance(name, str) or not Sdf.Path.IsValidPathString(name):
+        raise ValueError(f"Invalid scene mutation prim_path: {name!r}")
+    path = Sdf.Path(name)
+    if not path.IsAbsolutePath() or not path.IsPrimPath() or not path.HasPrefix(stage.GetDefaultPrim().GetPath()):
+        raise ValueError(f"Expected an absolute prim path in the scene: {name!r}")
+    if any(name == other or name.startswith(other + "/") or other.startswith(name + "/") for other in paths):
+        raise ValueError(f"Overlapping scene mutation paths: {name}")
+    paths.add(name)
+    prim = stage.GetPrimAtPath(path)
+    if not prim or not prim.IsActive() or prim.IsInstanceProxy() or prim.IsInPrototype():
+        raise ValueError(f"Scene mutation requires an active, editable prim: {name}")
+    return prim
+
+
+def _translate_prim(stage, prim, xyz, scale):
+    from pxr import Gf, Usd, UsdGeom
+
+    name = str(prim.GetPath())
+    if (
+        not isinstance(xyz, list)
+        or len(xyz) != 3
+        or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in xyz)
+    ):
+        raise ValueError("delta_m must be three finite numbers in Z-up world metres")
+    xform = UsdGeom.Xformable(prim)
+    if not xform:
+        raise ValueError(f"Cannot translate a non-transformable prim: {name}")
+    x, y, z = xyz
+    direction = Gf.Vec3d(x, z, -y) if UsdGeom.GetStageUpAxis(stage) == "Y" else Gf.Vec3d(x, y, z)
+    local = direction / scale
+    reset = xform.GetResetXformStack()
+    if not reset:
+        parent = UsdGeom.XformCache(Usd.TimeCode.Default()).GetParentToWorldTransform(prim)
+        if abs(parent.GetDeterminant()) < 1e-15:
+            raise ValueError(f"Scene mutation parent transform is singular: {name}")
+        local = parent.GetInverse().TransformDir(local)
+    ops = xform.GetOrderedXformOps()
+    suffix = "sceneMutation"
+    if prim.HasAttribute(f"xformOp:translate:{suffix}"):
+        raise ValueError(f"Scene mutation translation op already exists: {name}")
+    translate = xform.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble, suffix)
+    translate.Set(local)
+    xform.SetXformOpOrder([translate, *ops], resetXformStack=reset)
 
 
 def prepare_static_stage(source: Path, output: Path, *, scene_mutations_json: Path | None = None) -> dict[str, Any]:
@@ -218,11 +230,11 @@ def publish_stage_audit(audit: dict, destination: Path) -> dict:
     """Retain complete diagnostics on disk; bound asset paths sent over worker IPC."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(audit, ensure_ascii=False, indent=2))
-    missing = audit.get("missing_assets", [])
-    return {
-        **audit,
-        "missing_assets": [path[:512] for path in missing[:8]],
-        "missing_assets_count": len(missing),
-        "missing_assets_truncated": len(missing) > 8,
-        "asset_audit_path": str(destination),
-    }
+    public = {**audit, "asset_audit_path": str(destination)}
+    for field in ("missing_assets", "mdl_modules"):
+        paths = audit.get(field, [])
+        sample = [path[:512] for path in paths[:8]]
+        public[field] = sample
+        public[f"{field}_count"] = len(paths)
+        public[f"{field}_truncated"] = len(paths) > len(sample) or sample != paths
+    return public

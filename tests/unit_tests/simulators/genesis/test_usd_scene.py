@@ -142,11 +142,15 @@ def test_large_asset_diagnostics_are_preserved_without_overflowing_ipc(tmp_path)
     from jiuwensymbiosis.simulators.genesis.usd_scene import publish_stage_audit
 
     audit = {"missing_assets": [f"materials/{i}/" + "x" * 200 for i in range(500)], "visible_meshes": 42}
+    audit["mdl_modules"] = ["module/" + "x" * 800]
     path = tmp_path / "audit.json"
     public = publish_stage_audit(audit, path)
     assert len(json.dumps(public).encode()) < 4096
     assert public["missing_assets_count"] == 500
     assert public["missing_assets_truncated"] is True
+    assert public["mdl_modules_count"] == 1
+    assert public["mdl_modules_truncated"]
+    assert len(public["mdl_modules"][0]) == 512
     assert json.loads(path.read_text()) == audit
 
 
@@ -227,10 +231,11 @@ def test_runtime_lighting_uses_mutated_stage(usd, tmp_path, monkeypatch):
     UsdLux.DomeLight.Define(stage, "/World/Sky").CreateTextureFileAttr("indoor.hdr")
     UsdLux.RectLight.Define(stage, "/World/Lamp")
     stage.GetRootLayer().Save()
+    source_before = usd.read_bytes()
     asset = SimpleNamespace(
         root=tmp_path, preview_path=usd, asset=SimpleNamespace(preview_mode="static_usd", category="test", name="room")
     )
-    monkeypatch.setattr(scene_runtime, "resolve_world_assets", lambda settings: (asset, None))
+    monkeypatch.setattr(scene_runtime, "resolve_genesis_world_assets", lambda settings: (asset, None))
     monkeypatch.setattr(scene_runtime.RuntimeScene, "_build_physics", lambda self: None)
     monkeypatch.setattr(scene_runtime.RuntimeScene, "build_renderer", lambda self, settings: None)
     from jiuwensymbiosis.simulators.genesis.source_lighting import read_source_lighting
@@ -243,6 +248,46 @@ def test_runtime_lighting_uses_mutated_stage(usd, tmp_path, monkeypatch):
     world = scene_runtime.RuntimeScene(PreviewSettings(scene_id="room"), tmp_path, scene_mutations_json=mutation)
     try:
         assert world.lighting.rectangles == ()
-        assert stage.GetPrimAtPath("/World/Lamp").IsActive()
+        assert usd.read_bytes() == source_before
     finally:
         world.close()
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_collision_cache_reads_selected_geometry(usd, tmp_path, monkeypatch, edited):
+    import sys
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from jiuwensymbiosis.simulators.common.camera import PreviewSettings
+    from jiuwensymbiosis.simulators.genesis import scene_runtime
+    from jiuwensymbiosis.simulators.genesis.indoor import read_room_meshes
+    from jiuwensymbiosis.simulators.genesis.scene_cache import RoomSceneCache
+
+    class CollisionInputChecked(Exception):
+        pass
+
+    baseline = read_room_meshes(usd)[0].mesh.bounds
+    asset = SimpleNamespace(
+        preview_path=usd, asset=SimpleNamespace(preview_mode="static_usd", category="test", name="room")
+    )
+    monkeypatch.setattr(scene_runtime, "resolve_genesis_world_assets", lambda settings: (asset, None))
+    monkeypatch.setitem(sys.modules, "genesis", SimpleNamespace())
+    shared_cache = tmp_path / "shared"
+    monkeypatch.setenv("JIUWENSYMBIOSIS_GENESIS_SCENE_CACHE", str(shared_cache))
+
+    def check_cache(cache, source, options, directory, **kwargs):
+        assert cache.root == (directory / "collision-cache" if edited else shared_cache)
+        assert source == (directory / "background.usda" if edited else usd)
+        expected = baseline + [0.5, 0, 0] if edited else baseline
+        np.testing.assert_allclose(read_room_meshes(source)[0].mesh.bounds, expected)
+        raise CollisionInputChecked
+
+    monkeypatch.setattr(RoomSceneCache, "prepare", check_cache)
+    mutation = tmp_path / "edit.json"
+    mutation.write_text('[{"op":"translate_delta","prim_path":"/World/Table","delta_m":[0.5,0,0]}]')
+    with pytest.raises(CollisionInputChecked):
+        scene_runtime.RuntimeScene(
+            PreviewSettings(scene_id="room"), tmp_path, scene_mutations_json=mutation if edited else None
+        )

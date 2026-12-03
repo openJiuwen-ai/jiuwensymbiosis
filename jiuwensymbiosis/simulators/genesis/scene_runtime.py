@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from jiuwensymbiosis.simulators.genesis.truth import EntityRegistry
 
 from ..common.camera import OrbitCamera, PreviewSettings
-from ..common.scene_catalog import resolve_world_assets, validate_material_bundle
+from ..common.scene_catalog import resolve_genesis_world_assets, validate_material_bundle
 from .rendering import SceneRenderer
 from .scene_catalog import material_rules_for_asset
 from .selection import UsdPickIndex
@@ -76,7 +76,7 @@ class RuntimeScene:
         self.info = {"id": "demo", "mode": "dynamic_demo", "collision": True, "reset_interval_steps": 480}
         try:
             with self._phase("asset_resolve"):
-                self.asset, self.robot_asset = resolve_world_assets(settings)
+                self.asset, self.robot_asset = resolve_genesis_world_assets(settings)
             if scene_mutations_json is not None and (not self.asset or self.asset.asset.preview_mode != "static_usd"):
                 raise ValueError("Scene mutations require a static USD scene")
             mobile = settings.robot_mode == "moz1_wheels"
