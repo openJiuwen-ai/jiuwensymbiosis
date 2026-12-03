@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import importlib
-import math
-import sys
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Protocol
 
-from .preview_backends import MODES
+from .preview_backends import validate_backend
 
 
 class SimulationRuntime(Protocol):
@@ -59,61 +56,37 @@ class SimulationRuntime(Protocol):
         pass
 
 
+class SimulationBackend(Protocol):
+    """Engine-specific lifecycle used by the common preview worker."""
+
+    def engine_session(self, startup) -> AbstractContextManager:
+        pass
+
+    def create_world(self, settings, directory, revision=0, *, startup=None) -> SimulationRuntime:
+        pass
+
+    def reset_world(self, runtime, settings, directory, *, phase, stopping, startup):
+        pass
+
+
+def backend_for(name: str) -> SimulationBackend:
+    if name == "genesis":
+        from ..genesis import backend
+
+        return backend
+    if name == "mujoco":
+        from ..mujoco import backend as native
+
+        return native
+    raise ValueError(f"Unsupported simulation backend: {name}")
+
+
 def create_runtime(settings, directory, revision=0, *, startup=None) -> SimulationRuntime:
-    if settings.backend == "genesis":
-        if sys.platform == "darwin" and settings.scene_id != "demo":
-            raise ValueError("Mac Genesis 仅支持动态演示；USD/URDF 请使用 Linux / NVIDIA。")
-        from ..genesis.scene_runtime import RuntimeScene
-
-        return RuntimeScene(settings, directory, revision, startup=startup)
-    if settings.robot_mode == "inspection":
-        from ..mujoco.scene_runtime import RuntimeScene as MujocoScene
-
-        return MujocoScene(settings, directory, revision, startup=startup)
-    spec = MODES[settings.robot_mode]
-    module = importlib.import_module("..mujoco." + spec.module, __package__)
-    return cast(SimulationRuntime, getattr(module, spec.runtime)(settings, directory, revision, startup=startup))
+    validate_backend(settings.backend, settings.robot_mode)
+    return backend_for(settings.backend).create_world(settings, directory, revision, startup=startup)
 
 
 def reset_runtime(runtime, settings, directory, *, phase=nullcontext, stopping=lambda: False, startup=None):
-    """Use the scene's checkpoint, or rebuild a native policy world after measured stopping."""
-    if settings.backend == "genesis" or settings.robot_mode == "inspection":
-        return runtime, runtime.reset(phase=phase, stopping=stopping)
-    if runtime.motion.active:
-        raise RuntimeError("运动任务仍在执行，不能复位。")
-    from ..common.base_motion import measure
-
-    tuning = getattr(runtime.motion, "base", runtime.motion).tuning
-    with phase("reset_stop"):
-        runtime.stop()
-        stable = 0.0
-        for _ in range(round(5 / settings.dt)):
-            if stopping():
-                raise RuntimeError("复位已取消，保留当前世界。")
-            runtime.step()
-            sample = measure(runtime.robot)
-            stopped = (
-                math.dist(sample["linear_velocity_m_s"], (0, 0, 0)) < tuning.linear_still
-                and math.dist(sample["angular_velocity_rad_s"], (0, 0, 0)) < tuning.angular_still
-            )
-            stable = stable + settings.dt if stopped else 0.0
-            if stable >= tuning.settle_s:
-                break
-        else:
-            raise RuntimeError("复位前未确认停车，保留当前世界。")
-    with phase("reset_restore"):
-        replacement = create_runtime(settings, directory, runtime.pose["revision"] + 1, startup=startup)
-        previous = runtime.info["instance_id"]
-        replacement.cycle = runtime.cycle + 1
-        replacement.info["reset_generation"] = replacement.cycle
-        try:
-            runtime.close()
-        except BaseException:
-            replacement.close()
-            raise
-    return replacement, {
-        "previous_instance_id": previous,
-        "scene_instance_id": replacement.info["instance_id"],
-        "reset_generation": replacement.cycle,
-        "stop_confirmation": "measured",
-    }
+    return backend_for(settings.backend).reset_world(
+        runtime, settings, directory, phase=phase, stopping=stopping, startup=startup
+    )
