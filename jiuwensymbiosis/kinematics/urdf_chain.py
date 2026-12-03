@@ -2,8 +2,9 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """极简 URDF 解析：抽出 root→leaf 的关节链（origin/axis/limit）。
 
-只读取 FK/IK 需要的字段，不依赖 ros/urdf_parser。所有 revolute 关节几何旋转
-均折进 origin rpy，但解析保留真实 axis 以通用支持任意 URDF。
+只读取 FK/IK 需要的字段，不依赖 ros/urdf_parser。支持 fixed、revolute、
+continuous 和 prismatic。省略 ``<axis>`` 时默认 (1, 0, 0)，与 URDF 规范一致。
+不支持的关节类型，以及非 fixed 关节上的零长度 axis，会在解析时报错。
 """
 
 from __future__ import annotations
@@ -11,6 +12,10 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Optional
+
+_SUPPORTED_JOINT_TYPES = frozenset({"fixed", "revolute", "continuous", "prismatic"})
+_DEFAULT_AXIS = (1.0, 0.0, 0.0)
+_ZERO_AXIS = 1e-12
 
 
 @dataclass(frozen=True)
@@ -34,6 +39,11 @@ class Chain:
         return [j.name for j in self.joints if j.jtype in ("revolute", "continuous", "prismatic")]
 
     def limits(self) -> dict[str, tuple[float, float]]:
+        """Lower/upper bounds for every non-fixed joint.
+
+        Units follow ``jtype``: radians for revolute and continuous, metres for
+        prismatic. Solver step clips are not unit-normalized across types.
+        """
         return {j.name: (j.lower, j.upper) for j in self.joints if j.jtype != "fixed"}
 
 
@@ -72,13 +82,20 @@ def parse_chain(urdf_path: str, root_link: str, leaf_link: str) -> Chain:
         limit_el = j.find("limit")
         lo = float(limit_el.get("lower", "0.0")) if limit_el is not None else 0.0
         hi = float(limit_el.get("upper", "0.0")) if limit_el is not None else 0.0
+        name = j.get("name")
+        jtype = j.get("type")
+        axis = _triple(axis_el.get("xyz") if axis_el is not None else None, _DEFAULT_AXIS)
+        if jtype not in _SUPPORTED_JOINT_TYPES:
+            raise ValueError(f"unsupported URDF joint type: {jtype} ({name})")
+        if jtype != "fixed" and sum(v * v for v in axis) < _ZERO_AXIS:
+            raise ValueError(f"zero URDF joint axis: {name}")
         rev.append(
             Joint(
-                name=j.get("name"),
-                jtype=j.get("type"),
+                name=name,
+                jtype=jtype,
                 xyz=_triple(origin.get("xyz") if origin is not None else None, (0.0, 0.0, 0.0)),
                 rpy=_triple(origin.get("rpy") if origin is not None else None, (0.0, 0.0, 0.0)),
-                axis=_triple(axis_el.get("xyz") if axis_el is not None else None, (0.0, 0.0, 1.0)),
+                axis=axis,
                 lower=lo,
                 upper=hi,
             )
