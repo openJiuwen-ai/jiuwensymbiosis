@@ -18,6 +18,10 @@ from jiuwensymbiosis.runtime.results import normalize_result
         ({"ok": True, "result": {"result_type": "answer", "output": "done"}}, "succeeded"),
         ({"ok": True, "result": {"result_type": "answer", "output": None}}, "succeeded"),
         ({"ok": True, "result": {"result_type": "stopped", "output": "stopped"}}, "cancelled"),
+        (
+            {"ok": True, "result": {"ok": False, "result_type": "stopped", "output": "stopped"}},
+            "cancelled",
+        ),
         ({"ok": True, "result": {"result_type": "error", "output": "max iterations"}}, "incomplete"),
         ({"ok": True, "result": {"ok": True, "steps_done": 2, "steps": [{"ok": True}]}}, "succeeded"),
         (
@@ -37,6 +41,7 @@ from jiuwensymbiosis.runtime.results import normalize_result
             "incomplete",
         ),
         ({"ok": True, "result": {"ok": False, "reason": "no_model_spec", "query": "pick"}}, "incomplete"),
+        ({"ok": True, "result": {"ok": False}}, "incomplete"),
         ({"ok": True, "result": "plain output"}, "succeeded"),
         (None, "failed"),
     ],

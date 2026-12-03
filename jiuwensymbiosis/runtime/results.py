@@ -29,17 +29,16 @@ def normalize_result(wrapped_result: Any) -> RunPhase:
     if isinstance(payload, Mapping) and "steps_done" in payload:
         return "succeeded" if payload.get("ok") else "incomplete"
 
-    # A fast compile that returns without raising ({ok: False, reason: compile_failed}
-    # or no_model_spec) has no steps_done and no result_type. The worker still wraps
-    # it as ok=True because nothing was thrown. Treating that as success shows a
-    # green badge for a plan that never ran. The CLI already special-cases inner
-    # ok=False; this is the same rule for the GUI path.
-    if isinstance(payload, Mapping) and payload.get("ok") is False:
-        return "incomplete"
-
     result_type = payload.get("result_type") if isinstance(payload, Mapping) else ""
     if result_type == "stopped":
         return "cancelled"
     if result_type == "error":
+        return "incomplete"
+
+    # A compile that returns without raising ({ok: False, reason: compile_failed}
+    # or no_model_spec) has no steps_done and no result_type. The worker still
+    # wraps it as ok=True because nothing was thrown. Treating that as success
+    # shows a green badge for a plan that never ran.
+    if isinstance(payload, Mapping) and payload.get("ok") is False:
         return "incomplete"
     return "succeeded"

@@ -95,12 +95,17 @@ def outcome_from_result(result: dict[str, Any]) -> Outcome:
             )
         return Outcome("未完成", "未完成", False, detail="动作序列未跑完。")
     summary = payload.get("output") if isinstance(payload, dict) else payload
-    # compile_failed / no_model_spec carry the explanation in ``reason``, not ``output``.
-    # Leaving summary empty renders the badge as "未完成:None".
-    if isinstance(payload, dict) and not summary and payload.get("reason"):
-        summary = payload.get("reason")
+    reason = str(payload.get("reason") or "").strip() if isinstance(payload, dict) else ""
+    # None must not become the literal "None" in "未完成:None".
+    summary = "" if summary is None else str(summary)
     if phase == "cancelled":
-        return Outcome("已停止", f"已停止:{summary}", False)
+        return Outcome("已停止", f"已停止:{summary}" if summary else "已停止", False)
     if phase == "incomplete":
-        return Outcome("未完成", incomplete_message(str(summary)), False)
+        # Technical reasons such as compile_failed belong in detail (错误诊断), not
+        # the short line under the camera.
+        if summary:
+            return Outcome("未完成", incomplete_message(summary), False, detail=reason)
+        if reason:
+            return Outcome("未完成", "未完成", False, detail=reason)
+        return Outcome("未完成", incomplete_message(""), False)
     return Outcome("成功", f"完成:{summary}" if summary else "完成", False)

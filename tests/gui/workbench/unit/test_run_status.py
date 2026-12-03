@@ -122,9 +122,27 @@ def test_compile_failure_without_steps_is_not_success():
         {"ok": True, "result": {"ok": False, "reason": "compile_failed: planner down", "query": "pick"}}
     )
     assert outcome.status == "未完成"
-    assert outcome.status != "成功"
-    assert "compile_failed: planner down" in outcome.narration
+    assert outcome.narration == "未完成"
+    assert "compile_failed: planner down" in outcome.detail
+    assert "compile_failed" not in outcome.narration
     assert "None" not in outcome.narration
+
+
+def test_stopped_with_inner_ok_false_stays_cancelled():
+    outcome = run_status.outcome_from_result(
+        {"ok": True, "result": {"ok": False, "result_type": "stopped", "output": "用户已停止运行"}}
+    )
+    assert outcome.status == "已停止"
+    assert "已停止" in outcome.narration
+    assert outcome.status != "未完成"
+
+
+def test_incomplete_without_reason_does_not_show_none():
+    outcome = run_status.outcome_from_result({"ok": True, "result": {"ok": False}})
+    assert outcome.status == "未完成"
+    assert outcome.narration == "未完成:agent 结束但未确认任务已完成。"
+    assert "None" not in outcome.narration
+    assert "None" not in outcome.detail
 
 
 def test_outcome_fast_path_success_is_green():

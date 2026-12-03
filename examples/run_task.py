@@ -506,8 +506,6 @@ def main(argv: list[str] | None = None, *, resource_manager=None) -> int:
     from jiuwensymbiosis.runtime.results import normalize_result
 
     phase = normalize_result({"ok": True, "result": result})
-    if isinstance(result, dict) and result.get("ok") is False:
-        phase = "incomplete"
     logger.info("=== Agent result: %s ===", phase)
     _log_failure_summary(result)
     logger.debug("Agent result details: %s", result)
