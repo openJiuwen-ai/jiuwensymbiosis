@@ -290,9 +290,16 @@ def _resolve_rails(
     return rails
 
 
-# Caps that imply physical motion / actuation — parallel dispatch is unsafe
-# and races every rail that locates the current step via shared ctx.extra.
-_MOTION_CAPS = frozenset({"motion.cartesian", "motion.joint", "grasp.suction", "grasp.parallel"})
+def _actuation_caps(caps: set[str]) -> set[str]:
+    """Capabilities that move hardware.
+
+    Every ``motion.*`` and ``grasp.*`` string counts: a base, lifter, waist,
+    servo stream, goal drive, dual arm, or paddle gripper is actuation even
+    when the body has no Cartesian arm. ``planning.reachability``, vision,
+    speech, ``simulation.truth`` and ``sorting.command`` do not match and stay
+    eligible for parallel tool calls.
+    """
+    return {cap for cap in caps if isinstance(cap, str) and (cap.startswith("motion.") or cap.startswith("grasp."))}
 
 
 def _assert_sequential_for_motion(config: RobotAgentConfig, session: RobotSession) -> None:
@@ -300,13 +307,13 @@ def _assert_sequential_for_motion(config: RobotAgentConfig, session: RobotSessio
 
     Concurrent motion is physically unsafe, and openjiuwen's per-tool
     ``ctx.extra`` is a shared dict, so parallel dispatch races every rail that
-    keys on the current step (TraceRail, VisualFeedbackRail). Non-motion caps
-    (vision / speech) are unaffected.
+    keys on the current step (TraceRail, VisualFeedbackRail). Non-actuation
+    caps (vision / speech / reachability) are unaffected.
     """
     if not config.execution.stepagent.parallel_tool_calls:
         return
     caps = set(getattr(session.env, "capabilities", frozenset()) or frozenset())
-    conflict = caps & _MOTION_CAPS
+    conflict = _actuation_caps(caps)
     if conflict:
         raise ValueError(
             f"parallel_tool_calls=True is not allowed with motion/grasp "
