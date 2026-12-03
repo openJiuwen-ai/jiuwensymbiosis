@@ -32,6 +32,11 @@ from jiuwensymbiosis.runtime.results import normalize_result
             "incomplete",
         ),
         ({"ok": True, "result": {"ok": False, "steps_done": 0, "steps": []}}, "incomplete"),
+        (
+            {"ok": True, "result": {"ok": False, "reason": "compile_failed: boom", "query": "pick"}},
+            "incomplete",
+        ),
+        ({"ok": True, "result": {"ok": False, "reason": "no_model_spec", "query": "pick"}}, "incomplete"),
         ({"ok": True, "result": "plain output"}, "succeeded"),
         (None, "failed"),
     ],

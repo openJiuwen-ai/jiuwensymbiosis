@@ -117,6 +117,16 @@ def test_outcome_error_code_defaults_to_empty():
     assert run_status.outcome_from_result({"ok": False, "error": "boom"}).error_code == ""
 
 
+def test_compile_failure_without_steps_is_not_success():
+    outcome = run_status.outcome_from_result(
+        {"ok": True, "result": {"ok": False, "reason": "compile_failed: planner down", "query": "pick"}}
+    )
+    assert outcome.status == "未完成"
+    assert outcome.status != "成功"
+    assert "compile_failed: planner down" in outcome.narration
+    assert "None" not in outcome.narration
+
+
 def test_outcome_fast_path_success_is_green():
     result = {"ok": True, "result": {"ok": True, "steps_done": 13, "steps": [{"i": 0, "op": "home", "ok": True}]}}
     outcome = run_status.outcome_from_result(result)

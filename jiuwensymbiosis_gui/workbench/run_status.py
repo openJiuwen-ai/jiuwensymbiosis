@@ -95,6 +95,10 @@ def outcome_from_result(result: dict[str, Any]) -> Outcome:
             )
         return Outcome("未完成", "未完成", False, detail="动作序列未跑完。")
     summary = payload.get("output") if isinstance(payload, dict) else payload
+    # compile_failed / no_model_spec carry the explanation in ``reason``, not ``output``.
+    # Leaving summary empty renders the badge as "未完成:None".
+    if isinstance(payload, dict) and not summary and payload.get("reason"):
+        summary = payload.get("reason")
     if phase == "cancelled":
         return Outcome("已停止", f"已停止:{summary}", False)
     if phase == "incomplete":
