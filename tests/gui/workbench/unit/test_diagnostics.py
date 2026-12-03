@@ -288,4 +288,23 @@ def test_non_detection_failure_not_hijacked_by_stray_frame_timeout():
 def test_fallback_includes_original_error_in_cause():
     d = diagnose("compile_failed: planner down")
     assert d.title == "运行失败"
-    assert d.cause == "compile_failed: planner down"
+    assert "暂时无法自动判断" in d.cause
+    assert "compile_failed: planner down" in d.cause
+
+
+def test_fallback_title_follows_incomplete_status():
+    d = diagnose("Max iterations reached without completion", status="未完成")
+    assert d.title == "未完成"
+    assert "暂时无法自动判断" in d.cause
+    assert "Max iterations reached without completion" in d.cause
+
+
+def test_fallback_cause_keeps_first_line_and_truncates():
+    body = "head " + ("x" * 400) + "\nsecond line"
+    d = diagnose(body, status="未完成")
+    assert d.title == "未完成"
+    assert d.cause.startswith("暂时无法自动判断")
+    assert "head " in d.cause
+    assert "second line" not in d.cause
+    assert d.cause.endswith("…")
+    assert len(d.cause) < 400

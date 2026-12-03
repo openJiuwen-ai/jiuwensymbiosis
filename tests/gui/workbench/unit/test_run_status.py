@@ -168,7 +168,10 @@ def test_incomplete_with_output_and_reason_keeps_both():
     assert "compile_failed" not in outcome.narration
 
 
-def test_cancelled_keeps_reason_in_detail():
+def test_cancelled_does_not_put_reason_in_detail():
+    # This payload shape has no in-repo producer today; even if reason is
+    # present, detail stays empty so the run view does not open the fallback
+    # "运行失败" card on a user-initiated stop.
     outcome = run_status.outcome_from_result(
         {
             "ok": True,
@@ -177,7 +180,16 @@ def test_cancelled_keeps_reason_in_detail():
     )
     assert outcome.status == "已停止"
     assert "已停止" in outcome.narration
-    assert outcome.detail == "operator_abort"
+    assert outcome.detail == ""
+
+
+def test_error_result_with_empty_output_falls_back_to_incomplete_message():
+    outcome = run_status.outcome_from_result(
+        {"ok": True, "result": {"result_type": "error", "output": "", "error": ""}}
+    )
+    assert outcome.status == "未完成"
+    assert outcome.narration == run_status.incomplete_message("")
+    assert outcome.detail == ""
 
 
 def test_error_result_output_goes_to_detail():

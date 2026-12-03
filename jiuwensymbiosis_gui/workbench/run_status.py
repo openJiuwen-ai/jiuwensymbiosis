@@ -101,11 +101,13 @@ def outcome_from_result(result: dict[str, Any]) -> Outcome:
     # None must not become the literal "None" in "未完成:None".
     summary = "" if summary is None else str(summary)
     if phase == "cancelled":
+        # In-repo stopped producers currently carry no reason. Even if one
+        # appears later, do not put it in detail — a non-empty detail opens
+        # the "运行失败" fallback card on a user-initiated stop.
         return Outcome(
             "已停止",
             f"已停止:{summary}" if summary else "已停止",
             False,
-            detail=reason,
         )
     if phase == "incomplete":
         # Technical reasons such as compile_failed belong in detail (错误诊断), not
@@ -117,6 +119,8 @@ def outcome_from_result(result: dict[str, Any]) -> Outcome:
                 if text and text not in detail_parts:
                     detail_parts.append(text)
             detail = "\n".join(detail_parts)
+            if not detail:
+                return Outcome("未完成", incomplete_message(""), False)
             narration = (
                 incomplete_message(summary) if "Max iterations reached without completion" in summary else "未完成"
             )

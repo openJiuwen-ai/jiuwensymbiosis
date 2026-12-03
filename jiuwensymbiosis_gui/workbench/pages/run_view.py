@@ -317,21 +317,25 @@ class RunView:
         self._set_badge(outcome.status)
         self._narration.set_text(outcome.narration)
         if outcome.is_failure:
-            self._route_to_diagnosis(str(result.get("error", "")).strip(), result, "ERROR 运行失败", outcome.error_code)
+            self._route_to_diagnosis(
+                str(result.get("error", "")).strip(), result, "ERROR 运行失败", outcome.error_code, outcome.status
+            )
             return
         # 未完成且带详细原因(fast 内层步骤失败,原因多为英文):相机下方只留简短「未完成」,
         # 详细原因交给「错误诊断」+ 原始日志,而不是糊在主视觉区。
         if outcome.detail:
-            self._route_to_diagnosis(outcome.detail, result, f"WARNING {outcome.status}", outcome.error_code)
+            self._route_to_diagnosis(
+                outcome.detail, result, f"WARNING {outcome.status}", outcome.error_code, outcome.status
+            )
             return
         payload = result.get("result")
         summary = payload.get("output") if isinstance(payload, dict) else payload
         if outcome.status == "未完成" and summary:
             self._log.push(f"WARNING 未完成: {summary}")
 
-    def _route_to_diagnosis(self, err: str, result: dict, log_prefix: str, code: str = "") -> None:
+    def _route_to_diagnosis(self, err: str, result: dict, log_prefix: str, code: str = "", status: str = "") -> None:
         """把详细原因交给「错误诊断」(有 code 就精确查表,否则规则表)+ 原始日志,展开抽屉并切到诊断页。"""
-        self._show_diagnosis(diagnose(err, str(result.get("log_tail", "")), code=code))
+        self._show_diagnosis(diagnose(err, str(result.get("log_tail", "")), code=code, status=status))
         if err:
             self._log.push(f"{log_prefix}: {err}")
         self._drawer.open()
