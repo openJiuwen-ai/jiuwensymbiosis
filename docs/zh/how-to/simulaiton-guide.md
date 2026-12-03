@@ -727,6 +727,8 @@ python scripts/simulator/genesis/genesis_scene_occupancy.py --scene <资产ID> -
 
 ### 源材质渲染
 
+在声明 `material_rules: omniglass` 或 `interioragent` 的资产根中，OmniGlass 整网格在 Nyx 0.1.7 上使用双面透明混合，在提供透射接口的 SDK 上使用薄层透射。混合面材质保留源绑定，跳过数量见 native_glass 摘要。启用源光照的场景中，DiskLight 用等面积的单面 64 边形近似；不支持聚光或 IES 配光。
+
 对在 `assets.yaml` 中声明了 `material_rules` 的资产根（如 InteriorAgent 根声明
 `material_rules: interioragent`），渲染前会把已知不支持的 MDL 模板族转换为
 `UsdPreviewSurface`：非破坏地在独立覆盖层写入新材质，源 USD 与贴图文件不改写。
@@ -821,8 +823,10 @@ MuJoCo 的普通 MJCF、Jumper、Microduck 不提供这些深度或真值接口�
 
 #### RGB-D 采集
 
+通过 Python 调用 `capture_image("head_cam", include_depth=True, capture_mode="spatial_memory")`，可在底盘运动期间采集同一物理步的 RGB、深度和位姿。回复中的 `synchronization` 给出三个步号。机械臂运动时拒绝采集。
+
 `SimulationPreview.capture_image(camera_name, include_depth=True, depth_stride=8)` 仅接受机器人相机，
-要求受支持的移动机器人当前没有活动运动；不依赖视频连接，不负责替调用者建立实测停车证据。
+要求受支持的移动机器人；默认 action 模式要求停车，spatial_memory 模式允许底盘运动；不依赖视频连接，不负责替调用者建立实测停车证据。
 采样在拥有场景的 worker 线程执行，采样期间不推进物理状态，并分块检查取消、截止时间和配置变化。
 
 返回 JPEG、对齐的 `rgb`/`depth_m`、相机标定、`base_sample`、`body_bounds_m` 和场景/帧绑定信息。
