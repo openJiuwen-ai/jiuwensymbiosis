@@ -21,6 +21,7 @@ Example:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from jiuwensymbiosis.api import defaults
@@ -83,6 +84,33 @@ class BaseRobotApi:
     @last_surface.setter
     def last_surface(self, value: dict | None) -> None:
         self._last_surface = value
+
+    def flange_to_tip(self, flange: Any) -> dict[str, float]:
+        """Map a flange-frame pose to tip XYZ.
+
+        ``flange`` is the flange target SafetyRail (or ``direction_target``)
+        resolved. The return value must be a mapping with numeric ``x``,
+        ``y`` and ``z``. The default subtracts ``env.tool_offset_mm`` from Z,
+        which matches a tool that extends straight down the base Z axis.
+        A body with a tilted tool, or an offset along another axis, must
+        override this. A body with a tool offset must provide this method
+        or use this default; SafetyRail refuses the move when the offset is
+        set and no callable ``flange_to_tip`` is available.
+        """
+
+        def _axis(name: str, default: float | None = None) -> float:
+            if isinstance(flange, Mapping) and name in flange:
+                return float(flange[name])
+            val = getattr(flange, name, None) if not isinstance(flange, Mapping) else None
+            if val is not None:
+                return float(val)
+            if default is not None:
+                return float(default)
+            raise TypeError(f"flange pose is missing numeric {name}")
+
+        raw = getattr(self.env, "tool_offset_mm", 0)
+        offset = float(raw or 0)
+        return {"x": _axis("x"), "y": _axis("y"), "z": _axis("z") - offset}
 
     def invalidate_sensing_cache(self) -> None:
         """Forget the cached sensing — the standpoint it was measured from is gone.

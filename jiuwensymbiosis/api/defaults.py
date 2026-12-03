@@ -27,7 +27,7 @@ callback; it does not change the action's public signature.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from types import SimpleNamespace
 from typing import Any
 
@@ -39,13 +39,29 @@ def pose_to_dict(pose: Any) -> dict:
 
     Tolerates both the SCARA convention (``.r``) and the 6-DoF convention
     (``.rx/.ry/.rz``); only the fields the pose actually exposes are emitted.
+    A Mapping is read by key, so a dict-shaped pose is not silently empty.
     """
     out: dict[str, float] = {}
     for key in ("x", "y", "z", "rx", "ry", "rz", "r"):
-        val = getattr(pose, key, None)
+        val = pose_coord(pose, key, default=None)
         if val is not None:
             out[key] = float(val)
     return out
+
+
+def pose_coord(pose: Any, name: str, default: Any = ...) -> Any:
+    """Read one pose field from an attribute object or a Mapping."""
+    if isinstance(pose, Mapping):
+        if name in pose:
+            return pose[name]
+        if default is not ...:
+            return default
+        raise PreDispatchRefusal(f"current pose unreadable (missing {name})")
+    if hasattr(pose, name) or default is not ...:
+        val = getattr(pose, name, default if default is not ... else None)
+        if val is not ...:
+            return val
+    raise PreDispatchRefusal(f"current pose unreadable (missing {name})")
 
 
 # Base-frame unit offsets per direction word (arm faces +x; +y is left; +z up).
@@ -72,8 +88,16 @@ def store_approved_direction_target(api: Any, target: Any) -> None:
     setattr(api, _APPROVED_DIRECTION_TARGET_ATTR, target)
 
 
-def take_approved_direction_target(api: Any) -> Any | None:
-    """Pop the stashed target, or ``None`` when the caller must resolve live."""
+def take_approved_direction_target(
+    api: Any,
+    direction: Any = None,
+    distance_mm: Any = None,
+) -> Any | None:
+    """Pop the stashed target, or ``None`` when the caller must resolve live.
+
+    When ``direction`` / ``distance_mm`` are given, a leftover target for a
+    different request is discarded so this call resolves itself again.
+    """
     if api is None:
         return None
     target = getattr(api, _APPROVED_DIRECTION_TARGET_ATTR, None)
@@ -81,7 +105,24 @@ def take_approved_direction_target(api: Any) -> Any | None:
         delattr(api, _APPROVED_DIRECTION_TARGET_ATTR)
     except AttributeError:
         pass
+    if target is None:
+        return None
+    if direction is None and distance_mm is None:
+        return target
+    if not _target_matches_request(target, direction, distance_mm):
+        return None
     return target
+
+
+def _target_matches_request(target: Any, direction: Any, distance_mm: Any) -> bool:
+    try:
+        key, dist = parse_direction_distance(direction, distance_mm)
+    except Exception:
+        return False
+    try:
+        return str(target.direction) == key and float(target.distance_mm) == dist
+    except (TypeError, ValueError, AttributeError):
+        return False
 
 
 def clear_approved_direction_target(api: Any) -> None:
@@ -122,6 +163,10 @@ def direction_target(
     A failed live read raises :class:`PreDispatchRefusal`: nothing has been sent.
     """
     key, dist = parse_direction_distance(direction, distance_mm)
+    if flange_to_tip is None:
+        maybe = getattr(api, "flange_to_tip", None)
+        if callable(maybe):
+            flange_to_tip = maybe
     if pose is None:
         env = getattr(api, "env", None)
         getter = getattr(env, "get_flange_pose", None)
@@ -134,17 +179,30 @@ def direction_target(
         except Exception as exc:
             raise PreDispatchRefusal(f"current pose unreadable ({exc})") from exc
     ux, uy, uz = DIRECTION_OFFSETS[key]
-    tx, ty, tz = pose.x + ux * dist, pose.y + uy * dist, pose.z + uz * dist
-    target = SimpleNamespace(
-        x=tx,
-        y=ty,
-        z=tz,
-        rx=getattr(pose, "rx", 180.0),
-        ry=getattr(pose, "ry", 0.0),
-        rz=getattr(pose, "rz", getattr(pose, "r", 0.0)),
-    )
-    reported = flange_to_tip(target) if flange_to_tip is not None else pose_to_dict(target)
-    tip_xyz = {axis: float(reported[axis]) for axis in ("x", "y", "z")}
+    try:
+        tx = float(pose_coord(pose, "x")) + ux * dist
+        ty = float(pose_coord(pose, "y")) + uy * dist
+        tz = float(pose_coord(pose, "z")) + uz * dist
+
+        def _orient(name: str, fallback: float) -> float:
+            val = pose_coord(pose, name, default=fallback)
+            return fallback if val is None else float(val)
+
+        rz_default = _orient("r", 0.0)
+        target = SimpleNamespace(
+            x=tx,
+            y=ty,
+            z=tz,
+            rx=_orient("rx", 180.0),
+            ry=_orient("ry", 0.0),
+            rz=_orient("rz", rz_default),
+        )
+        reported = flange_to_tip(target) if flange_to_tip is not None else pose_to_dict(target)
+        tip_xyz = {axis: float(reported[axis]) for axis in ("x", "y", "z")}
+    except PreDispatchRefusal:
+        raise
+    except Exception as exc:
+        raise PreDispatchRefusal(f"current pose unreadable ({exc})") from exc
     return SimpleNamespace(direction=key, distance_mm=dist, flange=target, tip=tip_xyz)
 
 
@@ -238,13 +296,15 @@ def move_direction(
     does not home or release a gripper that never moved. Translation preserves
     the full flange orientation. A body with a tool offset supplies
     ``flange_to_tip`` so absolute bounds and returned XYZ use TIP coordinates.
-    The target and its TIP come from a single source: a target already
-    resolved by SafetyRail, an explicit ``resolved_target``, or one live
-    flange sample. A failed read is a pre-dispatch refusal.
+    The target and its TIP come from a single source: an explicit
+    ``resolved_target``, a target already resolved by SafetyRail whose
+    direction and distance match this call, or one live flange sample.
+    When ``flange_to_tip`` is omitted, a callable ``api.flange_to_tip`` is
+    used. A failed read is a pre-dispatch refusal.
     """
     target = resolved_target
     if target is None:
-        target = take_approved_direction_target(api)
+        target = take_approved_direction_target(api, direction, distance_mm)
     if target is None:
         target = direction_target(api, direction, distance_mm, flange_to_tip=flange_to_tip)
     _check_translation_bounds(api.env, **target.tip)

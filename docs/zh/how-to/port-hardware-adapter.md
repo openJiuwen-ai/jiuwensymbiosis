@@ -182,7 +182,7 @@ def goto_xyzr(self, x: float, y: float, z: float, r: float | None = None) -> Non
     self.env.move_to_flange(flange)
 ```
 
-这个示例只适用于沿基座 Z 轴的标量偏移。倾斜工具必须使用完整变换，不能照搬 `z + offset`。
+这个示例只适用于沿基座 Z 轴的标量偏移。倾斜工具必须使用完整变换，不能照搬 `z + offset`。同一换算应实现为公开方法 `flange_to_tip(flange)`（入参是 SafetyRail 解析出的法兰目标，返回含数值 `x` / `y` / `z` 的映射）；`BaseRobotApi` 已提供按 `tool_offset_mm` 减 Z 的默认实现，有工具偏移的本体必须提供或使用该默认，倾斜工具则覆写。
 
 视觉适配器用 `@implements(PIXEL_TO_BASE_XYZ)` 实现 `pixel_to_base_xyz()` 投影动作。以 eye-to-hand 为例：
 
@@ -309,7 +309,7 @@ with session:
 
 ## 6. 配置软件与硬件安全边界
 
-SafetyRail 在下发前检查笛卡尔 Z、XY 工作空间和关节软限位，并自动解包 `RobotControlTool` 的 `action/params`。被拒绝的调用以 `AbortError` 中止（cause 为 `SafetyViolationError`，仍是 `ValueError` 子类，消息含修正提示），预检拒绝不得触发任何硬件命令。若越界是在命令下发后才从观测中发现，适配器必须抛出显式声明 `skip_recovery = False` 的异常（例如 SO-101 的 `So101TrackingViolation`），让 RecoveryRail 仍执行释放/归位。
+SafetyRail 在下发前检查笛卡尔 Z、XY 工作空间和关节软限位，并自动解包 `RobotControlTool` 的 `action/params`。被拒绝的调用以 `AbortError` 中止（cause 为 `SafetyViolationError`，仍是 `ValueError` 子类，消息含修正提示），预检拒绝不得触发任何硬件命令。Api 层 defaults 的预检拒绝使用同等标记的 `PreDispatchRefusal`。`move_direction` 由 SafetyRail 用一次法兰采样和 `api.flange_to_tip` 解析后检查；位姿不可读、转换失败，或有工具偏移却没有 `flange_to_tip` 时直接拒绝。同一目标只在动作走 `defaults.move_direction`（或传入 `resolved_target=`）时交给动作。若越界是在命令下发后才从观测中发现，适配器必须抛出显式声明 `skip_recovery = False` 的异常（例如 SO-101 的 `So101TrackingViolation`），让 RecoveryRail 仍执行释放/归位。
 
 ### 边界配置与责任分层
 

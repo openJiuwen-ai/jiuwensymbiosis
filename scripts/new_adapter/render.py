@@ -78,6 +78,9 @@ def _dict_literal(pairs: list[tuple[str, str]]) -> str:
 # Action → (params after ``self``, args passed on, return annotation) for the actions
 # ``api/defaults.py`` already implements. The generator emits one forwarder each, so the
 # adapter file lists every action the body offers instead of hiding them in a base class.
+# ``move_direction`` stays a one-line forwarder; a body with a tool offset must
+# provide or use ``BaseRobotApi.flange_to_tip`` (override the default Z subtraction
+# when the tool is tilted).
 _GENERIC_FORWARDERS: dict[str, tuple[str, str, str]] = {
     "get_home_pose": ("", "", "dict"),
     "move_direction": ("direction: str, distance_mm: float", "direction, distance_mm", "dict"),

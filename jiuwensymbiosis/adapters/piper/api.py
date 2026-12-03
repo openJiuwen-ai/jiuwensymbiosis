@@ -130,14 +130,14 @@ class PiperApi(BaseRobotApi):
 
     @implements(MOVE_DIRECTION)
     def move_direction(self, direction: str, distance_mm: float) -> dict:
-        return defaults.move_direction(self, direction, distance_mm, flange_to_tip=self._flange_to_tip)
+        return defaults.move_direction(self, direction, distance_mm, flange_to_tip=self.flange_to_tip)
 
     @implements(GET_POSE)
     def get_pose(self) -> dict:
         """Read the TIP position using the live flange orientation (mm/deg)."""
-        return self._flange_to_tip(self.env.get_flange_pose())
+        return self.flange_to_tip(self.env.get_flange_pose())
 
-    def _flange_to_tip(self, p: Any) -> dict[str, float]:
+    def flange_to_tip(self, p: Any) -> dict[str, float]:
         """Convert a vendor flange pose to the public TIP pose (mm/deg)."""
         return flange_pose_to_tip(p, self.env.tool_offset_mm)
 
@@ -149,7 +149,7 @@ class PiperApi(BaseRobotApi):
             raise RuntimeError(
                 "PiperApi.get_home_pose: env not connected. Call session.connect() / use `with session:`."
             )
-        pose = self._flange_to_tip(home)
+        pose = self.flange_to_tip(home)
         pose["r"] = pose["rz"]
         return pose
 

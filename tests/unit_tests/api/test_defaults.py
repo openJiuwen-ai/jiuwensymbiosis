@@ -261,3 +261,62 @@ class TestPoseHelpers:
         assert find_skip_recovery_exception(info.value) is info.value
         assert info.value.skip_recovery is True
         assert info.value.code == "safety_rejected"
+
+
+class TestApprovedDirectionTarget:
+    """The one-shot stash is a command slot, not a second pose sample."""
+
+    def _target(self, z: float, direction: str = "down", distance_mm: float = 15.0):
+        from types import SimpleNamespace
+
+        tip = {"x": 0.0, "y": 0.0, "z": z}
+        flange = SimpleNamespace(x=0.0, y=0.0, z=z, rx=180.0, ry=0.0, rz=0.0)
+        return SimpleNamespace(direction=direction, distance_mm=distance_mm, flange=flange, tip=tip)
+
+    def test_store_then_take_returns_the_target_once(self):
+        api = SimpleNamespace()
+        target = self._target(185.0)
+        defaults.store_approved_direction_target(api, target)
+        assert defaults.take_approved_direction_target(api, "down", 15) is target
+        assert defaults.take_approved_direction_target(api, "down", 15) is None
+
+    def test_take_on_an_empty_slot_is_none(self):
+        assert defaults.take_approved_direction_target(SimpleNamespace(), "down", 15) is None
+        assert defaults.take_approved_direction_target(None) is None
+
+    def test_clear_drops_a_leftover_target(self):
+        api = SimpleNamespace()
+        defaults.store_approved_direction_target(api, self._target(185.0))
+        defaults.clear_approved_direction_target(api)
+        assert defaults.take_approved_direction_target(api) is None
+
+    def test_mismatched_request_discards_the_slot(self):
+        api = SimpleNamespace()
+        defaults.store_approved_direction_target(api, self._target(185.0, direction="down", distance_mm=15.0))
+        assert defaults.take_approved_direction_target(api, "up", 15) is None
+        assert defaults.take_approved_direction_target(api, "down", 15) is None
+
+    def test_resolved_target_wins_over_the_slot(self):
+        env = _FakeMotionEnv()
+        api = SimpleNamespace(env=env)
+        defaults.store_approved_direction_target(api, self._target(185.0, direction="down", distance_mm=15.0))
+        explicit = self._target(160.0, direction="down", distance_mm=40.0)
+        result = defaults.move_direction(api, "down", 15, resolved_target=explicit)
+        assert env.moved_to.z == 160.0
+        assert result["pose"]["z"] == 160.0
+        # The unused slot is left in place; a later matching take can still see it.
+        leftover = defaults.take_approved_direction_target(api, "down", 15)
+        assert leftover is not None
+        assert leftover.tip["z"] == 185.0
+
+    def test_direction_target_accepts_a_mapping_pose(self):
+        env = _FakeMotionEnv()
+        api = SimpleNamespace(env=env)
+        resolved = defaults.direction_target(
+            api,
+            "down",
+            15,
+            pose={"x": 0.0, "y": 0.0, "z": 200.0, "rx": 180.0, "ry": 0.0, "rz": 0.0},
+        )
+        assert resolved.flange.z == 185.0
+        assert resolved.tip["z"] == 185.0

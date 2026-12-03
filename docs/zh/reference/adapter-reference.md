@@ -166,6 +166,8 @@ Api 子类化 `BaseRobotApi`，用 `@implements(SPEC)` 绑定每条动作。内�
 | 需要机型专属语义 | 仍是 `@implements(SPEC)`，契约来自 spec；实现只写"怎么做" |
 | 硬件有词表外的新能力 | 先完成能力扩展契约，再新增动作（在 `api/actions.py` 加 `ActionSpec` + 在 Api 上加 `@implements`） |
 
+`BaseRobotApi.flange_to_tip(flange)` 是 tip 换算的契约入口：入参是 SafetyRail / `direction_target` 解析出的法兰目标对象，返回值必须是含数值 `x` / `y` / `z` 的映射。基类默认按 `env.tool_offset_mm` 从 Z 中减去工具长度（适用于沿基座 Z 轴向下伸出的工具）；倾斜或沿其他轴向偏移的本体必须覆写。有工具偏移的本体必须提供该方法或使用基类默认换算，否则 SafetyRail 会拒绝 `move_direction`。Rail 审批的同一目标只会在动作走 `defaults.move_direction`（或显式传入 `resolved_target=`）时交给动作；自行覆写 `move_direction` 且不消费该目标的实现，不会自动获得这一保证。
+
 `@implements` 将 `ToolMeta`（spec + 由这个本体签名推导的 `input_params`）挂到方法上；签名接不下 spec 承诺的参数时，导入即抛 `ContractViolation`。bring-up、标定与调试视图**不是动作**：不加装饰器，用 `scripts/` 下的脚本驱动。
 
 视觉适配器实现 `@implements(PIXEL_TO_BASE_XYZ)` 的 `pixel_to_base_xyz(u, v, depth_m)` 投影动作：eye-in-hand 可转发 `perception/vision.default_pixel_to_base_xyz`（提供 `pose_to_tf` 回调，组合实时 `T_base_flange @ T_flange_cam`，并按标定应用 XY 校正），eye-to-hand 使用 `T_base_cam`。`locate_for_grasp`/`locate_for_place`/`analyze_scene` 已由 `perception/scene3d` 共享实现（`api/defaults` 转发），直接消费标定 `CameraFrame` 与检测器钩子；`search_target`/`approach_for_grasp`/`approach_for_place` 已由 `motion/approach` 共享实现——适配器只提供相机/标定/检测钩子，并在需要机型专属几何时覆写。

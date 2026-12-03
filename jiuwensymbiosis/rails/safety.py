@@ -18,10 +18,11 @@ Currently checks:
   ``workspace_bounds`` (unless ``enforce_xy_from_env=False``).
   ``goto_xyzr`` / ``goto_pose`` already carry absolute XYZ. ``move_direction``
   only carries a direction word and a distance; the rail resolves one absolute
-  target from a single flange sample (and a tip converter when the body has a
-  tool offset), checks that tip against the same box, and hands the same
-  target to the action. An unreadable pose, or a tool offset without a tip
-  converter, is refused.
+  target from a single flange sample and ``api.flange_to_tip``, checks that
+  tip against the same box, and — when the action goes through
+  ``defaults.move_direction`` or is given ``resolved_target=`` — hands the
+  same target to the action. An unreadable pose, a converter or shape error,
+  or a tool offset without a tip converter, is refused.
 - ``motion.joint`` — joint soft limits on ``move_joint(q)`` and on
   ``move_named_joint(joint_name, position_rad)``: explicit ``joint_limits``, else the
   env's. Each rejected branch (missing q / wrong type / wrong length / non-finite /
@@ -103,6 +104,11 @@ class SafetyRail(AgentRail):
         When ``joint_limits`` is not given, it falls back to the env's
         ``joint_limits`` property.
 
+        ``watch_tools``, when given, replaces the derived set entirely.
+        Leaving a tool out means this rail neither envelope-checks it nor
+        rewrites its command: an excluded ``move_direction`` still runs, and
+        resolves its own target.
+
         ``trace_sink`` (optional) receives a structured event when this rail
         rejects a call — injected by ``build_robot_agent`` when tracing is on.
         """
@@ -115,6 +121,7 @@ class SafetyRail(AgentRail):
         # Default: whatever the body's capabilities imply. ``home`` is always safe.
         self.watch_tools = set(watch_tools) if watch_tools else self._derive_watch_tools(session)
         self.trace_sink = trace_sink
+        self._pending_direction_target = None
 
     @staticmethod
     def _derive_watch_tools(session: Any) -> set[str]:
@@ -185,13 +192,12 @@ class SafetyRail(AgentRail):
                 args = params
 
         if tool_name == "move_direction":
-            # Drop a leftover cache from a cancelled previous call before wrapping
-            # again. openjiuwen skips after_tool_call on CancelledError.
+            # Drop a leftover stash from a cancelled previous call.
+            # openjiuwen skips after_tool_call on CancelledError.
             self._cleanup_move_direction_sample()
-            self._restore_flange_cache = self._install_flange_pose_cache()
         try:
             self.validate_motion(tool_name, args)
-            if tool_name == "move_direction":
+            if tool_name == "move_direction" and tool_name in self.watch_tools:
                 self._stash_move_direction_target(args)
         except SafetyViolationError as exc:
             # The callback framework only propagates AbortError out of a
@@ -212,69 +218,28 @@ class SafetyRail(AgentRail):
             raise
 
     async def after_tool_call(self, ctx: Any) -> None:
-        """Drop the one-shot pose cache and any unused resolved target."""
+        """Drop any unused resolved target once the tool has finished."""
         self._cleanup_move_direction_sample()
 
     async def on_tool_exception(self, ctx: Any) -> None:
         """Same cleanup as ``after_tool_call`` when the tool body fails."""
         self._cleanup_move_direction_sample()
 
-    def _install_flange_pose_cache(self) -> Any:
-        """Reuse one flange sample from precheck through the tool body.
-
-        A leftover wrapper from a cancelled call is unwrapped and replaced
-        with a fresh empty cache. Reinstall must not no-op on an existing
-        wrapper: that would keep serving the stale sample.
-        """
-        env = getattr(self.session, "env", None)
-        orig = getattr(env, "get_flange_pose", None)
-        seen: set[int] = set()
-        while callable(orig) and getattr(orig, "__name__", "") == "_jw_cached_flange_pose":
-            ident = id(orig)
-            if ident in seen:
-                break
-            seen.add(ident)
-            inner = getattr(orig, "__wrapped__", None)
-            if not callable(inner) or inner is orig:
-                break
-            orig = inner
-        if not callable(orig):
-            return lambda: None
-        cache: dict[str, Any] = {}
-
-        def cached() -> Any:
-            if "pose" not in cache:
-                cache["pose"] = orig()
-            return cache["pose"]
-
-        cached.__name__ = "_jw_cached_flange_pose"
-        cached.__wrapped__ = orig
-        try:
-            env.get_flange_pose = cached
-        except Exception:  # noqa: BLE001 - wrapping is best-effort
-            return lambda: None
-
-        def restore() -> None:
-            try:
-                current = getattr(env, "get_flange_pose", None)
-                if current is cached or getattr(current, "__name__", "") == "_jw_cached_flange_pose":
-                    env.get_flange_pose = orig
-            except Exception:  # noqa: BLE001 - restore must not mask the motion error
-                pass
-
-        return restore
-
     def _direction_converter(self) -> Any:
         api = getattr(self.session, "api", None)
-        converter = getattr(api, "flange_to_tip", None) or getattr(api, "_flange_to_tip", None)
+        converter = getattr(api, "flange_to_tip", None)
         return converter if callable(converter) else None
 
-    def _tool_offset_mm(self) -> float:
+    def _tool_offset_mm(self, tool_name: str) -> float:
         env = getattr(self.session, "env", None)
         try:
-            return float(getattr(env, "tool_offset_mm", 0) or 0)
-        except (TypeError, ValueError):
-            return 0.0
+            raw = getattr(env, "tool_offset_mm", 0)
+            value = float(raw or 0)
+        except Exception as exc:
+            raise self._reject(tool_name, f"tool_offset_mm unreadable ({exc})") from exc
+        if not math.isfinite(value):
+            raise self._reject(tool_name, f"tool_offset_mm is not a number: {raw!r}")
+        return value
 
     def _stash_move_direction_target(self, args: dict[str, Any]) -> None:
         """Hand the action the same absolute target the rail just approved."""
@@ -290,10 +255,6 @@ class SafetyRail(AgentRail):
         from jiuwensymbiosis.api.defaults import clear_approved_direction_target
 
         self._pending_direction_target = None
-        restore = getattr(self, "_restore_flange_cache", None)
-        self._restore_flange_cache = None
-        if callable(restore):
-            restore()
         clear_approved_direction_target(getattr(self.session, "api", None))
 
     def validate_motion(self, tool_name: str, args: dict[str, Any]) -> None:
@@ -406,7 +367,7 @@ class SafetyRail(AgentRail):
         from jiuwensymbiosis.api.defaults import direction_target
 
         converter = self._direction_converter()
-        if self._tool_offset_mm() != 0.0 and converter is None:
+        if self._tool_offset_mm(tool_name) != 0.0 and converter is None:
             raise self._reject(
                 tool_name,
                 "current tip pose unavailable; refusing flange fallback while tool_offset_mm is set",
@@ -429,16 +390,20 @@ class SafetyRail(AgentRail):
                 flange_to_tip=converter,
                 pose=pose,
             )
+            self._pending_direction_target = resolved
+            tip = resolved.tip
+            x = self._coerce_number(tool_name, "x", tip.get("x"))
+            y = self._coerce_number(tool_name, "y", tip.get("y"))
+            z = self._coerce_number(tool_name, "z", tip.get("z"))
+            if x is None or y is None or z is None:
+                raise self._reject(tool_name, "resolved tip pose is missing a coordinate")
+            return x, y, z
         except PreDispatchRefusal as exc:
             raise self._reject(tool_name, str(exc)) from exc
-        self._pending_direction_target = resolved
-        tip = resolved.tip
-        x = self._coerce_number(tool_name, "x", tip.get("x"))
-        y = self._coerce_number(tool_name, "y", tip.get("y"))
-        z = self._coerce_number(tool_name, "z", tip.get("z"))
-        if x is None or y is None or z is None:
-            raise self._reject(tool_name, "resolved tip pose is missing a coordinate")
-        return x, y, z
+        except SafetyViolationError:
+            raise
+        except Exception as exc:
+            raise self._reject(tool_name, f"current pose unreadable ({exc})") from exc
 
     def _coerce_number(self, tool_name: str, name: str, raw: Any) -> float | None:
         """One motion argument as a finite float. ``None`` stays ``None`` ("absent → skip")."""

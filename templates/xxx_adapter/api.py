@@ -67,7 +67,12 @@ class XxxApi(BaseRobotApi):
 
     @implements(MOVE_DIRECTION)
     def move_direction(self, direction: str, distance_mm: float) -> dict:
-        """Relative nudge with a bounds check — generic, nothing to write."""
+        """Relative nudge with a bounds check — generic, nothing to write.
+
+        A body with a tool offset must provide or use ``BaseRobotApi.flange_to_tip``
+        (the default subtracts ``tool_offset_mm`` from Z). Override that method
+        for a tilted tool; do not invent a second private name.
+        """
         return defaults.move_direction(self, direction, distance_mm)
 
     @implements(GET_HOME_POSE)
