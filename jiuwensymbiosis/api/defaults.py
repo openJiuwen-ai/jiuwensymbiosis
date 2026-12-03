@@ -31,18 +31,7 @@ from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
-
-class _PreDispatchRefusal(ValueError):
-    """Raised before any flange command.
-
-    ``RobotControlTool`` sets ``started`` before the adapter method runs, then
-    treats every unmarked exception as a move that was dispatched. RecoveryRail
-    then homes and may release a payload. A direction typo, a non-positive
-    distance, or an envelope miss never commanded the arm, so the marker tells
-    recovery to leave it alone. Still a ``ValueError``: callers match on that.
-    """
-
-    skip_recovery = True
+from jiuwensymbiosis.errors import PreDispatchRefusal
 
 
 def pose_to_dict(pose: Any) -> dict:
@@ -60,7 +49,7 @@ def pose_to_dict(pose: Any) -> dict:
 
 
 # Base-frame unit offsets per direction word (arm faces +x; +y is left; +z up).
-_DIRECTION_OFFSETS: dict[str, tuple[float, float, float]] = {
+DIRECTION_OFFSETS: dict[str, tuple[float, float, float]] = {
     "forward": (1.0, 0.0, 0.0),
     "back": (-1.0, 0.0, 0.0),
     "backward": (-1.0, 0.0, 0.0),
@@ -70,21 +59,109 @@ _DIRECTION_OFFSETS: dict[str, tuple[float, float, float]] = {
     "down": (0.0, 0.0, -1.0),
 }
 
+# One-shot stash used by SafetyRail: the rail resolves the flange target from
+# a single pose sample during before_tool_call, and move_direction consumes it
+# so a later live read cannot invent a different command.
+_APPROVED_DIRECTION_TARGET_ATTR = "_jw_approved_direction_target"
+
+
+def store_approved_direction_target(api: Any, target: Any) -> None:
+    """Remember one resolved ``direction_target`` result for the next move."""
+    if api is None:
+        return
+    setattr(api, _APPROVED_DIRECTION_TARGET_ATTR, target)
+
+
+def take_approved_direction_target(api: Any) -> Any | None:
+    """Pop the stashed target, or ``None`` when the caller must resolve live."""
+    if api is None:
+        return None
+    target = getattr(api, _APPROVED_DIRECTION_TARGET_ATTR, None)
+    try:
+        delattr(api, _APPROVED_DIRECTION_TARGET_ATTR)
+    except AttributeError:
+        pass
+    return target
+
+
+def clear_approved_direction_target(api: Any) -> None:
+    """Drop a leftover stash (tool skipped or hook finished)."""
+    take_approved_direction_target(api)
+
+
+def parse_direction_distance(direction: Any, distance_mm: Any) -> tuple[str, float]:
+    """Normalize a ``move_direction`` pair, or refuse before any motion.
+
+    Non-string ``direction`` values are stringified so a typo like ``5`` is a
+    marked ``ValueError``, not an ``AttributeError``.
+    """
+    key = str(direction or "").strip().lower()
+    if key not in DIRECTION_OFFSETS:
+        raise PreDispatchRefusal(f"unknown direction {direction!r}; expected one of {sorted(DIRECTION_OFFSETS)}")
+    try:
+        dist = float(distance_mm)
+    except (TypeError, ValueError) as exc:
+        raise PreDispatchRefusal("distance_mm must be finite and positive; the direction controls the sign") from exc
+    if not math.isfinite(dist) or dist <= 0:
+        raise PreDispatchRefusal("distance_mm must be finite and positive; the direction controls the sign")
+    return key, dist
+
+
+def direction_target(
+    api: Any,
+    direction: Any,
+    distance_mm: Any,
+    *,
+    flange_to_tip: Callable[[Any], dict[str, float]] | None = None,
+    pose: Any = None,
+) -> SimpleNamespace:
+    """Resolve direction and distance against one flange sample.
+
+    Returns ``direction``, ``distance_mm``, ``flange`` (the command pose) and
+    ``tip`` (xyz in the frame ``flange_to_tip`` produces, or the flange itself).
+    A failed live read raises :class:`PreDispatchRefusal`: nothing has been sent.
+    """
+    key, dist = parse_direction_distance(direction, distance_mm)
+    if pose is None:
+        env = getattr(api, "env", None)
+        getter = getattr(env, "get_flange_pose", None)
+        if not callable(getter):
+            raise PreDispatchRefusal("current pose unreadable (no get_flange_pose)")
+        try:
+            pose = getter()
+        except PreDispatchRefusal:
+            raise
+        except Exception as exc:
+            raise PreDispatchRefusal(f"current pose unreadable ({exc})") from exc
+    ux, uy, uz = DIRECTION_OFFSETS[key]
+    tx, ty, tz = pose.x + ux * dist, pose.y + uy * dist, pose.z + uz * dist
+    target = SimpleNamespace(
+        x=tx,
+        y=ty,
+        z=tz,
+        rx=getattr(pose, "rx", 180.0),
+        ry=getattr(pose, "ry", 0.0),
+        rz=getattr(pose, "rz", getattr(pose, "r", 0.0)),
+    )
+    reported = flange_to_tip(target) if flange_to_tip is not None else pose_to_dict(target)
+    tip_xyz = {axis: float(reported[axis]) for axis in ("x", "y", "z")}
+    return SimpleNamespace(direction=key, distance_mm=dist, flange=target, tip=tip_xyz)
+
 
 def _check_translation_bounds(env: Any, x: float, y: float, z: float) -> None:
     """Reject a target below ``env.z_min_safe`` or outside ``env.workspace_bounds``."""
     if not all(math.isfinite(value) for value in (x, y, z)):
-        raise _PreDispatchRefusal(f"move blocked: target coordinates must be finite, got x={x}, y={y}, z={z}")
+        raise PreDispatchRefusal(f"move blocked: target coordinates must be finite, got x={x}, y={y}, z={z}")
     z_floor = getattr(env, "z_min_safe", None)
     if z_floor is not None and z < float(z_floor):
-        raise _PreDispatchRefusal(f"move blocked: z={z:.1f} below z_min_safe={float(z_floor):.1f}")
+        raise PreDispatchRefusal(f"move blocked: z={z:.1f} below z_min_safe={float(z_floor):.1f}")
     bounds = getattr(env, "workspace_bounds", None)
     if bounds is not None:
         xmin, ymin, xmax, ymax = bounds
         if not xmin <= x <= xmax:
-            raise _PreDispatchRefusal(f"move blocked: x={x:.1f} out of [{xmin}, {xmax}]")
+            raise PreDispatchRefusal(f"move blocked: x={x:.1f} out of [{xmin}, {xmax}]")
         if not ymin <= y <= ymax:
-            raise _PreDispatchRefusal(f"move blocked: y={y:.1f} out of [{ymin}, {ymax}]")
+            raise PreDispatchRefusal(f"move blocked: y={y:.1f} out of [{ymin}, {ymax}]")
 
 
 # =============================================================================
@@ -137,7 +214,7 @@ def goto_xyzr(
         rx = float(getattr(cur, "rx", 180.0))
         ry = float(getattr(cur, "ry", 0.0))
     else:
-        raise ValueError(
+        raise PreDispatchRefusal(
             f"goto_xyzr: orientation_policy must be 'top_down' or 'preserve', got "
             f"{orientation_policy!r}. A calibrated 'grasp' tilt is a per-body policy."
         )
@@ -150,6 +227,7 @@ def move_direction(
     distance_mm: float,
     *,
     flange_to_tip: Callable[[Any], dict[str, float]] | None = None,
+    resolved_target: Any | None = None,
 ) -> dict:
     """Relative Cartesian nudge with a self-contained bounds check.
 
@@ -160,33 +238,23 @@ def move_direction(
     does not home or release a gripper that never moved. Translation preserves
     the full flange orientation. A body with a tool offset supplies
     ``flange_to_tip`` so absolute bounds and returned XYZ use TIP coordinates.
-    The target and its TIP are derived from a single live flange sample.
+    The target and its TIP come from a single source: a target already
+    resolved by SafetyRail, an explicit ``resolved_target``, or one live
+    flange sample. A failed read is a pre-dispatch refusal.
     """
-    key = (direction or "").strip().lower()
-    if key not in _DIRECTION_OFFSETS:
-        raise _PreDispatchRefusal(f"unknown direction {direction!r}; expected one of {sorted(_DIRECTION_OFFSETS)}")
-    try:
-        dist = float(distance_mm)
-    except (TypeError, ValueError) as exc:
-        raise _PreDispatchRefusal("distance_mm must be finite and positive; the direction controls the sign") from exc
-    if not math.isfinite(dist) or dist <= 0:
-        raise _PreDispatchRefusal("distance_mm must be finite and positive; the direction controls the sign")
-    ux, uy, uz = _DIRECTION_OFFSETS[key]
-    cur = api.env.get_flange_pose()
-    tx, ty, tz = cur.x + ux * dist, cur.y + uy * dist, cur.z + uz * dist
-    target = SimpleNamespace(
-        x=tx,
-        y=ty,
-        z=tz,
-        rx=getattr(cur, "rx", 180.0),
-        ry=getattr(cur, "ry", 0.0),
-        rz=getattr(cur, "rz", getattr(cur, "r", 0.0)),
-    )
-    reported = flange_to_tip(target) if flange_to_tip is not None else pose_to_dict(target)
-    tip_xyz = {axis: reported[axis] for axis in ("x", "y", "z")}
-    _check_translation_bounds(api.env, **tip_xyz)
-    api.env.move_to_flange(target)
-    return {"ok": True, "direction": key, "distance_mm": dist, "pose": tip_xyz}
+    target = resolved_target
+    if target is None:
+        target = take_approved_direction_target(api)
+    if target is None:
+        target = direction_target(api, direction, distance_mm, flange_to_tip=flange_to_tip)
+    _check_translation_bounds(api.env, **target.tip)
+    api.env.move_to_flange(target.flange)
+    return {
+        "ok": True,
+        "direction": target.direction,
+        "distance_mm": target.distance_mm,
+        "pose": target.tip,
+    }
 
 
 # =============================================================================

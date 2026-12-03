@@ -127,6 +127,122 @@ class TestMoveDirectionPolicy:
             await rail.before_tool_call(ctx)
         assert info.value.cause.skip_recovery is True
 
+    def test_nonzero_offset_without_tip_pose_fails_closed(self):
+        session = SimpleNamespace(
+            env=SimpleNamespace(
+                capabilities=frozenset({"motion.cartesian"}),
+                tool_offset_mm=135.8,
+                get_flange_pose=lambda: SimpleNamespace(x=0.0, y=0.0, z=200.0),
+            ),
+            api=SimpleNamespace(capabilities=frozenset({"motion.cartesian"})),
+        )
+        rail = SafetyRail(session, z_floor_mm=0.0)
+        with pytest.raises(SafetyViolationError, match="tool_offset_mm"):
+            rail.validate_motion("move_direction", {"direction": "up", "distance_mm": 5})
+
+    def test_non_string_direction_is_a_marked_refusal(self, mock_session):
+        rail = SafetyRail(mock_session, z_floor_mm=0.0)
+        with pytest.raises(SafetyViolationError, match="unknown direction") as info:
+            rail.validate_motion("move_direction", {"direction": 5, "distance_mm": 10})
+        assert info.value.skip_recovery is True
+
+    @pytest.mark.asyncio
+    async def test_a_second_pose_sample_cannot_cross_the_rail_floor(self):
+        """Rail z=120 / action z=105 must not command z=90 below a 100 mm floor."""
+        from jiuwensymbiosis.api import defaults
+        from tests.helpers import FakeCtx
+
+        class _ShiftingEnv:
+            z_min_safe = 0.0
+            workspace_bounds = None
+            tool_offset_mm = 0
+            capabilities = frozenset({"motion.cartesian"})
+
+            def __init__(self):
+                self.readings = [120.0, 105.0]
+                self.dispatched = []
+
+            def get_flange_pose(self):
+                z = self.readings.pop(0) if self.readings else 105.0
+                return SimpleNamespace(x=0.0, y=0.0, z=z, rx=180.0, ry=0.0, rz=0.0)
+
+            def move_to_flange(self, pose):
+                self.dispatched.append(pose)
+
+        class _Api:
+            capabilities = frozenset({"motion.cartesian"})
+
+            def __init__(self, env):
+                self.env = env
+
+            def get_pose(self):
+                return defaults.pose_to_dict(self.env.get_flange_pose())
+
+        env = _ShiftingEnv()
+        api = _Api(env)
+        session = SimpleNamespace(env=env, api=api)
+        rail = SafetyRail(session, z_floor_mm=100.0)
+        ctx = FakeCtx(tool_name="move_direction", tool_args={"direction": "down", "distance_mm": 15})
+        await rail.before_tool_call(ctx)
+        defaults.move_direction(api, "down", 15)
+        await rail.after_tool_call(ctx)
+        assert len(env.dispatched) == 1
+        assert env.dispatched[0].z == 105.0
+        assert env.dispatched[0].z >= 100.0
+        assert env.readings == [105.0]
+
+    @pytest.mark.asyncio
+    async def test_action_pose_read_failure_skips_recovery(self):
+        from jiuwensymbiosis.api import defaults
+        from jiuwensymbiosis.api.actions import MOVE_DIRECTION, implements
+        from jiuwensymbiosis.errors import PreDispatchRefusal, find_skip_recovery_exception
+        from jiuwensymbiosis.tools.robot_control_tool import RobotControlTool
+
+        class _DeadEnv:
+            z_min_safe = 0.0
+            workspace_bounds = None
+            capabilities = frozenset({"motion.cartesian"})
+            homed = False
+            released = False
+            dispatched = []
+
+            def get_flange_pose(self):
+                raise RuntimeError("link down")
+
+            def move_to_flange(self, pose):
+                self.dispatched.append(pose)
+
+            def home(self):
+                self.homed = True
+
+            def release_effector(self):
+                self.released = True
+
+        class _Api:
+            capabilities = frozenset({"motion.cartesian"})
+
+            def __init__(self, env):
+                self.env = env
+
+            @implements(MOVE_DIRECTION)
+            def move_direction(self, direction: str, distance_mm: float):
+                return defaults.move_direction(self, direction, distance_mm)
+
+        env = _DeadEnv()
+        with pytest.raises(PreDispatchRefusal, match="unreadable") as info:
+            defaults.move_direction(_Api(env), "down", 15)
+        assert env.dispatched == []
+        assert find_skip_recovery_exception(info.value) is info.value
+        result = await RobotControlTool(_Api(env)).invoke(
+            {"action": "move_direction", "params": {"direction": "down", "distance_mm": 15}}
+        )
+        assert result.success is False
+        assert result.data["dispatched"] is False
+        assert result.data["skip_recovery"] is True
+        assert env.dispatched == []
+        assert env.homed is False
+        assert env.released is False
+
 
 class TestSafetyRailXYBounds:
     @pytest.mark.asyncio

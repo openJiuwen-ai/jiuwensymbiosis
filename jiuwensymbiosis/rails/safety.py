@@ -18,7 +18,9 @@ Currently checks:
   ``workspace_bounds`` (unless ``enforce_xy_from_env=False``).
   ``goto_xyzr`` / ``goto_pose`` already carry absolute XYZ. ``move_direction``
   only carries a direction word and a distance; the rail reads the current tip
-  pose, adds that offset, and applies the same box. An unreadable pose is refused.
+  pose (``api.get_pose()`` when present; otherwise the flange pose, and only
+  when there is no tool offset), adds that offset, and applies the same box.
+  An unreadable pose, or a tool offset without a tip pose source, is refused.
 - ``motion.joint`` — joint soft limits on ``move_joint(q)`` and on
   ``move_named_joint(joint_name, position_rad)``: explicit ``joint_limits``, else the
   env's. Each rejected branch (missing q / wrong type / wrong length / non-finite /
@@ -54,7 +56,7 @@ from openjiuwen.core.runner.callback.errors import AbortError
 
 from jiuwensymbiosis.agent.abstractions import AgentRail
 from jiuwensymbiosis.agent.trace import TraceEventSink
-from jiuwensymbiosis.errors import SAFETY_ERROR_CODE_KEY, SafetyViolationError
+from jiuwensymbiosis.errors import SAFETY_ERROR_CODE_KEY, PreDispatchRefusal, SafetyViolationError
 from jiuwensymbiosis.rails.tool_args import coerce_tool_args
 
 logger = logging.getLogger(__name__)
@@ -181,8 +183,12 @@ class SafetyRail(AgentRail):
                 tool_name = str(action)
                 args = params
 
+        if tool_name == "move_direction":
+            self._restore_flange_cache = self._install_flange_pose_cache()
         try:
             self.validate_motion(tool_name, args)
+            if tool_name == "move_direction":
+                self._stash_move_direction_target(args)
         except SafetyViolationError as exc:
             # The callback framework only propagates AbortError out of a
             # before-hook; anything else is logged and the wrapped tool runs
@@ -191,11 +197,82 @@ class SafetyRail(AgentRail):
             # original SafetyViolationError.
             # The aborted call produces no ToolOutput, so park the code on the
             # context for the fast executor (same extra dict across tool ctx).
+            self._cleanup_move_direction_sample()
             try:
                 ctx.extra[SAFETY_ERROR_CODE_KEY] = exc.code
             except (AttributeError, TypeError):
                 pass
             raise AbortError(str(exc), cause=exc) from exc
+        except Exception:
+            self._cleanup_move_direction_sample()
+            raise
+
+    async def after_tool_call(self, ctx: Any) -> None:
+        """Drop the one-shot pose cache and any unused resolved target."""
+        self._cleanup_move_direction_sample()
+
+    async def on_tool_exception(self, ctx: Any) -> None:
+        """Same cleanup as ``after_tool_call`` when the tool body fails."""
+        self._cleanup_move_direction_sample()
+
+    def _install_flange_pose_cache(self) -> Any:
+        """Reuse one flange sample from precheck through the tool body."""
+        env = getattr(self.session, "env", None)
+        orig = getattr(env, "get_flange_pose", None)
+        if not callable(orig) or getattr(orig, "__name__", "") == "_jw_cached_flange_pose":
+            return lambda: None
+        cache: dict[str, Any] = {}
+
+        def cached() -> Any:
+            if "pose" not in cache:
+                cache["pose"] = orig()
+            return cache["pose"]
+
+        cached.__name__ = "_jw_cached_flange_pose"
+        try:
+            env.get_flange_pose = cached
+        except Exception:  # noqa: BLE001 - wrapping is best-effort
+            return lambda: None
+
+        def restore() -> None:
+            try:
+                if getattr(env, "get_flange_pose", None) is cached:
+                    env.get_flange_pose = orig
+            except Exception:  # noqa: BLE001 - restore must not mask the motion error
+                pass
+
+        return restore
+
+    def _stash_move_direction_target(self, args: dict[str, Any]) -> None:
+        """Hand the action the same absolute target the rail just approved."""
+        from jiuwensymbiosis.api.defaults import direction_target, store_approved_direction_target
+
+        api = getattr(self.session, "api", None)
+        converter = getattr(api, "flange_to_tip", None) or getattr(api, "_flange_to_tip", None)
+        if not callable(converter):
+            converter = None
+        try:
+            resolved = direction_target(
+                api,
+                args.get("direction"),
+                args.get("distance_mm"),
+                flange_to_tip=converter,
+            )
+        except PreDispatchRefusal:
+            # The rail already accepted the tip target. If the flange cannot be
+            # re-read (or the cache is empty and the read fails), leave no
+            # stash: the action will refuse the live read as not-dispatched.
+            return
+        store_approved_direction_target(api, resolved)
+
+    def _cleanup_move_direction_sample(self) -> None:
+        from jiuwensymbiosis.api.defaults import clear_approved_direction_target
+
+        restore = getattr(self, "_restore_flange_cache", None)
+        self._restore_flange_cache = None
+        if callable(restore):
+            restore()
+        clear_approved_direction_target(getattr(self.session, "api", None))
 
     def validate_motion(self, tool_name: str, args: dict[str, Any]) -> None:
         """Synchronously apply the rail's motion policy without callback overhead.
@@ -304,39 +381,49 @@ class SafetyRail(AgentRail):
         is the same offset applied to the tip. Prefer ``api.get_pose()`` (tip)
         over the flange read: Piper's bounds are tip coordinates.
         """
-        from jiuwensymbiosis.api.defaults import _DIRECTION_OFFSETS
+        from jiuwensymbiosis.api.defaults import DIRECTION_OFFSETS, parse_direction_distance
 
-        key = str(args.get("direction") or "").strip().lower()
-        if key not in _DIRECTION_OFFSETS:
-            raise self._reject(
-                tool_name,
-                f"unknown direction {args.get('direction')!r}; expected one of {sorted(_DIRECTION_OFFSETS)}",
-            )
-        dist = self._coerce_number(tool_name, "distance_mm", args.get("distance_mm"))
-        if dist is None or dist <= 0:
-            raise self._reject(tool_name, "distance_mm must be finite and positive; the direction controls the sign")
+        try:
+            key, dist = parse_direction_distance(args.get("direction"), args.get("distance_mm"))
+        except PreDispatchRefusal as exc:
+            raise self._reject(tool_name, str(exc)) from exc
         x, y, z = self._read_tip_xyz(tool_name)
-        ux, uy, uz = _DIRECTION_OFFSETS[key]
+        ux, uy, uz = DIRECTION_OFFSETS[key]
         return x + ux * dist, y + uy * dist, z + uz * dist
 
     def _read_tip_xyz(self, tool_name: str) -> tuple[float, float, float]:
-        """Current tip position. A failed read is a refusal, not a flange fallback."""
+        """Current tip position used for the envelope check.
+
+        Prefer ``api.get_pose()`` (tip). If that method is missing, fall back to
+        the flange pose only when ``tool_offset_mm`` is zero or unset — tip
+        equals flange. A nonzero offset without a tip pose source is a
+        refusal, as is any failed read.
+        """
         api = getattr(self.session, "api", None)
         getter = getattr(api, "get_pose", None)
         if callable(getter):
             try:
                 raw = getter()
             except Exception as exc:
-                raise self._reject(tool_name, f"current pose unreadable ({exc})") from None
+                raise self._reject(tool_name, f"current pose unreadable ({exc})") from exc
         else:
             env = getattr(self.session, "env", None)
             flange = getattr(env, "get_flange_pose", None)
             if not callable(flange):
                 raise self._reject(tool_name, "current pose unreadable (no get_pose)")
             try:
+                offset = float(getattr(env, "tool_offset_mm", 0) or 0)
+            except (TypeError, ValueError):
+                offset = 0.0
+            if offset != 0.0:
+                raise self._reject(
+                    tool_name,
+                    "current tip pose unavailable; refusing flange fallback while tool_offset_mm is set",
+                )
+            try:
                 raw = flange()
             except Exception as exc:
-                raise self._reject(tool_name, f"current pose unreadable ({exc})") from None
+                raise self._reject(tool_name, f"current pose unreadable ({exc})") from exc
         if isinstance(raw, dict):
             coords = (raw.get("x"), raw.get("y"), raw.get("z"))
         else:
