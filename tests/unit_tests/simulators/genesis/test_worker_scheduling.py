@@ -458,7 +458,8 @@ def test_cached_invalid_motion_blocks_manual_base_until_the_slot_is_corrected(wo
     assert all(status["state"] != "failed" for status in state.statuses)
 
 
-def test_rgbd_capture_reports_depth_and_the_base_sample(worker_loop):
+@pytest.mark.parametrize("mode", ["action", "spatial_memory"])
+def test_rgbd_capture_reports_depth_and_the_base_sample(worker_loop, mode):
     state = worker_loop
     runtime = state.runtime
     runtime.robot.bounds = np.array([[0.1, 0.1, 0.0], [0.3, 0.3, 0.2]])
@@ -471,6 +472,9 @@ def test_rgbd_capture_reports_depth_and_the_base_sample(worker_loop):
 
     runtime.renderer.read_rgbd = read_rgbd
     state.command["capture"] = {**capture_request(), "camera_name": "wrist", "include_depth": True, "depth_stride": 8}
+    if mode == "spatial_memory":
+        state.command["capture"].update(camera_name="head_cam", capture_mode=mode)
+        runtime.motion.active = True
     seen = {}
 
     def on_ready():
@@ -484,6 +488,12 @@ def test_rgbd_capture_reports_depth_and_the_base_sample(worker_loop):
     final = state.statuses[-1]
     assert final["state"] == "ready"
     result = final["capture_result"]
+    if mode == "spatial_memory":
+        assert result["synchronization"] == {
+            "kind": "single_physics_state",
+            **dict.fromkeys(("rgb_step", "depth_step", "pose_step"), result["step"]),
+        }
+        assert result["motion_active"]
     assert (result["width"], result["height"]) == (6, 4)
     assert result["base_sample"] == {"position_m": [0.0, 0.0, 0.0], "body_yaw_rad": 0.0}
     assert result["body_bounds_m"] == [[0.1, 0.1, 0.0], [0.3, 0.3, 0.2]]

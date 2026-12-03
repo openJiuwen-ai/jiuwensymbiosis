@@ -54,9 +54,19 @@ def test_capture_request_wire_shape_and_documented_defaults():
     assert json.loads(json.dumps(request)) == request
 
 
+def test_frozen_capture_round_trips_while_default_omits_mode():
+    assert "capture_mode" not in _capture()
+    request = _capture(capture_mode="spatial_memory", camera_name="head_cam", include_depth=True)
+    assert request["capture_mode"] == "spatial_memory"
+    assert protocol.parse_capture_request(request) == request
+
+
 @pytest.mark.parametrize(
     "overrides, message",
     [
+        ({"capture_mode": "spatial_memory", "camera_name": "wrist", "include_depth": True}, "head-camera"),
+        ({"capture_mode": "spatial_memory", "camera_name": "head_cam"}, "head-camera"),
+        ({"capture_mode": "unknown"}, "capture mode"),
         ({"config_revision": -1}, "config_revision"),
         ({"expires_at": float("nan")}, "expires_at"),
         ({"depth_stride": 2, "include_depth": True, "camera_name": "wrist"}, "stride"),

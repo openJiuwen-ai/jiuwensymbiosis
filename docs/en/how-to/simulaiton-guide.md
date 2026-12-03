@@ -424,6 +424,8 @@ After changing backend code, release the service before reopening the workbench.
 
 ## Inspect Genesis assets and rendering
 
+For asset roots declaring `material_rules: omniglass` or `interioragent`, the Nyx preview renders whole-mesh OmniGlass bindings using double-sided alpha blending on Nyx 0.1.7 and thin transmission on SDKs that expose it. Mixed face-material meshes retain their bindings and are counted in the native_glass summary. In scenes configured for source lighting, a single-sided, equal-area 64-gon approximates each DiskLight. Shaped or IES emission is unsupported.
+
 Install CPU scene inspection and surface picking without Genesis/Torch:
 
 ```bash
@@ -563,8 +565,10 @@ observer resolution retains world state and pose.
 
 #### RGB-D capture
 
+Call `capture_image("head_cam", include_depth=True, capture_mode="spatial_memory")` in Python to sample RGB, depth and base pose at one physics step during base motion. The reply includes all three step numbers in `synchronization`. Active arm motion rejects capture.
+
 `SimulationPreview.capture_image(camera_name, include_depth=True, depth_stride=8)` accepts only
-robot cameras on a supported mobile robot without active motion. It needs no video connection;
+robot cameras on a supported mobile robot. Default action captures require stationary motion; spatial-memory captures allow base motion. It needs no video connection;
 callers remain responsible for establishing measured stopping. The scene-owning worker samples
 without advancing physics, checking cancellation, deadlines and configuration changes in blocks.
 

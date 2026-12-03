@@ -133,7 +133,8 @@ def fit_rectangles(rig, diffusers: list[Diffuser], *, inset_m: float = 0.001, of
     # Full-scene GPU controls: moving the face did not remove coloured pixels;
     # reducing radiance did. This is consistent with half-float overflow, but
     # native internals are unavailable. Keep headroom below the half-float max.
-    peak = max((max(rect.radiance) for rect in fitted), default=0)
+    peak = max((max(rect.radiance) for rect in (*fitted, *rig.disks)), default=0)
     gain = min(1.0, 60000.0 / peak) if peak > 0 else 1.0
     fitted = [replace(rect, radiance=tuple(np.asarray(rect.radiance) * gain)) for rect in fitted]
-    return replace(rig, rectangles=tuple(fitted), emitter_gain=rig.emitter_gain * gain)
+    disks = tuple(replace(disk, radiance=tuple(np.asarray(disk.radiance) * gain)) for disk in rig.disks)
+    return replace(rig, rectangles=tuple(fitted), disks=disks, emitter_gain=rig.emitter_gain * gain)
