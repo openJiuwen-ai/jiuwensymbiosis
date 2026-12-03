@@ -134,6 +134,36 @@ class TestMoveDirection:
 
         assert env.moved_to is None
 
+    def test_malformed_z_min_safe_is_refused_not_skipped(self):
+        from jiuwensymbiosis.errors import PreDispatchRefusal, find_skip_recovery_exception
+
+        env = _FakeMotionEnv()
+        env.z_min_safe = "x"
+        with pytest.raises(PreDispatchRefusal, match="z_min_safe") as info:
+            defaults.move_direction(SimpleNamespace(env=env), "up", 10)
+        assert find_skip_recovery_exception(info.value) is info.value
+        assert env.moved_to is None
+
+    def test_non_finite_z_min_safe_is_refused_not_skipped(self):
+        from jiuwensymbiosis.errors import PreDispatchRefusal, find_skip_recovery_exception
+
+        env = _FakeMotionEnv()
+        env.z_min_safe = float("nan")
+        with pytest.raises(PreDispatchRefusal, match="z_min_safe") as info:
+            defaults.move_direction(SimpleNamespace(env=env), "up", 10)
+        assert find_skip_recovery_exception(info.value) is info.value
+        assert env.moved_to is None
+
+    def test_malformed_workspace_bounds_is_refused_not_skipped(self):
+        from jiuwensymbiosis.errors import PreDispatchRefusal, find_skip_recovery_exception
+
+        env = _FakeMotionEnv()
+        env.workspace_bounds = "wide"
+        with pytest.raises(PreDispatchRefusal, match="workspace_bounds") as info:
+            defaults.move_direction(SimpleNamespace(env=env), "up", 10)
+        assert find_skip_recovery_exception(info.value) is info.value
+        assert env.moved_to is None
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "params",

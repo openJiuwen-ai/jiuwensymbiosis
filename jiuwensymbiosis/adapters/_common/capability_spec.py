@@ -61,7 +61,8 @@ CAPABILITY_ACTIONS: dict[str, list[str]] = {
 # which is what makes forgetting one worth a warning.
 # ``move_direction`` can stay a one-line forwarder, but a body with a tool
 # offset must provide or use ``BaseRobotApi.flange_to_tip`` (the default
-# subtracts ``tool_offset_mm`` from Z; a tilted tool overrides it).
+# rotates ``tool_offset_mm`` along the flange's local +Z into the base
+# frame; override it only when the tool axis or Euler convention differs).
 ACTIONS_WITH_GENERIC_DEFAULT: frozenset[str] = frozenset(
     {
         "home",

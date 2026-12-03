@@ -216,16 +216,40 @@ def direction_target(
     return SimpleNamespace(direction=key, distance_mm=dist, flange=target, tip=tip_xyz)
 
 
+def _coerce_envelope_number(name: str, raw: Any) -> float:
+    """Parse one envelope value as a finite float; malformed config is a refusal."""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise PreDispatchRefusal(f"move blocked: {name} is not a number: {raw!r}") from exc
+    if not math.isfinite(value):
+        raise PreDispatchRefusal(f"move blocked: {name} is not a number: {raw!r}")
+    return value
+
+
 def _check_translation_bounds(env: Any, x: float, y: float, z: float) -> None:
-    """Reject a target below ``env.z_min_safe`` or outside ``env.workspace_bounds``."""
+    """Reject a target below ``env.z_min_safe`` or outside ``env.workspace_bounds``.
+
+    ``None`` disables that check. A present but malformed or non-finite envelope
+    is refused (fail-closed), not skipped.
+    """
     if not all(math.isfinite(value) for value in (x, y, z)):
         raise PreDispatchRefusal(f"move blocked: target coordinates must be finite, got x={x}, y={y}, z={z}")
     z_floor = getattr(env, "z_min_safe", None)
-    if z_floor is not None and z < float(z_floor):
-        raise PreDispatchRefusal(f"move blocked: z={z:.1f} below z_min_safe={float(z_floor):.1f}")
+    if z_floor is not None:
+        floor = _coerce_envelope_number("z_min_safe", z_floor)
+        if z < floor:
+            raise PreDispatchRefusal(f"move blocked: z={z:.1f} below z_min_safe={floor:.1f}")
     bounds = getattr(env, "workspace_bounds", None)
     if bounds is not None:
-        xmin, ymin, xmax, ymax = bounds
+        try:
+            xmin, ymin, xmax, ymax = bounds
+        except (TypeError, ValueError) as exc:
+            raise PreDispatchRefusal(f"move blocked: workspace_bounds is malformed: {bounds!r}") from exc
+        xmin = _coerce_envelope_number("workspace_bounds xmin", xmin)
+        ymin = _coerce_envelope_number("workspace_bounds ymin", ymin)
+        xmax = _coerce_envelope_number("workspace_bounds xmax", xmax)
+        ymax = _coerce_envelope_number("workspace_bounds ymax", ymax)
         if not xmin <= x <= xmax:
             raise PreDispatchRefusal(f"move blocked: x={x:.1f} out of [{xmin}, {xmax}]")
         if not ymin <= y <= ymax:

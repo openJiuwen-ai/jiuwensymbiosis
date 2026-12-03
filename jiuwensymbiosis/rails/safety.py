@@ -34,6 +34,7 @@ Currently checks:
 
 Absent limits mean "no range check" (the type / finite checks still run) —
 same contract as ``joint_limits``, so a body opts in by declaring an envelope.
+A present but malformed or non-finite limit is a refusal, not a skip.
 
 Reject mechanism: ``ctx.request_force_finish`` is not appropriate here (we
 only want to skip the one tool, not the whole loop). Instead
@@ -75,10 +76,10 @@ _CAPABILITY_WATCH_TOOLS: dict[str, frozenset[str]] = {
     "motion.waist": frozenset({"turn_waist"}),
 }
 
-# Always watched on top of the derived set. These three predate capability-derived
+# Always watched on top of the derived set. These predate capability-derived
 # watching and some envs under-declare the arm capability behind them; watching a
 # tool a body does not have is free (it never fires), missing one it does have is a hole.
-_ALWAYS_WATCHED: frozenset[str] = frozenset({"goto_xyzr", "goto_pose", "move_joint"})
+_ALWAYS_WATCHED: frozenset[str] = frozenset({"goto_xyzr", "goto_pose", "move_joint", "move_direction"})
 
 _BASE_TOOLS: frozenset[str] = _CAPABILITY_WATCH_TOOLS["motion.base"]
 
@@ -152,7 +153,7 @@ class SafetyRail(AgentRail):
                 detail={"tool_name": tool_name, "reason": reason},
                 success=False,
             )
-        except (AttributeError, TypeError, ValueError):
+        except Exception:
             # tracing must never break safety enforcement
             pass
 

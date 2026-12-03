@@ -73,7 +73,7 @@ capabilities = frozenset(
 
 `BaseRobotEnv` 提供运动、末端控制和图像读取等接口；部分接口有委托驱动的默认实现，`home()` 等接口由适配器实现。Driver 按硬件能力实现 `env/protocol.py` 中对应的协议，如 `CartesianDriver`、`JointDriver`、`BaseDriver`、`CameraDriver`；移动底盘不需要实现机械臂的笛卡尔运动接口。
 
-安全边界属性包括 `z_min_safe`、`workspace_bounds`、`joint_limits`、`base_step_limits`、`lift_limits`、`waist_step_limit_rad`。这些边界默认 `None`，表示不执行对应的范围检查；相关参数的类型和有限数检查仍由 SafetyRail 执行。适配器提供边界数据，SafetyRail 统一应用检查逻辑。
+安全边界属性包括 `z_min_safe`、`workspace_bounds`、`joint_limits`、`base_step_limits`、`lift_limits`、`waist_step_limit_rad`。这些边界默认 `None`，表示不执行对应的范围检查；相关参数的类型和有限数检查仍由 SafetyRail 执行。非 `None` 但畸形或非有限的值会直接拒绝（fail-closed），不会降级为跳过。适配器提供边界数据，SafetyRail 统一应用检查逻辑。
 
 几何与模型属性单独提供，不能把它们的默认值解释为安全策略：
 
@@ -279,7 +279,7 @@ Rails 由配置和适用能力决定是否启用，各自在不同事件上工�
 | `TraceRail` | 调用与任务生命周期事件 | 记录轨迹、日志和可选图像 |
 | `SkillUseRail` | 技能上下文加载 | 提供技能说明；不属于运动安全检查 |
 
-`SafetyRail` 根据运动能力检查 Z 下限、XY 工作区、关节软限位、底盘单步位移/转角、升降范围和腰部转角。超限时 `before_tool_call` 以 openjiuwen 的 `AbortError` 中止该次调用（`cause` 为 `SafetyViolationError`，仍是 `ValueError` 子类），工具体不会执行。构造时传入 `watch_tools` 会完全替换按能力推导的监控集合；空集合表示不监控。把 `move_direction` 排除出去等于关掉它唯一的绝对包线检查。`stepagent` 可将工具异常反馈给模型；`fastagent` 按执行器的失败策略处理，不保证发生逐步模型纠错。
+`SafetyRail` 根据运动能力检查 Z 下限、XY 工作区、关节软限位、底盘单步位移/转角、升降范围和腰部转角。超限时 `before_tool_call` 以 openjiuwen 的 `AbortError` 中止该次调用（`cause` 为 `SafetyViolationError`，仍是 `ValueError` 子类），工具体不会执行。构造时传入 `watch_tools` 会完全替换按能力推导的监控集合；空集合表示不监控。把 `move_direction` 排除出去等于关掉它在 rail 侧的绝对包线检查。`stepagent` 可将工具异常反馈给模型；`fastagent` 按执行器的失败策略处理，不保证发生逐步模型纠错。
 
 检查范围还取决于动作名和参数格式。例如 SO-101 的 `goto_pose` 将 `x` / `y` / `z` 放在嵌套的 `pose` 对象中，SafetyRail 提取这些字段后执行 Z/XY 检查。Piper 当前通过 `goto_xyzr` 接受工具尖端 XYZ/R 目标并使用标定倾角，尚未实现 `goto_pose`。`move_direction` 也在 `motion.cartesian` 的监控集合里：参数只有方向和距离，SafetyRail 用一次法兰采样和 `api.flange_to_tip` 解析出绝对目标（基类默认把 `tool_offset_mm` 沿法兰局部 +Z 旋到基座系，竖直下垂工具数值仍是 `z - tool_offset_mm`；工具轴或欧拉约定不同的本体需覆写），用同一个 `target.tip` 套用 Z 下限和 XY 边界，并在动作走 `defaults.move_direction`（或显式传入 `resolved_target=`）时把同一个 target 交给动作执行。位姿不可读（含转换器抛错或返回坏形状）时直接拒绝；没有可调用的 `flange_to_tip` 且设置了工具偏移时同样拒绝，避免在比环境声明更紧的 rail 边界之外先动起来，也不再用独立的 `api.get_pose()` 另采一次。动作函数自己的预检仍然保留，给不经过 rail 的直接调用使用；这类拒绝带 `skip_recovery`，不会被当成已经动过而归位或松开夹持。
 

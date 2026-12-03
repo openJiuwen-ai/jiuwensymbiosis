@@ -66,6 +66,12 @@ class TestMoveDirectionPolicy:
     def test_watched_for_a_cartesian_body(self, mock_session):
         assert "move_direction" in SafetyRail(mock_session).watch_tools
 
+    def test_move_direction_is_always_watched_without_cartesian_cap(self):
+        session = SimpleNamespace(
+            env=SimpleNamespace(capabilities=frozenset()), api=SimpleNamespace(capabilities=frozenset())
+        )
+        assert "move_direction" in SafetyRail(session).watch_tools
+
     def test_down_uses_the_live_tip_and_the_rail_floor(self, mock_session):
         # Mock home is z=250. down 220 mm lands at 30, under the rail floor and
         # still above the env floor of 0. The env check alone would allow it.
@@ -1262,6 +1268,19 @@ class TestMalformedEnvelopeAbortsBeforeDispatch:
         rail = SafetyRail(mock_session, joint_limits={"J1": "wide"})
         ctx = FakeCtx(tool_name="move_joint", tool_args={"targets": {"J1": 0.0}})
         with pytest.raises(AbortError, match="joint_limits") as info:
+            await rail.before_tool_call(ctx)
+        assert isinstance(info.value.cause, SafetyViolationError)
+        assert info.value.cause.skip_recovery is True
+
+    @pytest.mark.asyncio
+    async def test_sink_runtime_error_still_aborts(self, mock_session):
+        class _BoomSink:
+            def record_rail_event(self, *args, **kwargs):
+                raise RuntimeError("sink down")
+
+        rail = SafetyRail(mock_session, z_floor_mm=50.0, trace_sink=_BoomSink())
+        ctx = FakeCtx(tool_name="goto_xyzr", tool_args={"x": 100, "y": 0, "z": 30, "r": 0})
+        with pytest.raises(AbortError, match="below z_floor") as info:
             await rail.before_tool_call(ctx)
         assert isinstance(info.value.cause, SafetyViolationError)
         assert info.value.cause.skip_recovery is True
