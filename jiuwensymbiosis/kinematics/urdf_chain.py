@@ -8,9 +8,9 @@
 
 from __future__ import annotations
 
+import math
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from typing import Optional
 
 
 @dataclass(frozen=True)
@@ -34,10 +34,27 @@ class Chain:
         return [j.name for j in self.joints if j.jtype in ("revolute", "continuous", "prismatic")]
 
     def limits(self) -> dict[str, tuple[float, float]]:
-        return {j.name: (j.lower, j.upper) for j in self.joints if j.jtype != "fixed"}
+        """Movable joint ranges used by IK clipping and joint soft limits.
+
+        A missing URDF ``<limit>`` is stored as ``(0, 0)``. That freezes a
+        revolute joint whose description forgot its range, which is fail-closed.
+        A continuous joint is allowed to omit limits; treating that omission as
+        ``(0, 0)`` pins the joint at zero, so IK cannot turn it and the solved
+        pose is the q = 0 pose. Give that joint one full turn instead.
+        Explicit limits, including a continuous joint that states them, are kept.
+        """
+        out: dict[str, tuple[float, float]] = {}
+        for joint in self.joints:
+            if joint.jtype == "fixed":
+                continue
+            lo, hi = joint.lower, joint.upper
+            if joint.jtype == "continuous" and lo == 0.0 and hi == 0.0:
+                lo, hi = -math.pi, math.pi
+            out[joint.name] = (lo, hi)
+        return out
 
 
-def _triple(text: Optional[str], default: tuple[float, float, float]) -> tuple[float, float, float]:
+def _triple(text: str | None, default: tuple[float, float, float]) -> tuple[float, float, float]:
     if not text:
         return default
     parts = [float(x) for x in text.split()]
