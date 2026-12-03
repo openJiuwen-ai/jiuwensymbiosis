@@ -70,6 +70,48 @@ class TestParallelToolCalls:
         with pytest.raises(ValueError, match=match):
             build_robot_agent(mock_session, cfg)
 
+    @pytest.mark.parametrize(
+        "cap",
+        [
+            "motion.base",
+            "motion.base_servo",
+            "motion.lift",
+            "motion.waist",
+            "motion.goal",
+            "motion.dual_arm",
+            "motion.tool_pose",
+            "motion.servo",
+            "grasp.paddle",
+            "grasp.suction",
+        ],
+    )
+    def test_every_motion_or_grasp_cap_blocks_parallel(self, mock_session, tmp_path, monkeypatch, cap):
+        from jiuwensymbiosis.agent.builder import build_robot_agent
+        from jiuwensymbiosis.agent.config import RobotAgentConfig
+
+        _set_env_caps(monkeypatch, {cap})
+        cfg = RobotAgentConfig(
+            workspace=str(tmp_path), execution={"mode": "stepagent", "stepagent": {"parallel_tool_calls": True}}
+        )
+        with pytest.raises(ValueError, match="parallel_tool_calls=True is not allowed"):
+            build_robot_agent(mock_session, cfg)
+
+    def test_non_actuation_caps_still_allow_parallel(self, mock_session, tmp_path, monkeypatch):
+        from jiuwensymbiosis.agent.config import RobotAgentConfig
+
+        builder_mod, captured = _patch_create_deep_agent(monkeypatch)
+        _set_env_caps(
+            monkeypatch,
+            {"vision.camera", "speech.tts", "simulation.truth", "sorting.command", "planning.reachability"},
+        )
+        cfg = RobotAgentConfig(
+            workspace=str(tmp_path),
+            execution={"mode": "stepagent", "stepagent": {"parallel_tool_calls": True}},
+            modules={"tracing": {"enabled": False}},
+        )
+        builder_mod.build_robot_agent(mock_session, cfg)
+        assert captured.get("parallel_tool_calls") is True
+
     def test_builder_passes_true_when_vision_only_without_tracing(self, mock_session, tmp_path, monkeypatch):
         from jiuwensymbiosis.agent.config import RobotAgentConfig
 
@@ -97,6 +139,15 @@ class TestParallelToolCalls:
         cfg = RobotAgentConfig(execution={"mode": "stepagent", "stepagent": {"parallel_tool_calls": True}})
         sac = build_robot_agent_config(mock_session, config=cfg)
         assert sac.parallel_tool_calls is True
+
+    def test_subagent_config_true_with_base_only_raises(self, mock_session, monkeypatch):
+        from jiuwensymbiosis.agent.builder import build_robot_agent_config
+        from jiuwensymbiosis.agent.config import RobotAgentConfig
+
+        _set_env_caps(monkeypatch, {"motion.base"})
+        cfg = RobotAgentConfig(execution={"mode": "stepagent", "stepagent": {"parallel_tool_calls": True}})
+        with pytest.raises(ValueError, match="motion.base"):
+            build_robot_agent_config(mock_session, config=cfg)
 
     def test_subagent_config_true_with_motion_raises(self, mock_session):
         from jiuwensymbiosis.agent.builder import build_robot_agent_config
