@@ -60,10 +60,15 @@ The diagram shows one task. A Session can run multiple tasks; devices disconnect
 `jiuwensymbiosis/env/base.py` defines the hardware access interface. Adapters implement connection, disconnection, and observation, and access devices through the `low_level` driver. Env explicitly declares hardware capabilities. For example, the current `MockArmEnv` declares:
 
 ```python
-capabilities = frozenset({
-    "motion.cartesian", "motion.servo", "grasp.parallel",
-    "vision.camera", "vision.detection",
-})
+capabilities = frozenset(
+    {
+        "motion.cartesian",
+        "motion.servo",
+        "grasp.parallel",
+        "vision.camera",
+        "vision.detection",
+    }
+)
 ```
 
 `BaseRobotEnv` exposes motion, end-effector control, and image acquisition interfaces. Some have default implementations that delegate to the driver; adapters implement interfaces such as `home()`. Drivers implement the protocols in `env/protocol.py` that match their hardware capabilities, such as `CartesianDriver`, `JointDriver`, `BaseDriver`, and `CameraDriver`. A mobile base does not need to implement an arm's Cartesian motion interface.
@@ -123,8 +128,7 @@ For example, Cruzr's `search_target` reuses a shared implementation:
 ```python
 class CruzrApi(BaseRobotApi):
     @implements(SEARCH_TARGET)
-    def search_target(self, object_name: str = "box", reference: str | None = None,
-                      relation: str = "on") -> dict:
+    def search_target(self, object_name: str = "box", reference: str | None = None, relation: str = "on") -> dict:
         return defaults.search_target(self, object_name, reference, relation)
 ```
 
@@ -278,7 +282,7 @@ Configuration and applicable capabilities determine which Rails are enabled. Eac
 
 `SafetyRail` checks the Z floor, XY workspace, joint soft limits, per-command base translation/rotation limits, lift range, and waist rotation according to motion capabilities. Exceeding a limit aborts that tool call from `before_tool_call` with openjiuwen's `AbortError` (whose `cause` is the `SafetyViolationError`, still a `ValueError` subclass), so the tool body does not run. `stepagent` can feed tool exceptions back to the model; `fastagent` follows the executor's failure policy and does not guarantee model correction at each step.
 
-Coverage also depends on the action name and parameter format. For example, SO-101's `goto_pose` places `x` / `y` / `z` inside a nested `pose` object; SafetyRail extracts these fields for Z/XY checks. Piper currently accepts tool-tip XYZ/R targets through `goto_xyzr` with a calibrated tilt and does not implement `goto_pose`.
+Coverage also depends on the action name and parameter format. For example, SO-101's `goto_pose` places `x` / `y` / `z` inside a nested `pose` object; SafetyRail extracts these fields for Z/XY checks. Piper currently accepts tool-tip XYZ/R targets through `goto_xyzr` with a calibrated tilt and does not implement `goto_pose`. `move_direction` is watched under `motion.cartesian` as well. It only carries a direction and a distance, so SafetyRail reads the current tip pose (`api.get_pose()` when present, otherwise the flange pose), turns the offset into absolute tip coordinates, and applies the Z floor and XY bounds. An unreadable pose is refused, so a rail limit tighter than the env is not crossed before the tool starts. The action function keeps its own precheck for direct calls that never enter the rail; those refusals carry `skip_recovery` and do not home or release a gripper that never moved.
 
 `RecoveryRail` uses action tags and payload state to decide whether to release the end-effector and attempt homing. A motion failure with a confirmed payload preserves the grasp. Recovery prefers `recovery_home()`, falling back to `home()` when unavailable. A homing failure does not trigger another homing attempt (the rail's `skip_home` rule). `RobotControlTool` converts adapter exceptions into `ToolOutput(success=False)`; `after_tool_call` handles those, recovering only for a failure that entered the action body and carries no `skip_recovery` marker on its cause chain (`data["dispatched"]`). Pre-dispatch rejections, raisers that declare recovery unnecessary, and user cancellation (cancel token set) trigger neither release nor homing. The fast executor uses the `jiuwensymbiosis.recovery_performed` marker in `ctx.extra` to tell whether the rail handled the failure; whether recovery succeeded is visible in the trace's `home_ok`/`released_ok`. Recovery is best effort and cannot guarantee that the device ends in a safe state.
 
@@ -364,7 +368,9 @@ See [remote inference services](../how-to/remote-inference.md) for deployment, i
 
 ```python
 build_xxx_session = make_builder(
-    XxxConfig, XxxEnv, XxxApi,
+    XxxConfig,
+    XxxEnv,
+    XxxApi,
     api_kwargs_from_cfg=["z_correction_mm"],
     sidecar_builders=[make_detector_sidecar()],
     managed_detector=True,

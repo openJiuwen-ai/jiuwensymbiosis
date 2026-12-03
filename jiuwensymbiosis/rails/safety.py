@@ -16,6 +16,9 @@ Currently checks:
 - ``motion.cartesian`` — Z floor: explicit ``z_floor_mm``, else the env's
   ``z_min_safe``; XY bounds: explicit ``xy_bounds_mm``, else the env's
   ``workspace_bounds`` (unless ``enforce_xy_from_env=False``).
+  ``goto_xyzr`` / ``goto_pose`` already carry absolute XYZ. ``move_direction``
+  only carries a direction word and a distance; the rail reads the current tip
+  pose, adds that offset, and applies the same box. An unreadable pose is refused.
 - ``motion.joint`` — joint soft limits on ``move_joint(q)`` and on
   ``move_named_joint(joint_name, position_rad)``: explicit ``joint_limits``, else the
   env's. Each rejected branch (missing q / wrong type / wrong length / non-finite /
@@ -59,7 +62,7 @@ logger = logging.getLogger(__name__)
 # Capability → the tools whose policy that capability switches on. Adding a mobile
 # body means declaring its capabilities, not editing a tool-name list here.
 _CAPABILITY_WATCH_TOOLS: dict[str, frozenset[str]] = {
-    "motion.cartesian": frozenset({"goto_xyzr", "goto_pose"}),
+    "motion.cartesian": frozenset({"goto_xyzr", "goto_pose", "move_direction"}),
     # move_named_joint drives ONE joint to an absolute angle — the same hardware reach as
     # move_joint, and the only way a plan can say "raise the arm", so it is checked too.
     "motion.joint": frozenset({"move_joint", "move_named_joint"}),
@@ -221,6 +224,13 @@ class SafetyRail(AgentRail):
         if tool_name == "turn_waist":
             self._check_waist_step(tool_name, args)
             return
+        if tool_name == "move_direction":
+            # Relative args have no absolute XYZ. Resolve them from the live tip
+            # before the tool body runs, so a tighter rail floor than env.z_min_safe
+            # still refuses the call. Missing pose fails closed.
+            x, y, z = self._resolve_move_direction(tool_name, args)
+            self._apply_xyz_policy(x, y, z, tool_name=tool_name)
+            return
 
         # goto_pose ships x/y/z inside a nested ``pose`` object (one Cartesian
         # pose as a value object); goto_xyzr keeps them top-level. Flatten the
@@ -286,6 +296,58 @@ class SafetyRail(AgentRail):
                 reason = f"y={y} out of bounds [{ymin}, {ymax}]"
                 self._notify_reject(tool_name, reason)
                 raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.")
+
+    def _resolve_move_direction(self, tool_name: str, args: dict[str, Any]) -> tuple[float, float, float]:
+        """Absolute tip XYZ for one ``move_direction`` call, in the base frame.
+
+        Orientation is preserved, so the base-frame offset applied to the flange
+        is the same offset applied to the tip. Prefer ``api.get_pose()`` (tip)
+        over the flange read: Piper's bounds are tip coordinates.
+        """
+        from jiuwensymbiosis.api.defaults import _DIRECTION_OFFSETS
+
+        key = str(args.get("direction") or "").strip().lower()
+        if key not in _DIRECTION_OFFSETS:
+            raise self._reject(
+                tool_name,
+                f"unknown direction {args.get('direction')!r}; expected one of {sorted(_DIRECTION_OFFSETS)}",
+            )
+        dist = self._coerce_number(tool_name, "distance_mm", args.get("distance_mm"))
+        if dist is None or dist <= 0:
+            raise self._reject(tool_name, "distance_mm must be finite and positive; the direction controls the sign")
+        x, y, z = self._read_tip_xyz(tool_name)
+        ux, uy, uz = _DIRECTION_OFFSETS[key]
+        return x + ux * dist, y + uy * dist, z + uz * dist
+
+    def _read_tip_xyz(self, tool_name: str) -> tuple[float, float, float]:
+        """Current tip position. A failed read is a refusal, not a flange fallback."""
+        api = getattr(self.session, "api", None)
+        getter = getattr(api, "get_pose", None)
+        if callable(getter):
+            try:
+                raw = getter()
+            except Exception as exc:
+                raise self._reject(tool_name, f"current pose unreadable ({exc})") from None
+        else:
+            env = getattr(self.session, "env", None)
+            flange = getattr(env, "get_flange_pose", None)
+            if not callable(flange):
+                raise self._reject(tool_name, "current pose unreadable (no get_pose)")
+            try:
+                raw = flange()
+            except Exception as exc:
+                raise self._reject(tool_name, f"current pose unreadable ({exc})") from None
+        if isinstance(raw, dict):
+            coords = (raw.get("x"), raw.get("y"), raw.get("z"))
+        else:
+            coords = (getattr(raw, "x", None), getattr(raw, "y", None), getattr(raw, "z", None))
+        values: list[float] = []
+        for name, coord in zip(("x", "y", "z"), coords, strict=True):
+            value = self._coerce_number(tool_name, name, coord)
+            if value is None:
+                raise self._reject(tool_name, f"current pose missing {name}")
+            values.append(value)
+        return values[0], values[1], values[2]
 
     def _coerce_number(self, tool_name: str, name: str, raw: Any) -> float | None:
         """One motion argument as a finite float. ``None`` stays ``None`` ("absent → skip")."""

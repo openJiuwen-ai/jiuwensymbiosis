@@ -60,6 +60,74 @@ class TestSafetyRailZFloor:
             rail.validate_motion("goto_pose", {"pose": {"x": 100, "y": 0, "z": float("nan")}})
 
 
+class TestMoveDirectionPolicy:
+    """Relative nudges are resolved to a tip target before the tool starts."""
+
+    def test_watched_for_a_cartesian_body(self, mock_session):
+        assert "move_direction" in SafetyRail(mock_session).watch_tools
+
+    def test_down_uses_the_live_tip_and_the_rail_floor(self, mock_session):
+        # Mock home is z=250. down 220 mm lands at 30, under the rail floor and
+        # still above the env floor of 0. The env check alone would allow it.
+        rail = SafetyRail(mock_session, z_floor_mm=50.0)
+        with pytest.raises(SafetyViolationError, match="below z_floor"):
+            rail.validate_motion("move_direction", {"direction": "down", "distance_mm": 220})
+
+    def test_in_bounds_relative_move_passes(self, mock_session):
+        rail = SafetyRail(mock_session, z_floor_mm=50.0, xy_bounds_mm=(0, -300, 500, 300))
+        rail.validate_motion("move_direction", {"direction": "left", "distance_mm": 20})
+
+    def test_tip_pose_wins_over_the_flange(self):
+        session = SimpleNamespace(
+            env=SimpleNamespace(
+                capabilities=frozenset({"motion.cartesian"}),
+                get_flange_pose=lambda: SimpleNamespace(x=0.0, y=0.0, z=200.0),
+            ),
+            api=SimpleNamespace(
+                capabilities=frozenset({"motion.cartesian"}),
+                get_pose=lambda: {"x": 0.0, "y": 0.0, "z": 30.0},
+            ),
+        )
+        rail = SafetyRail(session, z_floor_mm=20.0)
+        with pytest.raises(SafetyViolationError, match="below z_floor"):
+            rail.validate_motion("move_direction", {"direction": "down", "distance_mm": 15})
+
+    def test_unreadable_pose_fails_closed(self):
+        def _boom():
+            raise RuntimeError("link down")
+
+        session = SimpleNamespace(
+            env=SimpleNamespace(
+                capabilities=frozenset({"motion.cartesian"}),
+                get_flange_pose=lambda: SimpleNamespace(x=0.0, y=0.0, z=200.0),
+            ),
+            api=SimpleNamespace(capabilities=frozenset({"motion.cartesian"}), get_pose=_boom),
+        )
+        rail = SafetyRail(session, z_floor_mm=0.0)
+        with pytest.raises(SafetyViolationError, match="unreadable"):
+            rail.validate_motion("move_direction", {"direction": "up", "distance_mm": 10})
+
+    def test_falls_back_to_flange_when_the_api_has_no_get_pose(self):
+        session = SimpleNamespace(
+            env=SimpleNamespace(
+                capabilities=frozenset({"motion.cartesian"}),
+                get_flange_pose=lambda: SimpleNamespace(x=0.0, y=0.0, z=10.0),
+            ),
+            api=SimpleNamespace(capabilities=frozenset({"motion.cartesian"})),
+        )
+        rail = SafetyRail(session, z_floor_mm=20.0)
+        with pytest.raises(SafetyViolationError, match="below z_floor"):
+            rail.validate_motion("move_direction", {"direction": "up", "distance_mm": 5})
+
+    @pytest.mark.asyncio
+    async def test_before_tool_call_aborts_and_skips_recovery(self, mock_session):
+        rail = SafetyRail(mock_session, z_floor_mm=50.0)
+        ctx = FakeCtx(tool_name="move_direction", tool_args={"direction": "down", "distance_mm": 220})
+        with pytest.raises(AbortError, match="below z_floor") as info:
+            await rail.before_tool_call(ctx)
+        assert info.value.cause.skip_recovery is True
+
+
 class TestSafetyRailXYBounds:
     @pytest.mark.asyncio
     async def test_within_bounds_passes(self, mock_session):

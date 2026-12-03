@@ -32,6 +32,19 @@ from types import SimpleNamespace
 from typing import Any
 
 
+class _PreDispatchRefusal(ValueError):
+    """Raised before any flange command.
+
+    ``RobotControlTool`` sets ``started`` before the adapter method runs, then
+    treats every unmarked exception as a move that was dispatched. RecoveryRail
+    then homes and may release a payload. A direction typo, a non-positive
+    distance, or an envelope miss never commanded the arm, so the marker tells
+    recovery to leave it alone. Still a ``ValueError``: callers match on that.
+    """
+
+    skip_recovery = True
+
+
 def pose_to_dict(pose: Any) -> dict:
     """Best-effort vendor-pose object → dict.
 
@@ -61,17 +74,17 @@ _DIRECTION_OFFSETS: dict[str, tuple[float, float, float]] = {
 def _check_translation_bounds(env: Any, x: float, y: float, z: float) -> None:
     """Reject a target below ``env.z_min_safe`` or outside ``env.workspace_bounds``."""
     if not all(math.isfinite(value) for value in (x, y, z)):
-        raise ValueError(f"move blocked: target coordinates must be finite, got x={x}, y={y}, z={z}")
+        raise _PreDispatchRefusal(f"move blocked: target coordinates must be finite, got x={x}, y={y}, z={z}")
     z_floor = getattr(env, "z_min_safe", None)
     if z_floor is not None and z < float(z_floor):
-        raise ValueError(f"move blocked: z={z:.1f} below z_min_safe={float(z_floor):.1f}")
+        raise _PreDispatchRefusal(f"move blocked: z={z:.1f} below z_min_safe={float(z_floor):.1f}")
     bounds = getattr(env, "workspace_bounds", None)
     if bounds is not None:
         xmin, ymin, xmax, ymax = bounds
         if not xmin <= x <= xmax:
-            raise ValueError(f"move blocked: x={x:.1f} out of [{xmin}, {xmax}]")
+            raise _PreDispatchRefusal(f"move blocked: x={x:.1f} out of [{xmin}, {xmax}]")
         if not ymin <= y <= ymax:
-            raise ValueError(f"move blocked: y={y:.1f} out of [{ymin}, {ymax}]")
+            raise _PreDispatchRefusal(f"move blocked: y={y:.1f} out of [{ymin}, {ymax}]")
 
 
 # =============================================================================
@@ -140,20 +153,24 @@ def move_direction(
 ) -> dict:
     """Relative Cartesian nudge with a self-contained bounds check.
 
-    ``move_direction`` is NOT in SafetyRail's watch set (the rail only sees
-    ``goto_xyzr`` at the tool layer), so it validates the target against
-    ``env.z_min_safe`` / ``env.workspace_bounds`` here and raises ``ValueError`` on a
-    violation — the agent sees that and self-corrects. Translation preserves
+    SafetyRail also watches this action: it turns direction and distance into an
+    absolute tip target and applies any tighter rail floor or XY box before the
+    tool starts. This check remains for a direct call and for a rail that is
+    off. Refusals raise ``ValueError`` with ``skip_recovery`` so RecoveryRail
+    does not home or release a gripper that never moved. Translation preserves
     the full flange orientation. A body with a tool offset supplies
     ``flange_to_tip`` so absolute bounds and returned XYZ use TIP coordinates.
     The target and its TIP are derived from a single live flange sample.
     """
     key = (direction or "").strip().lower()
     if key not in _DIRECTION_OFFSETS:
-        raise ValueError(f"unknown direction {direction!r}; expected one of {sorted(_DIRECTION_OFFSETS)}")
-    dist = float(distance_mm)
+        raise _PreDispatchRefusal(f"unknown direction {direction!r}; expected one of {sorted(_DIRECTION_OFFSETS)}")
+    try:
+        dist = float(distance_mm)
+    except (TypeError, ValueError) as exc:
+        raise _PreDispatchRefusal("distance_mm must be finite and positive; the direction controls the sign") from exc
     if not math.isfinite(dist) or dist <= 0:
-        raise ValueError("distance_mm must be finite and positive; the direction controls the sign")
+        raise _PreDispatchRefusal("distance_mm must be finite and positive; the direction controls the sign")
     ux, uy, uz = _DIRECTION_OFFSETS[key]
     cur = api.env.get_flange_pose()
     tx, ty, tz = cur.x + ux * dist, cur.y + uy * dist, cur.z + uz * dist

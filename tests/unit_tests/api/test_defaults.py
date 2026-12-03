@@ -93,7 +93,7 @@ class _FakeMotionEnv:
 
 
 class TestMoveDirection:
-    """move_direction is outside SafetyRail's watch set, so it does its own checking."""
+    """Direct move_direction checks the env envelope and does not look like a started move."""
 
     def test_left_moves_plus_y(self):
         env = _FakeMotionEnv()
@@ -104,8 +104,11 @@ class TestMoveDirection:
         assert env.moved_to.z == 200.0
 
     def test_out_of_bounds_raises(self):
-        with pytest.raises(ValueError, match="out of"):
+        from jiuwensymbiosis.errors import find_skip_recovery_exception
+
+        with pytest.raises(ValueError, match="out of") as info:
             defaults.move_direction(SimpleNamespace(env=_FakeMotionEnv()), "right", 10_000)
+        assert find_skip_recovery_exception(info.value) is info.value
 
     def test_unknown_direction_raises(self):
         with pytest.raises(ValueError, match="unknown direction"):
@@ -129,6 +132,37 @@ class TestMoveDirection:
         with pytest.raises(ValueError, match="target coordinates must be finite"):
             defaults.move_direction(SimpleNamespace(env=env), "up", 10)
 
+        assert env.moved_to is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "params",
+        [
+            {"direction": "right", "distance_mm": 10_000},
+            {"direction": "sideways", "distance_mm": 10},
+            {"direction": "up", "distance_mm": 0},
+            {"direction": "up", "distance_mm": float("nan")},
+        ],
+    )
+    async def test_pre_motion_refusal_is_not_a_dispatched_move(self, params):
+        from jiuwensymbiosis.api.actions import MOVE_DIRECTION, implements
+        from jiuwensymbiosis.tools.robot_control_tool import RobotControlTool
+
+        class _Api:
+            capabilities = frozenset({"motion.cartesian"})
+
+            def __init__(self, env):
+                self.env = env
+
+            @implements(MOVE_DIRECTION)
+            def move_direction(self, direction: str, distance_mm: float):
+                return defaults.move_direction(self, direction, distance_mm)
+
+        env = _FakeMotionEnv()
+        result = await RobotControlTool(_Api(env)).invoke({"action": "move_direction", "params": params})
+        assert result.success is False
+        assert result.data["dispatched"] is False
+        assert result.data["skip_recovery"] is True
         assert env.moved_to is None
 
 
