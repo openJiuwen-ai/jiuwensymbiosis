@@ -1,8 +1,9 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""前向运动学：URDF 链关节角 → root→leaf 4x4 变换（米）。
+"""前向运动学：URDF 链关节值 → root→leaf 4x4 变换（米）。
 
-每关节 = T_origin(xyz, rpy) · R_axis(θ)。固定关节 θ=0。通用支持任意 axis（Rodrigues）。
+每关节 = T_origin(xyz, rpy) · 运动。转动关节（revolute / continuous）绕 axis 转 θ；
+移动关节（prismatic）沿归一化 axis 平移 q。固定关节不加运动。
 """
 
 from __future__ import annotations
@@ -41,14 +42,31 @@ def _origin(xyz: tuple, rpy: tuple) -> np.ndarray:
     return t
 
 
+def _joint_motion(jtype: str, axis: tuple[float, float, float], value: float) -> np.ndarray:
+    """URDF joint motion at the origin frame. Unknown types contribute identity."""
+    motion = np.eye(4)
+    if jtype in ("revolute", "continuous"):
+        motion[:3, :3] = axis_angle_matrix(axis, value)
+        return motion
+    if jtype == "prismatic":
+        direction = np.asarray(axis, dtype=np.float64)
+        length = np.linalg.norm(direction)
+        if length >= 1e-12:
+            motion[:3, 3] = direction / length * value
+    return motion
+
+
 def fk_chain(chain: Chain, q: dict[str, float]) -> np.ndarray:
-    """Compose root→leaf transform for joint angles ``q`` (missing → 0)."""
+    """Compose root→leaf transform for joint values ``q`` (missing → 0).
+
+    Revolute and continuous values are radians. Prismatic values are metres
+    along the joint axis. A prismatic joint used to be dropped, so a lift or
+    slider in the chain left the leaf where q = 0 would put it.
+    """
     t = np.eye(4)
     for j in chain.joints:
         t = t @ _origin(j.xyz, j.rpy)
-        if j.jtype in ("revolute", "continuous"):
-            theta = float(q.get(j.name, 0.0))
-            rot = np.eye(4)
-            rot[:3, :3] = axis_angle_matrix(j.axis, theta)
-            t = t @ rot
+        if j.jtype == "fixed":
+            continue
+        t = t @ _joint_motion(j.jtype, j.axis, float(q.get(j.name, 0.0)))
     return t
