@@ -9,7 +9,10 @@ as-is, and no conversion claims equivalence to the source renderer.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import tempfile
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -75,7 +78,70 @@ def inspect_stage(source: Path) -> dict[str, Any]:
     }
 
 
-def prepare_static_stage(source: Path, output: Path) -> dict[str, Any]:
+def _apply_scene_mutations(stage: Any, config: Path) -> str:
+    """Author static object edits in the composed stage's strongest layer, in Z-up world metres."""
+    from pxr import Gf, Sdf, Usd, UsdGeom
+
+    raw = config.read_bytes()
+    mutations = json.loads(raw)
+    if not isinstance(mutations, list) or not mutations:
+        raise ValueError("Scene mutations must be a nonempty JSON array")
+    scale = UsdGeom.GetStageMetersPerUnit(stage)
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError("Scene mutations require a positive metres-per-unit scale")
+    paths: set[str] = set()
+    for mutation in mutations:
+        if not isinstance(mutation, dict):
+            raise ValueError("Each scene mutation must be an object")
+        op, name = mutation.get("op"), mutation.get("prim_path")
+        keys = {"op", "prim_path", "delta_m"} if op == "translate_delta" else {"op", "prim_path"}
+        if op not in ("deactivate", "translate_delta") or set(mutation) != keys:
+            raise ValueError(f"Invalid fields or operation in scene mutation: {op!r}")
+        if not isinstance(name, str) or not Sdf.Path.IsValidPathString(name):
+            raise ValueError(f"Invalid scene mutation prim_path: {name!r}")
+        path = Sdf.Path(name)
+        if not path.IsAbsolutePath() or not path.IsPrimPath() or not path.HasPrefix(stage.GetDefaultPrim().GetPath()):
+            raise ValueError(f"Expected an absolute prim path in the scene: {name!r}")
+        if any(name == other or name.startswith(other + "/") or other.startswith(name + "/") for other in paths):
+            raise ValueError(f"Overlapping scene mutation paths: {name}")
+        paths.add(name)
+        prim = stage.GetPrimAtPath(path)
+        if not prim or not prim.IsActive() or prim.IsInstanceProxy() or prim.IsInPrototype():
+            raise ValueError(f"Scene mutation requires an active, editable prim: {name}")
+        if op == "deactivate":
+            prim.SetActive(False)
+            continue
+
+        xyz = mutation["delta_m"]
+        if (
+            not isinstance(xyz, list)
+            or len(xyz) != 3
+            or any(type(v) not in (int, float) or not math.isfinite(v) for v in xyz)
+        ):
+            raise ValueError("delta_m must be three finite numbers in Z-up world metres")
+        xform = UsdGeom.Xformable(prim)
+        if not xform:
+            raise ValueError(f"Cannot translate a non-transformable prim: {name}")
+        x, y, z = xyz
+        direction = Gf.Vec3d(x, z, -y) if UsdGeom.GetStageUpAxis(stage) == "Y" else Gf.Vec3d(x, y, z)
+        local = direction / scale
+        reset = xform.GetResetXformStack()
+        if not reset:
+            parent = UsdGeom.XformCache(Usd.TimeCode.Default()).GetParentToWorldTransform(prim)
+            if abs(parent.GetDeterminant()) < 1e-15:
+                raise ValueError(f"Scene mutation parent transform is singular: {name}")
+            local = parent.GetInverse().TransformDir(local)
+        ops = xform.GetOrderedXformOps()
+        suffix = "sceneMutation"
+        if prim.HasAttribute(f"xformOp:translate:{suffix}"):
+            raise ValueError(f"Scene mutation translation op already exists: {name}")
+        translate = xform.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble, suffix)
+        translate.Set(local)
+        xform.SetXformOpOrder([translate, *ops], resetXformStack=reset)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def prepare_static_stage(source: Path, output: Path, *, scene_mutations_json: Path | None = None) -> dict[str, Any]:
     """Create an override layer for a bounded, collision-disabled background preview."""
     from pxr import Usd, UsdGeom, UsdPhysics
 
@@ -92,8 +158,7 @@ def prepare_static_stage(source: Path, output: Path) -> dict[str, Any]:
         )
     original = Usd.Stage.Open(str(source))
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.unlink(missing_ok=True)
-    stage = Usd.Stage.CreateNew(str(output))
+    stage = Usd.Stage.CreateInMemory()
     stage.GetRootLayer().subLayerPaths = [str(source)]
     stage.SetDefaultPrim(stage.GetPrimAtPath(original.GetDefaultPrim().GetPath()))
     UsdGeom.SetStageUpAxis(stage, UsdGeom.GetStageUpAxis(original))
@@ -105,7 +170,20 @@ def prepare_static_stage(source: Path, output: Path) -> dict[str, Any]:
             prim.SetActive(False)
         elif prim.HasAPI(UsdPhysics.RigidBodyAPI):
             prim.RemoveAPI(UsdPhysics.RigidBodyAPI)
-    stage.GetRootLayer().Save()
+    if scene_mutations_json is not None:
+        digest = _apply_scene_mutations(stage, scene_mutations_json)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        staged = Path(tmp) / output.name
+        stage.GetRootLayer().Export(str(staged))
+        if scene_mutations_json is not None:
+            report = inspect_stage(staged)
+            if not report["visible_triangles"]:
+                raise ValueError("Scene mutations removed all visible scene geometry")
+            report["scene_override"] = {
+                "mutations_sha256": digest,
+                "layer_sha256": hashlib.sha256(staged.read_bytes()).hexdigest(),
+            }
+        staged.replace(output)
     return report
 
 
@@ -133,4 +211,18 @@ def initial_camera(scene_id: str, bounds: list[list[float]]) -> dict[str, Any]:
         "target": target,
         "center": (center[0], center[1], low[2]),
         "scene_scale": max(1.01, max(span) / 3),
+    }
+
+
+def publish_stage_audit(audit: dict, destination: Path) -> dict:
+    """Retain complete diagnostics on disk; bound asset paths sent over worker IPC."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(audit, ensure_ascii=False, indent=2))
+    missing = audit.get("missing_assets", [])
+    return {
+        **audit,
+        "missing_assets": [path[:512] for path in missing[:8]],
+        "missing_assets_count": len(missing),
+        "missing_assets_truncated": len(missing) > 8,
+        "asset_audit_path": str(destination),
     }

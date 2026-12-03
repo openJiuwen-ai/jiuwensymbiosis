@@ -99,6 +99,8 @@ If the background service is already absent, the command reports that explicitly
 
 ## Add assets
 
+For a static USD background, Python callers can pass a JSON file as the optional `scene_mutations_json` keyword to `RuntimeScene`. Each array entry selects an absolute USD prim below the scene root. Use `{"op": "deactivate", "prim_path": "/World/Lamp"}` to hide a prim or `{"op": "translate_delta", "prim_path": "/World/Table", "delta_m": [0.5, 0, 0]}` to move it in Z-up world metres. Edits are applied to the generated background layer. The worker reports the complete asset audit path in `asset_audit_path`.
+
 The source distribution includes integration code and scripts, without robot models, meshes,
 weights or native controller binaries. Explicitly download the tested official revisions:
 

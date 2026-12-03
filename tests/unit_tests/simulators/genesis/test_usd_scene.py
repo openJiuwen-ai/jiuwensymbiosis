@@ -134,3 +134,115 @@ def test_room_camera_stays_in_scene_bounds_after_pan():
     panned = camera.command("pan", dx=0.1)
     assert panned.target[0] > 10  # no snap back to the tabletop's [-2,2] limits
     assert panned.distance == camera.distance
+
+
+def test_large_asset_diagnostics_are_preserved_without_overflowing_ipc(tmp_path):
+    import json
+
+    from jiuwensymbiosis.simulators.genesis.usd_scene import publish_stage_audit
+
+    audit = {"missing_assets": [f"materials/{i}/" + "x" * 200 for i in range(500)], "visible_meshes": 42}
+    path = tmp_path / "audit.json"
+    public = publish_stage_audit(audit, path)
+    assert len(json.dumps(public).encode()) < 4096
+    assert public["missing_assets_count"] == 500
+    assert public["missing_assets_truncated"] is True
+    assert json.loads(path.read_text()) == audit
+
+
+def test_scene_mutation_moves_nested_scaled_mesh_in_world_metres_and_deactivates_peer(usd, tmp_path):
+    import json
+
+    import numpy as np
+    from pxr import Usd, UsdGeom
+
+    from jiuwensymbiosis.simulators.genesis.indoor import read_room_meshes
+
+    stage = Usd.Stage.Open(str(usd))
+    parent = UsdGeom.Xform(stage.GetDefaultPrim())
+    parent.AddRotateZOp().Set(90)
+    parent.AddScaleOp().Set((2, 3, 4))
+    table = stage.GetPrimAtPath("/World/Table")
+    UsdGeom.Xformable(table).AddTranslateOp().Set((100, -10, 20))
+    UsdGeom.Xform.Define(stage, "/World/Other")
+    stage.GetRootLayer().Save()
+    before = {m.path: m.mesh.bounds for m in read_room_meshes(usd)}
+    source_digest = hashlib.sha256(usd.read_bytes()).hexdigest()
+    config = tmp_path / "changes.json"
+    delta = [1.2, -0.5, 0.25]
+    config.write_text(
+        json.dumps(
+            [
+                {"op": "deactivate", "prim_path": "/World/Other"},
+                {"op": "translate_delta", "prim_path": "/World/Table", "delta_m": delta},
+            ]
+        )
+    )
+    output = tmp_path / "changed.usda"
+    report = prepare_static_stage(usd, output, scene_mutations_json=config)
+    assert hashlib.sha256(usd.read_bytes()).hexdigest() == source_digest
+    assert report["scene_override"]["mutations_sha256"] == hashlib.sha256(config.read_bytes()).hexdigest()
+    assert report["scene_override"]["layer_sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
+    assert not Usd.Stage.Open(str(output)).GetPrimAtPath("/World/Other").IsActive()
+    after = {m.path: m.mesh.bounds for m in read_room_meshes(output)}
+    assert np.allclose(after["/World/Table"], before["/World/Table"] + np.asarray(delta))
+    assert np.allclose(report["bounds_m"], after["/World/Table"])
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        {"op": "deactivate", "prim_path": "/World/Missing"},
+        {"op": "deactivate", "prim_path": "Table"},
+        {"op": "translate_delta", "prim_path": "/World/Table", "delta_m": [0, True, 1]},
+        {"op": "translate_delta", "prim_path": "/World/Table", "delta_m": [0, 1, float("inf")]},
+        {"op": "translate_delta", "prim_path": "/World/Table", "delta_m": [0, 1]},
+    ],
+)
+def test_invalid_scene_mutation_preserves_source_and_prior_output(usd, tmp_path, mutation):
+    import json
+
+    source_before = usd.read_bytes()
+    output = tmp_path / "background.usda"
+    prepare_static_stage(usd, output)
+    before = output.read_bytes()
+    config = tmp_path / "changes.json"
+    config.write_text(json.dumps([mutation]))
+    with pytest.raises(ValueError):
+        prepare_static_stage(usd, output, scene_mutations_json=config)
+    assert output.read_bytes() == before
+    assert usd.read_bytes() == source_before
+
+
+def test_runtime_lighting_uses_mutated_stage(usd, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from pxr import Usd, UsdLux
+
+    from jiuwensymbiosis.simulators.common.camera import PreviewSettings
+    from jiuwensymbiosis.simulators.genesis import scene_runtime
+
+    stage = Usd.Stage.Open(str(usd))
+    (tmp_path / "indoor.hdr").touch()
+    UsdLux.DomeLight.Define(stage, "/World/Sky").CreateTextureFileAttr("indoor.hdr")
+    UsdLux.RectLight.Define(stage, "/World/Lamp")
+    stage.GetRootLayer().Save()
+    asset = SimpleNamespace(
+        root=tmp_path, preview_path=usd, asset=SimpleNamespace(preview_mode="static_usd", category="test", name="room")
+    )
+    monkeypatch.setattr(scene_runtime, "resolve_world_assets", lambda settings: (asset, None))
+    monkeypatch.setattr(scene_runtime.RuntimeScene, "_build_physics", lambda self: None)
+    monkeypatch.setattr(scene_runtime.RuntimeScene, "build_renderer", lambda self, settings: None)
+    from jiuwensymbiosis.simulators.genesis.source_lighting import read_source_lighting
+
+    monkeypatch.setattr(
+        scene_runtime, "load_source_lighting", lambda path, scene_id: read_source_lighting(path, exposure_ev=0)
+    )
+    mutation = tmp_path / "edit.json"
+    mutation.write_text('[{"op":"deactivate","prim_path":"/World/Lamp"}]')
+    world = scene_runtime.RuntimeScene(PreviewSettings(scene_id="room"), tmp_path, scene_mutations_json=mutation)
+    try:
+        assert world.lighting.rectangles == ()
+        assert stage.GetPrimAtPath("/World/Lamp").IsActive()
+    finally:
+        world.close()

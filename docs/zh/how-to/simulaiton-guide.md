@@ -83,6 +83,8 @@ Genesis 的已验证依赖以 [`pyproject.toml`](../../../pyproject.toml) 为准
 
 ## 添加资产
 
+静态 USD 背景支持通过 Python 在创建 `RuntimeScene` 时传入可选参数 `scene_mutations_json`。JSON 数组的每项使用场景根节点下的绝对 prim 路径。例如，`{"op": "deactivate", "prim_path": "/World/Lamp"}` 停用灯具，`{"op": "translate_delta", "prim_path": "/World/Table", "delta_m": [0.5, 0, 0]}` 将桌子沿 Z 向上的世界坐标系 X 轴平移 0.5 米。修改写入生成的背景层，worker 通过 `asset_audit_path` 返回完整资产检查报告的位置。
+
 内置「动态物理演示」由代码生成，无需外部模型。资产索引只保存路径与元数据，加载仍需本地文件。
 本机配置为 `configs/simulators/assets.yaml`，默认索引为 `outputs/simulator-assets/index.sqlite`；
 不将本机路径或下载资产纳入 Git。数据根优先使用绝对路径环境变量

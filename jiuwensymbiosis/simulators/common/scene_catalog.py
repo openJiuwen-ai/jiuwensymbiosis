@@ -28,7 +28,13 @@ from ..assets import AssetError, AssetLibrary, ResolvedAsset, validate_material_
 from .preview_backends import POLICY_MODES
 
 DEMO = "demo"
-__all__ = ["DEMO", "scene_catalog", "resolve_scene", "scene_path", "validate_material_bundle"]
+_ASSET_BACKENDS = {
+    "urdf": "genesis",
+    "static_usd": "genesis",
+    "mjcf": "mujoco",
+    **dict.fromkeys(POLICY_MODES, "mujoco"),
+}
+__all__ = ["DEMO", "scene_catalog", "resolve_scene", "resolve_world_assets", "scene_path", "validate_material_bundle"]
 
 
 def scene_catalog(backend: str | None = None) -> list[dict]:
@@ -36,7 +42,7 @@ def scene_catalog(backend: str | None = None) -> list[dict]:
     library = AssetLibrary()
     if not library.index.is_file():
         return entries
-    for mode in ("urdf", "static_usd", "mjcf", *POLICY_MODES):
+    for mode, engine in _ASSET_BACKENDS.items():
         offset = 0
         while True:
             page = library.search(preview_mode=mode, limit=1000, offset=offset)
@@ -44,7 +50,7 @@ def scene_catalog(backend: str | None = None) -> list[dict]:
                 {
                     "id": asset.id,
                     "preview_mode": mode,
-                    "backends": ["mujoco"] if mode in ("mjcf", *POLICY_MODES) else ["genesis"],
+                    "backends": [engine],
                     "robot_mode": mode if mode in POLICY_MODES else "inspection",
                     "label": f"{asset.root_id} · {asset.name}" + (" · URDF 检视" if mode == "urdf" else ""),
                 }
@@ -59,11 +65,28 @@ def scene_catalog(backend: str | None = None) -> list[dict]:
 def resolve_scene(scene_id: str, backend: str | None = None) -> ResolvedAsset:
     asset = AssetLibrary().resolve(scene_id)
     mode = asset.asset.preview_mode
-    supported = "mujoco" if mode in ("mjcf", *POLICY_MODES) else "genesis"
-    if mode not in ("urdf", "static_usd", "mjcf", *POLICY_MODES) or (backend and backend != supported):
+    supported = _ASSET_BACKENDS.get(mode or "")
+    if supported is None or (backend and backend != supported):
         raise AssetError(f"场景不支持所选仿真后端：{backend or 'unknown'}")
     return asset
 
 
 def scene_path(scene_id: str, backend: str | None = None):
     return resolve_scene(scene_id, backend).preview_path
+
+
+def resolve_world_assets(settings) -> tuple[ResolvedAsset | None, ResolvedAsset | None]:
+    """Check the selected scene and robot together before changing the active world."""
+    asset = None if settings.scene_id == DEMO else resolve_scene(settings.scene_id, settings.backend)
+    kind = asset.asset.preview_mode if asset else DEMO
+    mode = settings.robot_mode
+    robot = resolve_scene(settings.robot_id, settings.backend) if settings.robot_id else asset
+    if settings.backend == "mujoco":
+        allowed = (DEMO, "mjcf") if mode == "inspection" else (mode,)
+        if kind not in allowed:
+            raise AssetError(f"{mode} 不支持此 MuJoCo 资产：{kind}")
+    elif settings.robot_id and kind != "static_usd":
+        raise AssetError("组合场景需要 USD 背景资产。")
+    elif mode == "moz1_wheels" and (robot is None or robot.asset.preview_mode != "urdf"):
+        raise AssetError("底盘物理模式需要选择 MOZ1 URDF 机器人。")
+    return asset, robot
