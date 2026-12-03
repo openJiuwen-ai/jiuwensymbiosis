@@ -555,8 +555,50 @@ def run_checks(module_str: str) -> list[CheckResult]:
     # [C-16] 标定集成契约 — 只做结构校验，不导入 solver 或硬件
     # ====================================================================
     results.extend(_check_calibration_integration(module_str))
+    results.extend(_check_default_flange_to_tip())
 
     return results
+
+
+def _check_default_flange_to_tip() -> list[CheckResult]:
+    """Framework check: the base flange_to_tip default must be orientation-aware."""
+    from types import SimpleNamespace
+
+    from jiuwensymbiosis.api.base import BaseRobotApi
+
+    api = BaseRobotApi.__new__(BaseRobotApi)
+    api.env = SimpleNamespace(tool_offset_mm=95.0)
+    hanging = api.flange_to_tip(SimpleNamespace(x=10.0, y=20.0, z=200.0, rx=180.0, ry=0.0, rz=0.0))
+    hanging_ok = (
+        abs(hanging["x"] - 10.0) < 1e-9 and abs(hanging["y"] - 20.0) < 1e-9 and abs(hanging["z"] - 105.0) < 1e-9
+    )
+    tilted = api.flange_to_tip(SimpleNamespace(x=10.0, y=20.0, z=200.0, rx=0.0, ry=45.0, rz=0.0))
+    # A pure Z subtraction would keep x=10 and set z=105. A 45° tool must move XY.
+    tilted_is_pure_z = abs(tilted["x"] - 10.0) < 1e-6 and abs(tilted["z"] - 105.0) < 1e-6
+    if not hanging_ok:
+        return [
+            (
+                "A-16",
+                _SEVERITY_ERROR,
+                "BaseRobotApi.flange_to_tip default changed hanging-tool (rx=180/ry=0) numbers; "
+                "expected z - tool_offset_mm",
+            )
+        ]
+    if tilted_is_pure_z:
+        return [
+            (
+                "A-16",
+                _SEVERITY_ERROR,
+                "BaseRobotApi.flange_to_tip default still treats a tilted tool as a pure Z subtraction",
+            )
+        ]
+    return [
+        (
+            "A-16",
+            _SEVERITY_INFO,
+            "[OK] BaseRobotApi.flange_to_tip default is orientation-aware (hanging-tool numbers unchanged)",
+        )
+    ]
 
 
 def _check_calibration_integration(module_str: str) -> list[CheckResult]:

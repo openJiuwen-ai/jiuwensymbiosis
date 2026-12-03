@@ -262,6 +262,24 @@ class TestPoseHelpers:
         assert info.value.skip_recovery is True
         assert info.value.code == "safety_rejected"
 
+    def test_an_unreadable_pose_is_a_predispatch_refusal(self):
+        from jiuwensymbiosis.errors import PreDispatchRefusal, find_skip_recovery_exception
+
+        class _DeadEnv:
+            moved_to = None
+
+            def get_flange_pose(self):
+                raise RuntimeError("link down")
+
+            def move_to_flange(self, pose):
+                self.moved_to = pose
+
+        env = _DeadEnv()
+        with pytest.raises(PreDispatchRefusal, match="unreadable") as info:
+            defaults.goto_xyzr(SimpleNamespace(env=env), 150.0, 0.0, 100.0)
+        assert env.moved_to is None
+        assert find_skip_recovery_exception(info.value) is info.value
+
 
 class TestApprovedDirectionTarget:
     """The one-shot stash is a command slot, not a second pose sample."""

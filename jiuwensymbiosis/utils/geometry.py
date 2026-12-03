@@ -111,6 +111,15 @@ def rpy_deg_to_rot(rx_deg: float, ry_deg: float, rz_deg: float, axes: str = _RPY
     return np.asarray(rot, dtype=np.float64)
 
 
+def tip_offset_in_base(rx: float, ry: float, rz: float, length_mm: float, *, axes: str = _RPY_AXES) -> np.ndarray:
+    """Flange-to-tip displacement: rotate the local +Z extension into the base frame.
+
+    For a hanging tool (``rx=180``, ``ry=0``) this is ``(0, 0, -length_mm)``,
+    independent of yaw. ``BaseRobotApi.flange_to_tip`` and Piper share this.
+    """
+    return rpy_deg_to_rot(rx, ry, rz, axes=axes)[:, 2] * float(length_mm)
+
+
 class XyzRpy(NamedTuple):
     """A pose as millimetres + degrees. Unpacks like the plain tuple it replaces."""
 

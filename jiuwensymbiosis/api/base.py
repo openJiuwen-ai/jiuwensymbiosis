@@ -28,6 +28,7 @@ from jiuwensymbiosis.api import defaults
 from jiuwensymbiosis.api.actions import HOME, implements
 from jiuwensymbiosis.api.memory import ExecutionMemory
 from jiuwensymbiosis.env.base import BaseRobotEnv
+from jiuwensymbiosis.utils.geometry import tip_offset_in_base
 
 
 class BaseRobotApi:
@@ -90,12 +91,13 @@ class BaseRobotApi:
 
         ``flange`` is the flange target SafetyRail (or ``direction_target``)
         resolved. The return value must be a mapping with numeric ``x``,
-        ``y`` and ``z``. The default subtracts ``env.tool_offset_mm`` from Z,
-        which matches a tool that extends straight down the base Z axis.
-        A body with a tilted tool, or an offset along another axis, must
-        override this. A body with a tool offset must provide this method
-        or use this default; SafetyRail refuses the move when the offset is
-        set and no callable ``flange_to_tip`` is available.
+        ``y`` and ``z``. The default rotates ``env.tool_offset_mm`` along
+        the flange's local +Z into the base frame, sharing
+        ``tip_offset_in_base`` with Piper. For a hanging tool (rx=180,
+        ry=0) this is still numerically ``z - tool_offset_mm``. A body
+        whose tool axis or Euler convention differs must override this.
+        SafetyRail still refuses the move when the offset is set and no
+        callable ``flange_to_tip`` is available at all.
         """
 
         def _axis(name: str, default: float | None = None) -> float:
@@ -109,8 +111,21 @@ class BaseRobotApi:
             raise TypeError(f"flange pose is missing numeric {name}")
 
         raw = getattr(self.env, "tool_offset_mm", 0)
-        offset = float(raw or 0)
-        return {"x": _axis("x"), "y": _axis("y"), "z": _axis("z") - offset}
+        length = float(raw or 0)
+        x, y, z = _axis("x"), _axis("y"), _axis("z")
+        # Missing tilt defaults to the historical hanging-tool pose so
+        # bodies that only ship XYZ keep the old z-minus-offset numbers.
+        rx = _axis("rx", 180.0)
+        ry = _axis("ry", 0.0)
+        try:
+            rz = _axis("rz")
+        except TypeError:
+            try:
+                rz = _axis("r")
+            except TypeError:
+                rz = 0.0
+        offset = tip_offset_in_base(rx, ry, rz, length)
+        return {"x": x + float(offset[0]), "y": y + float(offset[1]), "z": z + float(offset[2])}
 
     def invalidate_sensing_cache(self) -> None:
         """Forget the cached sensing — the standpoint it was measured from is gone.

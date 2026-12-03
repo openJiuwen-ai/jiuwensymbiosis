@@ -539,7 +539,7 @@ class TestSafetyRailXYFromEnv:
 
     def test_resolve_xy_bounds_reads_env(self, bounded_session):
         rail = SafetyRail(bounded_session)
-        assert rail._resolve_xy_bounds() == (0.0, -300.0, 500.0, 300.0)
+        assert rail._resolve_xy_bounds("goto_xyzr") == (0.0, -300.0, 500.0, 300.0)
 
 
 class TestSafetyRailRobotControlUnwrap:
@@ -556,7 +556,7 @@ class TestSafetyRailRobotControlUnwrap:
     @pytest.mark.asyncio
     async def test_resolve_z_floor_from_env(self, mock_session):
         rail = SafetyRail(mock_session)
-        z = rail._resolve_z_floor()
+        z = rail._resolve_z_floor("goto_xyzr")
         assert z == 0.0
 
 
@@ -795,12 +795,12 @@ class TestSafetyRailJointLimits:
     def test_resolve_joint_limits_reads_env(self, mock_session):
         mock_session.env.joint_limits = self.LIMITS
         rail = SafetyRail(mock_session)
-        assert rail._resolve_joint_limits() == self.LIMITS
+        assert rail._resolve_joint_limits("move_joint") == self.LIMITS
 
     def test_resolve_joint_limits_none(self, mock_session):
         mock_session.env.joint_limits = None
         rail = SafetyRail(mock_session)
-        assert rail._resolve_joint_limits() is None
+        assert rail._resolve_joint_limits("move_joint") is None
 
 
 class TestNamedJointIsWatchedToo:
@@ -978,6 +978,10 @@ class TestSafetyRailWatchDerivation:
     def test_explicit_watch_tools_wins(self, mobile_session):
         rail = SafetyRail(mobile_session, watch_tools={"drive_arc"})
         assert rail.watch_tools == {"drive_arc"}
+
+    def test_empty_watch_tools_watches_nothing(self, mobile_session):
+        rail = SafetyRail(mobile_session, watch_tools=set())
+        assert rail.watch_tools == set()
 
 
 class TestSafetyRailBaseStep:
@@ -1239,3 +1243,25 @@ class TestSafetyAbortContract:
         finally:
             await manager.clear()
         assert executed == []
+
+
+class TestMalformedEnvelopeAbortsBeforeDispatch:
+    """A broken rail/env envelope must not skip the check and run the tool."""
+
+    @pytest.mark.asyncio
+    async def test_string_z_floor_aborts_before_dispatch(self, mock_session):
+        rail = SafetyRail(mock_session, z_floor_mm="high")
+        ctx = FakeCtx(tool_name="goto_xyzr", tool_args={"x": 100, "y": 0, "z": 200, "r": 0})
+        with pytest.raises(AbortError, match="z_floor is not a number") as info:
+            await rail.before_tool_call(ctx)
+        assert isinstance(info.value.cause, SafetyViolationError)
+        assert info.value.cause.skip_recovery is True
+
+    @pytest.mark.asyncio
+    async def test_malformed_joint_limits_aborts_before_dispatch(self, mock_session):
+        rail = SafetyRail(mock_session, joint_limits={"J1": "wide"})
+        ctx = FakeCtx(tool_name="move_joint", tool_args={"targets": {"J1": 0.0}})
+        with pytest.raises(AbortError, match="joint_limits") as info:
+            await rail.before_tool_call(ctx)
+        assert isinstance(info.value.cause, SafetyViolationError)
+        assert info.value.cause.skip_recovery is True

@@ -26,12 +26,15 @@ callback; it does not change the action's public signature.
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Callable, Mapping
 from types import SimpleNamespace
 from typing import Any
 
 from jiuwensymbiosis.errors import PreDispatchRefusal
+
+logger = logging.getLogger(__name__)
 
 
 def pose_to_dict(pose: Any) -> dict:
@@ -110,6 +113,13 @@ def take_approved_direction_target(
     if direction is None and distance_mm is None:
         return target
     if not _target_matches_request(target, direction, distance_mm):
+        logger.info(
+            "discarding stashed move_direction target: stored %s/%s, this call is %s/%s",
+            getattr(target, "direction", None),
+            getattr(target, "distance_mm", None),
+            direction,
+            distance_mm,
+        )
         return None
     return target
 
@@ -263,20 +273,26 @@ def goto_xyzr(
     """
     # Read the live pose only when something actually needs it — an explicit r with top_down
     # needs no hardware round-trip, which is the common path.
-    cur = api.env.get_flange_pose() if (r is None or orientation_policy == "preserve") else None
-    if r is None:
-        r = getattr(cur, "rz", getattr(cur, "r", 0.0))
-    if orientation_policy == "top_down":
-        rx, ry = 180.0, 0.0
-    elif orientation_policy == "preserve":
-        rx = float(getattr(cur, "rx", 180.0))
-        ry = float(getattr(cur, "ry", 0.0))
-    else:
-        raise PreDispatchRefusal(
-            f"goto_xyzr: orientation_policy must be 'top_down' or 'preserve', got "
-            f"{orientation_policy!r}. A calibrated 'grasp' tilt is a per-body policy."
-        )
-    api.env.move_to_flange(SimpleNamespace(x=float(x), y=float(y), z=float(z), rx=rx, ry=ry, rz=float(r)))
+    try:
+        cur = api.env.get_flange_pose() if (r is None or orientation_policy == "preserve") else None
+        if r is None:
+            r = getattr(cur, "rz", getattr(cur, "r", 0.0))
+        if orientation_policy == "top_down":
+            rx, ry = 180.0, 0.0
+        elif orientation_policy == "preserve":
+            rx = float(getattr(cur, "rx", 180.0))
+            ry = float(getattr(cur, "ry", 0.0))
+        else:
+            raise PreDispatchRefusal(
+                f"goto_xyzr: orientation_policy must be 'top_down' or 'preserve', got "
+                f"{orientation_policy!r}. A calibrated 'grasp' tilt is a per-body policy."
+            )
+        target = SimpleNamespace(x=float(x), y=float(y), z=float(z), rx=rx, ry=ry, rz=float(r))
+    except PreDispatchRefusal:
+        raise
+    except Exception as exc:
+        raise PreDispatchRefusal(f"goto_xyzr: current pose unreadable ({exc})") from exc
+    api.env.move_to_flange(target)
 
 
 def move_direction(

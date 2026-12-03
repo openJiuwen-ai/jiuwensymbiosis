@@ -166,7 +166,9 @@ Api 子类化 `BaseRobotApi`，用 `@implements(SPEC)` 绑定每条动作。内�
 | 需要机型专属语义 | 仍是 `@implements(SPEC)`，契约来自 spec；实现只写"怎么做" |
 | 硬件有词表外的新能力 | 先完成能力扩展契约，再新增动作（在 `api/actions.py` 加 `ActionSpec` + 在 Api 上加 `@implements`） |
 
-`BaseRobotApi.flange_to_tip(flange)` 是 tip 换算的契约入口：入参是 SafetyRail / `direction_target` 解析出的法兰目标对象，返回值必须是含数值 `x` / `y` / `z` 的映射。基类默认按 `env.tool_offset_mm` 从 Z 中减去工具长度（适用于沿基座 Z 轴向下伸出的工具）；倾斜或沿其他轴向偏移的本体必须覆写。有工具偏移的本体必须提供该方法或使用基类默认换算，否则 SafetyRail 会拒绝 `move_direction`。Rail 审批的同一目标只会在动作走 `defaults.move_direction`（或显式传入 `resolved_target=`）时交给动作；自行覆写 `move_direction` 且不消费该目标的实现，不会自动获得这一保证。
+`BaseRobotApi.flange_to_tip(flange)` 是 tip 换算的契约入口：入参是 SafetyRail / `direction_target` 解析出的法兰目标对象，返回值必须是含数值 `x` / `y` / `z` 的映射。基类默认把 `env.tool_offset_mm` 沿法兰局部 +Z 旋到基座坐标系（与共享的 `tip_offset_in_base` 相同）；对竖直下垂工具（rx=180、ry=0）数值仍是 `z - tool_offset_mm`。工具轴或欧拉约定不同的本体必须覆写。没有可调用的 `flange_to_tip` 时（例如测试桩不是 `BaseRobotApi`），有工具偏移的 `move_direction` 仍会被拒绝。Rail 审批的同一目标只会在动作走 `defaults.move_direction`（或显式传入 `resolved_target=`）时交给动作；自行覆写 `move_direction` 且不消费该目标的实现，不会自动获得这一保证。
+
+构造 `SafetyRail` 时若传入 `watch_tools`，会完全替换按能力推导的监控集合；传入空集合表示不监控任何动作。把 `move_direction` 排除出去等于关掉它唯一的绝对包线检查，该动作仍会执行并自行解析目标。
 
 `@implements` 将 `ToolMeta`（spec + 由这个本体签名推导的 `input_params`）挂到方法上；签名接不下 spec 承诺的参数时，导入即抛 `ContractViolation`。bring-up、标定与调试视图**不是动作**：不加装饰器，用 `scripts/` 下的脚本驱动。
 
