@@ -117,7 +117,7 @@ def solve_arm_ik(
     if _pik.pin_available() and getattr(chain, "urdf_path", "") and getattr(chain, "leaf_link", ""):
         try:
             return _pik.solve_pose_ik_pin(
-                chain.urdf_path, joint_names, chain.leaf_link, chain.limits(),
+                chain.urdf_path, joint_names, chain.leaf_link, chain.ik_search_bounds(),
                 tgt.pos_m, approach_target=tgt.approach, paddle_target=tgt.paddle,
                 tool_approach_local=tgt.approach_local, tool_paddle_local=tgt.paddle_local,
                 tcp_offset_local=tgt.tcp_offset_local, q_fixed=q_fixed, q_init=init,

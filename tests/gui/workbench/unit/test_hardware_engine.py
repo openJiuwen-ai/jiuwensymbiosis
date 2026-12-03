@@ -135,6 +135,16 @@ class TestLimitViolations:
     def test_mismatched_lengths_refuse_to_guess(self):
         assert limit_violations([0.0], _LIMITS) == []
 
+    def test_partial_limits_are_matched_by_name(self):
+        # A missing key is "do not check", not "disable every check".
+        names = ["shoulder_pan", "elbow_flex", "waist_yaw"]
+        out = limit_violations([120.0, 0.0, 9.0], {"shoulder_pan": (-110.0, 110.0)}, names=names)
+        assert [(v["name"], v["index"], v["direction"]) for v in out] == [("shoulder_pan", 0, "调小")]
+
+    def test_named_in_range_joint_without_limit_is_ignored(self):
+        names = ["shoulder_pan", "elbow_flex"]
+        assert limit_violations([0.0, 200.0], {"shoulder_pan": (-110.0, 110.0)}, names=names) == []
+
     def test_missing_readings_refuse_to_guess(self):
         assert limit_violations(None, _LIMITS) == []
         assert limit_violations([0.0, 0.0], None) == []

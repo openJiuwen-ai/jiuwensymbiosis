@@ -10,7 +10,7 @@ import math
 import numpy as np
 import pytest
 
-from jiuwensymbiosis.kinematics.ik import ik_solve_5dof
+from jiuwensymbiosis.kinematics.ik import ik_solve_5dof, ik_solve_pose
 from jiuwensymbiosis.kinematics.urdf_chain import Chain, Joint, parse_chain
 
 
@@ -100,3 +100,39 @@ def test_explicit_zero_range_is_kept(tmp_path):
     assert chain.joints[0].lower == 0.0 and chain.joints[0].upper == 0.0
     assert chain.limits()["spin"] == (0.0, 0.0)
     assert chain.ik_search_bounds()["spin"] == (0.0, 0.0)
+
+def test_ik_search_bounds_cover_every_movable_joint():
+    chain = _continuous_arm()
+    assert set(chain.ik_search_bounds()) == set(chain.movable_names())
+    assert "spin" in chain.ik_search_bounds()
+    assert "spin" not in chain.limits()
+
+
+def test_ik_solve_pose_can_leave_zero_on_a_limitless_continuous_joint():
+    chain = _continuous_arm()
+    # q=0 points along +x, q=pi/2 along +y; approach stays +z, paddle follows the link.
+    result = ik_solve_pose(
+        chain,
+        {},
+        ["spin"],
+        np.array([0.0, 0.1, 0.0]),
+        approach_target=np.array([0.0, 0.0, 1.0]),
+        paddle_target=np.array([0.0, 1.0, 0.0]),
+        max_iters=80,
+    )
+    assert result.converged
+    assert result.q["spin"] == pytest.approx(math.pi / 2, abs=0.05)
+
+
+def test_one_sided_limit_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match="one-sided"):
+        _parse_spin(tmp_path, '<limit lower="-1"/>').limits()
+    with pytest.raises(ValueError, match="one-sided"):
+        _parse_spin(tmp_path, '<limit upper="1"/>').ik_search_bounds()
+
+
+def test_inverted_declared_range_is_rejected():
+    joint = Joint("bad", "revolute", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 1.5, 0.0)
+    with pytest.raises(ValueError, match="inverted"):
+        joint.declared_range()
+

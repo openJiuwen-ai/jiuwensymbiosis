@@ -68,21 +68,32 @@ class HardwareSetup:
 def limit_violations(
     joints: list[float] | None,
     limits: dict[str, tuple[float, float]] | None,
+    names: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """返回越出软限位的关节明细,顺序与 ``joints`` 一致。
+    """返回越出软限位的关节明细,按关节名对齐。
 
-    ``limits`` 的键序与 ``joints`` 的下标对齐是 Env 层既有契约(SafetyRail 的
-    ``q[i]`` 标签同样依赖它);长度对不上说明契约破了,此时不猜,按"无法判断"返回空。
+    ``names`` 是与 ``joints`` 等长的关节名。缺键的关节不做范围检查(URDF
+    派生的映射可能只含声明了 ``<limit>`` 的关节)。没有名字且长度对不上时
+    不猜,按"无法判断"返回空。
     """
     if not joints or not limits:
         return []
-    names = list(limits)
-    if len(names) != len(joints):
-        logger.warning("关节数 %d 与限位数 %d 不一致,跳过越限判断。", len(joints), len(names))
-        return []
+    if names is None:
+        names = list(limits)
+        if len(names) != len(joints):
+            logger.warning("关节数 %d 与限位数 %d 不一致,且没有关节名,跳过越限判断。", len(joints), len(names))
+            return []
+    else:
+        names = list(names)
+        if len(names) != len(joints):
+            logger.warning("关节数 %d 与关节名数 %d 不一致,跳过越限判断。", len(joints), len(names))
+            return []
     out: list[dict[str, Any]] = []
     for index, (name, value) in enumerate(zip(names, joints, strict=True)):
-        low, high = limits[name]
+        bounds = limits.get(name)
+        if bounds is None:
+            continue
+        low, high = bounds
         if value < low or value > high:
             out.append(
                 {
@@ -289,7 +300,7 @@ class HardwareEngine:
     def _pump_state(self, env: Any) -> list[dict[str, Any]]:
         """读一次观测并推给界面,返回当前的越限明细。"""
         joints, pose = _read_observation(env)
-        violations = limit_violations(joints, env.joint_limits)
+        violations = limit_violations(joints, env.joint_limits, names=getattr(env, "joint_names", None))
         self._emit(
             "state",
             {

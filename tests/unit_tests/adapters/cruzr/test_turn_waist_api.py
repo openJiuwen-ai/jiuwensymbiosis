@@ -89,6 +89,19 @@ def test_turn_waist_no_joint_state(monkeypatch):
     assert env.low_level.turn_calls == []             # never commanded motion
 
 
+def test_turn_waist_missing_limit_uses_ok_reason(monkeypatch):
+    class _NoWaistLimit:
+        def limits(self):
+            return {}
+
+    monkeypatch.setattr(urdf_chain_mod, "parse_chain", lambda *a, **k: _NoWaistLimit())
+    env = _Env(_q(waist=0.2))
+    api = CruzrApi(env)
+    out = api.turn_waist(0.3)
+    assert out == {"ok": False, "reason": "no_waist_limit"}
+    assert env.low_level.turn_calls == []
+
+
 def test_waist_yaw_on_real_arm_chain():
     """Hardware seam: waist_yaw_joint must be on the real base_link->arm chain.
 

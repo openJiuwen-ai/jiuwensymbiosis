@@ -170,7 +170,10 @@ class CruzrApi(BaseRobotApi):
         q = self._ll().get_joint_positions() or {}
         if waist not in q:
             return {"ok": False, "reason": "no_joint_state"}
-        lo, hi = parse_chain(cfg.urdf_path, "base_link", cfg.left_arm_leaf).limits()[waist]
+        bounds = parse_chain(cfg.urdf_path, "base_link", cfg.left_arm_leaf).limits().get(waist)
+        if bounds is None:
+            return {"ok": False, "reason": "no_waist_limit"}
+        lo, hi = bounds
         frm = float(q[waist])
         target = frm + float(delta_rad)
         clamped = target < lo or target > hi

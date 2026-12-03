@@ -130,7 +130,7 @@ Env properties:
 | `low_level` | `None` | Env default verbs and controlled vision access |
 | `z_min_safe` | `None` | SafetyRail TIP Z floor |
 | `workspace_bounds` | `None` | SafetyRail, `(xmin,ymin,xmax,ymax)` |
-| `joint_limits` | `None` | SafetyRail, key order matches joint index |
+| `joint_limits` | `None` | SafetyRail, matched by joint name; joints absent from the mapping are not range-checked |
 | `home_pose` | `None` | Api `get_home_pose()` |
 | `tool_offset_mm` | `0.0` | TIP↔FLANGE geometry |
 | `joint_units` | `None` | `move_joint`/observed joint unit (`"deg"`/`"rad"`; unstated means unknown) |

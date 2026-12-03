@@ -19,7 +19,7 @@ paths:
   not itself run `SafetyRail`. Agent callbacks and explicitly invoked
   synchronous policy checks are separate from action implementations.
 - Check the applicable capability, envelope, units, and coordinate frame.
-  An Env limit of `None` means no range check, not a validated safe range.
+  An Env limit of `None` means no range check, not a validated safe range. A mapping that omits a joint's key is likewise treated as no range limit for that joint.
   Never invent or relax a hardware limit to make an operation pass.
 - Servo paths must validate each target before dispatch using the existing
   synchronous policy entry; drivers retain their hardware-boundary limits.

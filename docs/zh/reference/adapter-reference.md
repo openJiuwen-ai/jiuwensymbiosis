@@ -131,7 +131,7 @@ Env 属性：
 | `low_level` | `None` | Env 默认动词和视觉受控穿透 |
 | `z_min_safe` | `None` | SafetyRail 的 TIP Z 下限 |
 | `workspace_bounds` | `None` | SafetyRail，顺序 `(xmin,ymin,xmax,ymax)` |
-| `joint_limits` | `None` | SafetyRail，键顺序对应关节索引 |
+| `joint_limits` | `None` | SafetyRail，按关节名匹配；不在映射中的关节不检查 |
 | `home_pose` | `None` | `Api` 的 `get_home_pose()` |
 | `tool_offset_mm` | `0.0` | TIP↔FLANGE 几何 |
 | `joint_units` | `None` | `move_joint`/观测关节的单位（`"deg"`/`"rad"`；未声明视为未知） |

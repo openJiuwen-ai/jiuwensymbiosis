@@ -32,12 +32,24 @@ class Joint:
         return self.lower is not None or self.upper is not None
 
     def declared_range(self) -> tuple[float, float] | None:
-        """Return the declared ``(lower, upper)``, defaulting a missing side to 0."""
-        if not self.has_range:
+        """Return the declared ``(lower, upper)``, or ``None`` if neither side was set.
+
+        A one-sided ``<limit>`` or ``lower > upper`` is rejected: this method
+        does not invent the missing bound.
+        """
+        if self.lower is None and self.upper is None:
             return None
-        lo = 0.0 if self.lower is None else self.lower
-        hi = 0.0 if self.upper is None else self.upper
-        return (lo, hi)
+        if self.lower is None or self.upper is None:
+            raise ValueError(
+                f"joint {self.name!r} has a one-sided <limit> "
+                f"(lower={self.lower!r}, upper={self.upper!r})"
+            )
+        if self.lower > self.upper:
+            raise ValueError(
+                f"joint {self.name!r} has inverted limits "
+                f"(lower={self.lower}, upper={self.upper})"
+            )
+        return (self.lower, self.upper)
 
 
 @dataclass(frozen=True)
@@ -58,9 +70,9 @@ class Chain:
         ``turn_waist`` read this mapping, not an IK search window.
 
         A continuous joint with no position limit is therefore omitted here.
-        The DLS IK fallback uses :meth:`ik_search_bounds` to give that joint a
-        ±π search window; that window is not a hardware limit and is not
-        applied on the pinocchio IK path.
+        :meth:`ik_search_bounds` gives that joint a ±π search window for the
+        DLS fallback and for the pinocchio path dispatched from
+        ``solve_arm_ik``. That window is not a hardware limit.
         """
         out: dict[str, tuple[float, float]] = {}
         for joint in self.joints:
@@ -80,7 +92,9 @@ class Chain:
         Revolute and prismatic joints that omitted ``<limit>`` stay frozen at
         ``(0, 0)`` (fail-closed) in this search window only.
 
-        The pinocchio IK path does not use this mapping.
+        ``solve_arm_ik`` also passes this mapping to the pinocchio path as
+        its search window, so undeclared continuous joints stay in the key
+        set and do not trip a ``KeyError``.
         """
         out: dict[str, tuple[float, float]] = {}
         for joint in self.joints:
