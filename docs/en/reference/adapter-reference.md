@@ -131,6 +131,7 @@ Env properties:
 | `z_min_safe` | `None` | SafetyRail TIP Z floor |
 | `workspace_bounds` | `None` | SafetyRail, `(xmin,ymin,xmax,ymax)` |
 | `joint_limits` | `None` | SafetyRail, matched by joint name; joints absent from the mapping are not range-checked |
+| `joint_names` | `joint_limits` key order | Joint order for an indexed driver. SafetyRail matches `joint_limits` by name; `move_joint` still uses `joint_names` to turn names into vector indexes. When unset, this falls back to `joint_limits` key order. A partial limit map must declare the full observation and driver order explicitly, or the fallback name set is incomplete and an unknown name raises `ValueError` in `move_joint` |
 | `home_pose` | `None` | Api `get_home_pose()` |
 | `tool_offset_mm` | `0.0` | TIP↔FLANGE geometry |
 | `joint_units` | `None` | `move_joint`/observed joint unit (`"deg"`/`"rad"`; unstated means unknown) |

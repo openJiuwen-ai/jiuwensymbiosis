@@ -65,6 +65,21 @@ class HardwareSetup:
     config_data: dict[str, Any]
 
 
+def _unaligned_violation(n_joints: int, n_names: int) -> dict[str, Any]:
+    """长度对不上时的拦截项。空列表会被当成「没有越限」,力矩会被恢复。"""
+    return {
+        "index": None,
+        "name": "关节读数",
+        "value": None,
+        "low": None,
+        "high": None,
+        "direction": "无法按名对齐，拒绝恢复力矩",
+        "reason": "unaligned_joint_names",
+        "n_joints": n_joints,
+        "n_names": n_names,
+    }
+
+
 def limit_violations(
     joints: list[float] | None,
     limits: dict[str, tuple[float, float]] | None,
@@ -72,22 +87,34 @@ def limit_violations(
 ) -> list[dict[str, Any]]:
     """返回越出软限位的关节明细,按关节名对齐。
 
-    ``names`` 是与 ``joints`` 等长的关节名。缺键的关节不做范围检查(URDF
-    派生的映射可能只含声明了 ``<limit>`` 的关节)。没有名字且长度对不上时
-    不猜,按"无法判断"返回空。
+    ``names`` 必须与 ``joints`` 同源(Cruzr 用 ``obs.extra["joint_positions"]``
+    的键)。不要传 ``env.joint_names``:未覆写时它等于 ``list(joint_limits)``,
+    包线缺键时名字集和观测不是同一份。缺键的关节不做范围检查。
+
+    没有名字、且读数长度与限位键数相同的时候,按 ``joint_limits`` 键序检查。
+    这只覆盖「全键、观测与键序一致」的机体(SO-101)。名字为空、或长度对不上
+    时不返回空列表——那会被当成没有越限。
     """
     if not joints or not limits:
         return []
     if names is None:
+        if len(limits) != len(joints):
+            logger.warning(
+                "关节数 %d 与限位数 %d 不一致,且观测没有给出关节名,拒绝恢复力矩。",
+                len(joints),
+                len(limits),
+            )
+            return [_unaligned_violation(len(joints), len(limits))]
         names = list(limits)
-        if len(names) != len(joints):
-            logger.warning("关节数 %d 与限位数 %d 不一致,且没有关节名,跳过越限判断。", len(joints), len(names))
-            return []
     else:
         names = list(names)
-        if len(names) != len(joints):
-            logger.warning("关节数 %d 与关节名数 %d 不一致,跳过越限判断。", len(joints), len(names))
-            return []
+        if not names or len(names) != len(joints):
+            logger.warning(
+                "关节数 %d 与关节名数 %d 不一致,拒绝恢复力矩。",
+                len(joints),
+                len(names),
+            )
+            return [_unaligned_violation(len(joints), len(names))]
     out: list[dict[str, Any]] = []
     for index, (name, value) in enumerate(zip(names, joints, strict=True)):
         bounds = limits.get(name)
@@ -299,13 +326,16 @@ class HardwareEngine:
 
     def _pump_state(self, env: Any) -> list[dict[str, Any]]:
         """读一次观测并推给界面,返回当前的越限明细。"""
-        joints, pose = _read_observation(env)
-        violations = limit_violations(joints, env.joint_limits, names=getattr(env, "joint_names", None))
+        joints, pose, names = _read_observation(env)
+        limits = env.joint_limits
+        violations = limit_violations(joints, limits, names=names)
+        positions = _positions_by_name(joints, limits, names)
         self._emit(
             "state",
             {
                 "joints": joints,
-                "limits": _limits_payload(env.joint_limits),
+                "joint_positions": positions,
+                "limits": _limits_payload(limits, positions),
                 "violations": violations,
                 "pose": pose,
             },
@@ -338,22 +368,57 @@ class HardwareEngine:
         return _ctx()
 
 
-def _read_observation(env: Any) -> tuple[list[float] | None, dict[str, float] | None]:
-    """取一次观测;读失败不中断摆位(手还在臂上,断掉读数比断掉力矩安全得多)。"""
+def _read_observation(env: Any) -> tuple[list[float] | None, dict[str, float] | None, list[str] | None]:
+    """取一次观测;读失败不中断摆位(手还在臂上,断掉读数比断掉力矩安全得多)。
+
+    名字与数值来自同一份 ``extra["joint_positions"]``(Cruzr 已把具名读数放在那里)。
+    没有这份映射时名字为 ``None``,调用方不得改用 ``env.joint_names``。
+    """
     try:
         obs = env.get_observation()
     except Exception as exc:
         logger.warning("硬件控制:读取观测失败: %s", exc)
-        return None, None
-    joints = list(obs.joints) if obs.joints is not None else None
-    return joints, obs.pose
+        return None, None, None
+    extra = getattr(obs, "extra", None)
+    named = extra.get("joint_positions") if isinstance(extra, dict) else None
+    if isinstance(named, dict):
+        names = [str(name) for name in named]
+        joints = [float(value) for value in named.values()]
+        return (joints or None), getattr(obs, "pose", None), names
+    joints = list(obs.joints) if getattr(obs, "joints", None) is not None else None
+    return joints, getattr(obs, "pose", None), None
 
 
-def _limits_payload(limits: dict[str, tuple[float, float]] | None) -> list[dict[str, Any]]:
-    """把限位摊平成有序列表,与 ``joints`` 的下标一一对应。"""
+def _positions_by_name(
+    joints: list[float] | None,
+    limits: dict[str, tuple[float, float]] | None,
+    names: list[str] | None,
+) -> dict[str, float]:
+    """观测名 → 数值。只在名字与读数等长时建立,避免按下标错配。"""
+    if not joints:
+        return {}
+    if names is not None and len(names) == len(joints):
+        return {str(name): float(value) for name, value in zip(names, joints, strict=True)}
+    if names is None and limits and len(limits) == len(joints):
+        return {str(name): float(value) for name, value in zip(limits, joints, strict=True)}
+    return {}
+
+
+def _limits_payload(
+    limits: dict[str, tuple[float, float]] | None,
+    joint_positions: dict[str, float] | None = None,
+) -> list[dict[str, Any]]:
+    """把限位摊成按名取值的行。``value`` 来自观测映射,不与 ``joints`` 下标对齐。"""
     if not limits:
         return []
-    return [{"name": name, "low": float(low), "high": float(high)} for name, (low, high) in limits.items()]
+    positions = joint_positions or {}
+    rows: list[dict[str, Any]] = []
+    for name, (low, high) in limits.items():
+        row: dict[str, Any] = {"name": name, "low": float(low), "high": float(high), "value": None}
+        if name in positions:
+            row["value"] = float(positions[name])
+        rows.append(row)
+    return rows
 
 
 def _drain_queue(q: queue.Queue) -> None:

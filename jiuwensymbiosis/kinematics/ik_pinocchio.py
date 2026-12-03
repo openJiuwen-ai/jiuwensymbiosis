@@ -8,9 +8,13 @@ manufactured false "unreachable"). FK is identical to ``fk_chain`` (same URDF).
 
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 
 from jiuwensymbiosis.kinematics.ik import IKResult
+
+logger = logging.getLogger(__name__)
 
 try:  # pinocchio is optional; solve_arm_ik falls back to the legacy DLS without it
     import pinocchio as pin
@@ -33,6 +37,75 @@ def _model(urdf_path: str):
         model = pin.buildModelFromUrdf(urdf_path)
         _MODELS[urdf_path] = m = (model, model.createData())
     return m
+
+
+class PinocchioScalarQUnsupported(RuntimeError):
+    """A commanded joint is not a scalar angle in the pinocchio configuration (``nq != 1``).
+
+    URDF ``continuous`` joints are stored as ``(cos θ, sin θ)`` (``nq == 2``).
+    This solver writes ``idx_q`` as one angle, so it must not run on those joints.
+    """
+
+
+def _scalar_q_kind(model, arm_joints: list[str], q_fixed: dict | None) -> str:
+    """``ok`` / ``non_scalar`` / ``unknown`` for joints this solver would write.
+
+    ``non_scalar`` wins when any existing commanded joint has ``nq != 1``.
+    An arm joint that is absent from the model is ``unknown`` (the solve may
+    still be attempted and fail as a backend error). ``q_fixed`` names that
+    are absent are skipped, matching the warm-start write.
+    """
+    non_scalar: list[str] = []
+    missing_arm: list[str] = []
+    arm = list(arm_joints)
+    for name in arm:
+        if not model.existJointName(name):
+            missing_arm.append(name)
+            continue
+        nq = int(model.joints[model.getJointId(name)].nq)
+        if nq != 1:
+            non_scalar.append(f"{name} (nq={nq})")
+    for name in q_fixed or ():
+        if name in arm or not model.existJointName(name):
+            continue
+        nq = int(model.joints[model.getJointId(name)].nq)
+        if nq != 1:
+            non_scalar.append(f"{name} (nq={nq})")
+    if non_scalar:
+        return "non_scalar:" + ", ".join(non_scalar)
+    if missing_arm:
+        return "unknown"
+    return "ok"
+
+
+def scalar_angle_capability(urdf_path: str, arm_joints: list[str], q_fixed: dict | None = None) -> str:
+    """Whether pinocchio can treat every commanded joint as a scalar angle.
+
+    Returns ``ok`` when each joint this solver writes has ``nq == 1``,
+    ``non_scalar`` when any has ``nq != 1``, and ``unknown`` when the model
+    cannot be built or an arm joint is missing. ``unknown`` is not a reason
+    to skip the solver: a build failure is a backend error. ``non_scalar``
+    is — writing an angle into ``idx_q`` would fill the cosine slot.
+    """
+    try:
+        model, _data = _model(urdf_path)
+    except Exception as exc:
+        logger.debug("pinocchio capability probe failed: %s", exc)
+        return "unknown"
+    kind = _scalar_q_kind(model, arm_joints, q_fixed)
+    if kind.startswith("non_scalar"):
+        return "non_scalar"
+    return kind
+
+
+def _require_scalar_q(model, arm_joints: list[str], q_fixed: dict | None) -> None:
+    """Refuse to write ``idx_q`` unless every commanded joint is a scalar angle."""
+    kind = _scalar_q_kind(model, arm_joints, q_fixed)
+    if kind.startswith("non_scalar"):
+        detail = kind.split(":", 1)[1]
+        raise PinocchioScalarQUnsupported(
+            "pinocchio pose IK writes idx_q as a scalar angle and requires nq==1; refusing " + detail
+        )
 
 
 def warm(urdf_path: str) -> bool:
@@ -92,8 +165,14 @@ def solve_pose_ik_pin(
     is the TCP target minus the (rotated) ``tcp_offset_local``. Returns the converged
     solution closest to the warm start (collision-free when ``check_collision``), else
     the best attempt.
+
+    Every joint this function writes (``arm_joints`` and existing ``q_fixed`` names)
+    must have ``nq == 1``. A continuous joint modelled as ``nq == 2`` raises
+    :class:`PinocchioScalarQUnsupported` before any configuration is written;
+    the caller falls back to DLS instead of storing an angle in the cosine slot.
     """
     model, data = _model(urdf_path)
+    _require_scalar_q(model, arm_joints, q_fixed)
     fid = model.getFrameId(leaf_link)
     r_target = _target_rotation(approach_target, paddle_target, tool_approach_local, tool_paddle_local)
     leaf_pos = np.asarray(target_pos_m, dtype=float) - r_target @ np.asarray(tcp_offset_local, dtype=float)

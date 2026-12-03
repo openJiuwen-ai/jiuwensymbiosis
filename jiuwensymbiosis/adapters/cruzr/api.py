@@ -160,17 +160,23 @@ class CruzrApi(BaseRobotApi):
         the whole upper body (arms + any grasped box) rigidly about the vertical
         axis — the grip is invariant and no arm IK is re-solved. ``delta_rad`` is
         applied in joint space (``+`` follows the URDF waist_yaw axis). The target
-        is clamped to the URDF ``waist_yaw`` limit.
+        is clamped to the declared URDF ``waist_yaw`` limit. A missing limit
+        returns ``no_waist_limit``. A one-sided or inverted ``<limit>`` returns
+        ``malformed_joint_limit``. Neither commands motion.
         """
         from jiuwensymbiosis.adapters.cruzr.geometry import ARM_JOINTS
-        from jiuwensymbiosis.kinematics.urdf_chain import parse_chain
+        from jiuwensymbiosis.kinematics.urdf_chain import MalformedJointLimit, parse_chain
 
         cfg = self.env.cfg
         waist = cfg.waist_yaw_joint
         q = self._ll().get_joint_positions() or {}
         if waist not in q:
             return {"ok": False, "reason": "no_joint_state"}
-        bounds = parse_chain(cfg.urdf_path, "base_link", cfg.left_arm_leaf).limits().get(waist)
+        try:
+            bounds = parse_chain(cfg.urdf_path, "base_link", cfg.left_arm_leaf).limits().get(waist)
+        except MalformedJointLimit as exc:
+            logger.warning("[CruzrApi] turn_waist rejected malformed <limit>: %s", exc)
+            return {"ok": False, "reason": "malformed_joint_limit"}
         if bounds is None:
             return {"ok": False, "reason": "no_waist_limit"}
         lo, hi = bounds

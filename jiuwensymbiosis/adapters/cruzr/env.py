@@ -79,17 +79,29 @@ class CruzrEnv(BaseRobotEnv):
         Read once and cached. ``move_named_joint`` is how a plan says "raise the arm", and
         without a stated range a hallucinated angle would reach the hardware unchecked. No
         URDF → None, i.e. no range check (the framework's "never invent a limit" rule).
+
+        A one-sided or inverted ``<limit>`` is not "no range". :func:`parse_chain` raises
+        :class:`~jiuwensymbiosis.kinematics.urdf_chain.MalformedJointLimit` and this property
+        lets that propagate. It does not drop the chain and it does not cache ``None`` —
+        ``None`` would make SafetyRail skip every range check. A missing file or a broken
+        chain still logs a warning; only chains that actually parsed contribute keys.
         """
         if self._joint_limits is None and self.urdf_path:
-            from jiuwensymbiosis.kinematics.urdf_chain import parse_chain
+            from jiuwensymbiosis.kinematics.urdf_chain import MalformedJointLimit, parse_chain
 
             limits: dict[str, tuple[float, float]] = {}
+            parsed_any = False
             for root, leaf in self.arm_chains.values():
                 try:
                     limits.update(parse_chain(self.urdf_path, root, leaf).limits())
-                except Exception as exc:  # no URDF/limits → no range check
+                    parsed_any = True
+                except MalformedJointLimit:
+                    # Do not cache, and do not turn the failure into None.
+                    raise
+                except Exception as exc:  # missing URDF / broken chain → this chain has no range
                     logger.warning("CruzrEnv.joint_limits: %s→%s unavailable: %s", root, leaf, exc)
-            self._joint_limits = limits or None
+            if parsed_any:
+                self._joint_limits = limits or None
         return self._joint_limits
 
     @joint_limits.setter

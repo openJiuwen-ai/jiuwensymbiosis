@@ -15,6 +15,27 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
 
+class MalformedJointLimit(ValueError):
+    """A URDF ``<limit>`` states only one of lower/upper, or lower > upper."""
+
+
+def _reject_malformed_bounds(
+    name: str,
+    lower: float | None,
+    upper: float | None,
+    *,
+    urdf_path: str = "",
+) -> None:
+    """Reject a one-sided or inverted limit. Both sides absent is undeclared, not an error."""
+    if lower is None and upper is None:
+        return
+    where = f"{urdf_path}: " if urdf_path else ""
+    if lower is None or upper is None:
+        raise MalformedJointLimit(f"{where}joint {name!r} has a one-sided <limit> (lower={lower!r}, upper={upper!r})")
+    if lower > upper:
+        raise MalformedJointLimit(f"{where}joint {name!r} has inverted limits (lower={lower}, upper={upper})")
+
+
 @dataclass(frozen=True)
 class Joint:
     name: str
@@ -26,29 +47,19 @@ class Joint:
     lower: float | None
     upper: float | None
 
-    @property
-    def has_range(self) -> bool:
-        """True when the URDF stated at least one of lower/upper."""
-        return self.lower is not None or self.upper is not None
-
     def declared_range(self) -> tuple[float, float] | None:
         """Return the declared ``(lower, upper)``, or ``None`` if neither side was set.
 
         A one-sided ``<limit>`` or ``lower > upper`` is rejected: this method
-        does not invent the missing bound.
+        does not invent the missing bound. ``parse_chain`` applies the same
+        check, with the URDF path, before a chain is returned.
+
+        Raises:
+            MalformedJointLimit: This hand-built joint states one side only, or lower > upper.
         """
-        if self.lower is None and self.upper is None:
-            return None
+        _reject_malformed_bounds(self.name, self.lower, self.upper)
         if self.lower is None or self.upper is None:
-            raise ValueError(
-                f"joint {self.name!r} has a one-sided <limit> "
-                f"(lower={self.lower!r}, upper={self.upper!r})"
-            )
-        if self.lower > self.upper:
-            raise ValueError(
-                f"joint {self.name!r} has inverted limits "
-                f"(lower={self.lower}, upper={self.upper})"
-            )
+            return None
         return (self.lower, self.upper)
 
 
@@ -70,9 +81,13 @@ class Chain:
         ``turn_waist`` read this mapping, not an IK search window.
 
         A continuous joint with no position limit is therefore omitted here.
-        :meth:`ik_search_bounds` gives that joint a ±π search window for the
-        DLS fallback and for the pinocchio path dispatched from
-        ``solve_arm_ik``. That window is not a hardware limit.
+        :meth:`ik_search_bounds` gives DLS a ±π window for that joint. The
+        window is an angle range for that solver, not a hardware limit and not
+        a pinocchio configuration (continuous joints there may be ``nq == 2``).
+
+        Raises:
+            MalformedJointLimit: A hand-built joint states a one-sided or inverted
+                limit. URDF input fails in :func:`parse_chain` instead.
         """
         out: dict[str, tuple[float, float]] = {}
         for joint in self.joints:
@@ -84,17 +99,23 @@ class Chain:
         return out
 
     def ik_search_bounds(self) -> dict[str, tuple[float, float]]:
-        """Finite search window for the DLS IK fallback.
+        """Finite angle window for the DLS solver.
 
         Declared ranges are kept as stated, including an explicit ``(0, 0)``.
         A continuous joint with no position limit gets one full turn (±π) so
-        DLS can leave zero; this is a solver window, not a SafetyRail envelope.
+        DLS can leave zero. This is a solver window, not a SafetyRail envelope.
         Revolute and prismatic joints that omitted ``<limit>`` stay frozen at
-        ``(0, 0)`` (fail-closed) in this search window only.
+        ``(0, 0)`` (fail-closed) in this window only.
 
-        ``solve_arm_ik`` also passes this mapping to the pinocchio path as
-        its search window, so undeclared continuous joints stay in the key
-        set and do not trip a ``KeyError``.
+        ``solve_arm_ik`` may hand the same window to pinocchio, and only after
+        that solver has accepted every commanded joint as ``nq == 1`` (a scalar
+        angle). A joint pinocchio stores as ``nq == 2`` is not solved by writing
+        this window into ``idx_q``. The window does not mean the pinocchio path
+        already treats limitless continuous joints as angles.
+
+        Raises:
+            MalformedJointLimit: A hand-built joint states a one-sided or inverted
+                limit. URDF input fails in :func:`parse_chain` instead.
         """
         out: dict[str, tuple[float, float]] = {}
         for joint in self.joints:
@@ -120,7 +141,17 @@ def _triple(text: str | None, default: tuple[float, float, float]) -> tuple[floa
 
 
 def parse_chain(urdf_path: str, root_link: str, leaf_link: str) -> Chain:
-    """Parse the kinematic chain from ``root_link`` down to ``leaf_link``."""
+    """Parse the kinematic chain from ``root_link`` down to ``leaf_link``.
+
+    A one-sided or inverted ``<limit>`` fails here, once, with the URDF path
+    and the joint name. Both bounds absent (no ``<limit>``, or effort and
+    velocity only) is an undeclared range, not an error. Explicit ``0``/``0``
+    is kept.
+
+    Raises:
+        MalformedJointLimit: One side of ``<limit>`` is missing, or lower > upper.
+        ValueError: The chain has a cycle or does not connect root to leaf.
+    """
     root = ET.parse(urdf_path).getroot()
     # child_link -> joint element
     by_child: dict[str, ET.Element] = {}
@@ -149,6 +180,7 @@ def parse_chain(urdf_path: str, root_link: str, leaf_link: str) -> Chain:
                 lo = float(limit_el.attrib["lower"])
             if "upper" in limit_el.attrib:
                 hi = float(limit_el.attrib["upper"])
+        _reject_malformed_bounds(j.get("name") or "", lo, hi, urdf_path=urdf_path)
         rev.append(
             Joint(
                 name=j.get("name"),

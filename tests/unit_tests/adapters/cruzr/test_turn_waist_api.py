@@ -62,13 +62,13 @@ def test_turn_waist_relative_target_and_holds_arms(monkeypatch):
     assert out["clamped"] is False
     call = env.low_level.turn_calls[-1]
     assert abs(call["target"] - 0.5) < 1e-9
-    assert all(j in call["hold"] for j in _ARMS)     # both arms held
+    assert all(j in call["hold"] for j in _ARMS)  # both arms held
     assert all(v == 0.1 for v in call["hold"].values())
 
 
 def test_turn_waist_clamps_to_limit(monkeypatch):
     api, env = _api(monkeypatch, _q(waist=1.5))
-    out = api.turn_waist(0.3)                          # 1.5 + 0.3 = 1.8 > 1.57
+    out = api.turn_waist(0.3)  # 1.5 + 0.3 = 1.8 > 1.57
     assert out["clamped"] is True
     assert abs(out["to_rad"] - 1.57) < 1e-9
     assert abs(env.low_level.turn_calls[-1]["target"] - 1.57) < 1e-9
@@ -83,10 +83,36 @@ def test_turn_waist_zero_delta_is_noop_target(monkeypatch):
 
 
 def test_turn_waist_no_joint_state(monkeypatch):
-    api, env = _api(monkeypatch, {})                  # no waist reading
+    api, env = _api(monkeypatch, {})  # no waist reading
     out = api.turn_waist(0.3)
     assert out == {"ok": False, "reason": "no_joint_state"}
-    assert env.low_level.turn_calls == []             # never commanded motion
+    assert env.low_level.turn_calls == []  # never commanded motion
+
+
+def test_turn_waist_malformed_limit_uses_its_own_reason(tmp_path):
+    urdf = tmp_path / "waist.urdf"
+    urdf.write_text(
+        """<?xml version="1.0"?>
+        <robot name="waist">
+          <link name="base_link"/>
+          <link name="L_sixforce_link"/>
+          <joint name="waist_yaw_joint" type="revolute">
+            <parent link="base_link"/>
+            <child link="L_sixforce_link"/>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+            <axis xyz="0 0 1"/>
+            <limit lower="-1"/>
+          </joint>
+        </robot>
+        """,
+        encoding="utf-8",
+    )
+    env = _Env(_q(waist=0.2))
+    env.cfg.urdf_path = str(urdf)
+    env.cfg.left_arm_leaf = "L_sixforce_link"
+    out = CruzrApi(env).turn_waist(0.3)
+    assert out == {"ok": False, "reason": "malformed_joint_limit"}
+    assert env.low_level.turn_calls == []
 
 
 def test_turn_waist_missing_limit_uses_ok_reason(monkeypatch):

@@ -38,15 +38,22 @@ class _Driver:
 
 
 class _Env:
-    def __init__(self, *, joints, limits=_LIMITS, supported=True) -> None:
+    def __init__(self, *, joints, limits=_LIMITS, supported=True, positions: dict[str, float] | None = None) -> None:
         self.joint_limits = dict(limits)
         self._joints = list(joints)
+        self._positions = positions
         self.low_level = _Driver() if supported else SimpleNamespace()
 
     def set_joints(self, joints) -> None:
         self._joints = list(joints)
 
     def get_observation(self):
+        if self._positions is not None:
+            return SimpleNamespace(
+                joints=[float(value) for value in self._positions.values()],
+                pose={"x": 1.0, "y": 2.0, "z": 3.0},
+                extra={"joint_positions": dict(self._positions)},
+            )
         return SimpleNamespace(joints=list(self._joints), pose={"x": 1.0, "y": 2.0, "z": 3.0})
 
     def hand_guiding(self, *, include_end_effector: bool = False):
@@ -132,8 +139,15 @@ class TestLimitViolations:
     def test_in_range_is_clean(self):
         assert limit_violations([0.0, 0.0], _LIMITS) == []
 
-    def test_mismatched_lengths_refuse_to_guess(self):
-        assert limit_violations([0.0], _LIMITS) == []
+    def test_mismatched_lengths_block_instead_of_skipping(self):
+        out = limit_violations([0.0], _LIMITS)
+        assert out[0]["reason"] == "unaligned_joint_names"
+        assert out[0]["n_joints"] == 1
+
+    def test_empty_names_block_instead_of_skipping(self):
+        out = limit_violations([0.0, 0.0], _LIMITS, names=[])
+        assert out[0]["reason"] == "unaligned_joint_names"
+        assert out[0]["n_names"] == 0
 
     def test_partial_limits_are_matched_by_name(self):
         # A missing key is "do not check", not "disable every check".
@@ -253,12 +267,56 @@ class TestStateStream:
         state = _wait_for(engine, "state")
         assert state["joints"] == [120.0, 0.0]
         assert [entry["name"] for entry in state["limits"]] == list(_LIMITS)
+        assert state["limits"][0]["value"] == 120.0
+        assert state["limits"][1]["value"] == 0.0
         assert state["violations"][0]["name"] == "shoulder_pan"
         assert state["pose"]["x"] == 1.0
 
         env.set_joints([0.0, 0.0])
         engine.request_restore()
         engine.join(timeout=3.0)
+
+    def test_partial_limits_follow_observation_names(self):
+        """没有 joint_names 时,名字来自观测,不来自 joint_limits 的键序。"""
+        positions = {"waist_yaw": 0.4, "shoulder_pan": 150.0, "elbow_flex": 0.0}
+        limits = {"elbow_flex": (-96.83, 96.83), "shoulder_pan": (-110.0, 110.0)}
+        env = _Env(joints=[0.0, 0.0], limits=limits, positions=positions)
+        assert not hasattr(env, "joint_names")
+        engine, _ = _engine(env)
+        engine.start()
+        _wait_for(engine, "mode")
+        engine.confirm_release()
+
+        state = _wait_for(engine, "state")
+        assert state["joints"] == [0.4, 150.0, 0.0]
+        assert [v["name"] for v in state["violations"]] == ["shoulder_pan"]
+        assert state["violations"][0]["value"] == 150.0
+        by_name = {row["name"]: row["value"] for row in state["limits"]}
+        assert by_name == {"elbow_flex": 0.0, "shoulder_pan": 150.0}
+        assert "waist_yaw" not in by_name
+
+        env._positions["shoulder_pan"] = 0.0
+        engine.request_restore()
+        engine.join(timeout=3.0)
+        assert env.low_level.events == ["release:True", "restore"]
+
+    def test_unaligned_reading_blocks_restore(self):
+        env = _Env(joints=[0.0], limits=_LIMITS)
+        engine, _ = _engine(env)
+        engine.start()
+        _wait_for(engine, "mode")
+        engine.confirm_release()
+        _wait_for(engine, "phase")
+
+        engine.request_restore()
+        blocked = _wait_for(engine, "blocked")
+        assert blocked["violations"][0]["reason"] == "unaligned_joint_names"
+        assert env.low_level.events == ["release:True"]
+
+        env.set_joints([0.0, 0.0])
+        engine.request_restore()
+        engine.join(timeout=3.0)
+        assert env.low_level.events == ["release:True", "restore"]
 
     def test_observation_failure_does_not_end_guiding(self):
         env = _Env(joints=[0.0, 0.0])

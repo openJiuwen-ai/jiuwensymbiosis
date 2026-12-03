@@ -132,6 +132,7 @@ Env 属性：
 | `z_min_safe` | `None` | SafetyRail 的 TIP Z 下限 |
 | `workspace_bounds` | `None` | SafetyRail，顺序 `(xmin,ymin,xmax,ymax)` |
 | `joint_limits` | `None` | SafetyRail，按关节名匹配；不在映射中的关节不检查 |
+| `joint_names` | `joint_limits` 的键序 | 索引式驱动的关节顺序。SafetyRail 按名匹配 `joint_limits`；`move_joint` 在索引式驱动上仍用 `joint_names` 把名字换成向量下标。未显式声明时回退为 `joint_limits` 的键序。限位是部分映射时必须显式声明与观测、驱动同序的完整 `joint_names`，否则回退出的名字集不全，未知名字会在 `move_joint` 抛 `ValueError` |
 | `home_pose` | `None` | `Api` 的 `get_home_pose()` |
 | `tool_offset_mm` | `0.0` | TIP↔FLANGE 几何 |
 | `joint_units` | `None` | `move_joint`/观测关节的单位（`"deg"`/`"rad"`；未声明视为未知） |

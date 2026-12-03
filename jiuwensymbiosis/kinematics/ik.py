@@ -8,12 +8,15 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 import numpy as np
 
 from jiuwensymbiosis.kinematics.fk import fk_chain
 from jiuwensymbiosis.kinematics.urdf_chain import Chain
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -56,9 +59,11 @@ def ik_solve_5dof(
     normal_tol: float = 0.02,
     nullspace_gain: float = 0.0,
     step_clip: float = 0.2,
+    limits: dict[str, tuple[float, float]] | None = None,
 ) -> IKResult:
     """Solve 7-DoF arm for a 5-DoF (position + palm-normal) task via DLS."""
-    limits = chain.ik_search_bounds()
+    if limits is None:
+        limits = chain.ik_search_bounds()
     target_pos = np.asarray(target_pos_m, dtype=np.float64)
     target_n = np.asarray(target_normal, dtype=np.float64)
     target_n = target_n / max(np.linalg.norm(target_n), 1e-12)
@@ -68,7 +73,7 @@ def ik_solve_5dof(
         if q_init and name in q_init:
             q[name] = float(q_init[name])
         else:
-            lo, hi = limits.get(name, (-1.0, 1.0))
+            lo, hi = limits[name]
             q[name] = 0.5 * (lo + hi)
 
     q_mid = {n: 0.5 * (limits[n][0] + limits[n][1]) for n in arm_joints}
@@ -129,6 +134,9 @@ def ik_solve_pose(
     pos_tol_m: float = 0.012,
     orient_tol: float = 0.06,
     step_clip: float = 0.12,
+    limits: dict[str, tuple[float, float]] | None = None,
+    check_collision: bool = False,
+    package_dir: str | None = None,
 ) -> IKResult:
     """Full-orientation DLS IK: place a tool TCP and align TWO tool axes.
 
@@ -142,8 +150,17 @@ def ik_solve_pose(
     Task error (9-vector) = [TCP pos err; approach-axis err; paddle-axis err],
     solved with a damped least-squares step and a finite-difference Jacobian.
     ``normal_err`` in the result holds the combined orientation error norm.
+
+    ``limits`` is the angle window (normally :meth:`Chain.ik_search_bounds`).
+    Pass a window already parsed by the caller so a fallback does not parse
+    it again. When ``check_collision`` is set, a converged pose that
+    self-collides is returned with ``converged=False``. The gate uses the
+    pinocchio configuration only when every written joint has ``nq == 1``;
+    a non-scalar joint skips the gate rather than writing an angle into the
+    cosine slot.
     """
-    limits = chain.ik_search_bounds()
+    if limits is None:
+        limits = chain.ik_search_bounds()
     target_pos = np.asarray(target_pos_m, dtype=np.float64)
     a_tgt = np.asarray(approach_target, dtype=np.float64)
     a_tgt = a_tgt / max(np.linalg.norm(a_tgt), 1e-12)
@@ -158,7 +175,7 @@ def ik_solve_pose(
         if q_init and name in q_init:
             q[name] = float(q_init[name])
         else:
-            lo, hi = limits.get(name, (-1.0, 1.0))
+            lo, hi = limits[name]
             q[name] = 0.5 * (lo + hi)
 
     def _err(qq: dict[str, float]) -> np.ndarray:
@@ -207,5 +224,35 @@ def ik_solve_pose(
             q[name] = float(np.clip(q[name] + dq[c], lo, hi))
 
     converged = pos_err < pos_tol_m and orient_err < orient_tol
-    return IKResult(q={n: q[n] for n in arm_joints}, converged=converged,
-                    pos_err_m=pos_err, normal_err=orient_err, iters=it)
+    solved = {n: q[n] for n in arm_joints}
+    if converged and check_collision:
+        merged = dict(q_fixed)
+        merged.update(solved)
+        if _converged_pose_self_collides(chain, merged, package_dir):
+            converged = False
+    return IKResult(q=solved, converged=converged, pos_err_m=pos_err, normal_err=orient_err, iters=it)
+
+
+def _converged_pose_self_collides(chain: Chain, joint_values: dict, package_dir: str | None) -> bool:
+    """True when ``joint_values`` is a known self-collision.
+
+    ``full_q`` writes each value at ``idx_q``. That index is the joint angle
+    only when ``nq == 1``. A non-scalar joint skips the gate: applying it
+    would test the cosine slot, not the angle DLS solved.
+    """
+    urdf = getattr(chain, "urdf_path", "") or ""
+    if not urdf:
+        return False
+    from jiuwensymbiosis.kinematics import ik_pinocchio as _pik
+    from jiuwensymbiosis.kinematics import self_collision as _sc
+
+    if _pik.pin_available() and _pik.scalar_angle_capability(urdf, list(joint_values), {}) == "non_scalar":
+        logger.warning(
+            "DLS self-collision gate skipped for %s: a commanded joint has pinocchio nq!=1",
+            urdf,
+        )
+        return False
+    q_full = _sc.full_q(urdf, package_dir, joint_values)
+    if q_full is None:
+        return False
+    return bool(_sc.in_self_collision(urdf, package_dir, q_full))
