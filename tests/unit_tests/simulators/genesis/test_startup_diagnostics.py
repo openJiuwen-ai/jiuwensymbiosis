@@ -275,7 +275,17 @@ def test_worker_publishes_startup_evidence_without_gpu(tmp_path, mode):
                 return (any(s['state'] == 'failed' for s in self.states)
                         or ready_count >= (2 if MODE in {'quality_change', 'unscoped_after_ready', 'delayed_frame'} else 1))
 
+        if MODE == 'delayed_frame':
+            # Advance status and frame deadlines without waiting for the real clock.
+            loop_time = NS(now=10.0)
+            def advance(seconds):
+                loop_time.now += max(seconds, 0.001)
+            worker.time = NS(monotonic=lambda: loop_time.now, sleep=advance)
+
         class Clock(worker.PhysicsClock):
+            def __init__(self, dt):
+                super().__init__(dt, monotonic=worker.time.monotonic)
+
             def run_batch(self, *args, **kwargs):
                 ready = any(s['state'] == 'ready' for s in mailbox.states)
                 if MODE == 'unscoped_before_ready' or (MODE == 'unscoped_after_ready' and ready):

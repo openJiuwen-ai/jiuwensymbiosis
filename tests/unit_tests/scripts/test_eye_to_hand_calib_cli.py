@@ -110,7 +110,9 @@ class TestImportPosesOffline:
         archives.dump_station_archive(src, stations, np.eye(3), adapter_module="m", mount="eye_to_hand")
         out = tmp_path / "out.npz"
         r = _run(["--collect-poses", str(out), "--import-poses", str(src)])
-        assert r.returncode != 0
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert str(src) in r.stderr and "this mode expects" in r.stderr
+        assert not out.exists()
 
     def test_alias_rejects_wrong_mount_without_config(self, tmp_path):
         src = tmp_path / "wrist.npz"
@@ -136,8 +138,10 @@ class TestPreflightErrors:
     """Preflight failures surface a non-zero exit (not a crash with a traceback)."""
 
     def test_replay_nonexistent_archive_exits_nonzero(self, tmp_path):
-        r = _run(["--replay", str(tmp_path / "nope.npz")])
-        assert r.returncode != 0
+        missing = tmp_path / "nope.npz"
+        r = _run(["--replay", str(missing)])
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert "calibration failed" in r.stderr and str(missing) in r.stderr
 
     def test_alias_rejects_wrong_replay_mount_without_config(self, tmp_path):
         from jiuwensymbiosis.utils.geometry import make_transform
@@ -263,12 +267,12 @@ class TestArchiveOwnershipPreflight:
                 "joint",
             )
 
-    def test_legacy_config_submodule_canonicalises_and_passes(self):
-        # An archive written from a .config submodule must compare equal to the
-        # package the cfg class lives in.
+    def test_archive_ownership_uses_package_of_config_submodule(self):
+        from jiuwensymbiosis.calibration.integration.integration import adapter_package
+
         validate_archive_ownership(
             self._wp("eye_to_hand", "jiuwensymbiosis.adapters.so101")["metadata"],
-            "jiuwensymbiosis.adapters.so101",
+            adapter_package("jiuwensymbiosis.adapters.so101.config"),
             "eye_to_hand",
             "joint",
             "joint",
@@ -526,10 +530,11 @@ class TestNCaptureStations:
         idx = _capture_indices(5, 20)
         assert idx == [0, 1, 2, 3, 4]
 
-    def test_n_stations_below_minimum_rejected(self, tmp_path):
+    def test_n_stations_below_minimum_rejected(self):
         # --n-stations < MIN_STATIONS is an argparse error (exit 2).
         r = _run(["--auto", "x.npz", "--config", "x.yaml", "--n-stations", "2", "--confirm-estop"])
-        assert r.returncode != 0
+        assert r.returncode == 2, r.stdout + r.stderr
+        assert "--n-stations must be >=" in r.stderr
 
 
 class TestSpaceResolution:
@@ -594,11 +599,13 @@ def _ns(**over):
 class TestRemovedFlags:
     def test_drop_outliers_is_unknown(self):
         r = _run(["--drop-outliers", "--replay", "x.npz"])
-        assert r.returncode != 0
+        assert r.returncode == 2, r.stdout + r.stderr
+        assert "unrecognized arguments: --drop-outliers" in r.stderr
 
     def test_save_review_is_unknown(self):
         r = _run(["--save-review", "--replay", "x.npz"])
-        assert r.returncode != 0
+        assert r.returncode == 2, r.stdout + r.stderr
+        assert "unrecognized arguments: --save-review" in r.stderr
 
 
 class TestExitCodeMapping:

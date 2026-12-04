@@ -212,8 +212,9 @@ async def test_readonly_chat_reuses_agent_and_discards_late_ui_callback(monkeypa
     assert shown.call_count == 1
 
 
-@pytest.mark.parametrize("default_output", [False, True])
-@pytest.mark.parametrize("turns", [1, 8])
+@pytest.mark.parametrize(
+    "default_output, turns", [(False, 3), (True, 2)], ids=["explicit-output-repeated", "default-output"]
+)
 @pytest.mark.timeout(25)
 def test_shared_agent_sends_camera_pixels_to_model_without_motion(
     preview, tmp_path, monkeypatch, default_output, turns
@@ -276,7 +277,7 @@ def test_shared_agent_sends_camera_pixels_to_model_without_motion(
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            results = []
+            run_ids = set()
             for _ in range(turns):
                 result = run_agent_query(
                     preview,
@@ -286,11 +287,15 @@ def test_shared_agent_sends_camera_pixels_to_model_without_motion(
                     output_dir=None if default_output else tmp_path,
                     on_frame=shown.append,
                 )
-                results.append(result)
+                run_id = result["id"]
+                assert run_id not in run_ids
+                run_ids.add(run_id)
+                assert result["execution_status"] == "completed"
+                assert (expected_output / f"{run_id}.json").is_file()
+                assert not (expected_output / "workspace" / run_id / ".workspace").exists()
         finally:
             server.shutdown()
             thread.join(2)
-    assert (expected_output / f"{result['id']}.json").is_file()
     assert len(tool_requests) >= 2
     assert all({t["function"]["name"] for t in request["tools"]} == {"capture_camera"} for request in tool_requests)
     messages = tool_requests[-1]["messages"]
@@ -319,9 +324,6 @@ def test_shared_agent_sends_camera_pixels_to_model_without_motion(
     assert shown[0]["image_url"] == image
     assert result["frames"][0]["injected"] and not result["actions"]
     assert preview.capture_image.call_count == turns
-    assert len({item["id"] for item in results}) == turns
-    assert all(item["execution_status"] == "completed" for item in results)
-    assert all(not (expected_output / "workspace" / item["id"] / ".workspace").exists() for item in results)
     preview.acquire_motion.assert_not_called()
 
 

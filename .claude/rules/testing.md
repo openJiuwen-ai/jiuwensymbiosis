@@ -21,8 +21,9 @@ paths:
   no-hardware suites with `.[dev,gui]`. `-m unit` is not equivalent because
   existing tests are not uniformly marked.
 - Keep `tests/conftest.py` free of eager core/GUI imports so launcher tests can
-  run without importing the core. Reuse its lazy fixtures and the test doubles exported by
-  `tests/mocks/__init__.py`, and lifecycle helpers in `tests/helpers.py`.
+  run without importing the core. Reuse its lazy fixtures, test doubles in
+  `tests/mocks/` (see `__init__.py` for exports and `mock_scene.py` for scenes),
+  and lifecycle helpers in `tests/helpers.py`.
   Inspect their interfaces before adding a new fake. A focused local fake is
   appropriate when the existing doubles do not express the needed contract.
 - Core tests and GUI workbench tests initialize proxy cleanup from their

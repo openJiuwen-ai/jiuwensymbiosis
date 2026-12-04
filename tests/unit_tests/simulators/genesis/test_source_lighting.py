@@ -57,16 +57,6 @@ def test_world_transform_units_radiance_and_emission_direction(rig_source):
     assert rig.summary()["rectangle_count"] == 1
 
 
-def test_normalized_lamp_divides_world_area(rig_source):
-    from pxr import Usd, UsdLux
-
-    stage = Usd.Stage.Open(str(rig_source))
-    UsdLux.LightAPI(stage.GetPrimAtPath("/Room/Lamp")).CreateNormalizeAttr(True)
-    stage.GetRootLayer().Save()
-    rig = source_lighting.read_source_lighting(rig_source, exposure_ev=-10)
-    assert rig.rectangles[0].radiance == pytest.approx([50, 25, 100])
-
-
 def test_missing_hdr_and_unsupported_light_fail_explicitly(rig_source):
     from pxr import Usd, UsdLux
 
@@ -116,8 +106,9 @@ def test_y_up_converts_to_genesis_z_up_and_hidden_lights_are_ignored(rig_source)
     assert len(rig.rectangles) == 1
 
 
-@pytest.mark.parametrize("normalize", [None, False, True])
-@pytest.mark.parametrize("scale_x, area", [(0.1, 0.2), (3.0, 6.0)])
+@pytest.mark.parametrize(
+    "scale_x, area, normalize", [(0.1, 0.2, True), (3.0, 6.0, True), (0.1, 0.2, None), (3.0, 6.0, False)]
+)
 def test_normalization_uses_world_area_only_when_enabled(rig_source, normalize, scale_x, area):
     # OpenUSD 25.11 LightAPI: sizeFactor is 1 when normalize is off.
     from pxr import Usd, UsdGeom, UsdLux

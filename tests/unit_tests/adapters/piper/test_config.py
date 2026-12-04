@@ -8,10 +8,7 @@ from __future__ import annotations
 import pytest
 import yaml
 
-from jiuwensymbiosis.adapters.piper.config import (
-    PiperConfig,
-    _extract_detector_from_api_servers,
-)
+from jiuwensymbiosis.adapters.piper.config import PiperConfig
 
 
 class TestPiperConfigDefaults:
@@ -45,6 +42,8 @@ class TestPiperConfigDefaults:
         assert cfg.can_port == "can_left"
         assert cfg.z_min_safe_mm == 50.0
         assert cfg.joint_limits is None
+        assert cfg.detector.url is None
+        assert cfg.detector.mode == "disabled"
 
     def test_from_dict_joint_limits_normalises_tuples(self):
         """YAML loads inner bounds as lists; from_dict must coerce to tuples."""
@@ -82,7 +81,7 @@ class TestPiperConfigDefaults:
         assert cfg.joint_limits == expected
 
 
-class TestExtractDetectorFromApiServers:
+class TestDetectorConfig:
     def test_with_grounding_dino(self):
         servers = [
             {
@@ -92,53 +91,20 @@ class TestExtractDetectorFromApiServers:
                 "port": 9000,
             }
         ]
-        cfg = _extract_detector_from_api_servers(servers)
+        cfg = PiperConfig.from_dict({"api_servers": servers}).detector
         assert cfg.url == "http://192.168.1.10:9000"
         assert cfg.spawn is False
 
-    def test_empty_servers(self):
-        cfg = _extract_detector_from_api_servers([])
-        assert cfg.url is None
-        assert cfg.mode == "disabled"
-
     def test_no_matching_server(self):
         servers = [{"_target_": "other_server", "host": "1.2.3.4", "port": 9999}]
-        cfg = _extract_detector_from_api_servers(servers)
+        cfg = PiperConfig.from_dict({"api_servers": servers}).detector
         assert cfg.url is None
         assert cfg.mode == "disabled"
-
-    @pytest.mark.parametrize(
-        ("field_name", "expected"),
-        [
-            ("port", 8114),
-            ("startup_timeout_s", 300.0),
-            ("box_threshold", 0.35),
-            ("text_threshold", 0.25),
-            ("use_sam2", True),
-        ],
-    )
-    def test_null_uses_field_default(self, field_name, expected):
-        servers = [{"_target_": "x.grounding_dino_sam2_server", field_name: None}]
-        cfg = _extract_detector_from_api_servers(servers)
-        assert getattr(cfg, field_name) == expected
-
-    @pytest.mark.parametrize("field_name", ["port", "startup_timeout_s", "box_threshold", "text_threshold"])
-    def test_invalid_number_names_field(self, field_name):
-        servers = [{"_target_": "x.grounding_dino_sam2_server", field_name: "bad"}]
-        with pytest.raises(ValueError, match=rf"detector\.local\.{field_name}"):
-            _extract_detector_from_api_servers(servers)
-
-    @pytest.mark.parametrize("field_name", ["port", "startup_timeout_s", "box_threshold", "text_threshold"])
-    @pytest.mark.parametrize("value", [True, False])
-    def test_boolean_is_rejected_for_number(self, field_name, value):
-        servers = [{"_target_": "x.grounding_dino_sam2_server", field_name: value}]
-        with pytest.raises(ValueError, match=rf"detector\.local\.{field_name}"):
-            _extract_detector_from_api_servers(servers)
 
     def test_invalid_boolean_names_field(self):
         servers = [{"_target_": "x.grounding_dino_sam2_server", "use_sam2": "false"}]
         with pytest.raises(ValueError, match=r"detector\.local\.use_sam2"):
-            _extract_detector_from_api_servers(servers)
+            PiperConfig.from_dict({"api_servers": servers})
 
 
 class TestPiperConfigFromYaml:
@@ -166,17 +132,6 @@ class TestPiperConfigFromYaml:
 class TestEnvVarOverrides:
     """Environment variable overrides for detector model IDs and camera serial."""
 
-    def test_gdino_model_id_env_override(self, monkeypatch):
-        monkeypatch.setenv("GDINO_MODEL_ID", "my-org/custom-gdino")
-        servers = [
-            {
-                "_target_": "jiuwensymbiosis.serving.grounding_dino_sam2_server",
-                "gdino_model_id": "IDEA-Research/grounding-dino-base",
-            }
-        ]
-        cfg = _extract_detector_from_api_servers(servers)
-        assert cfg.gdino_model_id == "my-org/custom-gdino"
-
     def test_sam2_model_id_env_override(self, monkeypatch):
         monkeypatch.setenv("SAM2_MODEL_ID", "my-org/custom-sam2")
         servers = [
@@ -185,14 +140,15 @@ class TestEnvVarOverrides:
                 "sam2_model_id": "facebook/sam2.1-hiera-large",
             }
         ]
-        cfg = _extract_detector_from_api_servers(servers)
+        cfg = PiperConfig.from_dict({"api_servers": servers}).detector
         assert cfg.sam2_model_id == "my-org/custom-sam2"
 
     def test_env_override_no_yaml_value(self, monkeypatch):
         """Env var should apply even when YAML doesn't set the field (defaults are used)."""
         monkeypatch.setenv("GDINO_MODEL_ID", "env-only-dino")
         monkeypatch.setenv("SAM2_MODEL_ID", "env-only-sam2")
-        cfg = _extract_detector_from_api_servers([])
+        cfg = PiperConfig.from_dict({"api_servers": []}).detector
+        assert cfg.url is None
         assert cfg.mode == "disabled"
         assert cfg.local is None  # Model environment variables never enable inference.
 

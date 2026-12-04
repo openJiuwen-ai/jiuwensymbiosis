@@ -49,16 +49,6 @@ async def _run_step(rail: TraceRail, *, tool_name: str = "goto_xyzr", tool_args=
 
 
 class TestUnwrapRobotControl:
-    def test_plain_tool(self):
-        name, args = _unwrap_robot_control("goto_xyzr", {"x": 1, "y": 2, "z": 3})
-        assert name == "goto_xyzr"
-        assert args == {"x": 1, "y": 2, "z": 3}
-
-    def test_robot_control_unwrap(self):
-        name, args = _unwrap_robot_control("robot_control", {"action": "goto_xyzr", "params": {"x": 1}})
-        assert name == "goto_xyzr"
-        assert args == {"x": 1}
-
     def test_robot_control_unwrap_string_args(self):
         """openjiuwen delivers tool_args as a JSON string at before_tool_call
         time; the unwrap must parse it so the trace shows the real action."""

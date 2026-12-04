@@ -5,6 +5,7 @@
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import httpx
@@ -13,6 +14,7 @@ import pytest
 
 from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled
 from jiuwensymbiosis.agent.fast import runner
+from jiuwensymbiosis.agent.fast.realtime import tracking
 from jiuwensymbiosis.agent.fast.realtime.servo import ServoResult
 from jiuwensymbiosis.agent.fast.realtime.tracking import BackgroundTracker
 from jiuwensymbiosis.agent.fast.runner import _detect_once, direct_executor
@@ -141,12 +143,39 @@ def test_service_failure_during_tracker_shutdown_aborts_sequence(monkeypatch, op
 
 def test_successful_tracking_waits_for_healthy_slow_detection(monkeypatch):
     token = CancelToken()
+    entered, release = threading.Event(), threading.Event()
+    begin_stop = threading.Event()
     motions, calls = [], []
 
     def detect(name):
         calls.append(name)
-        time.sleep(2.3)  # Within the 8-second tracking budget, beyond the old 2-second join.
+        if len(calls) > 1:
+            entered.set()
+            release.wait()
         return {"ok": True, "position": [100.0, 100.0, 100.0], "grasp_z": 80.0}
+
+    real_stop = BackgroundTracker.stop
+
+    def stop(tracker, **kwargs):
+        begin_stop.wait()
+        worker = tracker._thread
+        assert worker is not None
+        real_join = worker.join
+        started = time.monotonic()
+        elapsed = 0.0
+
+        def join(timeout):
+            nonlocal elapsed
+            elapsed += timeout
+            # Complete past the old two-second cap, within the real tracking budget.
+            if elapsed >= 2.25:
+                release.set()
+                real_join(timeout=1)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(tracking, "time", SimpleNamespace(monotonic=lambda: started + elapsed))
+            patch.setattr(worker, "join", join)
+            real_stop(tracker, **kwargs)
 
     session = SimpleNamespace(
         api=SimpleNamespace(
@@ -158,20 +187,28 @@ def test_successful_tracking_waits_for_healthy_slow_detection(monkeypatch):
         env=SimpleNamespace(capabilities=frozenset({"motion.servo"}), holding_payload=False),
         cancel_token=token,
     )
+    monkeypatch.setattr(BackgroundTracker, "stop", stop)
     monkeypatch.setattr(runner, "_prescan", lambda *args: {})
-    try:
-        result = runner.run_sequence(
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        run = pool.submit(
+            runner.run_sequence,
             session,
             [ActionStep(TRACK_DETECT, {"object_name": "box"}, bind="box")],
             executor=lambda *args: {"ok": True},
         )
-        assert len(calls) >= 2
-        assert result["ok"] is True
-        assert motions == []
-        assert not token.pending_work
-        assert not token.is_set()
-    finally:
-        assert token.wait_for_idle(4)
+        try:
+            assert entered.wait(timeout=10), "second detection did not start"
+            begin_stop.set()
+            result = run.result(timeout=10)
+            assert result["ok"] is True, result
+            assert release.is_set()
+            assert motions == []
+            assert not token.pending_work
+            assert not token.is_set()
+        finally:
+            begin_stop.set()
+            release.set()
+            token.wait_for_idle(4)
 
 
 @pytest.mark.parametrize("op", [TRACK_DETECT, TRACK_GRASP])

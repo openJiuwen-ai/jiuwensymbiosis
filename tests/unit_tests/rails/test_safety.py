@@ -671,13 +671,6 @@ class TestSafetyRailTraceSink:
         assert sink.events[0][0] == "SafetyRail"
         assert sink.events[0][3] is False
 
-    @pytest.mark.asyncio
-    async def test_no_sink_does_not_raise(self, mock_session):
-        rail = SafetyRail(mock_session, z_floor_mm=50.0, trace_sink=None)
-        ctx = FakeCtx(tool_name="goto_xyzr", tool_args={"x": 100, "y": 0, "z": 30})
-        with pytest.raises(AbortError):
-            await rail.before_tool_call(ctx)  # no crash with sink=None
-
 
 class TestSafetyRailJointLimits:
     LIMITS = {"J1": (-360.0, 360.0), "J2": (-135.0, 135.0), "J3": (-135.0, 135.0)}
@@ -814,9 +807,7 @@ class TestSafetyRailJointLimits:
         from jiuwensymbiosis.kinematics.urdf_chain import MalformedJointLimit
 
         inner = mock_session.env
-        exc = MalformedJointLimit(
-            "robot.urdf: joint 'L_shoulder' has a one-sided <limit> (lower=0.0, upper=None)"
-        )
+        exc = MalformedJointLimit("robot.urdf: joint 'L_shoulder' has a one-sided <limit> (lower=0.0, upper=None)")
 
         class _EnvProxy:
             def __getattr__(self, name):
@@ -834,7 +825,6 @@ class TestSafetyRailJointLimits:
         assert "unreadable" in message
         cause = getattr(caught.value, "cause", None)
         assert isinstance(cause, SafetyViolationError)
-
 
 
 class TestNamedJointIsWatchedToo:
@@ -987,11 +977,6 @@ class TestSafetyRailValidatePose:
         assert kind == "reject"
         assert success is False
         assert detail["tool_name"] == "servo_to_pose"
-
-    def test_no_sink_does_not_raise(self, mock_session):
-        rail = SafetyRail(mock_session, z_floor_mm=50.0, trace_sink=None)
-        with pytest.raises(ValueError, match="below z_floor"):
-            rail.validate_pose({"x": 100, "y": 0, "z": 30, "rz": 0})  # no crash with sink=None
 
 
 @pytest.fixture

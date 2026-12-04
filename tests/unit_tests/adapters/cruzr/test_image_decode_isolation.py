@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -64,7 +65,7 @@ def test_standalone_load_succeeds(path):
     assert _load_by_path(path) is not None
 
 
-def test_wheel_worker_bootstrap_path_points_at_diff_drive():
+def test_wheel_worker_bootstrap_path_points_at_diff_drive(monkeypatch):
     """The worker's ``parents[N]`` walk must still land on diff_drive.py.
 
     It is a hand-written relative path, so a directory move silently breaks it at
@@ -72,8 +73,11 @@ def test_wheel_worker_bootstrap_path_points_at_diff_drive():
     workers moved under ``adapters/cruzr/ros2/``.
     """
     worker = Path(__file__).resolve().parents[4] / "jiuwensymbiosis/adapters/cruzr/ros2/wheel_worker.py"
-    resolved = worker.resolve().parents[3] / "motion" / "diff_drive.py"
-    assert resolved == Path(diff_drive.__file__).resolve()
+    for ros_module in ("rclpy", "rclpy.qos", "mc_task_msgs.msg", "nav_msgs.msg", "sensor_msgs.msg"):
+        monkeypatch.setitem(sys.modules, ros_module, None)
+    loaded_worker = _load_by_path(worker)
+    assert loaded_worker.dd is not diff_drive
+    assert Path(loaded_worker.dd.__file__).resolve() == Path(diff_drive.__file__).resolve()
 
 
 def test_standalone_load_decodes_rgb8():

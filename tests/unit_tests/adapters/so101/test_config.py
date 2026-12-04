@@ -302,31 +302,14 @@ class TestDetectorConfig:
                 "api_servers": [
                     {
                         "_target_": "jiuwensymbiosis.serving.grounding_dino_sam2_server.main",
-                        "host": "127.0.0.1",
-                        "port": 9000,
-                    },
-                ],
-            }
-        )
-        assert cfg.detector.url == "http://127.0.0.1:9000"
-        assert cfg.detector.spawn is True
-        assert cfg.detector.port == 9000
-
-    def test_spawn_address_is_derived_from_url(self):
-        # The extractor builds url="http://localhost:9123"; DetectorServerConfig
-        # __post_init__ then derives host/port back from that url (spawn=True).
-        cfg = So101Config.from_dict(
-            {
-                **_base_kwargs(camera_serial="camera"),
-                "api_servers": [
-                    {
-                        "_target_": "jiuwensymbiosis.serving.grounding_dino_sam2_server.main",
                         "host": "localhost",
                         "port": 9123,
                     },
                 ],
             }
         )
+        assert cfg.detector.url == "http://localhost:9123"
+        assert cfg.detector.spawn is True
         assert cfg.detector.host == "localhost"
         assert cfg.detector.port == 9123
 

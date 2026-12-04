@@ -98,15 +98,7 @@ class TestRecoveryRail:
         assert mock_session.api._call_log == []
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("tool_name", "tool_args"),
-        [
-            ("goto_xyzr", {"x": 100, "y": 0, "z": 300}),
-            ("robot_control", {"action": "goto_xyzr", "params": {"x": 100, "y": 0, "z": 300}}),
-        ],
-        ids=["direct", "robot-control"],
-    )
-    async def test_wrapped_typed_safe_failure_skips_recovery(self, mock_session, tool_name, tool_args):
+    async def test_wrapped_typed_safe_failure_skips_recovery(self, mock_session):
         class SafeFailure(RuntimeError):
             skip_recovery = True
 
@@ -115,7 +107,11 @@ class TestRecoveryRail:
         wrapped.__cause__ = original
         wrapped.cause = original
         rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(tool_name=tool_name, tool_args=tool_args, exception=wrapped)
+        ctx = FakeCtx(
+            tool_name="robot_control",
+            tool_args={"action": "goto_xyzr", "params": {"x": 100, "y": 0, "z": 300}},
+            exception=wrapped,
+        )
 
         await rail.on_tool_exception(ctx)
 

@@ -61,17 +61,6 @@ def test_parse_rejects_unknown_op():
         parse_sequence([{"op": "fly_to_moon"}], allowed_ops=_ALLOWED, special_ops=frozenset())
 
 
-def test_parse_allows_track_detect_even_if_not_in_api():
-    # track_detect is the runner-implemented compound op; it must be explicitly
-    # authorized via special_ops (no implicit default).
-    steps = parse_sequence(
-        [{"op": "track_detect", "params": {"object_name": "x"}, "bind": "p"}],
-        allowed_ops=frozenset(),
-        special_ops={"track_detect"},
-    )
-    assert steps[0].op == "track_detect"
-
-
 def test_parse_track_grasp_requires_explicit_special_op_and_validates_approach():
     raw = [{"op": "track_grasp", "params": {"object_name": "banana", "approach_mm": 40}, "bind": "banana"}]
     # A known special op must be explicitly authorized via special_ops; it

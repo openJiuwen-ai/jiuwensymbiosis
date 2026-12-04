@@ -26,6 +26,7 @@ from jiuwensymbiosis.adapters.so101.config import So101Config
 from jiuwensymbiosis.adapters.so101.env import So101Env
 from jiuwensymbiosis.adapters.so101.geometry import So101Pose
 from jiuwensymbiosis.adapters.so101.lowlevel import ARM_JOINT_ORDER, So101PreDispatchError
+from jiuwensymbiosis.errors import error_code
 
 _ARM_LIMITS = {
     "shoulder_pan": (-90.0, 90.0),
@@ -495,6 +496,13 @@ class TestSo101ApiDelegates:
         api.goto_xyzr(10.0, 20.0, 30.0, orientation_policy="grasp")
         pose = [c for c in driver.log if c[0] == "move"][0][1]
         assert (pose.rx, pose.ry, pose.rz) == (150.0, -12.0, 80.0)
+
+    def test_goto_xyzr_rejects_nonnumeric_orientation_before_motion(self):
+        api, _env, driver = _build_api()
+        with pytest.raises(So101PreDispatchError, match="orientation overrides must be numeric") as exc_info:
+            api.goto_xyzr(10.0, 20.0, 30.0, r="bad")
+        assert error_code(exc_info.value) == ""
+        assert not any(call[0] == "move" for call in driver.log)
 
     def test_goto_xyzr_grasp_policy_requires_calibration(self):
         api, _env, _driver = _build_api()

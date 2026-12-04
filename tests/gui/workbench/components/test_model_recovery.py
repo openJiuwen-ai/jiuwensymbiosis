@@ -51,7 +51,9 @@ def recovery_page(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("invalid", ["agent: [invalid]\n", "model:\n  api_base: null\n"])
-async def test_bad_prefill_keeps_drop_recovery_and_strict_start_validation(recovery_page, monkeypatch, invalid):
+async def test_bad_prefill_keeps_drop_recovery_and_strict_start_validation(
+    recovery_page, monkeypatch, invalid, drop_yaml
+):
     original = _VALID_YAML + invalid
     page, source = recovery_page(original)
     await page._models._restore_model()
@@ -59,11 +61,6 @@ async def test_bad_prefill_keeps_drop_recovery_and_strict_start_validation(recov
     assert "任务配置" in page._models._config_status.text
     assert page._models._active is None
     assert source.read_text(encoding="utf-8") == original
-    assert any(
-        "drop" in listener.type
-        for element in page._tabs.client.elements.values()
-        for listener in element._event_listeners.values()
-    )
     engine = Mock()
     monkeypatch.setattr(layout_module, "RunEngine", engine)
     page._start_run(page._state.current_task)
@@ -82,7 +79,7 @@ async def test_bad_prefill_keeps_drop_recovery_and_strict_start_validation(recov
     assert ui.notify.call_args.kwargs["type"] == "negative"
     page._state.engine = None
 
-    page._on_yaml_dropped(SimpleNamespace(args=[{"name": "fixed.yaml", "text": _VALID_YAML}]))
+    drop_yaml(page, "fixed.yaml", _VALID_YAML)
     assert page._drop_dialog.value
     page._confirm_drop()
     page._models._import_model()

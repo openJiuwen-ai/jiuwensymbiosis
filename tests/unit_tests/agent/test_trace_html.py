@@ -9,6 +9,8 @@ import base64
 import html as html_module
 import re
 
+from PIL import Image
+
 from jiuwensymbiosis.agent import trace_html
 from jiuwensymbiosis.agent.trace_html import render_trace_html
 
@@ -235,34 +237,31 @@ class TestRenderTraceHtml:
         assert 'class="logo"' in payload
 
     def test_before_after_frames_side_by_side(self, tmp_path):
-        # initial_frame_path + two steps each with a frame → step1's before is
-        # the initial frame, step2's before is step1's after-frame. Each step
-        # card renders two <img> (before + after), both base64-inlined.
-        init_frame = tmp_path / "step_000.jpg"
-        init_frame.write_bytes(b"INITJPEG")
-        f1 = tmp_path / "step_001.jpg"
-        f1.write_bytes(b"FRAME1JPEG")
-        f2 = tmp_path / "step_002.jpg"
-        f2.write_bytes(b"FRAME2JPEG")
-        t = {
-            "conversation_id": "conv-x",
-            "robot_name": "piper",
-            "query": "q",
-            "initial_frame_path": str(init_frame),
-            "entries": [
-                {"step": 1, "tool_name": "goto_xyzr", "input_params": {"x": 1}, "success": True, "frame_path": str(f1)},
-                {"step": 2, "tool_name": "close_gripper", "input_params": {}, "success": True, "frame_path": str(f2)},
-            ],
-        }
-        html = render_trace_html(t)
-        assert _jpeg_data_uri(b"INITJPEG") in html
-        assert _jpeg_data_uri(b"FRAME1JPEG") in html
-        assert _jpeg_data_uri(b"FRAME2JPEG") in html
-        # Step 2's before-frame is step 1's after-frame (FRAME1) — already
-        # asserted above; the initial frame only appears in step 1's before.
-        # Each step card has a before + after label.
-        assert html.count('class="frame-label">before') == 2
-        assert html.count('class="frame-label">after') == 2
+        frames = [tmp_path / f"step_{step}.jpg" for step in range(3)]
+        for frame, color in zip(frames, ("red", "green", "blue"), strict=True):
+            Image.new("RGB", (2, 2), color).save(frame)
+        trace = _sample_trace()
+        trace["initial_frame_path"] = str(frames[0])
+        for entry, frame in zip(trace["entries"], frames[1:], strict=True):
+            entry["frame_path"] = str(frame)
+
+        report = render_trace_html(trace)
+        assert report.count('class="frame-label">before') == 2
+        assert report.count('class="frame-label">after') == 2
+        buttons = [
+            (attributes, body)
+            for attributes, body in re.findall(r"<button\b([^>]*)>(.*?)</button>", report, re.S)
+            if 'class="frame-zoom"' in attributes
+        ]
+        expected = [
+            (1, "before", frames[0]),
+            (1, "after", frames[1]),
+            (2, "before", frames[1]),
+            (2, "after", frames[2]),
+        ]
+        for (attributes, body), (step, label, frame) in zip(buttons, expected, strict=True):
+            assert f'data-step="{step}"' in attributes and f'data-label="{label}"' in attributes
+            assert "<img " in body and f'src="{_jpeg_data_uri(frame.read_bytes())}"' in body
 
     def test_no_initial_frame_step1_before_missing(self, tmp_path):
         # No initial_frame_path: step 1's before-slot has no raw path → renders
@@ -329,25 +328,6 @@ class TestRenderTraceHtml:
         assert '<i style="width:' in html
         # Slowest step (step 2, 1.2s) fills 100%; step 1 (0.8s) is ~67%.
         assert "width:100%" in html
-
-    def test_frame_zoom_wraps_image(self, tmp_path):
-        # The <img> is wrapped in <button class="frame-zoom"> carrying the
-        # step + label data the lightbox reads on click.
-        f1 = tmp_path / "step_001.jpg"
-        f1.write_bytes(b"FRAME1JPEG")
-        t = {
-            "conversation_id": "conv-x",
-            "robot_name": "piper",
-            "entries": [
-                {"step": 1, "tool_name": "goto_xyzr", "input_params": {}, "success": True, "frame_path": str(f1)},
-            ],
-        }
-        html = render_trace_html(t)
-        assert '<button class="frame-zoom"' in html
-        assert 'data-step="1"' in html
-        assert 'data-label="after"' in html
-        # The base64 img still lives inside the button.
-        assert _jpeg_data_uri(b"FRAME1JPEG") in html
 
     def test_lightbox_dialog_present(self):
         html = render_trace_html(_sample_trace())

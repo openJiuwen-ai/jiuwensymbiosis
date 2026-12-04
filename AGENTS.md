@@ -356,7 +356,7 @@ templates/xxx_adapter/    # Adapter skeleton for new hardware
 tests/
   unit_tests/             # Core/domain tests; mirrors jiuwensymbiosis package structure
   gui/                    # Launcher and workbench GUI tests (requires .[gui] for page collection)
-  mocks/                  # MockApi, MockArmEnvWrapper, MockPiperDriver, MockDualArm*, MockScene
+  mocks/                  # API, dual-arm, detector and scene test doubles
   integration/            # Hardware/GPU-dependent tests
 scripts/validate_adapter.py  # Static compatibility checker for new adapters
 scripts/smoke_test_adapter.py # Runtime smoke test: drive each action with a stub driver
