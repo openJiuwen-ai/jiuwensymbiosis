@@ -67,7 +67,13 @@ class XxxApi(BaseRobotApi):
 
     @implements(MOVE_DIRECTION)
     def move_direction(self, direction: str, distance_mm: float) -> dict:
-        """Relative nudge with a bounds check — generic, nothing to write."""
+        """Relative nudge with a bounds check — generic, nothing to write.
+
+        A body with a tool offset must provide or use ``BaseRobotApi.flange_to_tip``
+        (the default rotates ``tool_offset_mm`` along the flange's local +Z).
+        Override that method only when the tool axis or Euler convention
+        differs; do not invent a second private name.
+        """
         return defaults.move_direction(self, direction, distance_mm)
 
     @implements(GET_HOME_POSE)
@@ -91,8 +97,9 @@ class XxxApi(BaseRobotApi):
         }
 
     @implements(GOTO_XYZR)
-    def goto_xyzr(self, x: float, y: float, z: float, r: float | None = None,
-                  orientation_policy: Literal["top_down"] = "top_down") -> None:
+    def goto_xyzr(
+        self, x: float, y: float, z: float, r: float | None = None, orientation_policy: Literal["top_down"] = "top_down"
+    ) -> None:
         """Move the tip to an absolute pose; ``orientation_policy`` picks the tilt.
 
         The generic default (``defaults.goto_xyzr``) does ``top_down`` and ``preserve``, so

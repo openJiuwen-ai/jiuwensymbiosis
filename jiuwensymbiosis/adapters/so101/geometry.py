@@ -2,8 +2,8 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """Pure coordinate conversions for the SO-101 adapter.
 
-All public angles are **Euler angles in degrees** (intrinsic XYZ, scipy
-``Rotation.from_euler("xyz", ...)``), matching the framework convention used by
+All public angles are **Euler angles in degrees** (extrinsic XYZ, scipy
+``Rotation.from_euler("xyz", ...)``, ``R = Rz@Ry@Rx``), matching the framework convention used by
 the motion mixins and the Piper adapter; all public translations are in
 **millimetres**. The internal SE(3) matrix uses **metres** for translation and a
 3x3 rotation matrix, matching :class:`lerobot.model.kinematics.RobotKinematics`,
@@ -17,7 +17,7 @@ targets. This adapter calls ``RobotKinematics`` FK/IK directly and sends joint
 actions, so ``ee.*`` has no place on the command path.
 
 Rotation handling uses :class:`scipy.spatial.transform.Rotation` via the
-intrinsic-XYZ Euler representation (degrees). The axis order ``"xyz"`` matches
+extrinsic-XYZ Euler representation (degrees). The axis order ``"xyz"`` matches
 ``jiuwensymbiosis.adapters.piper.geometry._RPY_AXES`` so the two adapters share
 one Euler convention; multi-axis ``rx/ry/rz`` are interpreted consistently
 across the framework.
@@ -39,16 +39,16 @@ __all__ = [
 ]
 
 _MM_PER_M = 1000.0
-# Intrinsic XYZ Euler, matching the Piper adapter's _RPY_AXES so rx/ry/rz mean
+# Extrinsic XYZ Euler (R = Rz @ Ry @ Rx), matching the Piper adapter's _RPY_AXES so rx/ry/rz mean
 # the same thing across adapters.
 _EULER_AXES = "xyz"
 
 
 @dataclass(frozen=True)
 class So101Pose:
-    """SO-101 pose: translation in mm, rotation as intrinsic-XYZ Euler degrees.
+    """SO-101 pose: translation in mm, rotation as extrinsic-XYZ Euler degrees.
 
-    ``rx``/``ry``/``rz`` are intrinsic XYZ Euler angles in degrees (scipy
+    ``rx``/``ry``/``rz`` are extrinsic XYZ Euler angles in degrees (scipy
     ``Rotation.from_euler("xyz", [rx, ry, rz], degrees=True)``), matching the
     framework-wide convention (see the motion mixins and the Piper adapter).
     This is NOT a rotation vector — multi-axis values compose as Euler, not as
@@ -80,7 +80,7 @@ def pose_mm_deg_to_matrix_m(pose: So101Pose) -> np.ndarray:
     """Convert a :class:`So101Pose` (mm / XYZ-Euler deg) to a 4x4 SE(3) (m / matrix).
 
     Translation is divided by 1000 (mm -> m). Rotation is built from the
-    intrinsic-XYZ Euler angles in degrees. Returns a float64 4x4 matrix.
+    extrinsic-XYZ Euler angles in degrees. Returns a float64 4x4 matrix.
     """
     if not isinstance(pose, So101Pose):
         raise TypeError(f"pose must be a So101Pose, got {type(pose).__name__}.")
@@ -99,7 +99,7 @@ def matrix_m_to_pose_mm_deg(matrix: np.ndarray) -> So101Pose:
 
     Inverse of :func:`pose_mm_deg_to_matrix_m`. Translation is multiplied by
     1000 (m -> mm). Rotation is read from the leading 3x3 and emitted as
-    intrinsic-XYZ Euler angles in degrees (each in ``[-180, 180]``).
+    extrinsic-XYZ Euler angles in degrees (each in ``[-180, 180]``).
     """
     arr = np.asarray(matrix, dtype=float)
     if arr.shape != (4, 4):

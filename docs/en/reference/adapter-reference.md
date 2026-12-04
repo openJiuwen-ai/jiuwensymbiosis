@@ -96,7 +96,7 @@ Key semantics:
 - base verbs use **metres** (detections are millimetres) and return `{ok, reason, ...}`;
 - `grab_frames()` returns aligned `(rgb_uint8, depth_m_float32)` or `None`;
 - `close()` must be idempotent.
-- Failure classification: a pre-dispatch rejection raises `SafetyViolationError` (default `skip_recovery=True`, so RecoveryRail neither releases nor homes); a violation observed only after commands were sent (such as tracking) must raise an error that explicitly declares `skip_recovery = False` so RecoveryRail still releases/homes.
+- Failure classification: a pre-dispatch rejection raises `SafetyViolationError` (default `skip_recovery=True`, so RecoveryRail neither releases nor homes). Api-layer shared defaults use the equally marked `ValueError` subclass `PreDispatchRefusal` (`code = SAFETY_REJECTED`, the literal `"safety_rejected"`, `skip_recovery=True`) for the same class of pre-dispatch refusals. A violation observed only after commands were sent (such as tracking) must raise an error that explicitly declares `skip_recovery = False` so RecoveryRail still releases/homes.
 
 The named `VisionDriver` Protocol currently covers only eye-in-hand calibration. Eye-to-hand adapters such as SO-101 expose `tf_base_cam` and `calibration` through body-specific structured interfaces and declare the `vision.eye_to_hand` marker; there is no standalone named eye-to-hand Protocol yet.
 
@@ -132,7 +132,7 @@ Env properties:
 | `workspace_bounds` | `None` | SafetyRail, `(xmin,ymin,xmax,ymax)` |
 | `joint_limits` | `None` | SafetyRail, key order matches joint index |
 | `home_pose` | `None` | Api `get_home_pose()` |
-| `tool_offset_mm` | `0.0` | TIP↔FLANGE geometry |
+| `tool_offset_mm` | `0.0` | TIP↔FLANGE geometry; non-numeric or non-finite values are refused |
 | `joint_units` | `None` | `move_joint`/observed joint unit (`"deg"`/`"rad"`; unstated means unknown) |
 | `default_orientation_policy` | `None` | Default tilt `goto_xyzr` applies when omitted |
 | `base_step_limits` | `None` | SafetyRail, `(max|translation|m, max|turn|rad)` per base command |
@@ -141,6 +141,8 @@ Env properties:
 | `holding_payload` | Not provided | On a motion/grasp failure, a held payload suppresses only the release; homing still runs (preferring `recovery_home`) |
 | `cameras` | `(None,)` | Perceivable cameras (best-first); `grab_calibrated_frame(camera)` |
 | `urdf_path`/`arm_chains`/`arm_joints` | `None` | Derive `planning.reachability`; joints each arm actuates |
+
+For the SafetyRail envelope properties in the table above, `None` means the check is off; a non-`None` but malformed or non-finite value is refused (fail-closed), not degraded to a skip.
 
 Default delegations:
 
@@ -164,6 +166,10 @@ The Api subclasses `BaseRobotApi` and binds each action with `@implements(SPEC)`
 | TIP/FLANGE, pose, or field-name difference | Override the method body |
 | Body-specific semantics needed | Still `@implements(SPEC)`; the contract comes from the spec, the implementation only says "how" |
 | A capability outside the vocabulary | Complete the capability-extension contract first, then add the action (`ActionSpec` in `api/actions.py` + `@implements` on the Api) |
+
+`BaseRobotApi.flange_to_tip(flange)` is the tip-conversion contract: its input is the flange target SafetyRail or `direction_target` resolved, and it must return a mapping with numeric `x`, `y` and `z`. The base default rotates `env.tool_offset_mm` along the flange's local +Z into the base frame (the same `tip_offset_in_base` math Piper uses). For a hanging tool (rx=180, ry=0) this is still numerically `z - tool_offset_mm`. The default Euler convention is extrinsic xyz (`R = Rz@Ry@Rx`, SciPy `Rotation.from_euler("xyz", …, degrees=True)`); missing `rx`/`ry` default to 180/0. A body whose tool axis or Euler convention differs must override it. SafetyRail still refuses `move_direction` when a tool offset is set and no callable `flange_to_tip` is available at all (for example a test double that is not a `BaseRobotApi`). The rail-approved target is handed to the action only through `defaults.move_direction` (or an explicit `resolved_target=`). An override of `move_direction` that does not consume that target does not get this guarantee.
+
+When `watch_tools` is given to `SafetyRail`, it replaces the derived watch set entirely; an empty set watches nothing. Leaving `move_direction` out disables its rail-side absolute envelope check; the action still runs and resolves its own target.
 
 `@implements` attaches a `ToolMeta` (spec + `input_params`, the call schema derived from this body's signature); a signature that cannot accept a parameter the spec promises raises `ContractViolation` at import time. Bring-up, calibration and debug views are **not** actions: leave them undecorated and drive them from `scripts/`.
 

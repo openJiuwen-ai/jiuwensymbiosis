@@ -4,7 +4,7 @@ This page describes Piper's contract after the tool-offset fix. Positions use mm
 
 ## Tool transform
 
-`tool_offset_mm = L` is a non-negative tool extension along **flange-local +Z**. Readback, commands, and driver checks share `adapters/piper/geometry.py:tip_offset_in_base`:
+`tool_offset_mm = L` is a non-negative tool extension along **flange-local +Z**. Readback, commands, and driver checks share `utils/geometry.py:tip_offset_in_base` (Piper's `adapters/piper/geometry.py` only re-exports it):
 
 ```text
 R = Rz(rz) @ Ry(ry) @ Rx(rx)
@@ -29,7 +29,7 @@ For `L=95` and TIP target `(200, 20, 100)`, yaw=0 gives flange `(247.5, 20, 182.
 |---|---|
 | `api.get_pose()` / `api.get_home_pose()` | TIP; home uses its stored target orientation |
 | `api.goto_xyzr()` / `api.servo_to_tip()` | TIP targets at the fixed tilt above |
-| `api.move_direction()` | Translation along base axes, preserving full live orientation; precheck and returned `pose` use TIP |
+| `api.move_direction()` | Translation along base axes, preserving full live orientation; precheck and returned `pose` use TIP; SafetyRail resolves that same TIP target for the envelope check on the rail path |
 | `env.get_observation().pose` | TIP, also used by planning state, the state CLI, and trace poses |
 | `env.get_observation().extra["flange_pose"]` | Raw FLANGE pose from the same sample |
 | `env.get_flange_pose()` / `env.home_pose` / `driver.home_pose` | FLANGE |
@@ -41,7 +41,7 @@ Without a calibration object anchor, `home_pose_xyzrxryrz_mm_deg` is already FLA
 
 Initialization diagnoses home against the same target bounds and command quantization: static configuration homes are checked before CAN prechecking; startup snapshots and homes inheriting live orientation are checked after readback. An out-of-bounds home logs the specific reason and warns that ordinary and recovery homing will be rejected, while preserving connection for observation or joint calibration. Malformed or non-finite configuration still rejects initialization. Diagnosis does not modify home or replace checks on each `home()` call. Passing does not guarantee IK reachability or a collision-free return path.
 
-`move_direction()` derives its target from one live flange sample, preserves rx/ry/rz, then converts it to TIP for prechecking. `env.move_to_flange()` and raw flange servo share pose normalization: native `FlangePose`, `Mapping` (including read-only mappings), and attribute objects are accepted. Fields are x/y/z/rx/ry/rz; `r` aliases yaw, with `rz` taking precedence when both are supplied. Blocking motion requires complete position and orientation; servo alone may fill missing orientation from one live sample. Normalizing a complete target never requires readback. Calibration still uses the separate flange read/write interfaces.
+`move_direction()` derives its target from one live flange sample, preserves rx/ry/rz, then converts it to TIP for prechecking. On the SafetyRail path the rail resolves that same target, envelope-checks it, and hands it to the action. `env.move_to_flange()` and raw flange servo share pose normalization: native `FlangePose`, `Mapping` (including read-only mappings), and attribute objects are accepted. Fields are x/y/z/rx/ry/rz; `r` aliases yaw, with `rz` taking precedence when both are supplied. Blocking motion requires complete position and orientation; servo alone may fill missing orientation from one live sample. Normalizing a complete target never requires readback. Calibration still uses the separate flange read/write interfaces.
 
 `api.servo_to_tip()` requires a mapping with complete, non-None XYZ coordinates. Missing fields raise a descriptive error before readback or dispatch. TIP and FLANGE entry points share yaw-alias resolution, while each caller supplies live orientation only when needed.
 
@@ -53,7 +53,7 @@ Cartesian commands always use MOVE_P and do not promise a straight path. The dri
 
 - `z_min_safe` always means the **target TIP Z floor**: `anchor_z + z_safe_margin_mm` with an anchor, otherwise `z_min_safe_mm`, regardless of home storage. It is not a whole-robot collision plane and need not equal an object's top surface. With the tool pointing upward, flange Z below this value alone does not reject a target whose TIP and other target bounds comply.
 - The driver checks TIP Z using the **target orientation**. Tilted tools no longer incur an unnecessarily conservative full-length L floor. A `grasp_z` clamped to this floor by `get_grasp_info_simple()` is commandable when the other bounds also hold.
-- X/Y bounds apply to both TIP and FLANGE; `z_max_mm` applies to FLANGE. `None` disables one side. When both sides are configured, `min <= max` is required; reversed bounds are rejected before CAN connection. Violations raise `SafetyViolationError` with code `safety_rejected` before `EndPoseCtrl`, replacing silent clamping. The servo controller reports `stopped` with this error code.
+- X/Y bounds apply to both TIP and FLANGE; `z_max_mm` applies to FLANGE. `None` disables one side. When both sides are configured, `min <= max` is required; reversed bounds are rejected before CAN connection. Violations raise `SafetyViolationError` with code `SAFETY_REJECTED` (the literal `"safety_rejected"`) before `EndPoseCtrl`, replacing silent clamping. The servo controller reports `stopped` with this error code.
 - `flange_z_min_safe = z_min_safe + L` is a conservative full-length reference for satisfying the TIP floor, not a clearance derived from flange or gripper geometry. Actual commands use full target orientation and may accept a lower flange target that still satisfies the TIP floor.
 - SDK command resolution is 0.001 mm / 0.001°. The original request and encoded target are both checked. Near the TIP floor, Z rounds toward safety using the encoded orientation. If rounding violates the ceiling or XY bounds, the driver rejects the command instead of compensating along other axes.
 - Raw flange servo accepts `FlangePose`, `Mapping` (including read-only mappings), and attribute objects. Mappings/attribute objects require complete XYZ; only missing orientation fields come from live readback, whose failure rejects the command. Missing XYZ or unrecognized objects raise an error instead of substituting the current pose. Complete targets do not require readback.

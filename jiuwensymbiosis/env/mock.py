@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -138,6 +139,20 @@ class MockArmEnv(BaseRobotEnv):
         """Return to the home pose."""
         self._pose = dict(self._home)
         self._move_log.append(dict(self._pose))
+
+    def get_flange_pose(self) -> Any:
+        """Return the current pose as a flange-frame attr object (tip == flange)."""
+        pose = self._pose
+        r = float(pose.get("r", pose.get("rz", 0.0)))
+        return SimpleNamespace(
+            x=float(pose["x"]),
+            y=float(pose["y"]),
+            z=float(pose["z"]),
+            rx=float(pose.get("rx", 180.0)),
+            ry=float(pose.get("ry", 0.0)),
+            rz=float(pose.get("rz", r)),
+            r=r,
+        )
 
     @property
     def home_pose(self) -> dict[str, float]:
