@@ -107,31 +107,59 @@ def solve_arm_ik(
     chain rooted at ``base_link`` contains the torso joints too, and solving them here would
     let a grasp quietly re-pose the body.
 
-    Dispatches to the pinocchio solver (analytic Jacobian + random restarts) when pinocchio is
-    importable and the chain carries its URDF path/leaf; otherwise falls back to the retained
-    legacy DLS. ``q_init`` warm-starts either solver.
+    Dispatches by chain capability. Pinocchio (analytic Jacobian + random restarts) runs
+    when it is importable, the chain carries its URDF path and leaf, and every commanded
+    joint has ``nq == 1``. A joint with ``nq != 1`` (URDF continuous is cos/sin) does not
+    enter that solver: it writes ``idx_q`` as a scalar angle. That case uses DLS directly,
+    not an exception from a missing limit key. ``q_init`` warm-starts either solver.
+
+    The search window is parsed once and reused. DLS keeps ``check_collision``
+    even when a joint has ``nq != 1``: the collision write stores those
+    joints as ``(cos θ, sin θ)``. Pinocchio pose IK is still skipped on
+    that chain, because that solver itself writes ``idx_q`` as a scalar.
     """
     from jiuwensymbiosis.kinematics import ik_pinocchio as _pik
 
     init = q_init if q_init is not None else {j: q_fixed.get(j, 0.0) for j in joint_names}
-    if _pik.pin_available() and getattr(chain, "urdf_path", "") and getattr(chain, "leaf_link", ""):
-        try:
-            return _pik.solve_pose_ik_pin(
-                chain.urdf_path, joint_names, chain.leaf_link, chain.limits(),
-                tgt.pos_m, approach_target=tgt.approach, paddle_target=tgt.paddle,
-                tool_approach_local=tgt.approach_local, tool_paddle_local=tgt.paddle_local,
-                tcp_offset_local=tgt.tcp_offset_local, q_fixed=q_fixed, q_init=init,
-                pos_tol_m=pos_tol_m, max_iters=min(max_iters, 200), n_restarts=n_restarts,
-                check_collision=check_collision, package_dir=package_dir,
+    bounds = chain.ik_search_bounds()
+    dls_collision = bool(check_collision)
+    pin_ready = bool(_pik.pin_available() and getattr(chain, "urdf_path", "") and getattr(chain, "leaf_link", ""))
+    if pin_ready:
+        capability = _pik.scalar_angle_capability(chain.urdf_path, joint_names, q_fixed)
+        if capability == "non_scalar":
+            detail = _pik.scalar_angle_non_scalar_detail(chain.urdf_path, joint_names, q_fixed)
+            logger.warning(
+                "pinocchio IK skipped: a commanded joint is not a scalar angle%s; "
+                "using DLS with the self-collision gate",
+                f" ({detail})" if detail else "",
             )
-        except Exception as exc:  # never let IK-backend errors abort a grasp; fall back
-            logger.warning("pinocchio IK failed (%s); falling back to legacy DLS", exc)
+        else:
+            try:
+                return _pik.solve_pose_ik_pin(
+                    chain.urdf_path, joint_names, chain.leaf_link, bounds,
+                    tgt.pos_m, approach_target=tgt.approach, paddle_target=tgt.paddle,
+                    tool_approach_local=tgt.approach_local, tool_paddle_local=tgt.paddle_local,
+                    tcp_offset_local=tgt.tcp_offset_local, q_fixed=q_fixed, q_init=init,
+                    pos_tol_m=pos_tol_m, max_iters=min(max_iters, 200), n_restarts=n_restarts,
+                    check_collision=check_collision, package_dir=package_dir,
+                )
+            except _pik.PinocchioScalarQUnsupported as exc:
+                # Probe said unknown/ok and the entry assert disagreed. Fall
+                # back to DLS; keep the collision gate (nq==2 writes cos/sin).
+                logger.warning(
+                    "pinocchio IK refused non-scalar joint (%s); falling back to DLS "
+                    "with the self-collision gate",
+                    exc,
+                )
+            except Exception as exc:  # never let IK-backend errors abort a grasp; fall back
+                logger.warning("pinocchio IK failed (%s); falling back to legacy DLS", exc)
 
     return ik_solve_pose(
         chain, q_fixed, joint_names, tgt.pos_m,
         approach_target=tgt.approach, paddle_target=tgt.paddle,
         tool_approach_local=tgt.approach_local, tool_paddle_local=tgt.paddle_local,
         tcp_offset_local=tgt.tcp_offset_local, q_init=init, pos_tol_m=pos_tol_m, max_iters=max_iters,
+        limits=bounds, check_collision=dls_collision, package_dir=package_dir,
     )
 
 

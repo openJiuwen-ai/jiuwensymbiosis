@@ -323,13 +323,16 @@ class HardwareView:
         limits = payload.get("limits") or []
         if not self._joint_rows and limits:
             self._build_joint_rows(limits)
-        joints = payload.get("joints") or []
         violating = {v["name"] for v in payload.get("violations", [])}
-        for index, entry in enumerate(limits):
+        for entry in limits:
             row = self._joint_rows.get(entry["name"])
-            if row is None or index >= len(joints):
+            if row is None:
                 continue
-            row["value"].set_text(f"{joints[index]:8.2f}")
+            # 数值跟关节名走。按下标去读 joints 会在包线缺键时把别的关节的读数画到这一行。
+            value = entry.get("value")
+            if value is None:
+                continue
+            row["value"].set_text(f"{float(value):8.2f}")
             bad = entry["name"] in violating
             row["value"].style("color:#b91c1c; font-weight:700;" if bad else "color:inherit; font-weight:400;")
             row["note"].set_text("超出软限位" if bad else "")

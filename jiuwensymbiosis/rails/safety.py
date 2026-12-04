@@ -60,6 +60,7 @@ from openjiuwen.core.runner.callback.errors import AbortError
 from jiuwensymbiosis.agent.abstractions import AgentRail
 from jiuwensymbiosis.agent.trace import TraceEventSink
 from jiuwensymbiosis.errors import SAFETY_ERROR_CODE_KEY, PreDispatchRefusal, SafetyViolationError
+from jiuwensymbiosis.kinematics.urdf_chain import MalformedJointLimit
 from jiuwensymbiosis.rails.tool_args import coerce_tool_args
 
 logger = logging.getLogger(__name__)
@@ -589,14 +590,24 @@ class SafetyRail(AgentRail):
         )
 
     def _resolve_joint_limits(self, tool_name: str) -> dict[str, tuple[float, float]] | None:
-        """Joint limits: explicit ``joint_limits``, else the env's, else None."""
+        """Joint limits: explicit ``joint_limits``, else the env's, else None.
+
+        A malformed URDF envelope (``MalformedJointLimit``) is fail-closed: the
+        rail refuses this call rather than letting the exception escape the
+        before-hook (the framework would log it and still run the tool body).
+        """
         if self.joint_limits is not None:
             limits = self.joint_limits
             source = "joint_limits"
         else:
             env = getattr(self.session, "env", None)
-            limits = getattr(env, "joint_limits", None)
             source = "joint_limits"
+            try:
+                limits = getattr(env, "joint_limits", None)
+            except MalformedJointLimit as exc:
+                reason = f"joint envelope is unreadable: {exc}"
+                self._notify_reject(tool_name, reason)
+                raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.") from exc
             if limits is None:
                 return None
         return self._coerce_named_limits(tool_name, source, limits)
