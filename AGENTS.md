@@ -307,6 +307,8 @@ optional SO-101 LeRobot dependency still does. See
 
 Priority: explicit `workspace` arg > `$JIUWENSYMBIOSIS_WORKSPACE` env var > `~/.jiuwensymbiosis/settings.json` > `~/.jiuwensymbiosis/{session.name}_workspace/`
 
+Spatial evidence CLI: `jiuwensymbiosis-memory --help` (scripts/spatial). Run `pytest tests/unit_tests/spatial_memory` for the evidence contracts and Genesis capture adapter.
+
 ## Source Tree Layout
 
 ```
@@ -322,6 +324,7 @@ jiuwensymbiosis/          # Main package
   tools/                  # build_robot_tools, RobotControlTool, InProcessCodeTool
   rails/                  # SafetyRail, RecoveryRail, VisualFeedbackRail, DiagnosisRail
   skills/                 # Built-in SKILL.md files (visual_pick, visual_place, transport)
+  spatial/                # Immutable survey evidence, offline reconstruction and inspection
   perception/             # Body-agnostic vision: frame, calibration, object_geometry, scene3d
   motion/                 # Body-agnostic motion: base_goal, approach, diff_drive, dual_arm, lift
   simulators/             # Genesis/Nyx simulator: assets index, scene runtime + worker,

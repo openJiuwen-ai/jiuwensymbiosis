@@ -138,8 +138,12 @@ class ResidentPreview:
                 return
             if launch:
                 self._ensure_service()
-            elif self._ping() is None:
-                raise RuntimeError("仿真后台未运行，请先启动。")
+            else:
+                health = self._ping()
+                if health is None:
+                    raise RuntimeError("仿真后台未运行或未响应，请检查后台状态。")
+                if health.get("protocol") != PROTOCOL or health.get("fingerprint") != self._fingerprint:
+                    raise RuntimeError("仿真后台版本与当前客户端不一致。")
             self._client_id = uuid.uuid4().hex
             self._rpc("attach")
             with self._state_lock:
@@ -178,6 +182,11 @@ class ResidentPreview:
             if self._attached and self._heartbeat_stop is lease:
                 self._state = observed
             return self._state.copy()
+
+    def connect(self) -> dict:
+        """Attach to an existing backend without launching or configuring it."""
+        self._attach()
+        return self.status()
 
     def start(self) -> dict:
         with self._lock:

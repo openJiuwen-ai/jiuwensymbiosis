@@ -88,3 +88,7 @@ jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # 实时世�
 这三者是规划器 / 编码智能体读取的机器可读视图（见[架构指南：两级自主规划](../explanation/architecture.md#two-tier-planning)）：一个动作是什么、一条技能有什么前置条件、当前世界都在哪个位置。
 
 带 `--json` 时 stdout 只有 JSON 文档，导入期、运行期日志以及会话托管子进程的输出都写到 stderr，因此 `jiuwensymbiosis-skills --json | jq` 可直接使用。不带 `--json` 时第三方终端日志可能与表格共用 stdout；需要被程序解析时请用 `--json`。
+
+## jiuwensymbiosis-memory
+
+采集、回放和检查空间证据。 [空间观测证据](../how-to/spatial-memory.md)

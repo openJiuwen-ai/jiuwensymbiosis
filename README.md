@@ -128,3 +128,5 @@ When writing a Python entry point, call `clear_proxy_env()` before importing `op
 This project is licensed under the [Apache License 2.0](LICENSE).
 
 This product serves solely as a workflow orchestration tool and does not embed any AI model capabilities. When users integrate AI models for specific business scenarios, they shall bear full responsibility for compliance obligations under the EU AI Act and other relevant regulatory frameworks.
+
+Offline spatial evidence: install `.[spatial-memory]`, or add `.[spatial-memory-appearance]` for local descriptors. [Usage](docs/en/how-to/spatial-memory.md)

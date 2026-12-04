@@ -97,7 +97,7 @@ def pixels_and_depths_to_camera_xyz(
 # Pose / rotation helpers (migrated from scripts/calibrate/handeye_core.py).
 # Body-agnostic: duck-typed on vendor pose objects (x/y/z/rx/ry/rz or r).
 # These live here (not in scripts/) so env/base + adapters can import them
-# after a wheel install (scripts/ is not in the packaged tree).
+# after a wheel install (developer scripts are not part of the installed API).
 # =============================================================================
 
 # Intrinsic XYZ Euler axis order, matching the Piper adapter's _RPY_AXES and the

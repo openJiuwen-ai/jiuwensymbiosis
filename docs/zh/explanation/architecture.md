@@ -19,6 +19,8 @@ JiuwenSymbiosis 是基于 `openjiuwen` 的具身智能体框架。它用**共享
 
 `perception/` 和 `motion/` 提供可复用的感知、几何与运动算法，由动作实现调用。`kinematics/` 提供 URDF、正逆运动学等模型计算；它与相机检测、实时设备观测的职责不同。
 
+空间证据包拥有不可变观测、跨视角关联和离线检查。Genesis 适配器提供观测，CLI 组装采集与回放流程。 [空间观测证据](../how-to/spatial-memory.md)
+
 Rails 在工具调用、异常和模型调用等事件处执行检查、恢复或信息采集，并不是所有操作都必须逐层穿过的一串函数。`InProcessCodeTool` 和实时伺服有各自的执行路径，见[工具策略](#tool-strategies)和[实时追踪伺服](#realtime-servo)。
 
 <a id="module-map"></a>

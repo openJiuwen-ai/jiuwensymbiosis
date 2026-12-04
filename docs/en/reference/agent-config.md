@@ -235,7 +235,7 @@ Unknown fields, invalid types and out-of-range values are rejected. Disabled mod
 - Disabling tracking removes tracking special operations; ordinary actions still run. `settle_grip_s` still applies to ordinary gripper commands.
 - `max_replans` caps replanning only. After exhausting the budget the runner still dispatches pending steps through existing execution checks. It is not a step or wall-time limit.
 - Tracing covers discrete actions and events, not each servo tick or fast planning before a trace is established.
-- Spatial memory and context enhancement are not implemented. `modules.spatial_memory` and `modules.context` are rejected as unknown fields. Foundational execution memory is not optional.
+- The offline evidence CLI is available. [Spatial survey evidence](../how-to/spatial-memory.md). Agent-config spatial memory and context enhancement remain reserved. `modules.spatial_memory` and `modules.context` are rejected as unknown fields. Foundational execution memory is not optional.
 
 ## Overrides and paths
 
