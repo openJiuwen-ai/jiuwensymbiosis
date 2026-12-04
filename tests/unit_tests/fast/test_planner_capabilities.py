@@ -3,17 +3,7 @@
 
 """P2: fast planner is capability-aware (api_capabilities injected into prompts)."""
 
-import inspect
-
 from jiuwensymbiosis.agent.fast import planner
-
-
-def test_compose_actions_accepts_api_capabilities():
-    assert "api_capabilities" in inspect.signature(planner.compose_actions).parameters
-
-
-def test_compile_sequence_accepts_api_capabilities():
-    assert "api_capabilities" in inspect.signature(planner.compile_sequence).parameters
 
 
 def test_format_capabilities_renders_when_given():

@@ -41,6 +41,7 @@ async def _step(
     tool_args: Any = None,
     tool_result: Any = None,
     exception: Exception | None = None,
+    context: RecordingModelContext | None = None,
 ) -> _FakeCtx:
     """Run one step through both rails, sharing ctx.extra.
 
@@ -49,14 +50,14 @@ async def _step(
     flushing in before_model_call.
     """
     inputs = _FakeInputs(tool_name=tool_name, tool_args=tool_args or {})
-    ctx = _FakeCtx(inputs, extra=extra)
+    ctx = _FakeCtx(inputs, extra=extra, context=context)
     await trace_rail.before_tool_call(ctx)
     if exception is not None:
-        exc_ctx = _FakeCtx(inputs, extra=extra, exception=exception)
+        exc_ctx = _FakeCtx(inputs, extra=extra, exception=exception, context=context)
         await trace_rail.on_tool_exception(exc_ctx)
         await diagnosis_rail.on_tool_exception(exc_ctx)
     # after_tool_call sees the tool_result (catch-path) or the post-exception state.
-    fin_ctx = _FakeCtx(inputs, extra=extra)
+    fin_ctx = _FakeCtx(inputs, extra=extra, context=context)
     fin_ctx.inputs.tool_result = tool_result
     await trace_rail.after_tool_call(fin_ctx)
     await diagnosis_rail.after_tool_call(fin_ctx)
@@ -345,14 +346,18 @@ class TestTwoPhaseInjectionOrder:
             tool_name="goto_xyzr",
             tool_args={"x": 1, "y": 2, "z": 3},
             tool_result=ToolOutput(success=False, error="oops"),
+            context=mc,
         )
         assert mc.added == []  # after_tool_call must not touch the ModelContext
-        assert _staged_texts(extra)
+        staged = _staged_texts(extra)
+        assert len(staged) == 1 and "oops" in staged[0]
 
         flush_ctx = _FakeCtx(_FakeInputs(), extra=extra, context=mc)
         await diagnosis_rail.before_model_call(flush_ctx)
         assert len(mc.added) == 1
         assert _staged_texts(extra) == []  # pending cleared
+        await diagnosis_rail.before_model_call(flush_ctx)
+        assert len(mc.added) == 1
 
     @pytest.mark.asyncio
     async def test_after_invoke_drops_unflushed(self, trace_rail, diagnosis_rail):

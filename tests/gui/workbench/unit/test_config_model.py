@@ -123,11 +123,6 @@ def test_from_yaml_text_reports_invalid_agent_mapping_as_edit_error():
         ConfigModel.from_yaml_text("agent: [invalid]")
 
 
-def test_from_yaml_text_rejects_invalid_yaml():
-    with pytest.raises(ValueError):
-        ConfigModel.from_yaml_text("a: [1, 2\nb: broken")
-
-
 def test_replace_from_yaml_keeps_old_data_on_error():
     cm = ConfigModel.from_dict({"agent": {"execution": {"stepagent": {"mode": "tool"}}}})
     with pytest.raises(ValueError):

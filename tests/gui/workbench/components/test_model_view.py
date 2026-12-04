@@ -9,6 +9,7 @@ import pytest
 
 from jiuwensymbiosis_gui.workbench.model_preferences import ModelPreferenceError, ModelPreferences
 from jiuwensymbiosis_gui.workbench.pages import model_view as model_view
+from tests.gui.workbench.events import dispatch_event
 from tests.gui.workbench.unit.test_model_preferences import MemoryKeyring
 
 
@@ -427,8 +428,8 @@ async def click_button(button, monkeypatch):
     from nicegui import core
 
     monkeypatch.setattr(core, "loop", asyncio.get_running_loop())
-    listener = next(listener for listener in button._event_listeners.values() if listener.type == "click")
-    listener.handler(None)
+    assert button.enabled
+    dispatch_event(button, "click")
     await asyncio.sleep(0)
 
 

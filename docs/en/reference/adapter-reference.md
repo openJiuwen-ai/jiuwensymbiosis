@@ -355,7 +355,7 @@ Do not add strings casually to dodge an unknown-capability error. A marker capab
 | `tests/unit_tests/env/` | Env, capability, and safety-property reference tests |
 | `tests/unit_tests/api/` | action vocabulary, `@implements`, and capability derivation |
 | `tests/unit_tests/agent/` | Session, Builder, Rails, and tool assembly |
-| `tests/mocks/` | Mock Driver, Env, Api, and scenes |
+| `tests/mocks/` | API, dual-arm environment and session, detector, and scene doubles |
 
 Common validation outcomes (the validator prints numbered Chinese messages; these are semantic summaries):
 

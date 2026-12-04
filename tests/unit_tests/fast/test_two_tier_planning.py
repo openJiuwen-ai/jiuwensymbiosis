@@ -52,36 +52,58 @@ class _Env(BaseRobotEnv):
 class _Api(BaseRobotApi):
     capability = set(_CAPS)
 
-    @implements(ActionSpec(name="locate", description="find an object", produces_location=True,
-                           capability="vision.detection"))
+    @implements(
+        ActionSpec(name="locate", description="find an object", produces_location=True, capability="vision.detection")
+    )
     def locate(self, object_name: str) -> dict:
         return {"ok": True, "position": [100.0, 0.0, 50.0]}
 
-    @implements(ActionSpec(name="approach", description="drive up to the sensed object", consumes_location=True,
-                           capability="motion.base", tags=("motion",)))
+    @implements(
+        ActionSpec(
+            name="approach",
+            description="drive up to the sensed object",
+            consumes_location=True,
+            capability="motion.base",
+            tags=("motion",),
+        )
+    )
     def approach(self, target: Any = None) -> dict:
         return {"ok": True}
 
-    @implements(ActionSpec(
-        name="drive", description="drive the base somewhere else", invalidates_locations=True,
-        capability="motion.base", tags=("motion",),
-    ))
+    @implements(
+        ActionSpec(
+            name="drive",
+            description="drive the base somewhere else",
+            invalidates_locations=True,
+            capability="motion.base",
+            tags=("motion",),
+        )
+    )
     def drive(self) -> dict:
         return {"ok": True}
 
-    @implements(ActionSpec(
-        name="grip",
-        description="close the gripper",
-        requires=("payload.clear",),
-        provides=("payload.held",),
-        capability="grasp.parallel",
-        tags=("grasp",),
-    ))
+    @implements(
+        ActionSpec(
+            name="grip",
+            description="close the gripper",
+            requires=("payload.clear",),
+            provides=("payload.held",),
+            capability="grasp.parallel",
+            tags=("grasp",),
+        )
+    )
     def grip(self) -> dict:
         return {"ok": True}
 
-    @implements(ActionSpec(name="release", description="open the gripper", provides=("payload.clear",),
-                           capability="grasp.parallel", tags=("grasp",)))
+    @implements(
+        ActionSpec(
+            name="release",
+            description="open the gripper",
+            provides=("payload.clear",),
+            capability="grasp.parallel",
+            tags=("grasp",),
+        )
+    )
     def release(self) -> dict:
         return {"ok": True}
 
@@ -166,9 +188,13 @@ def test_tier_2_plans_from_the_contracts_with_no_skill_text(monkeypatch):
     # An empty array from tier 1 is its way of saying "nothing here fits" — the one
     # decidable signal that hands the task down, and it costs no extra round trip.
     calls = _patch_chat(monkeypatch, compiled=[], composed=_PICK_SEQ)
-    result = _plan()
+    scene = {"count": 1, "objects": [{"object": "amber crate", "distance_mm": 613, "center_mm": [500, 40, 352]}]}
+    result = _plan(scene=scene)
     assert result.tier == "action" and "visual_pick" in result.reason
     assert [t for t, _ in calls] == ["compiler", "composer"]
+    for tier, prompt in calls:
+        assert ", ".join(sorted(_CAPS)) in prompt, tier
+        assert "amber crate" in prompt and "613mm" in prompt, tier
     prompt = calls[-1][1]
     assert "视觉引导抓取" not in prompt  # the library is out of the picture entirely
     assert "locate" in prompt and "payload.clear" in prompt  # contracts are all it gets

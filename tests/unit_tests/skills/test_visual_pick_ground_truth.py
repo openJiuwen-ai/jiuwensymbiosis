@@ -7,9 +7,6 @@ Verifies the full perception → projection → motion closed loop against known
 ground truth, using ``SceneMockApi`` which runs the real ``detect_and_centroid``
 + ``pixel_and_depth_to_camera_xyz`` pipeline against a ``MockScene``'s rendered
 frames. No hardware, no detector subprocess — purely synthetic and deterministic.
-
-The workflow driver (``run_visual_pick_flow``) is imported from
-``test_visual_pick_flow`` to avoid duplication.
 """
 
 from __future__ import annotations
@@ -19,7 +16,6 @@ import pytest
 from jiuwensymbiosis.env.mock import MockArmEnv
 from tests.mocks.mock_scene import MockObject, MockScene
 from tests.mocks.scene_api import SceneMockApi
-from tests.unit_tests.skills.test_visual_pick_flow import run_visual_pick_flow
 
 
 def _make_scene_api(obj: MockObject) -> tuple[MockArmEnv, SceneMockApi]:
@@ -28,6 +24,28 @@ def _make_scene_api(obj: MockObject) -> tuple[MockArmEnv, SceneMockApi]:
     env = MockArmEnv(scene=scene)
     api = SceneMockApi(env)
     return env, api
+
+
+def _run_visual_pick_flow(api: SceneMockApi, object_name: str) -> dict:
+    """Drive the parallel-gripper sequence from ``skills/visual_pick/SKILL.md``.
+
+    Home, release, detect, approach, descend, grasp, and lift. On a miss,
+    release and return home without approaching the target.
+    """
+    api.home()
+    api.open_gripper()
+    detection = api.get_grasp_info_simple(object_name)
+    if not detection["ok"]:
+        api.open_gripper()
+        api.home()
+        return detection
+
+    x, y, grasp_z = detection["grasp_position"]
+    api.goto_xyzr(x, y, grasp_z + 40.0)
+    api.goto_xyzr(x, y, grasp_z)
+    api.close_gripper()
+    api.goto_xyzr(x, y, grasp_z + 60.0)
+    return detection
 
 
 class TestGroundTruthProjection:
@@ -104,28 +122,21 @@ class TestGroundTruthVisualPickFlow:
             color=(255, 0, 0),
         )
         env, api = _make_scene_api(obj)
-        det = run_visual_pick_flow(api, "red box")
+        det = _run_visual_pick_flow(api, "red box")
         assert det["ok"] is True
-        log = env._move_log
-        assert len(log) == 4  # [home, approach, descend, lift]
-        descend = log[-2]
+        home, approach, descend, lift = env._move_log
+        assert home["x"] == pytest.approx(env._home["x"])
+        assert home["z"] == pytest.approx(env._home["z"])
         # descend x,y must match the object's base_xy (within pixel-quantization tolerance)
         assert descend["x"] == pytest.approx(230.0, abs=3.0)
         assert descend["y"] == pytest.approx(0.0, abs=3.0)
         # descend z must match grasp_z = object height + offset(0)
         assert descend["z"] == pytest.approx(30.0, abs=3.0)
-
-    def test_lift_step_above_descend(self):
-        obj = MockObject(
-            name="red box",
-            base_xy_mm=(230.0, 0.0),
-            size_mm=(40.0, 40.0, 30.0),
-            color=(255, 0, 0),
-        )
-        env, api = _make_scene_api(obj)
-        run_visual_pick_flow(api, "red box")
-        log = env._move_log
-        assert log[-1]["z"] > log[-2]["z"]
+        assert approach["z"] == pytest.approx(descend["z"] + 40.0)
+        assert lift["z"] == pytest.approx(descend["z"] + 60.0)
+        assert env._pose["x"] == pytest.approx(230.0, abs=3.0)
+        assert env._pose["y"] == pytest.approx(0.0, abs=3.0)
+        assert env._pose["z"] == pytest.approx(descend["z"] + 60.0)
 
 
 class TestMultiObjectScene:
@@ -155,9 +166,11 @@ class TestMultiObjectScene:
         scene = MockScene(objects=[MockObject("red box", (230.0, 0.0), (40.0, 40.0, 30.0), (255, 0, 0))])
         env = MockArmEnv(scene=scene)
         api = SceneMockApi(env)
-        det = api.get_grasp_info_simple("yellow sphere")
+        det = _run_visual_pick_flow(api, "yellow sphere")
         assert det["ok"] is False
         assert det.get("reason") == "no_detection"
+        assert len(env._move_log) == 2
+        assert all(move["x"] == pytest.approx(env._home["x"]) for move in env._move_log)
 
 
 class TestAnalyzeScene:

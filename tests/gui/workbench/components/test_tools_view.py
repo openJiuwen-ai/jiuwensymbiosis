@@ -8,6 +8,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from nicegui import ui
 
 from jiuwensymbiosis_gui.workbench import board_print, registry
 from jiuwensymbiosis_gui.workbench.app_state import AppState
@@ -15,6 +16,7 @@ from jiuwensymbiosis_gui.workbench.calibration_engine import CalibrationEngine
 from jiuwensymbiosis_gui.workbench.pages import calibration_view
 from jiuwensymbiosis_gui.workbench.pages.calibration_view import _DOUBLE_TAP_S
 from jiuwensymbiosis_gui.workbench.pages.tools_view import _TOOLS, ToolsView
+from tests.gui.workbench.events import dispatch_event
 
 
 @pytest.fixture(autouse=True)
@@ -48,6 +50,16 @@ def _descendants(element):
 
 def _teach_stage(wizard) -> str:
     return wizard._teach_stage()
+
+
+def _open_teach_step(wizard):
+    wizard._ck_board.value = True
+    wizard._ck_estop.value = True
+    wizard._goto("teach")
+
+
+def _visible_on_page(element) -> bool:
+    return all(parent.visible for parent in element.ancestors(include_self=True))
 
 
 def _rigidity(*, std: float, worst: float, rot: float) -> dict:
@@ -99,9 +111,10 @@ def _teaching_engine(**extra):
     return engine, calls
 
 
-def test_both_tools_get_their_own_panel(tools):
-    assert {key for key, _ in _TOOLS} == set(tools._panels)
+def test_every_tool_gets_its_own_panel(tools):
+    assert {key for key, _ in _TOOLS} == set(tools._panels) == {"perception", "calibration", "hardware"}
     assert tools._calibration is not None
+    assert tools._hardware is not None
 
 
 def test_only_the_selected_panel_is_visible(tools):
@@ -119,12 +132,16 @@ def test_switching_tools_releases_the_one_being_left(tools, monkeypatch):
     stopped: list[str] = []
     monkeypatch.setattr(tools, "stop_preview", lambda **_kw: stopped.append("perception"))
     monkeypatch.setattr(tools._calibration, "stop", lambda **_kw: stopped.append("calibration"))
+    monkeypatch.setattr(tools._hardware, "stop", lambda **_kw: stopped.append("hardware"))
 
     tools._select_tool("calibration")
     assert stopped == ["perception"]
 
-    tools._select_tool("perception")
+    tools._select_tool("hardware")
     assert stopped == ["perception", "calibration"]
+
+    tools._select_tool("perception")
+    assert stopped == ["perception", "calibration", "hardware"]
 
 
 def test_reselecting_the_current_tool_does_not_stop_it(tools, monkeypatch):
@@ -134,21 +151,21 @@ def test_reselecting_the_current_tool_does_not_stop_it(tools, monkeypatch):
     assert stopped == []
 
 
-def test_release_hardware_covers_every_tool(tools, monkeypatch):
-    """离开工具页 / 重启 / 开始运行都走这里,必须覆盖两个工具而不只是预览。"""
+@pytest.mark.parametrize("blocked_tool", [None, "calibration", "hardware"], ids=["released", "calibration", "hardware"])
+def test_release_hardware_covers_every_tool(tools, monkeypatch, blocked_tool):
+    """任一工具占用设备时返回失败，但仍通知其他工具释放。"""
     stopped: list[str] = []
-    monkeypatch.setattr(tools, "stop_preview", lambda **_kw: stopped.append("perception"))
-    monkeypatch.setattr(tools._calibration, "stop", lambda **_kw: stopped.append("calibration") or True)
 
-    assert tools.release_hardware()
-    assert stopped == ["perception", "calibration"]
+    def release(tool: str) -> bool:
+        stopped.append(tool)
+        return tool != blocked_tool
 
+    monkeypatch.setattr(tools, "stop_preview", lambda **_kw: release("perception"))
+    monkeypatch.setattr(tools._calibration, "stop", lambda **_kw: release("calibration"))
+    monkeypatch.setattr(tools._hardware, "stop", lambda **_kw: release("hardware"))
 
-def test_release_hardware_reports_a_tool_that_would_not_let_go(tools, monkeypatch):
-    """标定的自动采集中途停不下来。调用方要据此别去开相机,而不是以为已经归还了。"""
-    monkeypatch.setattr(tools._calibration, "stop", lambda **_kw: False)
-
-    assert not tools.release_hardware()
+    assert tools.release_hardware() is (blocked_tool is None)
+    assert stopped == ["perception", "calibration", "hardware"]
 
 
 class TestCalibrationPreconditions:
@@ -213,13 +230,15 @@ class TestMissingCameraSerial:
     def wizard(self, tmp_path, opened):
         tools = ToolsView(AppState(workspace=str(tmp_path)), on_open_config=opened.append)
         tools._state.current_body = "so101"
-        tools._calibration.refresh()
+        tools._select_tool("calibration")
         return tools._calibration
 
     def test_the_config_word_jumps_straight_to_that_field(self, wizard, opened):
         """只说「去配置页填」等于让人自己在几个分组里翻,提示要能点到那一栏。"""
+        _open_teach_step(wizard)
         link = next(c for c in _descendants(wizard._hw_rows) if getattr(c, "text", "") == "「配置」")
-        next(iter(link._event_listeners.values())).handler(None)
+        assert _visible_on_page(link)
+        dispatch_event(link, "click")
 
         assert opened == ["env.cfg.low_level.camera_serial"]
 
@@ -413,14 +432,16 @@ class TestTeachingPrompt:
         calibration.refresh()
         return calibration
 
-    def test_no_prompt_before_the_device_reports_its_mode(self, wizard):
-        """连接前不知道松不松力矩,所以不能先摆一条可能是假话的警告。"""
+    def test_torque_release_body_gets_the_falling_warning(self, tools, wizard):
+        tools._select_tool("calibration")
+        _open_teach_step(wizard)
         assert _teach_stage(wizard) == "idle"
+        assert not _visible_on_page(wizard._teach_hint)
 
-    def test_torque_release_body_gets_the_falling_warning(self, wizard):
         wizard._on_teach_mode({"mode": "manual_guidance"})
 
         assert _teach_stage(wizard) == "armed"
+        assert _visible_on_page(wizard._teach_hint)
         assert "失去力矩" in wizard._teach_hint.text
 
     def test_external_teach_body_is_not_told_the_arm_will_drop(self, wizard):
@@ -845,12 +866,8 @@ class TestRejectedResultPage:
         return calibration
 
     @staticmethod
-    def _expansions(wizard) -> list[str]:
-        return [
-            child.props.get("label", "")
-            for child in _descendants(wizard._result_detail)
-            if child.tag == "q-expansion-item"
-        ]
+    def _expansions(wizard):
+        return [child for child in wizard._result_detail.descendants() if isinstance(child, ui.expansion)]
 
     def test_the_two_detail_sections_have_different_titles(self, wizard):
         """两块同名折叠区并列时,点开一个的人不会想到下面还有一个。"""
@@ -864,14 +881,23 @@ class TestRejectedResultPage:
             }
         )
 
-        titles = self._expansions(wizard)
-        assert len(titles) == len(set(titles)), titles
+        sections = self._expansions(wizard)
+        titles = []
+        for expected in ("reprojection: mean 3.100 px / max 4.000 px", "reproj mean 3.10px > 2.0px"):
+            matching = [
+                section
+                for section in sections
+                if any(child.text == expected for child in section.descendants() if isinstance(child, ui.label))
+            ]
+            assert len(matching) == 1, f"expected one detail section containing {expected!r}"
+            titles.append(matching[0].props["label"])
+        assert all(titles) and titles[0] != titles[1]
 
     def test_no_empty_detail_section_when_nothing_was_solved(self, wizard):
         """站点太少时求解压根没跑,摆一个展开之后是空的折叠区只会浪费一次点击。"""
         wizard._on_capture_done({"candidate": True, "artifact_path": None, "quality": {}, "reasons": []})
 
-        assert "技术详情" not in self._expansions(wizard)
+        assert not self._expansions(wizard)
 
     def test_the_dead_apply_button_is_gone(self, wizard):
         """结果不能用时「启用」永远不会亮,不该摆在那里让人点。"""

@@ -167,7 +167,7 @@ git push origin feat/<short-description>
 
 作用范围：`jiuwensymbiosis/**/*.py`、`configs/**/*.yaml`。本仓库无 agent-core 那类沙箱/注入面，安全重点在**凭据、物理安全、依赖审查、代理清理**。
 
-- **凭据**：永不在源码 / YAML 硬编码 API key、token、真实硬件端点；凭据一律来自环境变量或运行时配置。测试与 `--mock` 路径用 `build_mock_model()`（`jiuwensymbiosis/agent/mock_model.py`）/ `MockDriver` / `MockArmEnv`。
+- **凭据**：永不在源码 / YAML 硬编码 API key、token、真实硬件端点；凭据一律来自环境变量或运行时配置。离线测试可使用 `build_mock_model()`（`jiuwensymbiosis/agent/mock_model.py`）和 `MockArmEnv`（`jiuwensymbiosis/env/mock.py`）。
 - **物理安全（最重要）**：
   - 永不绕过 `SafetyRail`：Z 下限 `z_min_safe`、XY 工作空间边界、关节软限位 `joint_limits` 分别在 `goto_xyzr` / `goto_pose` / `move_joint` 前运行，禁止直接调驱动运动方法跳过 rail。
   - `z_min_safe` 是硬下限，env 子类须如实反映真实机械臂碰撞极限，**不得**为"让测试过"而设宽松值。`joint_limits` 同理：限位值以官方手册为准，未配置 `joint_limits`（`env.joint_limits is None`）时 SafetyRail 跳过越限检查但保留 q 缺失/类型/finite 检查；映射中缺键的关节同样不做越限检查（URDF 派生的映射只含声明了 `<limit>` 的关节）——**不要**为"让测试过"而硬编码未核实的宽限位。
@@ -184,8 +184,8 @@ git push origin feat/<short-description>
 作用范围：`tests/**/*.py`。
 
 - 单测路径镜像源码：`jiuwensymbiosis/tools/builder.py` → `tests/unit_tests/tools/test_builder.py`。
-- `tests/unit_tests/`：核心层快、确定性、无硬件/GPU、无 GUI 依赖，运行 `make test-core`；`tests/gui/`：GUI 启动器、插件和界面套件，运行 `make test-gui`；`tests/integration/`：需真硬件/GPU/外部服务，CI 常跳过；`tests/mocks/`：共享 `MockApi` / `MockArmEnvWrapper` / `MockPiperDriver` / `MockScene`，单测用它保持无硬件。
-- 选型：碰 serial/CAN/socket / 真相机 / 检测子进程 → integration；单函数 / 组件（`perception/scene3d.py`、`motion/approach.py`）/ rail 隔离 → unit（用 `MockArmEnvWrapper` / `MockApi`）；改 capability gating 或 tool emission → 在 `tests/unit_tests/api/` 与 `tests/unit_tests/tools/` 补测。
+- `tests/unit_tests/`：核心层快、确定性、无硬件/GPU、无 GUI 依赖，运行 `make test-core`；`tests/gui/`：GUI 启动器、插件和界面套件，运行 `make test-gui`；`tests/integration/`：需真硬件/GPU/外部服务，CI 常跳过；`tests/mocks/__init__.py` 导出 API、双臂和检测器替身，合成场景见 `tests/mocks/mock_scene.py`。
+- 选型：碰 serial/CAN/socket / 真相机 / 检测子进程 → integration；单函数 / 组件（`perception/scene3d.py`、`motion/approach.py`）/ rail 隔离 → unit（用 `jiuwensymbiosis.env.mock.MockArmEnv` / `MockApi`）；改 capability gating 或 tool emission → 在 `tests/unit_tests/api/` 与 `tests/unit_tests/tools/` 补测。
 - `pytest` + `asyncio_mode = "auto"`（无需 `@pytest.mark.asyncio` 模板）；`pytest-mock` 可用，优先 `mocker` fixture；测试类命名 `Test<Feature>`。
 - 凭据：库代码无真实凭据面，保持如此；测试 LLM 用离线 mock 模型（`build_mock_model()`，来自 `jiuwensymbiosis.agent.mock_model`），通过 `RobotAgentConfig(model=build_mock_model())` 传入 `build_robot_agent`，禁硬编码真实硬件端点。
 - 新公共 API（新 `ActionSpec` / `@implements` 绑定 / env 属性）需对应测试更新；用户可见行为变更需同步更新 `examples/` 与 `docs/`。

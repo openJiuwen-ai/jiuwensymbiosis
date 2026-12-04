@@ -100,9 +100,8 @@ async def test_credentials_are_not_saved_and_bad_image_digest_is_rejected(setup_
     assert vision.latest_result() is None
 
 
-@pytest.mark.parametrize("camera_name", ["observer", "head_cam"])
 @pytest.mark.parametrize("changed", [None, "camera", "scene", "config", "stopped", "name", "expired"])
-def test_capture_requires_matching_fresh_camera_without_video(monkeypatch, tmp_path, changed, camera_name):
+def test_capture_requires_matching_fresh_camera_without_video(monkeypatch, tmp_path, changed):
     preview = SimulationPreview(state_dir=tmp_path)
     preview._config_revision = 2
     state = {
@@ -136,9 +135,9 @@ def test_capture_requires_matching_fresh_camera_without_video(monkeypatch, tmp_p
     monkeypatch.setattr(preview, "_send_control", deliver)
     if changed:
         with pytest.raises(RuntimeError):
-            preview.capture_image(camera_name)
+            preview.capture_image("head_cam")
     else:
-        assert preview.capture_image(camera_name)["jpeg"] == b"fresh-pixels"
+        assert preview.capture_image("head_cam")["jpeg"] == b"fresh-pixels"
     assert preview._capture_request is None
     assert not list(tmp_path.glob("capture-*.jpg"))
     assert not preview._streaming

@@ -347,7 +347,7 @@ xyz_final, description = apply_xy_correction(
 | `tests/unit_tests/env/` | Env、能力和安全属性参考测试 |
 | `tests/unit_tests/api/` | 动作词表、`@implements` 和 capability 推导 |
 | `tests/unit_tests/agent/` | Session、Builder、Rails 和工具装配 |
-| `tests/mocks/` | Mock Driver、Env、Api 和场景 |
+| `tests/mocks/` | API、双臂环境与会话、检测器和场景的测试替身 |
 
 常见验证结果（验证器实际输出为中文+编号，此处按含义归纳）：
 
