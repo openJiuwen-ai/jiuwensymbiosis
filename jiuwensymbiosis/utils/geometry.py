@@ -100,8 +100,9 @@ def pixels_and_depths_to_camera_xyz(
 # after a wheel install (scripts/ is not in the packaged tree).
 # =============================================================================
 
-# Intrinsic XYZ Euler axis order, matching the Piper adapter's _RPY_AXES and the
-# SO-101 adapter's _EULER_AXES so rx/ry/rz mean the same thing framework-wide.
+# Extrinsic XYZ Euler axis order (R = Rz @ Ry @ Rx), matching SciPy
+# Rotation.from_euler("xyz", ..., degrees=True) and the Piper / SO-101 adapters
+# so rx/ry/rz mean the same thing framework-wide.
 _RPY_AXES = "xyz"
 
 
@@ -109,6 +110,15 @@ def rpy_deg_to_rot(rx_deg: float, ry_deg: float, rz_deg: float, axes: str = _RPY
     """RPY (degrees) -> 3x3 rotation matrix, matching the runtime FlangePose convention."""
     rot = Rotation.from_euler(axes, [rx_deg, ry_deg, rz_deg], degrees=True).as_matrix()
     return np.asarray(rot, dtype=np.float64)
+
+
+def tip_offset_in_base(rx: float, ry: float, rz: float, length_mm: float, *, axes: str = _RPY_AXES) -> np.ndarray:
+    """Flange-to-tip displacement: rotate the local +Z extension into the base frame.
+
+    For a hanging tool (``rx=180``, ``ry=0``) this is ``(0, 0, -length_mm)``,
+    independent of yaw. ``BaseRobotApi.flange_to_tip`` and Piper share this.
+    """
+    return rpy_deg_to_rot(rx, ry, rz, axes=axes)[:, 2] * float(length_mm)
 
 
 class XyzRpy(NamedTuple):

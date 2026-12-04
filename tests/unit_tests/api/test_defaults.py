@@ -93,7 +93,7 @@ class _FakeMotionEnv:
 
 
 class TestMoveDirection:
-    """move_direction is outside SafetyRail's watch set, so it does its own checking."""
+    """Direct move_direction checks the env envelope and does not look like a started move."""
 
     def test_left_moves_plus_y(self):
         env = _FakeMotionEnv()
@@ -104,8 +104,11 @@ class TestMoveDirection:
         assert env.moved_to.z == 200.0
 
     def test_out_of_bounds_raises(self):
-        with pytest.raises(ValueError, match="out of"):
+        from jiuwensymbiosis.errors import find_skip_recovery_exception
+
+        with pytest.raises(ValueError, match="out of") as info:
             defaults.move_direction(SimpleNamespace(env=_FakeMotionEnv()), "right", 10_000)
+        assert find_skip_recovery_exception(info.value) is info.value
 
     def test_unknown_direction_raises(self):
         with pytest.raises(ValueError, match="unknown direction"):
@@ -129,6 +132,129 @@ class TestMoveDirection:
         with pytest.raises(ValueError, match="target coordinates must be finite"):
             defaults.move_direction(SimpleNamespace(env=env), "up", 10)
 
+        assert env.moved_to is None
+
+    def test_malformed_z_min_safe_is_refused_not_skipped(self):
+        from jiuwensymbiosis.errors import PreDispatchRefusal, find_skip_recovery_exception
+
+        env = _FakeMotionEnv()
+        env.z_min_safe = "x"
+        with pytest.raises(PreDispatchRefusal, match="z_min_safe") as info:
+            defaults.move_direction(SimpleNamespace(env=env), "up", 10)
+        assert find_skip_recovery_exception(info.value) is info.value
+        assert env.moved_to is None
+
+    def test_non_finite_z_min_safe_is_refused_not_skipped(self):
+        from jiuwensymbiosis.errors import PreDispatchRefusal, find_skip_recovery_exception
+
+        env = _FakeMotionEnv()
+        env.z_min_safe = float("nan")
+        with pytest.raises(PreDispatchRefusal, match="z_min_safe") as info:
+            defaults.move_direction(SimpleNamespace(env=env), "up", 10)
+        assert find_skip_recovery_exception(info.value) is info.value
+        assert env.moved_to is None
+
+    def test_malformed_workspace_bounds_is_refused_not_skipped(self):
+        from jiuwensymbiosis.errors import PreDispatchRefusal, find_skip_recovery_exception
+
+        env = _FakeMotionEnv()
+        env.workspace_bounds = "wide"
+        with pytest.raises(PreDispatchRefusal, match="workspace_bounds") as info:
+            defaults.move_direction(SimpleNamespace(env=env), "up", 10)
+        assert find_skip_recovery_exception(info.value) is info.value
+        assert env.moved_to is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "params",
+        [
+            {"direction": "right", "distance_mm": 10_000},
+            {"direction": "sideways", "distance_mm": 10},
+            {"direction": "up", "distance_mm": 0},
+            {"direction": "up", "distance_mm": float("nan")},
+        ],
+    )
+    async def test_pre_motion_refusal_is_not_a_dispatched_move(self, params):
+        from jiuwensymbiosis.api.actions import MOVE_DIRECTION, implements
+        from jiuwensymbiosis.tools.robot_control_tool import RobotControlTool
+
+        class _Api:
+            capabilities = frozenset({"motion.cartesian"})
+
+            def __init__(self, env):
+                self.env = env
+
+            @implements(MOVE_DIRECTION)
+            def move_direction(self, direction: str, distance_mm: float):
+                return defaults.move_direction(self, direction, distance_mm)
+
+        env = _FakeMotionEnv()
+        result = await RobotControlTool(_Api(env)).invoke({"action": "move_direction", "params": params})
+        assert result.success is False
+        assert result.data["dispatched"] is False
+        assert result.data["skip_recovery"] is True
+        assert env.moved_to is None
+
+    @pytest.mark.parametrize("distance", ["abc", None])
+    def test_non_numeric_distance_never_reaches_driver(self, distance):
+        from jiuwensymbiosis.errors import PreDispatchRefusal, find_skip_recovery_exception
+
+        env = _FakeMotionEnv()
+        with pytest.raises(PreDispatchRefusal, match="finite and positive") as info:
+            defaults.move_direction(SimpleNamespace(env=env), "up", distance)
+        assert env.moved_to is None
+        assert find_skip_recovery_exception(info.value) is info.value
+
+    def test_non_string_direction_is_a_marked_refusal(self):
+        from jiuwensymbiosis.errors import PreDispatchRefusal, find_skip_recovery_exception
+
+        env = _FakeMotionEnv()
+        with pytest.raises(PreDispatchRefusal, match="unknown direction") as info:
+            defaults.move_direction(SimpleNamespace(env=env), 5, 10)
+        assert env.moved_to is None
+        assert find_skip_recovery_exception(info.value) is info.value
+        assert info.value.skip_recovery is True
+
+    def test_unread_pose_is_not_a_dispatched_move(self):
+        from jiuwensymbiosis.errors import PreDispatchRefusal, find_skip_recovery_exception
+
+        class _DeadEnv(_FakeMotionEnv):
+            def get_flange_pose(self):
+                raise RuntimeError("link down")
+
+        env = _DeadEnv()
+        with pytest.raises(PreDispatchRefusal, match="unreadable") as info:
+            defaults.move_direction(SimpleNamespace(env=env), "up", 10)
+        assert env.moved_to is None
+        assert find_skip_recovery_exception(info.value) is info.value
+        assert info.value.skip_recovery is True
+
+    @pytest.mark.asyncio
+    async def test_unread_pose_through_robot_control_is_not_dispatched(self):
+        from jiuwensymbiosis.api.actions import MOVE_DIRECTION, implements
+        from jiuwensymbiosis.tools.robot_control_tool import RobotControlTool
+
+        class _DeadEnv(_FakeMotionEnv):
+            def get_flange_pose(self):
+                raise RuntimeError("link down")
+
+        class _Api:
+            capabilities = frozenset({"motion.cartesian"})
+
+            def __init__(self, env):
+                self.env = env
+
+            @implements(MOVE_DIRECTION)
+            def move_direction(self, direction: str, distance_mm: float):
+                return defaults.move_direction(self, direction, distance_mm)
+
+        env = _DeadEnv()
+        result = await RobotControlTool(_Api(env)).invoke(
+            {"action": "move_direction", "params": {"direction": "up", "distance_mm": 10}}
+        )
+        assert result.success is False
+        assert result.data["dispatched"] is False
+        assert result.data["skip_recovery"] is True
         assert env.moved_to is None
 
 
@@ -156,7 +282,89 @@ class TestPoseHelpers:
         assert (env.moved_to.rx, env.moved_to.ry, env.moved_to.rz) == (90.0, 45.0, 7.0)
 
     def test_a_policy_the_generic_form_cannot_honour_is_refused_not_ignored(self):
+        from jiuwensymbiosis.errors import PreDispatchRefusal, find_skip_recovery_exception
+
         env = _FakeMotionEnv()
-        with pytest.raises(ValueError, match="orientation_policy"):
+        with pytest.raises(PreDispatchRefusal, match="orientation_policy") as info:
             defaults.goto_xyzr(SimpleNamespace(env=env), 150.0, 0.0, 100.0, orientation_policy="grasp")
         assert env.moved_to is None
+        assert find_skip_recovery_exception(info.value) is info.value
+        assert info.value.skip_recovery is True
+        assert info.value.code == "safety_rejected"
+
+    def test_an_unreadable_pose_is_a_predispatch_refusal(self):
+        from jiuwensymbiosis.errors import PreDispatchRefusal, find_skip_recovery_exception
+
+        class _DeadEnv:
+            moved_to = None
+
+            def get_flange_pose(self):
+                raise RuntimeError("link down")
+
+            def move_to_flange(self, pose):
+                self.moved_to = pose
+
+        env = _DeadEnv()
+        with pytest.raises(PreDispatchRefusal, match="unreadable") as info:
+            defaults.goto_xyzr(SimpleNamespace(env=env), 150.0, 0.0, 100.0)
+        assert env.moved_to is None
+        assert find_skip_recovery_exception(info.value) is info.value
+
+
+class TestApprovedDirectionTarget:
+    """The one-shot stash is a command slot, not a second pose sample."""
+
+    def _target(self, z: float, direction: str = "down", distance_mm: float = 15.0):
+        from types import SimpleNamespace
+
+        tip = {"x": 0.0, "y": 0.0, "z": z}
+        flange = SimpleNamespace(x=0.0, y=0.0, z=z, rx=180.0, ry=0.0, rz=0.0)
+        return SimpleNamespace(direction=direction, distance_mm=distance_mm, flange=flange, tip=tip)
+
+    def test_store_then_take_returns_the_target_once(self):
+        api = SimpleNamespace()
+        target = self._target(185.0)
+        defaults.store_approved_direction_target(api, target)
+        assert defaults.take_approved_direction_target(api, "down", 15) is target
+        assert defaults.take_approved_direction_target(api, "down", 15) is None
+
+    def test_take_on_an_empty_slot_is_none(self):
+        assert defaults.take_approved_direction_target(SimpleNamespace(), "down", 15) is None
+        assert defaults.take_approved_direction_target(None) is None
+
+    def test_clear_drops_a_leftover_target(self):
+        api = SimpleNamespace()
+        defaults.store_approved_direction_target(api, self._target(185.0))
+        defaults.clear_approved_direction_target(api)
+        assert defaults.take_approved_direction_target(api) is None
+
+    def test_mismatched_request_discards_the_slot(self):
+        api = SimpleNamespace()
+        defaults.store_approved_direction_target(api, self._target(185.0, direction="down", distance_mm=15.0))
+        assert defaults.take_approved_direction_target(api, "up", 15) is None
+        assert defaults.take_approved_direction_target(api, "down", 15) is None
+
+    def test_resolved_target_wins_over_the_slot(self):
+        env = _FakeMotionEnv()
+        api = SimpleNamespace(env=env)
+        defaults.store_approved_direction_target(api, self._target(185.0, direction="down", distance_mm=15.0))
+        explicit = self._target(160.0, direction="down", distance_mm=40.0)
+        result = defaults.move_direction(api, "down", 15, resolved_target=explicit)
+        assert env.moved_to.z == 160.0
+        assert result["pose"]["z"] == 160.0
+        # The unused slot is left in place; a later matching take can still see it.
+        leftover = defaults.take_approved_direction_target(api, "down", 15)
+        assert leftover is not None
+        assert leftover.tip["z"] == 185.0
+
+    def test_direction_target_accepts_a_mapping_pose(self):
+        env = _FakeMotionEnv()
+        api = SimpleNamespace(env=env)
+        resolved = defaults.direction_target(
+            api,
+            "down",
+            15,
+            pose={"x": 0.0, "y": 0.0, "z": 200.0, "rx": 180.0, "ry": 0.0, "rz": 0.0},
+        )
+        assert resolved.flange.z == 185.0
+        assert resolved.tip["z"] == 185.0

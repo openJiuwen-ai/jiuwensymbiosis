@@ -24,13 +24,14 @@ from dataclasses import astuple, dataclass
 from typing import Any
 
 import numpy as np
-from scipy.spatial.transform import Rotation
 
 from jiuwensymbiosis.utils.geometry import (
     apply_transform,
     make_transform,
     matrix_mm_to_xyzrpy,
     pixel_and_depth_to_camera_xyz,
+    rpy_deg_to_rot,
+    tip_offset_in_base,
 )
 
 __all__ = [
@@ -45,16 +46,6 @@ __all__ = [
 ]
 
 _RPY_AXES = "xyz"
-
-
-def rpy_deg_to_rot(rx_deg: float, ry_deg: float, rz_deg: float) -> np.ndarray:
-    """RPY (degrees) → 3x3 rotation matrix using ``_RPY_AXES``."""
-    return np.asarray(Rotation.from_euler(_RPY_AXES, [rx_deg, ry_deg, rz_deg], degrees=True).as_matrix())
-
-
-def tip_offset_in_base(rx: float, ry: float, rz: float, length_mm: float) -> np.ndarray:
-    """Flange-to-tip displacement: rotate the local +Z extension into the base frame."""
-    return rpy_deg_to_rot(rx, ry, rz)[:, 2] * length_mm
 
 
 def flange_pose_to_tip(pose: Any, length_mm: float) -> dict[str, float]:

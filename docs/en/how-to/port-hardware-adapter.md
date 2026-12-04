@@ -200,7 +200,7 @@ def goto_xyzr(self, x: float, y: float, z: float, r: float | None = None) -> Non
     self.env.move_to_flange(flange)
 ```
 
-This scalar example applies only when the tool extends along base Z. Use a full transform for a tilted mount.
+This scalar example applies only when the tool extends along base Z. Use a full transform for a tilted mount. The snippet above is TIP-to-FLANGE (add the offset to a tip command to get a flange command); `flange_to_tip` is the opposite direction, so a hanging tool subtracts rather than adds. Expose the same conversion as the public method `flange_to_tip(flange)`: the input is the flange target SafetyRail resolved, and the return value must be a mapping with numeric `x`, `y` and `z`. `BaseRobotApi` already provides a default that rotates `tool_offset_mm` along the flange's local +Z; a hanging tool (rx=180, ry=0) is still `z - tool_offset_mm`. A body whose tool axis or Euler convention differs must override it.
 
 A visual adapter binds the `pixel_to_base_xyz()` projection action with `@implements(PIXEL_TO_BASE_XYZ)`. Eye-to-hand example:
 
@@ -346,7 +346,7 @@ with session:
 ## 6. Configure software and hardware safety boundaries
 
 SafetyRail checks Cartesian Z, XY workspace, and joint soft limits before dispatch and transparently unwraps
-`RobotControlTool` actions. A rejected call aborts with `AbortError` (cause `SafetyViolationError`, still a `ValueError` subclass carrying the corrective message) and a pre-dispatch rejection must not reach hardware. When the violation is only observed after commands were sent, the adapter must raise an error that explicitly declares `skip_recovery = False` (SO-101 does this with `So101TrackingViolation`) so RecoveryRail still releases/homes.
+`RobotControlTool` actions. A rejected call aborts with `AbortError` (cause `SafetyViolationError`, still a `ValueError` subclass carrying the corrective message) and a pre-dispatch rejection must not reach hardware. Shared defaults use the equally marked `PreDispatchRefusal` for their own prechecks. SafetyRail resolves `move_direction` from one flange sample and `api.flange_to_tip`; an unreadable pose, a failed conversion, or a tool offset without a callable `flange_to_tip` is refused. The approved target is handed to the action only through `defaults.move_direction` (or `resolved_target=`). When the violation is only observed after commands were sent, the adapter must raise an error that explicitly declares `skip_recovery = False` (SO-101 does this with `So101TrackingViolation`) so RecoveryRail still releases/homes.
 
 ### Boundary configuration and ownership
 

@@ -59,6 +59,10 @@ CAPABILITY_ACTIONS: dict[str, list[str]] = {
 # forwarding one line. Everything else under a declared capability is real work the
 # adapter must write (vendor calibration, IK, end-effector geometry, force confirmation),
 # which is what makes forgetting one worth a warning.
+# ``move_direction`` can stay a one-line forwarder, but a body with a tool
+# offset must provide or use ``BaseRobotApi.flange_to_tip`` (the default
+# rotates ``tool_offset_mm`` along the flange's local +Z into the base
+# frame; override it only when the tool axis or Euler convention differs).
 ACTIONS_WITH_GENERIC_DEFAULT: frozenset[str] = frozenset(
     {
         "home",

@@ -29,6 +29,7 @@ __all__ = [
     "DETECTOR_START_TIMEOUT",
     "JiuwenSymbiosisError",
     "SafetyViolationError",
+    "PreDispatchRefusal",
     "DetectionError",
     "GraspNotConfirmedError",
     "DetectorStartError",
@@ -89,6 +90,20 @@ class SafetyViolationError(JiuwenSymbiosisError, ValueError):
     (see SO-101's tracking violation) so ``RecoveryRail`` still releases/homes.
     The rail honours it through the ``AbortError(cause=...)`` wrapper the
     callback framework re-raises.
+    """
+
+    code = SAFETY_REJECTED
+    skip_recovery = True
+
+
+class PreDispatchRefusal(JiuwenSymbiosisError, ValueError):
+    """A shared-default precheck refused a command before anything was sent.
+
+    Api-layer defaults (``move_direction``, ``goto_xyzr``) raise this instead of
+    a private ``ValueError``. It carries the same machine code and recovery
+    opt-out as :class:`SafetyViolationError`: nothing was dispatched, so
+    RecoveryRail must not home or release. Still a ``ValueError``, so existing
+    ``except ValueError`` callers keep matching.
     """
 
     code = SAFETY_REJECTED
