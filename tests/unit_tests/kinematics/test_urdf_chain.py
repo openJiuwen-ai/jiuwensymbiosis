@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from jiuwensymbiosis.kinematics.urdf_chain import parse_chain
 
 URDF = str(Path(__file__).resolve().parents[3]
@@ -42,3 +44,35 @@ class TestChainLimits:
         for name, bounds in limits.items():
             lo, hi = bounds
             assert lo < hi, f"{name}: lower {lo} is not below upper {hi}"
+
+
+def _write_chain_urdf(tmp_path, joint_xml: str) -> str:
+    path = tmp_path / "chain.urdf"
+    path.write_text(
+        '<?xml version="1.0"?>\n'
+        '<robot name="t">\n'
+        '  <link name="base"/>\n'
+        '  <link name="leaf"/>\n'
+        f"{joint_xml}\n"
+        "</robot>\n",
+        encoding="utf-8",
+    )
+    return str(path)
+
+
+def test_parse_chain_rejects_unsupported_joint_type(tmp_path):
+    path = _write_chain_urdf(
+        tmp_path,
+        '  <joint name="base_float" type="floating"><parent link="base"/><child link="leaf"/></joint>',
+    )
+    with pytest.raises(ValueError, match=r"unsupported URDF joint type: floating \(base_float\)"):
+        parse_chain(path, "base", "leaf")
+
+
+def test_parse_chain_rejects_zero_length_axis(tmp_path):
+    path = _write_chain_urdf(
+        tmp_path,
+        '  <joint name="slide" type="prismatic"><parent link="base"/><child link="leaf"/><axis xyz="0 0 0"/></joint>',
+    )
+    with pytest.raises(ValueError, match="zero URDF joint axis: slide"):
+        parse_chain(path, "base", "leaf")
