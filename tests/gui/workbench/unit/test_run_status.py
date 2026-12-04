@@ -117,7 +117,103 @@ def test_outcome_error_code_defaults_to_empty():
     assert run_status.outcome_from_result({"ok": False, "error": "boom"}).error_code == ""
 
 
+def test_compile_failure_without_steps_is_not_success():
+    outcome = run_status.outcome_from_result(
+        {"ok": True, "result": {"ok": False, "reason": "compile_failed: planner down", "query": "pick"}}
+    )
+    assert outcome.status == "未完成"
+    assert outcome.narration == "未完成"
+    assert "compile_failed: planner down" in outcome.detail
+    assert "compile_failed" not in outcome.narration
+    assert "None" not in outcome.narration
+
+
+def test_stopped_with_inner_ok_false_stays_cancelled():
+    outcome = run_status.outcome_from_result(
+        {"ok": True, "result": {"ok": False, "result_type": "stopped", "output": "用户已停止运行"}}
+    )
+    assert outcome.status == "已停止"
+    assert "已停止" in outcome.narration
+    assert outcome.status != "未完成"
+
+
+def test_incomplete_without_reason_does_not_show_none():
+    outcome = run_status.outcome_from_result({"ok": True, "result": {"ok": False}})
+    assert outcome.status == "未完成"
+    assert outcome.narration == "未完成:agent 结束但未确认任务已完成。"
+    assert "None" not in outcome.narration
+    assert "None" not in outcome.detail
+
+
 def test_outcome_fast_path_success_is_green():
     result = {"ok": True, "result": {"ok": True, "steps_done": 13, "steps": [{"i": 0, "op": "home", "ok": True}]}}
     outcome = run_status.outcome_from_result(result)
     assert outcome.status == "成功" and outcome.narration == "完成"
+
+
+def test_incomplete_with_output_and_reason_keeps_both():
+    outcome = run_status.outcome_from_result(
+        {
+            "ok": True,
+            "result": {
+                "ok": False,
+                "output": "agent finished early",
+                "reason": "compile_failed: planner down",
+            },
+        }
+    )
+    assert outcome.status == "未完成"
+    assert outcome.narration == "未完成:agent finished early"
+    assert outcome.detail == "compile_failed: planner down"
+    assert "compile_failed" not in outcome.narration
+
+
+def test_cancelled_does_not_put_reason_in_detail():
+    # This payload shape has no in-repo producer today; even if reason is
+    # present, detail stays empty so the run view does not open the fallback
+    # "运行失败" card on a user-initiated stop.
+    outcome = run_status.outcome_from_result(
+        {
+            "ok": True,
+            "result": {"result_type": "stopped", "output": "用户已停止运行", "reason": "operator_abort"},
+        }
+    )
+    assert outcome.status == "已停止"
+    assert "已停止" in outcome.narration
+    assert outcome.detail == ""
+
+
+def test_error_result_with_empty_output_falls_back_to_incomplete_message():
+    outcome = run_status.outcome_from_result(
+        {"ok": True, "result": {"result_type": "error", "output": "", "error": ""}}
+    )
+    assert outcome.status == "未完成"
+    assert outcome.narration == run_status.incomplete_message("")
+    assert outcome.detail == ""
+
+
+def test_error_result_output_goes_to_detail():
+    outcome = run_status.outcome_from_result(
+        {
+            "ok": True,
+            "result": {
+                "result_type": "error",
+                "output": "RuntimeError: planner exploded",
+                "error": "RuntimeError: planner exploded",
+            },
+        }
+    )
+    assert outcome.status == "未完成"
+    assert outcome.narration == "未完成"
+    assert "RuntimeError: planner exploded" in outcome.detail
+    assert "RuntimeError" not in outcome.narration
+
+
+def test_error_max_iterations_keeps_friendly_narration():
+    msg = "Max iterations reached without completion"
+    outcome = run_status.outcome_from_result(
+        {"ok": True, "result": {"result_type": "error", "output": msg, "error": msg}}
+    )
+    assert outcome.status == "未完成"
+    assert "达到最大步数" in outcome.narration
+    assert msg in outcome.detail
