@@ -80,7 +80,7 @@ capabilities = frozenset(
 - `home_pose`、`tool_offset_mm`：归位姿态与工具偏移；基类默认分别为 `None` 和 `0.0`。
 - `joint_units`：关节命令及观测使用的 `"deg"`、`"rad"` 或 `None`；未声明时不推断单位。
 - `default_orientation_policy`：`goto_xyzr` 未指定姿态策略时使用的默认策略。
-- `urdf_path`、`arm_chains`：机器人模型与运动链；用于派生 Env 侧的 `planning.reachability`。
+- `urdf_path`、`arm_chains`：机器人模型与运动链；用于派生 Env 侧的 `planning.reachability`，Cruzr 还用它派生 SafetyRail 的 `joint_limits`，并用同一份声明范围裁剪 `turn_waist`。
 - `arm_joints`：各机械臂对应的关节名；`cameras`：可选择的相机列表。
 
 ### 已知能力（`KNOWN_CAPABILITIES`）

@@ -80,7 +80,7 @@ Geometry and model properties are separate; their defaults do not define a safet
 - `home_pose`, `tool_offset_mm`: home pose and tool offset; base-class defaults are `None` and `0.0`, respectively.
 - `joint_units`: `"deg"`, `"rad"`, or `None` for joint commands and observations; units are not inferred when unspecified.
 - `default_orientation_policy`: default policy when `goto_xyzr` does not specify one.
-- `urdf_path`, `arm_chains`: robot model and kinematic chains used to derive Env's `planning.reachability` capability.
+- `urdf_path`, `arm_chains`: robot model and kinematic chains used to derive Env's `planning.reachability` capability. Cruzr also derives SafetyRail `joint_limits` from them and uses the same declared ranges to clamp `turn_waist`.
 - `arm_joints`: joint names for each arm; `cameras`: available camera selections.
 
 ### Known capabilities (`KNOWN_CAPABILITIES`)

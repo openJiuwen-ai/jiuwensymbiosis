@@ -11,6 +11,7 @@ warning) when pinocchio/coal or the meshes are missing.
 from __future__ import annotations
 
 import logging
+import math
 from pathlib import Path
 
 import numpy as np
@@ -75,17 +76,49 @@ def available(urdf_path: str, package_dir: str | None = None) -> bool:
     return _geom(urdf_path, package_dir) is not None
 
 
+def write_joint_angles(model, q, joint_values: dict[str, float]) -> list[str]:
+    """Write scalar angles into a pinocchio configuration vector.
+
+    ``nq == 1`` joints store the angle at ``idx_q``. ``nq == 2`` joints
+    (URDF continuous) store ``(cos θ, sin θ)`` starting at ``idx_q``.
+    Names absent from the model are left at neutral. Returns a list of
+    ``"name (nq=N)"`` entries that could not be written.
+    """
+    unwritten: list[str] = []
+    for name, val in joint_values.items():
+        if not model.existJointName(name):
+            continue
+        joint = model.joints[model.getJointId(name)]
+        idx = int(joint.idx_q)
+        nq = int(joint.nq)
+        angle = float(val)
+        if nq == 1:
+            q[idx] = angle
+        elif nq == 2:
+            q[idx] = math.cos(angle)
+            q[idx + 1] = math.sin(angle)
+        else:
+            unwritten.append(f"{name} (nq={nq})")
+    return unwritten
+
+
 def full_q(urdf_path: str, package_dir: str | None, joint_values: dict[str, float]):
     """Build a pinocchio config vector from a name->angle dict (missing joints stay neutral); None if unavailable."""
+    q, _unwritten = full_q_result(urdf_path, package_dir, joint_values)
+    return q
+
+
+def full_q_result(
+    urdf_path: str, package_dir: str | None, joint_values: dict[str, float]
+) -> tuple[object | None, list[str]]:
+    """Like :func:`full_q`, plus the list of joints that could not be written."""
     g = _geom(urdf_path, package_dir)
     if g is None:
-        return None
+        return None, []
     model = g[0]
     q = pin.neutral(model)
-    for name, val in joint_values.items():
-        if model.existJointName(name):
-            q[model.joints[model.getJointId(name)].idx_q] = float(val)
-    return q
+    unwritten = write_joint_angles(model, q, joint_values)
+    return q, unwritten
 
 
 def in_self_collision(urdf_path: str, package_dir: str | None, q_full) -> bool:

@@ -808,6 +808,34 @@ class TestSafetyRailJointLimits:
         rail = SafetyRail(mock_session)
         assert rail._resolve_joint_limits("move_joint") is None
 
+    @pytest.mark.asyncio
+    async def test_malformed_env_joint_limits_reject_move_joint(self, mock_session):
+        """A MalformedJointLimit from env.joint_limits must refuse the tool, not run it."""
+        from jiuwensymbiosis.kinematics.urdf_chain import MalformedJointLimit
+
+        inner = mock_session.env
+        exc = MalformedJointLimit(
+            "robot.urdf: joint 'L_shoulder' has a one-sided <limit> (lower=0.0, upper=None)"
+        )
+
+        class _EnvProxy:
+            def __getattr__(self, name):
+                if name == "joint_limits":
+                    raise exc
+                return getattr(inner, name)
+
+        mock_session.env = _EnvProxy()
+        rail = SafetyRail(mock_session)
+        ctx = FakeCtx(tool_name="move_joint", tool_args={"targets": {"L_shoulder": 0.1}})
+        with pytest.raises(AbortError, match="L_shoulder") as caught:
+            await rail.before_tool_call(ctx)
+        message = str(caught.value)
+        assert "robot.urdf" in message
+        assert "unreadable" in message
+        cause = getattr(caught.value, "cause", None)
+        assert isinstance(cause, SafetyViolationError)
+
+
 
 class TestNamedJointIsWatchedToo:
     """``move_named_joint`` is how a plan says "raise the arm" — the one path to a single

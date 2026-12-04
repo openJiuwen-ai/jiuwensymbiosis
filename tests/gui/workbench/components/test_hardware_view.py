@@ -18,6 +18,14 @@ _LIMITS = [
 ]
 
 
+def _limits_with_values(values: list[float | None]) -> list[dict]:
+    """生产载荷把读数按关节名放进行里,不靠与 ``joints`` 同下标。"""
+    rows = []
+    for entry, value in zip(_LIMITS, values, strict=True):
+        rows.append({**entry, "value": value})
+    return rows
+
+
 @pytest.fixture(autouse=True)
 def isolate_runtime_dir(tmp_path, monkeypatch):
     """Keep local resource locks and runtime state inside pytest's temporary directory."""
@@ -127,19 +135,24 @@ class TestDoubleTapSpace:
 
 class TestJointReadout:
     def test_rows_are_built_once_and_then_only_updated(self, view):
-        view._on_state({"limits": _LIMITS, "joints": [1.0, 2.0], "violations": [], "pose": None})
+        view._on_state(
+            {"limits": _limits_with_values([1.0, 2.0]), "joints": [9.0, 9.0], "violations": [], "pose": None}
+        )
         rows = dict(view._joint_rows)
 
-        view._on_state({"limits": _LIMITS, "joints": [3.0, 4.0], "violations": [], "pose": None})
+        view._on_state(
+            {"limits": _limits_with_values([3.0, 4.0]), "joints": [9.0, 9.0], "violations": [], "pose": None}
+        )
 
         assert view._joint_rows == rows, "5Hz 重建整张表会让页面一直闪"
         assert view._joint_rows["shoulder_pan"]["value"].text.strip() == "3.00"
+        assert view._joint_rows["elbow_flex"]["value"].text.strip() == "4.00"
 
     def test_violating_joint_is_flagged(self, view):
         view._on_state(
             {
-                "limits": _LIMITS,
-                "joints": [150.0, 0.0],
+                "limits": _limits_with_values([150.0, 0.0]),
+                "joints": [0.0, 150.0],
                 "violations": [{"name": "shoulder_pan", "direction": "调小"}],
                 "pose": None,
             }
@@ -148,23 +161,45 @@ class TestJointReadout:
         bad = view._joint_rows["shoulder_pan"]
         good = view._joint_rows["elbow_flex"]
         assert bad["note"].text == "超出软限位"
+        assert bad["value"].text.strip() == "150.00"
         assert good["note"].text == ""
+        assert good["value"].text.strip() == "0.00"
 
-    def test_a_joint_coming_back_into_range_clears_the_flag(self, view):
+    def test_named_value_is_not_taken_from_the_vector_index(self, view):
+        """包线缺键、行序与观测向量不一致时,行内数值仍跟关节名。"""
+        limits = [
+            {"name": "elbow_flex", "low": -96.83, "high": 96.83, "value": 1.5},
+            {"name": "shoulder_pan", "low": -110.0, "high": 110.0, "value": 150.0},
+        ]
         view._on_state(
             {
-                "limits": _LIMITS,
-                "joints": [150.0, 0.0],
+                "limits": limits,
+                "joints": [150.0, 1.5, 0.4],
                 "violations": [{"name": "shoulder_pan", "direction": "调小"}],
                 "pose": None,
             }
         )
-        view._on_state({"limits": _LIMITS, "joints": [10.0, 0.0], "violations": [], "pose": None})
+        assert view._joint_rows["elbow_flex"]["value"].text.strip() == "1.50"
+        assert view._joint_rows["shoulder_pan"]["value"].text.strip() == "150.00"
+        assert view._joint_rows["shoulder_pan"]["note"].text == "超出软限位"
+        assert view._joint_rows["elbow_flex"]["note"].text == ""
+
+    def test_a_joint_coming_back_into_range_clears_the_flag(self, view):
+        view._on_state(
+            {
+                "limits": _limits_with_values([150.0, 0.0]),
+                "violations": [{"name": "shoulder_pan", "direction": "调小"}],
+                "pose": None,
+            }
+        )
+        view._on_state({"limits": _limits_with_values([10.0, 0.0]), "violations": [], "pose": None})
 
         assert view._joint_rows["shoulder_pan"]["note"].text == ""
 
     def test_missing_readings_leave_the_table_alone(self, view):
-        view._on_state({"limits": _LIMITS, "joints": None, "violations": [], "pose": None})
+        view._on_state(
+            {"limits": _limits_with_values([None, None]), "joints": [1.0, 2.0], "violations": [], "pose": None}
+        )
 
         assert view._joint_rows["shoulder_pan"]["value"].text == "—"
 
