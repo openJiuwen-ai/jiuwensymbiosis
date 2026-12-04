@@ -337,3 +337,30 @@ def test_invalid_policy_parameters_fail_before_mutation(collision_case, override
         apply_collision_policy(root, directory, {**POLICY, "parameters": override})
     assert ET.tostring(root) == before
     assert not directory.exists()
+
+
+def test_shared_cache_survives_instance_replacement(collision_case):
+    from jiuwensymbiosis.simulators.genesis.robot_model import prepare_robot_model, verify_model_files
+
+    _, mesh, _, backend, directory = collision_case
+    source = directory.parent / "single-jaw.urdf"
+    source.write_text(
+        f'<robot name="fixture"><link name="jaw"><collision><geometry>'
+        f'<mesh filename="{mesh.name}"/></geometry></collision></link></robot>'
+    )
+    policy = {"schema_version": 1, "name": "single-jaw", "disabled_links": {}, "decomposed_links": ["jaw"]}
+    cache = directory.parent / "cache"
+    first = prepare_robot_model(source, directory / "first", policy=policy, collision_cache=cache)
+
+    def unavailable(*args, **kwargs):
+        pytest.fail("the second instance should reuse the verified mesh")
+
+    backend.run_coacd = unavailable
+    second = prepare_robot_model(source, directory / "second", policy=policy, collision_cache=cache)
+    assert first["urdf"] != second["urdf"]
+    assert first["model_sha256"] == second["model_sha256"]
+    result = second["collision_preparation"]["decomposed_links"]["jaw"][0]
+    assert result["cache_hit"] is True
+    for instance in [first, second]:
+        assert json.loads(Path(instance["urdf"]).with_name("model.json").read_text()) == instance
+        verify_model_files(instance)

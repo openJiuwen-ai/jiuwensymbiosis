@@ -17,3 +17,13 @@ Effectors require independent bounded motors, disjoint contact groups and no ove
 Sphere coverage is diagnostic. FCL checks actual loaded geometry and engine-eligible pairs; external exclusion lists cannot bypass it. Only configured support links may touch the floor; uncontrolled supports must be continuous leaf joints with centered spherical collision geometry. Dynamic obstacles must remain still and monitored. Payload geometry follows its measured tool-relative pose; cuRobo uses conservative spheres. A measured fixed support may be omitted only from the coarse planner: FCL still requires nearly vertical normals, ≤1 mm penetration and non-truncated contacts for payload/support, with no robot exemption. New supports may be rejected. Sampling and SDK pair filters are not continuous-collision or physical-success proofs. Historical trials do not validate this commit, independent dual-arm carrying, autonomous LLM tasks or hardware.
 
 See [backend reference](simulaiton-guide.md) for profile fields. Contact/payload readback runs each tick to detect slip; large-scene overhead remains unmeasured, with no real-time guarantee.
+
+## Model profile wrapper
+
+A schema 1 wrapper references a standalone profile through `arm_profile` and optionally a collision preparation YAML through `robot_collision_policy`. Both paths are relative to the wrapper and may refer to trusted sibling directories. Unknown wrapper keys are rejected. Set `collision_source_sha256` to the digest of the referenced sphere file and `collision_model_sha256` to the prepared model content digest. A mismatch rejects the profile or planner. Generate the latter with the same policy and package mappings:
+
+```bash
+python -m jiuwensymbiosis.simulators.genesis.robot_model robot.urdf --output derived --policy policy.yaml --print-digest
+```
+
+Mesh content, transforms and scales participate in the identity. Installation paths do not. The manifest retains the separate byte hash of its local prepared URDF for integrity checks.

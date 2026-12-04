@@ -36,6 +36,7 @@ pip install -e ".[full]" --extra-index-url https://download.pytorch.org/whl/cu13
 pip install -e ".[so101]"                                  # + SO-101 / LeRobot (Python 3.12)
 #   [so101] can combine with [full]/[vision-server] (Pillow 13); [genesis] needs a separate
 #   environment because it pins NumPy 2.3.5 while LeRobot 0.7 requires NumPy<2.3.
+pip install -e ".[simulator-assets]"                       # optional InteriorAgent dataset downloader
 pip install -e ".[piper]"                                  # + piper hardware SDK
 pip install -e ".[gui]"                                    # + 图形界面 (NiceGUI, 浏览器模式)
 
@@ -350,7 +351,7 @@ jiuwensymbiosis/          # Main package
   utils/                  # proxy hygiene (proxy.py), centralised logging (logging.py), geometry
 jiuwensymbiosis_gui/      # GUI launcher, plugin contract, and existing workbench
   __main__.py / launcher.py / plugin.py / startup.py
-  workbench/              # NiceGUI application, pages, engines, data, and assets
+  workbench/              # NiceGUI pages including simulation_assets_view (doctor, install, import, preview)
 configs/{piper,so101,cruzr}/  # Per-body YAML; the top-level `adapter:` key picks the session builder
 templates/xxx_adapter/    # Adapter skeleton for new hardware
 tests/

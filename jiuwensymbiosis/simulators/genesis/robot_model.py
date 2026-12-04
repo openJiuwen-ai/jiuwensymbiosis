@@ -183,12 +183,19 @@ def inspect_structure(root: ET.Element) -> tuple[list[dict], list[dict]]:
 
 
 def prepare_robot_model(
-    source: Path, directory: Path, *, policy: dict | None = None, packages: dict[str, Path] | None = None
+    source: Path,
+    directory: Path,
+    *,
+    policy: dict | None = None,
+    packages: dict[str, Path] | None = None,
+    collision_cache: Path | None = None,
 ) -> dict:
     """Resolve resources, validate structure, apply explicit policy, write manifest.
 
     URDF dimensions are metres/radians; mesh scale is retained. Package URIs
     require an explicit package-root mapping. No guessed paths or unit conversion.
+    An optional shared collision cache retains validated content-addressed parts
+    across scene lifetimes; each model still gets its own manifest and audit.
     """
     source = Path(source).resolve(strict=True)
     directory = Path(directory).resolve()
@@ -223,7 +230,9 @@ def prepare_robot_model(
     links, joints = inspect_structure(root)
     preparation = None
     if policy is not None:
-        preparation = _module("collision_preparation").apply_collision_policy(root, directory, policy)
+        preparation = _module("collision_preparation").apply_collision_policy(
+            root, directory if collision_cache is None else collision_cache, policy
+        )
         links, joints = inspect_structure(root)
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / "robot.urdf"
@@ -246,6 +255,7 @@ def prepare_robot_model(
         "source": {"path": str(source), "sha256": hashlib.sha256(original).hexdigest()},
         "urdf": str(target),
         "model_sha256": file_hash(target),
+        "content_sha256": model_content_digest(root, resources),
         "resources": list(resources.values()),
         "links": links,
         "joints": joints,
@@ -255,6 +265,15 @@ def prepare_robot_model(
     verify_model_files(manifest)
     (directory / "model.json").write_text(json.dumps(manifest, indent=2, allow_nan=False) + "\n")
     return manifest
+
+
+def model_content_digest(root: ET.Element, resources: dict) -> str:
+    """Bind prepared geometry to file contents independently of installation paths."""
+    portable = deepcopy(root)
+    for mesh in portable.findall(".//mesh"):
+        mesh.set("filename", resources[mesh.attrib["filename"]]["sha256"])
+    canonical = ET.canonicalize(ET.tostring(portable, encoding="unicode"), strip_text=True)
+    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 def verify_model_files(manifest: dict) -> None:
@@ -267,6 +286,11 @@ def verify_model_files(manifest: dict) -> None:
     for record in records:
         if file_hash(Path(record["path"])) != record["sha256"]:
             raise ValueError(f"model resource changed: {record['path']}")
+
+    if "content_sha256" in manifest:
+        resources = {r["path"]: r for r in manifest["resources"]}
+        if model_content_digest(ET.parse(manifest["urdf"]).getroot(), resources) != manifest["content_sha256"]:
+            raise ValueError("prepared model content digest mismatch")
 
 
 def admission_morph_options(*, fixed: bool, decimate: bool) -> dict:
@@ -291,6 +315,8 @@ def main() -> None:
     parser.add_argument("source", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--policy", type=Path, help="YAML collision policy; omitted means no geometry replacement")
+    parser.add_argument("--print-digest", action="store_true", help="Print the portable prepared model SHA-256")
+    parser.add_argument("--collision-cache", type=Path, help="Shared directory for verified convex parts")
     parser.add_argument("--package", action="append", default=[], metavar="NAME=PATH")
     parser.add_argument("--load-audit", action="store_true", help="Build one Genesis scene and audit; never step")
     parser.add_argument("--floating", action="store_true", help="Use floating rather than fixed base for inspection")
@@ -308,7 +334,9 @@ def main() -> None:
         if not separator or not name.strip() or not path.strip():
             parser.error("--package requires NAME=PATH with nonempty name and path")
         packages[name] = Path(path)
-    manifest = prepare_robot_model(args.source, args.output, policy=policy, packages=packages)
+    manifest = prepare_robot_model(
+        args.source, args.output, policy=policy, packages=packages, collision_cache=args.collision_cache
+    )
     if args.load_audit:
         import genesis as gs
 
@@ -332,13 +360,14 @@ def main() -> None:
             finally:
                 gs.destroy()
     import logging
+    import sys
 
-    logger = logging.getLogger("jiuwensymbiosis.simulators.genesis.robot_model")
-    if not logger.handlers:
-        logger.addHandler(logging.StreamHandler())
-    logger.setLevel(logging.INFO)
-    logger.propagate = False
-    logger.info("Model: %s", args.output / "model.json")
+    logger = logging.Logger("jiuwensymbiosis.simulators.genesis.robot_model", level=logging.INFO)
+    logger.addHandler(logging.StreamHandler(sys.stdout if args.print_digest else sys.stderr))
+    if args.print_digest:
+        logger.info("%s", manifest["content_sha256"])
+    else:
+        logger.info("Model: %s", args.output / "model.json")
 
 
 if __name__ == "__main__":

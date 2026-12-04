@@ -329,9 +329,65 @@ for (const button of document.querySelectorAll('[data-base]')) {
   };
 }
 window.addEventListener('pagehide', () => { disconnect(true).catch(() => {}); });
+async function fetchSceneCatalog() {
+  const r = await fetch('/simulation/scenes', {cache: 'no-store'});
+  if (!r.ok) {
+    const error = await r.json();
+    throw new Error(error.detail || '读取场景列表失败');
+  }
+  return r.json();
+}
+async function loadSceneCatalog() {
+  sceneCatalog = await fetchSceneCatalog();
+  updateEngineOptions();
+}
+async function applyPreset(preset) {
+  const catalog = await fetchSceneCatalog();
+  const {backend, scene_id: sceneId = 'demo', robot_id: robotId = '', robot_mode: robotMode = 'inspection'} = preset;
+  const scenes = catalog.filter(scene => (scene.backends || ['genesis']).includes(backend));
+  const scene = scenes.find(entry => entry.id === sceneId);
+  if (!scene) throw new Error(`当前 ${backend} 场景目录中找不到：${sceneId}`);
+  const robot = robotId && scenes.find(entry => entry.id === robotId && entry.preview_mode === 'urdf');
+  if (robotId && !robot) throw new Error(`当前场景目录中找不到 URDF 机器人：${robotId}`);
+  const mode = [...byId('robot-mode').options].find(option => option.value === robotMode);
+  if (!mode || !(mode.dataset.engines || 'genesis,mujoco').split(',').includes(backend)) {
+    throw new Error(`${backend} 不支持预设的机器人模式：${robotMode}`);
+  }
+  if (robotId && (scene.preview_mode !== 'static_usd' || robotMode !== 'moz1_wheels') ||
+      robotMode === 'moz1_wheels' && !robot && scene.preview_mode !== 'urdf' ||
+      backend === 'mujoco' && robotMode !== (scene.robot_mode || 'inspection')) {
+    throw new Error(`场景 ${sceneId} 与预设的机器人模式 ${robotMode} 不兼容。`);
+  }
+  sceneCatalog = catalog;
+  if (byId('engine').value !== backend) {
+    byId('engine').value = backend;
+    byId('render-quality').value = backend === 'genesis' ? 'reference' : 'fast';
+  }
+  updateEngineOptions();
+  byId('scene').value = sceneId;
+  byId('robot').value = robotId;
+  byId('robot-mode').value = robotMode;
+  byId('camera-source').value = 'observer';
+  showQuality();
+  if (backendState === 'ready') {
+    await backendAction('configure');
+  } else {
+    byId('notice').textContent = `已预选「${preset.label || sceneId}」，点击「启动仿真」即可开始。`;
+  }
+}
 window.addEventListener('message', (event) => {
-  if (event.origin === location.origin && event.source === window.parent && event.data?.type === 'genesis-disconnect') disconnect().catch(showError);
+  if (event.origin !== location.origin || event.source !== window.parent) return;
+  if (event.data?.type === 'genesis-disconnect') disconnect().catch(showError);
+  else if (event.data?.type === 'genesis-refresh-scenes') loadSceneCatalog().catch(showError);
+  else if (event.data?.type === 'genesis-select-preset' && event.data.preset) applyPreset(event.data.preset).catch(showError);
 });
+document.documentElement.dataset.genesisReady = '1';
+if (window.frameElement?.pendingGenesisPreset) {
+  const message = window.frameElement.pendingGenesisPreset;
+  delete window.frameElement.pendingGenesisPreset;
+  applyPreset(message.preset).catch(showError);
+}
+
 async function poll() {
   if (polling) return;
   polling = true;

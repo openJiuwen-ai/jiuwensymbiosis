@@ -6,8 +6,8 @@ from typing import Any
 
 import numpy as np
 
-from .policy_actions import JUMPER_ACTIONS, RECORDINGS, validate_action
-from .policy_motion import PolicyMotion
+from .policy_actions import JUMPER_ACTIONS, RECORDINGS
+from .policy_motion import InvalidPolicyRequest, PolicyMotion, validate_policy_payload
 
 JUMPS = {"jump", "ref_free_jump"}
 PLAYBACK = JUMPS.union(RECORDINGS)
@@ -37,19 +37,12 @@ class JumperMotion(PolicyMotion):
     def start(self, request: dict, step: int) -> None:
         request_id = request.get("id")
         if not isinstance(request_id, str) or not request_id:
-            raise ValueError("Jumper motion requires a request ID")
+            raise InvalidPolicyRequest("Jumper motion requires a request ID")
         kind = request.get("kind", "navigate")
-        if kind == "navigate":
-            from ..common.base_motion import validate_move
-
-            validate_move(request["dx"], request["dy"], request["dyaw"])
-        else:
-            if kind not in JUMPER_ACTIONS:
-                raise ValueError("Unsupported Jumper action")
-            values = request.get("params", {})
-            if kind == "set_gripper" and "params" not in request:
-                values = {k: request[k] for k in ("side", "closed") if k in request}
-            params = validate_action(kind, values)
+        if not isinstance(kind, str) or (kind != "navigate" and kind not in JUMPER_ACTIONS):
+            raise InvalidPolicyRequest("Unsupported Jumper action")
+        params = validate_policy_payload(request)
+        if kind != "navigate":
             request = {**request, "params": params, **params}
         self._navigation = False
         self.task = {
@@ -109,6 +102,7 @@ class JumperMotion(PolicyMotion):
         if self.base.active:
             self.base.cancel(reason)
         elif self.task and self.task["failure"] is None:
+            cancelled_phase = self.task["phase"]
             self.task["failure"] = reason
             # A started jump/closure finishes its bounded motion. A not-yet
             # started action must never be triggered by a cancellation.
@@ -136,6 +130,19 @@ class JumperMotion(PolicyMotion):
                 self.robot.policy.cancel_keys()
                 self.claw_side, self.claw_closed = self.task["previous_claw"]
                 self.task["phase"] = "rejected"
+            # Diagnostics must never interrupt cancellation or leave queued actions.
+            cancellation = {"reason": reason, "phase": cancelled_phase}
+            self._result["cancellation"] = cancellation
+            try:
+                cancellation.update(
+                    sim_time_s=float(self.robot.data.time),
+                    policy_mode=self.robot.policy.fsm.mode,
+                    support_contacts=self._support_count(),
+                    base=self.robot.observe_base(),
+                    flight_s=self._result.get("flight_s", 0.0),
+                )
+            except Exception as exc:
+                cancellation["diagnostic_error"] = f"{type(exc).__name__}: {exc}"
 
     def _still(self) -> bool:
         state = self.robot.observe_base()

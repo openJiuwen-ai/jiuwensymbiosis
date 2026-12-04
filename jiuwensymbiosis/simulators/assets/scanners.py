@@ -20,6 +20,7 @@ from .companions import attach_companions
 from .config import RootSpec
 from .models import Asset, AssetError, asset_id, local_file
 from .policy_files import MICRODUCK_ARENA, MICRODUCK_FILES, jumper_export_files
+from .probe import probe_urdf
 
 USD_SUFFIXES = {".usd", ".usda", ".usdc"}
 SUPPORT_DIRS = {
@@ -217,6 +218,30 @@ def scan_root(spec: RootSpec, root: Path) -> ScanResult:
         )
     if spec.scanner == "microduck":
         return _scan_microduck(spec, root)
+    if spec.scanner == "galbot_one_golf":
+        galbot_paths = {
+            "source": "urdf/galbot_one_golf.urdf",
+            "genesis_urdf": "urdf/galbot_one_golf.urdf",
+            "license": "LICENSE",
+        }
+        for galbot_file in set(galbot_paths.values()):
+            if not local_file(root, galbot_file).is_file():
+                raise AssetError(f"官方 Galbot One Golf 资产缺失：{galbot_file}")
+        probe_urdf(local_file(root, galbot_paths["genesis_urdf"]), root)
+        return ScanResult(
+            assets=[
+                Asset(
+                    id=asset_id(spec.id, galbot_paths["source"]),
+                    root_id=spec.id,
+                    name="Galbot One Golf",
+                    kind="robot",
+                    category="wheeled_humanoid",
+                    representations=galbot_paths,
+                    preview_mode="urdf",
+                    options={"file_meshes_are_zup": False},
+                )
+            ]
+        )
     if spec.scanner == "jumper":
         # Explicit upstream layout, not a guess based on a robot's filename.
         jumper_paths = {
@@ -278,6 +303,7 @@ def scan_root(spec: RootSpec, root: Path) -> ScanResult:
             category=category,
             representations={"source": relative},
             preview_mode="static_usd" if kind == "environment" else None,
+            material_rules=spec.material_rules,
         )
 
     if spec.scanner == "content_tree":

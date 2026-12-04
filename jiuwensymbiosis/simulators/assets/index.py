@@ -13,12 +13,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .config import AssetConfig, load_config, simulator_root
+from .config import AssetConfig, config_write_lock, default_config_path, load_config, simulator_root
 from .models import Asset, AssetError, AssetPage, ResolvedAsset, local_file
 from .scanners import scan_root
 
-SCHEMA_VERSION = 2
-SCANNER_VERSION = 2
+SCHEMA_VERSION = 3
+SCANNER_VERSION = 3
 DEFAULT_INDEX_PATH = simulator_root() / "outputs/simulator-assets/index.sqlite"
 
 
@@ -29,9 +29,27 @@ def _fingerprint(path: Path) -> dict[str, int]:
     return {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
 
 
-def build_index(config: AssetConfig | None = None) -> dict[str, Any]:
-    """失败保留旧库；不写入源资产，不从兄弟项目读取索引。"""
-    config = config or load_config()
+def build_index(config: AssetConfig | Path | str | None = None) -> dict[str, Any]:
+    """Build under the registration lock, keeping the previous database on failure."""
+    path = (
+        config.source
+        if isinstance(config, AssetConfig)
+        else Path(config or default_config_path()).expanduser().resolve()
+    )
+    if not path.parent.is_dir():
+        raise AssetError(f"资产配置目录不存在：{path.parent}")
+    with config_write_lock(path):
+        if isinstance(config, AssetConfig):
+            if path.is_file() and load_config(path).digest != config.digest:
+                raise AssetError("配置已变化，请重新加载资产配置再构建索引")
+            current = config
+        else:
+            current = load_config(config)
+        return write_asset_index(current)
+
+
+def write_asset_index(config: AssetConfig) -> dict[str, Any]:
+    """Write one complete SQLite snapshot. The publisher owns the registration lock."""
     assets: dict[str, Asset] = {}
     diagnostics = []
     for spec in config.spec.roots:

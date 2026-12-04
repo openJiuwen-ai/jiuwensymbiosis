@@ -57,12 +57,31 @@ RASTER = PreviewBackend("genesis_raster", "Genesis Rasterizer", True, False, Fal
 NYX = PreviewBackend("genesis_nyx", "Nyx", False, True, True, True)
 
 
-def validate_backend(backend: str, mode: str) -> None:
+def supported_modes(backend: str, platform: str | None = None) -> tuple[str, ...]:
+    """Return the robot modes the engine can start on this platform."""
+    if backend == "genesis":
+        if (platform or sys.platform) == "darwin":
+            return ("inspection",)
+        if (platform or sys.platform) != "linux":
+            return ()
+        return tuple(mode for mode in MODES if mode not in POLICY_MODES)
+    if backend == "mujoco":
+        return ("inspection", *POLICY_MODES)
+    return ()
+
+
+def supports_genesis_assets(platform: str | None = None) -> bool:
+    return (platform or sys.platform) == "linux"
+
+
+def validate_backend(backend: str, mode: str, platform: str | None = None, *, scene_id: str = "demo") -> None:
     """Validate the explicitly selected engine and controller combination."""
-    if backend not in {"genesis", "mujoco"} or mode not in MODES:
+    modes = supported_modes(backend, platform)
+    if not modes or mode not in MODES:
         raise ValueError("Unsupported simulation backend or robot mode")
-    unsupported = POLICY_MODES if backend == "genesis" else ("moz1_wheels",)
-    if mode in unsupported:
+    if backend == "genesis" and scene_id != "demo" and not supports_genesis_assets(platform):
+        raise ValueError("Mac Genesis 仅支持动态演示；USD/URDF 请使用 Linux / NVIDIA。")
+    if mode not in modes:
         raise ValueError(f"{mode} is not supported by {backend}")
 
 
@@ -71,11 +90,15 @@ def preview_backend(backend: str, platform: str | None = None) -> PreviewBackend
         return MUJOCO
     if backend != "genesis":
         raise ValueError(f"Unsupported simulation backend: {backend}")
-    return RASTER if (platform or sys.platform) == "darwin" else NYX
+    if (platform or sys.platform) == "darwin":
+        return RASTER
+    if (platform or sys.platform) != "linux":
+        raise ValueError("Genesis requires Linux / NVIDIA or Apple Silicon macOS")
+    return NYX
 
 
 def required_modules(backend: str, mode: str, platform: str | None = None) -> tuple[str, ...]:
-    validate_backend(backend, mode)
+    validate_backend(backend, mode, platform)
     media = ("aiortc", "av", "PIL")
     if backend == "mujoco":
         return ("mujoco", *media, *tuple(n for n in MODES[mode].modules if n != "mujoco"))
@@ -84,7 +107,7 @@ def required_modules(backend: str, mode: str, platform: str | None = None) -> tu
 
 
 def installation_extra(backend: str, mode: str, platform: str | None = None) -> str:
-    validate_backend(backend, mode)
+    validate_backend(backend, mode, platform)
     if backend == "mujoco":
         return ",".join(filter(None, ("mujoco", MODES[mode].extra)))
     return "genesis"

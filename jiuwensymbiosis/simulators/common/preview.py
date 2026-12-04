@@ -17,7 +17,6 @@ from dataclasses import asdict, fields, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from jiuwensymbiosis.simulators._paths import simulator_root
 from jiuwensymbiosis.simulators.common.camera import OrbitCamera, PreviewSettings
 from jiuwensymbiosis.simulators.common.ipc import Mailbox
 from jiuwensymbiosis.simulators.common.preview_backends import installation_extra, preview_backend, required_modules
@@ -35,86 +34,18 @@ from jiuwensymbiosis.simulators.common.protocol import (
     validate_capture_depth,
 )
 from jiuwensymbiosis.simulators.common.scene_catalog import scene_path
-from jiuwensymbiosis.simulators.common.worker_python import MUJOCO_PYTHON_ENV, mujoco_worker_python
-
-_WORKER = Path(__file__).with_name("worker.py")
-# Rendering, dynamic libraries, device selection, caches and locale only.
-# Provider keys, proxy credentials and arbitrary host variables are not required.
-_WORKER_ENV_KEYS = frozenset(
-    {
-        "HOME",
-        "PATH",
-        "USER",
-        "LOGNAME",
-        "TMPDIR",
-        "TMP",
-        "TEMP",
-        "LANG",
-        "LC_ALL",
-        "LC_CTYPE",
-        "TZ",
-        "DISPLAY",
-        "WAYLAND_DISPLAY",
-        "XDG_RUNTIME_DIR",
-        "XDG_CACHE_HOME",
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-        "JIUWENSYMBIOSIS_GENESIS_SCENE_CACHE",
-        "LD_LIBRARY_PATH",
-        "CUDA_HOME",
-        "CUDA_PATH",
-        "CUDA_VISIBLE_DEVICES",
-        "CUDA_DEVICE_ORDER",
-        "CUDA_CACHE_PATH",
-        "GS_CACHE_FILE_PATH",
-        "TORCH_EXTENSIONS_DIR",
-        "NUMBA_CACHE_DIR",
-        "MPLCONFIGDIR",
-        "PYTHONDONTWRITEBYTECODE",
-        "NVIDIA_VISIBLE_DEVICES",
-        "NVIDIA_DRIVER_CAPABILITIES",
-        "VK_ICD_FILENAMES",
-        "VK_DRIVER_FILES",
-        "VK_LAYER_PATH",
-        "__GLX_VENDOR_LIBRARY_NAME",
-        "__NV_PRIME_RENDER_OFFLOAD",
-        "EGL_PLATFORM",
-        "CONDA_PREFIX",
-        "VIRTUAL_ENV",
-        "OMP_NUM_THREADS",
-        "MKL_NUM_THREADS",
-        "OPENBLAS_NUM_THREADS",
-        "NUMBA_NUM_THREADS",
-        "QD_NUM_THREADS",
-        "JIUWEN_GENESIS_MACOS_BACKEND",
-        MUJOCO_PYTHON_ENV,
-    }
+from jiuwensymbiosis.simulators.common.worker_python import (
+    mujoco_worker_python,
+)
+from jiuwensymbiosis.simulators.common.worker_python import (
+    worker_environment as _worker_environment,
 )
 
-
-def _worker_environment() -> dict[str, str]:
-    environment = {key: value for key, value in os.environ.items() if key in _WORKER_ENV_KEYS}
-    cache_path = os.environ.get("QD_OFFLINE_CACHE_FILE_PATH")
-    if cache_path is not None:
-        if not cache_path.strip() or any(char in cache_path for char in ("\0", "\n", "\r")):
-            raise ValueError("QD_OFFLINE_CACHE_FILE_PATH must be a non-empty local directory path")
-        # Popen runs in state_dir. Resolve relative paths in the parent's cwd,
-        # before crossing that boundary, without creating or clearing a cache.
-        path = Path(cache_path).expanduser().resolve()
-        if path.exists() and not path.is_dir():
-            raise ValueError("QD_OFFLINE_CACHE_FILE_PATH must name a directory")
-        environment["QD_OFFLINE_CACHE_FILE_PATH"] = str(path)
-    cache_size = os.environ.get("QD_OFFLINE_CACHE_MAX_SIZE_OF_FILES")
-    if cache_size is not None:
-        decimal = cache_size.isascii() and cache_size.isdecimal() and len(cache_size) <= 10
-        if not decimal or not 1 <= int(cache_size) <= 2147483647:
-            raise ValueError("QD_OFFLINE_CACHE_MAX_SIZE_OF_FILES must be an integer in 1..2147483647 bytes")
-        environment["QD_OFFLINE_CACHE_MAX_SIZE_OF_FILES"] = str(int(cache_size))
-    # Freeze the same data root for the subprocess, independent of its working directory.
-    environment["JIUWENSYMBIOSIS_SIMULATOR_HOME"] = str(simulator_root())
-    return environment
+_WORKER = Path(__file__).with_name("worker.py")
 
 
+# Rendering, dynamic libraries, device selection, caches and locale only.
+# Provider keys, proxy credentials and arbitrary host variables are not required.
 def _worker_python(settings: PreviewSettings, environment: dict[str, str]) -> str:
     backend, mode = settings.backend, settings.robot_mode
     if backend == "mujoco":
@@ -757,7 +688,7 @@ class SimulationPreview:
         return self._run_motion(owner, {"dx": dx, "dy": dy, "dyaw": dyaw}, cancelled=cancelled)
 
     def policy_action(self, owner: str, kind: str, *, cancelled=None, **values) -> dict:
-        from ..mujoco.policy_actions import action_wait_s, validate_action
+        from .policy_actions import action_wait_s, validate_action
 
         params = validate_action(kind, values)
         with self._lock:

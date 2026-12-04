@@ -9,7 +9,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from ..common.base_motion import MotionTuning, RelativeMotion
+from ..common.base_motion import MotionTuning, RelativeMotion, validate_twist
 from ..common.camera import OrbitCamera
 from ..common.scene_catalog import resolve_scene
 from .jumper_motion import JumperMotion
@@ -172,21 +172,18 @@ class JumperRuntime(MujocoPolicyRuntime):
             raise
 
     def command(self, vx, vy, wz, duration):
-        from ..genesis.omni_base import validate_twist
-
         validate_twist(vx, vy, wz)
         if any((vx, vy, wz)) and (self.policy.fsm.mode != "locomotion" or self.policy.operators):
             raise ValueError("请先张开夹爪，再由 Agent 移动以收回机械臂；当前策略不接受手动移动。")
         if not math.isfinite(duration) or not 0 < duration <= 1:
             raise ValueError("Invalid Jumper command duration")
-        self._command = (vx, vy, wz)
-        self._command_until = self.data.time + duration
+        self._set_pulse(vx, vy, wz, duration)
 
     def _physics_step(self):
         import mujoco as mj
 
         if self.physics_steps % round(1 / (self.policy.hz * self.policy.dt)) == 0:
-            command = self._command if self.data.time < self._command_until else (0.0, 0.0, 0.0)
+            command = self._active_pulse()
             self.targets, self.kp, self.kd = self.policy.tick(
                 self.data.qpos[self.qids],
                 self.data.qvel[self.vids],

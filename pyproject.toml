@@ -137,6 +137,7 @@ simulator-scenes = [
     "rtree>=1",
     "pillow>=13.0.0",
 ]
+simulator-assets = ["huggingface-hub==1.33.0"]
 simulator-collision = [
     # CPU geometry preparation; POSIX cache locks. Genesis is a separate extra.
     "coacd==1.0.14",

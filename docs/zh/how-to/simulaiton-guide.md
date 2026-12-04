@@ -37,6 +37,7 @@ Mac 使用普通 Torch 与 Rasterizer；Linux 保留 `torch==2.11.0+cu130` 与 N
 | 目标 | 安装项 |
 |---|---|
 | MuJoCo 最小工作台与 MJCF 检视 | `.[gui,mujoco]` |
+| 下载 InteriorAgent 数据集 | 在仓库根目录执行 `python -m pip install -e '.[simulator-assets]'` |
 | MuJoCo + Jumper / Microduck 控制 | `.[gui,mujoco,jumper,microduck]`（机器人 extra 可按需保留） |
 | Mac Genesis 演示 | `.[gui,genesis]` |
 | Mac 两套后端与两款机器人 | `.[gui,genesis,mujoco,jumper,microduck]` |
@@ -83,6 +84,28 @@ Genesis 的已验证依赖以 [`pyproject.toml`](../../../pyproject.toml) 为准
 
 ## 添加资产
 
+### 通过 Profile 与工作台配置资产
+
+新机器首次接入仿真资产时，推荐打开工作台顶部 **「仿真资产」** 页（或从仿真页右上角「仿真资产」进入），也可使用同等 CLI 命令：
+
+1. **环境体检（仅检测不自动安装）**：检查系统平台、NVIDIA GPU、Git / `huggingface-hub` 与当前 Python 依赖；缺失依赖时给出精确可复制的 `pip install` 命令，绝不自动修改 Python 环境。
+2. **自定义下载目录**：默认存储目录为 `~/.jiuwensymbiosis/simulators/assets`，可在页面修改并持久化；登记后的 `assets.yaml` 与 `index.sqlite` 仍写入当前仿真数据根，仿真页可立即读取。
+3. **选择 Profile 或备选资产**：
+   - **Profile 1 · 轻量仿真（`mujoco_lite`）**：一键拉取并校验 `Jumper` 与 `Microduck` 官方策略模型（CPU 友好，Mac / Linux 通用）。
+   - **Profile 2 · 写实室内仿真（`genesis_nyx`）**：默认拉取开源全向轮双臂人型 **`Galbot One Golf`**（Apache-2.0，约 9.5 MB，下载即支持 Genesis/Nyx 姿态检视）；备选 **`InteriorAgent`**（从 HuggingFace 官方完整下载约 14 GB，自动配置 `material_rules: interioragent`）与 **`MOZ1`** 本地目录导入（官方资源页未采用开源再分发协议，需自行准备包含 `moz1/config.yaml` 与 URDF 导出的本地目录）。
+4. **后台分阶段任务与一键进仿真**：下载与校验在应用后台执行，刷新浏览器不中断，支持取消并清理临时文件；若拉取失败会明确提示网络原因。完成后可直接点击推荐预设前往仿真页，自动刷新场景列表并预选对应后端与场景。
+
+对应的独立轻量 CLI（同样不初始化 Agent 或仿真 SDK）：
+
+```bash
+python -m jiuwensymbiosis.simulators.assets doctor
+python -m jiuwensymbiosis.simulators.assets profiles
+python -m jiuwensymbiosis.simulators.assets install-profile mujoco_lite
+python -m jiuwensymbiosis.simulators.assets install-profile genesis_nyx
+python -m jiuwensymbiosis.simulators.assets install-item interioragent
+python -m jiuwensymbiosis.simulators.assets import-local moz1 --source /绝对路径/SpiritAIAssets/Robots
+```
+
 加载静态 USD 场景时，worker 在当前世界的临时目录中写入完整审计文件，地址见 `asset_audit_path`。需要留存时，请在替换或关闭世界前复制；写入失败将中止建场。状态中的 `missing_assets` 和 `mdl_modules` 仅返回有限样本，过大的 `shaders` 映射返回空字典。各字段的 `_count` 和 `_truncated` 分别表示总数和是否省略内容。内部编辑场景的 `scene_override` 记录编辑输入与导出层的 SHA-256 摘要。
 
 内置「动态物理演示」由代码生成，无需外部模型。资产索引只保存路径与元数据，加载仍需本地文件。
@@ -91,14 +114,15 @@ Genesis 的已验证依赖以 [`pyproject.toml`](../../../pyproject.toml) 为准
 `JIUWENSYMBIOSIS_SIMULATOR_HOME`，其次为源码仓库；wheel 安装默认使用
 `~/.jiuwensymbiosis/simulators/`，不向 site-packages 写数据。
 
-### Jumper 与 Microduck
+### Jumper、Microduck 与 Galbot One Golf
 
-正式源码和发布包保留控制代码，不包含两款机器人的模型、网格、权重和原生控制器。
-首次使用，通过现有资产 CLI 显式下载、校验并登记固定官方版本：
+正式源码和发布包保留控制代码，不包含这些机器人的模型、网格、权重和原生控制器。
+除上方 Profile 命令外，也可通过 `register-robot` 单独下载、校验并登记固定官方版本：
 
 ```bash
 .venv-sim4/bin/python -m jiuwensymbiosis.simulators.assets register-robot jumper --fetch --source outputs/vendor/jumper
 .venv-sim4/bin/python -m jiuwensymbiosis.simulators.assets register-robot microduck --fetch --source outputs/vendor/microduck_rl
+python -m jiuwensymbiosis.simulators.assets register-robot galbot_one_golf --fetch --source outputs/vendor/galbot_one_golf
 ```
 
 已有完整 checkout 时省略 `--fetch`：
@@ -106,14 +130,15 @@ Genesis 的已验证依赖以 [`pyproject.toml`](../../../pyproject.toml) 为准
 ```bash
 .venv-sim4/bin/python -m jiuwensymbiosis.simulators.assets register-robot jumper --source /绝对路径/jumper
 .venv-sim4/bin/python -m jiuwensymbiosis.simulators.assets register-robot microduck --source /绝对路径/microduck_rl
+python -m jiuwensymbiosis.simulators.assets register-robot galbot_one_golf --source /绝对路径/galbot_one_golf
 ```
 
-已有旧版行走资产时，在上述命令中加 `--complete` 即可补齐官方发布的策略并更新本机索引。
+已有旧版行走资产时，在上述 `jumper` / `microduck` 命令中加 `--complete` 即可补齐官方发布的策略并更新本机索引。
 已有文件逐项校验，首次下载只写入缺失文件。离线登记按本机实际具备的策略提供动作。
 
-命令追加本机资产根并重建索引，不修改上游模型或覆盖已有根。`--fetch` 拒绝覆盖已有目录，
+命令在目录写锁保护下合并本机资产根并先构建暂存索引再原子发布，不修改上游模型；索引发布失败时自动回滚配置。`--fetch` 拒绝覆盖已有目录，
 下载失败不会登记残缺目录；上游许可证留在下载目录。省略 `--source` 时使用仿真数据根下的
-`outputs/vendor/jumper` 或 `outputs/vendor/microduck_rl`；可用 `--home` 指定本机仿真数据根。
+`outputs/vendor/<robot>` (Microduck 使用 `outputs/vendor/microduck_rl`)；可用 `--home` 指定本机仿真数据根。
 导入模块、启动工作台和加载场景都不会自动下载资产。
 
 | 来源 | 固定版本 | 校验与许可 |
@@ -121,11 +146,12 @@ Genesis 的已验证依赖以 [`pyproject.toml`](../../../pyproject.toml) 为准
 | [KingKongRobotics/jumper](https://github.com/KingKongRobotics/jumper) | `198686eac0d188815d0943e9fee50de415edc80a` | 校验 bundle 和所引用文件的 SHA256；保留 LICENSE/NOTICE。 |
 | [Pollen Robotics/microduck_rl](https://github.com/pollen-robotics/microduck_rl) | `0daab160d3fb1c2cbaba16a4a19052f36709dd9e` | 代码/MJCF 按上游 Apache-2.0；STL 单独适用 CC BY-NC-SA 4.0。 |
 | [Microduck 出厂策略](https://huggingface.co/pollen-robotics/microduck-policies/blob/236d1835b03ac7b45d962efbf2fe3a6940206112/manifest.json) | `236d1835b03ac7b45d962efbf2fe3a6940206112` | 10 个出厂权重和清单逐项校验。另有 5 个 Pollen Arena 参考包，各自固定版本与摘要。 |
+| [GalaxyGeneralRobotics/galbot_one_golf_description](https://github.com/GalaxyGeneralRobotics/galbot_one_golf_description) | `2d496b053f0d4e9e2688f59fac66022f447226be` | Apache-2.0；校验 `LICENSE` 与 URDF SHA256 并检查全部 GLB/STL 本地引用，用于 Genesis 姿态检视。 |
+| [spatialverse/InteriorAgent](https://huggingface.co/datasets/spatialverse/InteriorAgent) | `ac599fe2d2285ed0ddfafb70ba56e489462e0650` | 遵守上游 InteriorAgent Terms of Use；完整下载后校验可预览 USD 室内场景并启用 `material_rules: interioragent`。 |
 
 资产登记不改变原许可；Microduck STL 的非商业限制仍然有效。索引可识别仅有模型的
 Microduck，但需要完整策略才能进入可运行场景列表。其索引身份为 `robot_walk`，运行时加载
 官方接地模型；具备踢球策略时使用带球场景，具备轮滑策略时另列「Microduck · 轮滑」场景。
-
 ### 其他 MJCF、USD 与 URDF
 
 首次需要手动配置资产根时生成示例；已有配置不必重复初始化：
@@ -183,7 +209,7 @@ MuJoCo 当前提供 RGB，不提供深度、真值导航或物体点选；本轮
 #### 扫描规则
 
 顶层仅接受 `version`、`index`、`roots`。每个根声明 `id`、`path`、`scanner`，以及可选的
-`exclude`。支持 `geniesim`、`spiritai`、`content_tree`、`jumper`、`microduck` 和 `mjcf` 扫描器。
+`exclude`。支持 `geniesim`、`spiritai`、`content_tree`、`jumper`、`microduck` 、`galbot_one_golf` 和 `mjcf` 扫描器。
 所有调用使用查询返回的 `library://...` ID，不转换旧短 ID。
 ID 由库 ID 和相对入口路径生成，去掉入口扩展名并对特殊字符作 URL 编码。
 
@@ -243,7 +269,7 @@ if page.items:
 #### 资产准备边界
 
 Genesis 机器人物理加载需提供上述 export manifest 或匹配 URDF；MuJoCo 使用 MJCF。
-扫描不会下载资产或执行资产脚本。两款策略机器人的下载仅由显式 `register-robot --fetch` 触发；运行时只加载通过摘要校验的官方参考实现。当前不提供 USD→URDF 转换器。
+扫描不会下载资产或执行资产脚本。工作台确认安装、CLI 的 `install-profile`、`install-item` 或 `register-robot --fetch/--complete` 均可触发下载；运行时只加载通过摘要校验的官方参考实现。当前不提供 USD→URDF 转换器。
 
 ## 启动与关闭仿真
 
@@ -936,3 +962,5 @@ python -m pytest tests/integration/test_genesis_preview.py -q \
 ### Genesis 机械臂规划
 
 `planning_profile` 仅用于 Genesis 的物理机器人模式。主仓的 cuRobo 规划、命名夹爪与实测抓取证据继续可用；配置与操作见 [Genesis 机械臂规划](genesis-arm-planning.md)。MuJoCo 的机器人策略不会启用这些机械臂接口。
+
+升级后使用资产 CLI 的 `build` 将旧版 SQLite 索引重建为 schema 3，原有 version 1 YAML 可继续使用。

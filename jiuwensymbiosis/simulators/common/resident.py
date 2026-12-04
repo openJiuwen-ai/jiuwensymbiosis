@@ -301,7 +301,7 @@ class ResidentPreview:
         return self._object("capture_image", camera_name=camera_name, timeout=15, cancelled=cancelled, **options)
 
     def policy_action(self, owner: str, kind: str, *, cancelled: threading.Event | None = None, **options: Any) -> dict:
-        from ..mujoco.policy_actions import action_wait_s
+        from .policy_actions import action_wait_s
 
         return self._object(
             "policy_action", owner=owner, kind=kind, timeout=action_wait_s(kind) + 15, cancelled=cancelled, **options

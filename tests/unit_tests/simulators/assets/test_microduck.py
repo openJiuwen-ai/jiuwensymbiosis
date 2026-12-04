@@ -92,15 +92,28 @@ def test_complete_download_is_verified_before_publication_and_preserves_existing
     upstream.write_bytes(b"factory")
     digest = sha256(upstream.read_bytes()).hexdigest()
     names = ("policies/one.onnx", "policies/two.onnx")
-    sources = [(name, upstream.as_uri(), digest) for name in names]
+    from io import BytesIO
+    from unittest.mock import Mock
+
+    from jiuwensymbiosis.simulators.assets import downloads
+
+    url = "https://assets.example/factory.onnx"
+
+    def response(*args, **kwargs):
+        stream = BytesIO(upstream.read_bytes())
+        stream.geturl = Mock(return_value=url)
+        return stream
+
+    monkeypatch.setattr(downloads, "urlopen", response)
+    sources = [(name, url, digest) for name in names]
     monkeypatch.setattr(robot_assets, "_policy_sources", lambda _: sources)
 
-    sources[1] = (names[1], upstream.as_uri(), "0" * 64)
+    sources[1] = (names[1], url, "0" * 64)
     with pytest.raises(AssetError, match="SHA256"):
         robot_assets.complete_policies("microduck", root)
     assert not any((root / name).exists() for name in names)
 
-    sources[1] = (names[1], upstream.as_uri(), digest)
+    sources[1] = (names[1], url, digest)
     robot_assets.complete_policies("microduck", root)
     upstream.unlink()
     robot_assets.complete_policies("microduck", root)

@@ -39,11 +39,11 @@ not a guaranteed surface-error bound. See the [Chinese guide](../../zh/how-to/au
 
 `configs/simulators/collision/moz1_*_collision.yaml` contains opt-in examples for specific MOZ1 assets:
 three decomposed hand links and two excluded loop links. Verify the source USD collision flags before reuse.
-There is no GUI policy selector. Ordinary mobile mode passes no policy and preserves source collisions.
+There is no GUI policy selector. Mobile mode applies the configured planning wrapper’s `robot_collision_policy` when present and otherwise preserves source collisions.
 `Moz1Base` remains a MOZ1 controller; its names and gains are not a generic robot interface.
 
 The output's `collision_parts/` cache is keyed by source bytes, type, parameters, tool versions and preparation-code hash.
-Repeated calls to the same output directory reuse it; separate instance directories do not share caches.
+The runtime shares `robot-model-cache` across instances in the same evidence directory. The CLI can share a directory with `--collision-cache DIR`. Cache entries persist until the operator removes them after stopping all consumers.
 Every hit verifies hashes, convexity, closure, winding, volume and bounds. Process locks and atomic publication
 prevent partial caches. Part basenames include the full key to avoid importer asset-name collisions.
 

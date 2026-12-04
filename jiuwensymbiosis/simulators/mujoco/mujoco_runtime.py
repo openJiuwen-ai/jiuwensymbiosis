@@ -49,6 +49,13 @@ class MujocoPolicyRuntime(ABC):
             self._accumulator -= self.physics_dt
         self.steps += 1
 
+    def _set_pulse(self, vx, vy, wz, duration):
+        self._command = (vx, vy, wz)
+        self._command_until = self.data.time + duration
+
+    def _active_pulse(self):
+        return self._command if self.data.time < self._command_until else (0.0, 0.0, 0.0)
+
     def stop(self):
         self._command = (0.0, 0.0, 0.0)
         self._command_until = 0.0

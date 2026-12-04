@@ -7,11 +7,13 @@ import shlex
 import struct
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .companions import validate_material_bundle
-from .index import AssetLibrary
 from .models import AssetError
+
+if TYPE_CHECKING:
+    from .index import AssetLibrary
 
 
 def _dependency(path: Path, reference: str, root: Path) -> Path:

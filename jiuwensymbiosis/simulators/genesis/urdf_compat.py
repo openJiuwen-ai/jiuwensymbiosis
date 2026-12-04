@@ -2,11 +2,55 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
+import os
 import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
 from typing import Any
+
+
+def _relative_posix(target: Path | str, start: Path) -> str:
+    return Path(os.path.relpath(Path(target).resolve(strict=True), start.resolve(strict=True))).as_posix()
+
+
+def _sha256(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def build_export_manifest(
+    *,
+    source: Path,
+    output: Path,
+    urdf: Path,
+    sources: dict[str, str],
+    unchanged: bool,
+    isaacsim_version: str,
+    compatibility: dict[str, Any] | None,
+    tree: ET.Element,
+    joints: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build a relocatable export manifest using POSIX paths relative to output."""
+    output_resolved = output.resolve(strict=True)
+    return {
+        "source": _relative_posix(source, output_resolved),
+        "source_layers_sha256": {_relative_posix(path, output_resolved): sha for path, sha in sources.items()},
+        "source_unchanged": unchanged,
+        "isaacsim_version": isaacsim_version,
+        "exporter": "isaacsim.asset.exporter.urdf.UsdToUrdfConverter",
+        "compatibility": compatibility,
+        "urdf": _relative_posix(urdf, output_resolved),
+        "links": [link.attrib["name"] for link in tree.findall("link")],
+        "joints": [joint.attrib for joint in tree.findall("joint")],
+        "source_joints": joints,
+        "files_sha256": {
+            path.relative_to(output_resolved).as_posix(): _sha256(path)
+            for path in sorted(output_resolved.rglob("*"))
+            if path.is_file() and path != output_resolved / "export_manifest.json"
+        },
+    }
 
 
 def iter_link_geometry(prim):

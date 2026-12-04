@@ -409,6 +409,7 @@ def test_camera_catalog_validation_uses_the_requested_world(tmp_path, monkeypatc
 
 def test_worker_environment_keeps_gpu_paths_without_host_credentials(manager, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "private-key")
+    monkeypatch.setenv("JIUWENSYMBIOSIS_GENESIS_SCENE_CACHE", "/custom/scene-cache")
     monkeypatch.setenv("UNRELATED_HOST_SECRET", "private-custom-secret")
     monkeypatch.setenv("HTTP_PROXY", "http://user:password@proxy")
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
@@ -432,6 +433,7 @@ def test_worker_environment_keeps_gpu_paths_without_host_credentials(manager, mo
     assert captured["CUDA_VISIBLE_DEVICES"] == "0"
     assert captured["LD_LIBRARY_PATH"] == "/test/cuda/lib"
     assert captured["GS_CACHE_FILE_PATH"] == "/test/genesis/cache"
+    assert captured["JIUWENSYMBIOSIS_GENESIS_SCENE_CACHE"] == "/custom/scene-cache"
     assert captured["QD_NUM_THREADS"] == "2"
     assert captured["QD_OFFLINE_CACHE_FILE_PATH"] == str((preview.Path.cwd() / "relative-quadrants-cache").resolve())
     assert captured["QD_OFFLINE_CACHE_MAX_SIZE_OF_FILES"] == "2147483647"

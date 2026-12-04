@@ -275,7 +275,7 @@ class PreviewStream:
     async def policy_action(
         self, session: str, kind: str, params: dict, scene_instance_id: str, config_revision: int
     ) -> dict:
-        from ..mujoco.policy_actions import validate_action
+        from .policy_actions import validate_action
 
         try:
             params = validate_action(kind, params)

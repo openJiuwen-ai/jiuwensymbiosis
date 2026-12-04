@@ -864,6 +864,14 @@ Source and license: https://github.com/Rhoban/bam
 Package: https://pypi.org/project/better-actuator-models/1.0.3/
 Import name: bam. Only the runtime actuator controller is used, without training extras.
 
+Optional simulation asset downloader: huggingface-hub 1.33.0, Apache License 2.0.
+Project and license: https://github.com/huggingface/huggingface_hub/tree/v1.33.0
+
+Additional external assets obtained separately by users:
+- GalaxyGeneralRobotics/galbot_one_golf_description (Apache-2.0): https://github.com/GalaxyGeneralRobotics/galbot_one_golf_description
+- InteriorAgent (upstream Terms of Use): https://huggingface.co/datasets/spatialverse/InteriorAgent
+- SpiritAI MOZ1 (authorized local import): https://docs.spirit-ai.com/zh/download/moz-resources.html
+
 External robot assets (not redistributed by this repository):
 - Jumper: https://github.com/KingKongRobotics/jumper (Apache-2.0; retain upstream LICENSE/NOTICE).
 - Microduck code/MJCF: https://github.com/pollen-robotics/microduck_rl (Apache-2.0).
