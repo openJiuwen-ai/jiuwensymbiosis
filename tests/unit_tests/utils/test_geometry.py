@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from jiuwensymbiosis.utils.geometry import (
     _rot_z,
@@ -13,6 +14,7 @@ from jiuwensymbiosis.utils.geometry import (
     invert_transform,
     make_transform,
     pixel_and_depth_to_camera_xyz,
+    tip_offset_in_base,
 )
 
 
@@ -86,3 +88,14 @@ class TestPixelDepthToCameraXyz:
         result = pixel_and_depth_to_camera_xyz((420.0, 240.0), 1.0, K)
         expected_x = (420.0 - 320.0) * 1000.0 / 500.0
         assert abs(result[0] - expected_x) < 1e-6
+
+
+class TestTipOffsetInBase:
+    def test_hanging_tool_is_minus_z(self):
+        offset = tip_offset_in_base(180.0, 0.0, 40.0, 95.0)
+        np.testing.assert_array_almost_equal(offset, [0.0, 0.0, -95.0])
+
+    def test_tilted_tool_moves_xy(self):
+        offset = tip_offset_in_base(0.0, 45.0, 0.0, 95.0)
+        assert offset[0] != pytest.approx(0.0)
+        assert offset[2] != pytest.approx(-95.0)

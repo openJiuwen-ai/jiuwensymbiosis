@@ -137,3 +137,46 @@ def test_normalization_uses_world_area_only_when_enabled(rig_source, normalize, 
     assert rectangle.radiance == pytest.approx(expected)
     assert np.array(rectangle.radiance) * area == pytest.approx(base if normalize else base * area)
     assert rig_source.read_bytes() == original
+
+
+@pytest.mark.parametrize("normalized", [False, True])
+@pytest.mark.parametrize("sx", [2, -2])
+def test_disk_preserves_world_area_emission_and_front(rig_source, normalized, sx):
+    from pxr import Usd, UsdLux
+
+    stage = Usd.Stage.Open(str(rig_source))
+    lamp = UsdLux.DiskLight.Define(stage, "/Room/Disc")
+    lamp.CreateRadiusAttr(50)
+    lamp.AddScaleOp().Set((sx, 3, 1))
+    lamp.CreateIntensityAttr(12)
+    lamp.CreateExposureAttr(1)
+    lamp.CreateColorAttr((1, 0.5, 0.25))
+    lamp.CreateNormalizeAttr(normalized)
+    stage.GetRootLayer().Save()
+    rig = source_lighting.read_source_lighting(rig_source, exposure_ev=-8)
+    (disk,) = rig.disks
+    assert rig.summary()["rectangle_count"] == rig.summary()["disk_count"] == 1
+    assert disk.area_m2 == pytest.approx(1.5 * math.pi)
+    assert disk.radiance == pytest.approx(np.array((24, 12, 6)) / (disk.area_m2 if normalized else 1))
+    ring = np.asarray(disk.corners_m)
+    assert ring.mean(0) == pytest.approx([1, 2, 3])
+    normal_area = np.cross(ring, np.roll(ring, -1, axis=0)).sum(0) / 2
+    assert normal_area == pytest.approx([0, 0, -disk.area_m2])
+    assert np.ptp(ring, axis=0) == pytest.approx([3, 2, 0], rel=0.001)
+
+
+@pytest.mark.parametrize("invalid", ["zero_radius", "invalid_transform", "shaped"])
+def test_unsupported_disk_geometry_and_angular_emission_fail_explicitly(rig_source, invalid):
+    from pxr import Usd, UsdLux
+
+    stage = Usd.Stage.Open(str(rig_source))
+    disk = UsdLux.DiskLight.Define(stage, "/Disc")
+    if invalid == "zero_radius":
+        disk.CreateRadiusAttr(0)
+    elif invalid == "invalid_transform":
+        disk.AddScaleOp().Set((1, 0, 1))
+    else:
+        UsdLux.ShapingAPI.Apply(disk.GetPrim()).CreateShapingConeAngleAttr(45)
+    stage.GetRootLayer().Save()
+    with pytest.raises(ValueError, match="DiskLight|hemispherical"):
+        source_lighting.read_source_lighting(rig_source, exposure_ev=0)

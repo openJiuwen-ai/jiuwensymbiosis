@@ -16,6 +16,13 @@ Currently checks:
 - ``motion.cartesian`` — Z floor: explicit ``z_floor_mm``, else the env's
   ``z_min_safe``; XY bounds: explicit ``xy_bounds_mm``, else the env's
   ``workspace_bounds`` (unless ``enforce_xy_from_env=False``).
+  ``goto_xyzr`` / ``goto_pose`` already carry absolute XYZ. ``move_direction``
+  only carries a direction word and a distance; the rail resolves one absolute
+  target from a single flange sample and ``api.flange_to_tip``, checks that
+  tip against the same box, and — when the action goes through
+  ``defaults.move_direction`` or is given ``resolved_target=`` — hands the
+  same target to the action. An unreadable pose, a converter or shape error,
+  or a tool offset with no callable ``flange_to_tip`` at all, is refused.
 - ``motion.joint`` — joint soft limits on ``move_joint(q)`` and on
   ``move_named_joint(joint_name, position_rad)``: explicit ``joint_limits``, else the
   env's. Each rejected branch (missing q / wrong type / wrong length / non-finite /
@@ -27,6 +34,7 @@ Currently checks:
 
 Absent limits mean "no range check" (the type / finite checks still run) —
 same contract as ``joint_limits``, so a body opts in by declaring an envelope.
+A present but malformed or non-finite limit is a refusal, not a skip.
 
 Reject mechanism: ``ctx.request_force_finish`` is not appropriate here (we
 only want to skip the one tool, not the whole loop). Instead
@@ -45,13 +53,13 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Mapping
-from typing import Any, cast
+from typing import Any
 
 from openjiuwen.core.runner.callback.errors import AbortError
 
 from jiuwensymbiosis.agent.abstractions import AgentRail
 from jiuwensymbiosis.agent.trace import TraceEventSink
-from jiuwensymbiosis.errors import SAFETY_ERROR_CODE_KEY, SafetyViolationError
+from jiuwensymbiosis.errors import SAFETY_ERROR_CODE_KEY, PreDispatchRefusal, SafetyViolationError
 from jiuwensymbiosis.kinematics.urdf_chain import MalformedJointLimit
 from jiuwensymbiosis.rails.tool_args import coerce_tool_args
 
@@ -60,7 +68,7 @@ logger = logging.getLogger(__name__)
 # Capability → the tools whose policy that capability switches on. Adding a mobile
 # body means declaring its capabilities, not editing a tool-name list here.
 _CAPABILITY_WATCH_TOOLS: dict[str, frozenset[str]] = {
-    "motion.cartesian": frozenset({"goto_xyzr", "goto_pose"}),
+    "motion.cartesian": frozenset({"goto_xyzr", "goto_pose", "move_direction"}),
     # move_named_joint drives ONE joint to an absolute angle — the same hardware reach as
     # move_joint, and the only way a plan can say "raise the arm", so it is checked too.
     "motion.joint": frozenset({"move_joint", "move_named_joint"}),
@@ -69,10 +77,10 @@ _CAPABILITY_WATCH_TOOLS: dict[str, frozenset[str]] = {
     "motion.waist": frozenset({"turn_waist"}),
 }
 
-# Always watched on top of the derived set. These three predate capability-derived
+# Always watched on top of the derived set. These predate capability-derived
 # watching and some envs under-declare the arm capability behind them; watching a
 # tool a body does not have is free (it never fires), missing one it does have is a hole.
-_ALWAYS_WATCHED: frozenset[str] = frozenset({"goto_xyzr", "goto_pose", "move_joint"})
+_ALWAYS_WATCHED: frozenset[str] = frozenset({"goto_xyzr", "goto_pose", "move_joint", "move_direction"})
 
 _BASE_TOOLS: frozenset[str] = _CAPABILITY_WATCH_TOOLS["motion.base"]
 
@@ -98,6 +106,11 @@ class SafetyRail(AgentRail):
         When ``joint_limits`` is not given, it falls back to the env's
         ``joint_limits`` property.
 
+        ``watch_tools``, when given, replaces the derived set entirely.
+        Leaving a tool out means this rail neither envelope-checks it nor
+        rewrites its command: an excluded ``move_direction`` still runs, and
+        resolves its own target.
+
         ``trace_sink`` (optional) receives a structured event when this rail
         rejects a call — injected by ``build_robot_agent`` when tracing is on.
         """
@@ -108,8 +121,9 @@ class SafetyRail(AgentRail):
         self.joint_limits = joint_limits
         self.enforce_xy_from_env = enforce_xy_from_env
         # Default: whatever the body's capabilities imply. ``home`` is always safe.
-        self.watch_tools = set(watch_tools) if watch_tools else self._derive_watch_tools(session)
+        self.watch_tools = set(watch_tools) if watch_tools is not None else self._derive_watch_tools(session)
         self.trace_sink = trace_sink
+        self._pending_direction_target = None
 
     @staticmethod
     def _derive_watch_tools(session: Any) -> set[str]:
@@ -140,7 +154,7 @@ class SafetyRail(AgentRail):
                 detail={"tool_name": tool_name, "reason": reason},
                 success=False,
             )
-        except (AttributeError, TypeError, ValueError):
+        except Exception:
             # tracing must never break safety enforcement
             pass
 
@@ -179,8 +193,14 @@ class SafetyRail(AgentRail):
                 tool_name = str(action)
                 args = params
 
+        if tool_name == "move_direction":
+            # Drop a leftover stash from a cancelled previous call.
+            # openjiuwen skips after_tool_call on CancelledError.
+            self._cleanup_move_direction_sample()
         try:
             self.validate_motion(tool_name, args)
+            if tool_name == "move_direction" and tool_name in self.watch_tools:
+                self._stash_move_direction_target(args)
         except SafetyViolationError as exc:
             # The callback framework only propagates AbortError out of a
             # before-hook; anything else is logged and the wrapped tool runs
@@ -189,11 +209,64 @@ class SafetyRail(AgentRail):
             # original SafetyViolationError.
             # The aborted call produces no ToolOutput, so park the code on the
             # context for the fast executor (same extra dict across tool ctx).
+            self._cleanup_move_direction_sample()
             try:
                 ctx.extra[SAFETY_ERROR_CODE_KEY] = exc.code
             except (AttributeError, TypeError):
                 pass
             raise AbortError(str(exc), cause=exc) from exc
+        except AbortError:
+            raise
+        except Exception as exc:
+            # The framework only propagates AbortError; any other exception
+            # would be logged and the tool body would still run.
+            self._cleanup_move_direction_sample()
+            violation = self._reject(tool_name, f"precheck failed ({exc})")
+            try:
+                ctx.extra[SAFETY_ERROR_CODE_KEY] = violation.code
+            except (AttributeError, TypeError):
+                pass
+            raise AbortError(str(violation), cause=violation) from exc
+
+    async def after_tool_call(self, ctx: Any) -> None:
+        """Drop any unused resolved target once the tool has finished."""
+        self._cleanup_move_direction_sample()
+
+    async def on_tool_exception(self, ctx: Any) -> None:
+        """Same cleanup as ``after_tool_call`` when the tool body fails."""
+        self._cleanup_move_direction_sample()
+
+    def _direction_converter(self) -> Any:
+        api = getattr(self.session, "api", None)
+        converter = getattr(api, "flange_to_tip", None)
+        return converter if callable(converter) else None
+
+    def _tool_offset_mm(self, tool_name: str) -> float:
+        env = getattr(self.session, "env", None)
+        try:
+            raw = getattr(env, "tool_offset_mm", 0)
+            value = float(raw or 0)
+        except Exception as exc:
+            raise self._reject(tool_name, f"tool_offset_mm unreadable ({exc})") from exc
+        if not math.isfinite(value):
+            raise self._reject(tool_name, f"tool_offset_mm is not a number: {raw!r}")
+        return value
+
+    def _stash_move_direction_target(self, args: dict[str, Any]) -> None:
+        """Hand the action the same absolute target the rail just approved."""
+        from jiuwensymbiosis.api.defaults import store_approved_direction_target
+
+        resolved = getattr(self, "_pending_direction_target", None)
+        self._pending_direction_target = None
+        if resolved is None:
+            raise self._reject("move_direction", "resolved target unavailable")
+        store_approved_direction_target(getattr(self.session, "api", None), resolved)
+
+    def _cleanup_move_direction_sample(self) -> None:
+        from jiuwensymbiosis.api.defaults import clear_approved_direction_target
+
+        self._pending_direction_target = None
+        clear_approved_direction_target(getattr(self.session, "api", None))
 
     def validate_motion(self, tool_name: str, args: dict[str, Any]) -> None:
         """Synchronously apply the rail's motion policy without callback overhead.
@@ -221,6 +294,13 @@ class SafetyRail(AgentRail):
             return
         if tool_name == "turn_waist":
             self._check_waist_step(tool_name, args)
+            return
+        if tool_name == "move_direction":
+            # Relative args have no absolute XYZ. Resolve them from the live tip
+            # before the tool body runs, so a tighter rail floor than env.z_min_safe
+            # still refuses the call. Missing pose fails closed.
+            x, y, z = self._resolve_move_direction(tool_name, args)
+            self._apply_xyz_policy(x, y, z, tool_name=tool_name)
             return
 
         # goto_pose ships x/y/z inside a nested ``pose`` object (one Cartesian
@@ -268,15 +348,15 @@ class SafetyRail(AgentRail):
         cy = self._coerce_number(tool_name, "y", y)
         cz = self._coerce_number(tool_name, "z", z)
 
-        z_floor = self._resolve_z_floor()
-        if cz is not None and z_floor is not None and cz < float(z_floor):
+        z_floor = self._resolve_z_floor(tool_name)
+        if cz is not None and z_floor is not None and cz < z_floor:
             reason = f"z={z} below z_floor={z_floor}"
             self._notify_reject(tool_name, reason)
             raise SafetyViolationError(
                 f"SafetyRail: refusing {tool_name}: {reason}. Either raise z, or call home() first."
             )
 
-        xy_bounds = self._resolve_xy_bounds()
+        xy_bounds = self._resolve_xy_bounds(tool_name)
         if xy_bounds is not None:
             xmin, ymin, xmax, ymax = xy_bounds
             if cx is not None and not xmin <= cx <= xmax:
@@ -287,6 +367,55 @@ class SafetyRail(AgentRail):
                 reason = f"y={y} out of bounds [{ymin}, {ymax}]"
                 self._notify_reject(tool_name, reason)
                 raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.")
+
+    def _resolve_move_direction(self, tool_name: str, args: dict[str, Any]) -> tuple[float, float, float]:
+        """Turn a relative nudge into the absolute tip the arm will move to.
+
+        One ``direction_target`` result is used for the envelope check and
+        then stashed for the action. A tool offset with no callable
+        ``flange_to_tip`` is refused, so flange coordinates are never
+        silently treated as tip.
+        """
+        from jiuwensymbiosis.api.defaults import direction_target
+
+        converter = self._direction_converter()
+        if self._tool_offset_mm(tool_name) != 0.0 and converter is None:
+            raise self._reject(
+                tool_name,
+                "current tip pose unavailable; refusing flange fallback while tool_offset_mm is set",
+            )
+        env = getattr(self.session, "env", None)
+        getter = getattr(env, "get_flange_pose", None)
+        if not callable(getter):
+            raise self._reject(tool_name, "current pose unreadable (no get_flange_pose)")
+        try:
+            pose = getter()
+        except PreDispatchRefusal as exc:
+            raise self._reject(tool_name, str(exc)) from exc
+        except Exception as exc:
+            raise self._reject(tool_name, f"current pose unreadable ({exc})") from exc
+        try:
+            resolved = direction_target(
+                getattr(self.session, "api", None),
+                args.get("direction"),
+                args.get("distance_mm"),
+                flange_to_tip=converter,
+                pose=pose,
+            )
+            self._pending_direction_target = resolved
+            tip = resolved.tip
+            x = self._coerce_number(tool_name, "x", tip.get("x"))
+            y = self._coerce_number(tool_name, "y", tip.get("y"))
+            z = self._coerce_number(tool_name, "z", tip.get("z"))
+            if x is None or y is None or z is None:
+                raise self._reject(tool_name, "resolved tip pose is missing a coordinate")
+            return x, y, z
+        except PreDispatchRefusal as exc:
+            raise self._reject(tool_name, str(exc)) from exc
+        except SafetyViolationError:
+            raise
+        except Exception as exc:
+            raise self._reject(tool_name, f"current pose unreadable ({exc})") from exc
 
     def _coerce_number(self, tool_name: str, name: str, raw: Any) -> float | None:
         """One motion argument as a finite float. ``None`` stays ``None`` ("absent → skip")."""
@@ -330,7 +459,7 @@ class SafetyRail(AgentRail):
                 raise self._reject(tool_name, "this base does not support lateral motion")
             distance = None if dx is None and dy is None else math.hypot(dx or 0.0, dy or 0.0)
 
-        limits = self._resolve_base_step_limits()
+        limits = self._resolve_base_step_limits(tool_name)
         if limits is None:
             return
         max_step, max_turn = limits
@@ -347,7 +476,7 @@ class SafetyRail(AgentRail):
         if not isinstance(q_lifter, dict):
             raise self._reject(tool_name, f"q_lifter must be a mapping, got {type(q_lifter).__name__}")
 
-        limits = self._resolve_lift_limits()
+        limits = self._resolve_lift_limits(tool_name)
         for name, raw in q_lifter.items():
             value = self._coerce_number(tool_name, str(name), raw)
             if value is None or limits is None:
@@ -362,7 +491,7 @@ class SafetyRail(AgentRail):
     def _check_waist_step(self, tool_name: str, args: dict[str, Any]) -> None:
         """Cap one torso-yaw command; ``turn_waist`` is a delta, so the envelope is a step cap."""
         delta = self._coerce_number(tool_name, "delta_rad", args.get("delta_rad"))
-        limit = self._resolve_waist_step_limit()
+        limit = self._resolve_waist_step_limit(tool_name)
         if delta is not None and limit is not None and abs(delta) > limit:
             raise self._reject(tool_name, f"waist turn {abs(delta):.3f}rad exceeds max {limit}rad")
 
@@ -370,64 +499,97 @@ class SafetyRail(AgentRail):
         """Read one safety-envelope value off the env; missing / unreadable → None."""
         return getattr(getattr(self.session, "env", None), attr, None)
 
-    def _resolve_base_step_limits(self) -> tuple[float, float] | None:
+    def _coerce_limit_number(self, tool_name: str, name: str, raw: Any) -> float:
+        """One envelope value as a finite float; malformed config is a refusal."""
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            raise self._reject(tool_name, f"{name} is not a number: {raw!r}") from None
+        if not math.isfinite(value):
+            raise self._reject(tool_name, f"{name} is not a number: {raw!r}")
+        return value
+
+    def _coerce_bound_pair(self, tool_name: str, name: str, bounds: Any) -> tuple[float, float]:
+        try:
+            lo, hi = bounds
+        except (TypeError, ValueError):
+            raise self._reject(tool_name, f"{name} is malformed: {bounds!r}") from None
+        return (
+            self._coerce_limit_number(tool_name, f"{name} low", lo),
+            self._coerce_limit_number(tool_name, f"{name} high", hi),
+        )
+
+    def _coerce_named_limits(self, tool_name: str, name: str, limits: Any) -> dict[str, tuple[float, float]]:
+        if not isinstance(limits, Mapping):
+            raise self._reject(tool_name, f"{name} must be a mapping, got {type(limits).__name__}")
+        coerced: dict[str, tuple[float, float]] = {}
+        for joint, bounds in limits.items():
+            coerced[str(joint)] = self._coerce_bound_pair(tool_name, f"{name}[{joint!r}]", bounds)
+        return coerced
+
+    def _resolve_base_step_limits(self, tool_name: str) -> tuple[float, float] | None:
         """Base step cap from the env's ``base_step_limits``, else None."""
         limits = self._env_limit("base_step_limits")
         if limits is None:
             return None
         try:
             max_step, max_turn = limits
-            return (float(max_step), float(max_turn))
         except (TypeError, ValueError):
-            return None
+            raise self._reject(tool_name, f"base_step_limits is malformed: {limits!r}") from None
+        return (
+            self._coerce_limit_number(tool_name, "base_step_limits max step", max_step),
+            self._coerce_limit_number(tool_name, "base_step_limits max turn", max_turn),
+        )
 
-    def _resolve_lift_limits(self) -> dict[str, tuple[float, float]] | None:
+    def _resolve_lift_limits(self, tool_name: str) -> dict[str, tuple[float, float]] | None:
         """Lifter joint limits from the env's ``lift_limits``, else None."""
         limits = self._env_limit("lift_limits")
         if limits is None:
             return None
-        return cast("dict[str, tuple[float, float]] | None", limits)
+        return self._coerce_named_limits(tool_name, "lift_limits", limits)
 
-    def _resolve_waist_step_limit(self) -> float | None:
+    def _resolve_waist_step_limit(self, tool_name: str) -> float | None:
         """Waist step cap from the env's ``waist_step_limit_rad``, else None."""
         limit = self._env_limit("waist_step_limit_rad")
         if limit is None:
             return None
-        try:
-            return float(limit)
-        except (TypeError, ValueError):
-            return None
+        return self._coerce_limit_number(tool_name, "waist_step_limit_rad", limit)
 
-    def _resolve_z_floor(self) -> float | None:
+    def _resolve_z_floor(self, tool_name: str) -> float | None:
         """Z floor: explicit ``z_floor``, else the env's ``z_min_safe``, else None."""
         if self.z_floor is not None:
-            return self.z_floor
+            return self._coerce_limit_number(tool_name, "z_floor", self.z_floor)
         env = getattr(self.session, "env", None)
         val = getattr(env, "z_min_safe", None)
         if val is None:
             return None
-        try:
-            return float(val)
-        except (TypeError, ValueError):
-            return None
+        return self._coerce_limit_number(tool_name, "z_min_safe", val)
 
-    def _resolve_xy_bounds(self) -> tuple[float, float, float, float] | None:
+    def _resolve_xy_bounds(self, tool_name: str) -> tuple[float, float, float, float] | None:
         """XY bounds: explicit ``xy_bounds``, else the env's ``workspace_bounds``."""
         if self.xy_bounds is not None:
-            return self.xy_bounds
-        if not self.enforce_xy_from_env:
+            bounds = self.xy_bounds
+            source = "xy_bounds"
+        elif not self.enforce_xy_from_env:
             return None
-        env = getattr(self.session, "env", None)
-        bounds = getattr(env, "workspace_bounds", None)
-        if bounds is None:
-            return None
+        else:
+            env = getattr(self.session, "env", None)
+            bounds = getattr(env, "workspace_bounds", None)
+            source = "workspace_bounds"
+            if bounds is None:
+                return None
         try:
             xmin, ymin, xmax, ymax = bounds
-            return (float(xmin), float(ymin), float(xmax), float(ymax))
         except (TypeError, ValueError):
-            return None
+            raise self._reject(tool_name, f"{source} is malformed: {bounds!r}") from None
+        return (
+            self._coerce_limit_number(tool_name, f"{source} xmin", xmin),
+            self._coerce_limit_number(tool_name, f"{source} ymin", ymin),
+            self._coerce_limit_number(tool_name, f"{source} xmax", xmax),
+            self._coerce_limit_number(tool_name, f"{source} ymax", ymax),
+        )
 
-    def _resolve_joint_limits(self, *, tool_name: str = "motion") -> dict[str, tuple[float, float]] | None:
+    def _resolve_joint_limits(self, tool_name: str) -> dict[str, tuple[float, float]] | None:
         """Joint limits: explicit ``joint_limits``, else the env's, else None.
 
         A malformed URDF envelope (``MalformedJointLimit``) is fail-closed: the
@@ -435,17 +597,20 @@ class SafetyRail(AgentRail):
         before-hook (the framework would log it and still run the tool body).
         """
         if self.joint_limits is not None:
-            return self.joint_limits
-        env = getattr(self.session, "env", None)
-        try:
-            limits = getattr(env, "joint_limits", None)
-        except MalformedJointLimit as exc:
-            reason = f"joint envelope is unreadable: {exc}"
-            self._notify_reject(tool_name, reason)
-            raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.") from exc
-        if limits is None:
-            return None
-        return cast("dict[str, tuple[float, float]] | None", limits)
+            limits = self.joint_limits
+            source = "joint_limits"
+        else:
+            env = getattr(self.session, "env", None)
+            source = "joint_limits"
+            try:
+                limits = getattr(env, "joint_limits", None)
+            except MalformedJointLimit as exc:
+                reason = f"joint envelope is unreadable: {exc}"
+                self._notify_reject(tool_name, reason)
+                raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.") from exc
+            if limits is None:
+                return None
+        return self._coerce_named_limits(tool_name, source, limits)
 
     def _check_joint_limits(self, tool_name: str, args: dict[str, Any]) -> None:
         """Validate a ``move_joint(targets)`` call before it reaches the env.
@@ -470,7 +635,7 @@ class SafetyRail(AgentRail):
             self._notify_reject(tool_name, reason)
             raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.")
 
-        limits = self._resolve_joint_limits(tool_name=tool_name) or {}
+        limits = self._resolve_joint_limits(tool_name) or {}
         for name, raw in targets.items():
             if not isinstance(name, str) or not name:
                 reason = f"joint name must be a non-empty string, got {name!r}"
@@ -518,7 +683,7 @@ class SafetyRail(AgentRail):
             self._notify_reject(tool_name, reason)
             raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.")
 
-        limits = self._resolve_joint_limits(tool_name=tool_name) or {}
+        limits = self._resolve_joint_limits(tool_name) or {}
         bounds = limits.get(name)
         if bounds is None:
             return

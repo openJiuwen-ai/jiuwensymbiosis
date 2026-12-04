@@ -19,7 +19,7 @@ logger = logging.getLogger("jiuwensymbiosis.simulators.genesis.material_rules")
 
 # Declared key -> module providing ``RULES``. Lazy, so importing this package
 # never pulls pxr or any vendor recipe set.
-_RULES_MODULES: dict[str, str] = {"interioragent": "interioragent"}
+_RULES_MODULES: dict[str, str] = {"interioragent": "interioragent", "omniglass": "common"}
 
 
 def rules_for(key: str) -> MaterialRules | None:

@@ -60,15 +60,20 @@ API、Env 和 Driver 是职责分组，具体本体的 `api.py`、`env.py`、`lo
 `jiuwensymbiosis/env/base.py` 定义硬件接入接口。适配器实现连接、断开和观测，并通过 `low_level` 驱动访问设备。硬件能力由 Env 显式声明，例如当前 `MockArmEnv`：
 
 ```python
-capabilities = frozenset({
-    "motion.cartesian", "motion.servo", "grasp.parallel",
-    "vision.camera", "vision.detection",
-})
+capabilities = frozenset(
+    {
+        "motion.cartesian",
+        "motion.servo",
+        "grasp.parallel",
+        "vision.camera",
+        "vision.detection",
+    }
+)
 ```
 
 `BaseRobotEnv` 提供运动、末端控制和图像读取等接口；部分接口有委托驱动的默认实现，`home()` 等接口由适配器实现。Driver 按硬件能力实现 `env/protocol.py` 中对应的协议，如 `CartesianDriver`、`JointDriver`、`BaseDriver`、`CameraDriver`；移动底盘不需要实现机械臂的笛卡尔运动接口。
 
-安全边界属性包括 `z_min_safe`、`workspace_bounds`、`joint_limits`、`base_step_limits`、`lift_limits`、`waist_step_limit_rad`。这些边界默认 `None`，表示不执行对应的范围检查；相关参数的类型和有限数检查仍由 SafetyRail 执行。适配器提供边界数据，SafetyRail 统一应用检查逻辑。
+安全边界属性包括 `z_min_safe`、`workspace_bounds`、`joint_limits`、`base_step_limits`、`lift_limits`、`waist_step_limit_rad`。这些边界默认 `None`，表示不执行对应的范围检查；相关参数的类型和有限数检查仍由 SafetyRail 执行。非 `None` 但畸形或非有限的值会直接拒绝（fail-closed），不会降级为跳过。适配器提供边界数据，SafetyRail 统一应用检查逻辑。
 
 几何与模型属性单独提供，不能把它们的默认值解释为安全策略：
 
@@ -123,8 +128,7 @@ capabilities = frozenset({
 ```python
 class CruzrApi(BaseRobotApi):
     @implements(SEARCH_TARGET)
-    def search_target(self, object_name: str = "box", reference: str | None = None,
-                      relation: str = "on") -> dict:
+    def search_target(self, object_name: str = "box", reference: str | None = None, relation: str = "on") -> dict:
         return defaults.search_target(self, object_name, reference, relation)
 ```
 
@@ -268,22 +272,22 @@ Rails 由配置和适用能力决定是否启用，各自在不同事件上工�
 
 | Rail | 主要触发点 | 作用 |
 |---|---|---|
-| `SafetyRail` | `before_tool_call` | 检查受监控动作的参数及已声明安全边界 |
+| `SafetyRail` | `before_tool_call`，并在 `after_tool_call` / `on_tool_exception` 清理未消费的解析目标 | 检查受监控动作的参数及已声明安全边界 |
 | `RecoveryRail` | `on_tool_exception`、`after_tool_call` | 对受监控的运动或抓取异常/失败尝试恢复 |
 | `VisualFeedbackRail` | `after_tool_call`、`before_model_call` | 暂存动作后图像，在后续模型调用前注入 |
 | `DiagnosisRail` | 异常或工具结果事件、`before_model_call` | 收集失败证据，在后续模型调用前注入诊断 |
 | `TraceRail` | 调用与任务生命周期事件 | 记录轨迹、日志和可选图像 |
 | `SkillUseRail` | 技能上下文加载 | 提供技能说明；不属于运动安全检查 |
 
-`SafetyRail` 根据运动能力检查 Z 下限、XY 工作区、关节软限位、底盘单步位移/转角、升降范围和腰部转角。超限时 `before_tool_call` 以 openjiuwen 的 `AbortError` 中止该次调用（`cause` 为 `SafetyViolationError`，仍是 `ValueError` 子类），工具体不会执行。`stepagent` 可将工具异常反馈给模型；`fastagent` 按执行器的失败策略处理，不保证发生逐步模型纠错。
+`SafetyRail` 根据运动能力检查 Z 下限、XY 工作区、关节软限位、底盘单步位移/转角、升降范围和腰部转角。超限时 `before_tool_call` 以 openjiuwen 的 `AbortError` 中止该次调用（`cause` 为 `SafetyViolationError`，仍是 `ValueError` 子类），工具体不会执行。构造时传入 `watch_tools` 会完全替换按能力推导的监控集合；空集合表示不监控。把 `move_direction` 排除出去等于关掉它在 rail 侧的绝对包线检查。`stepagent` 可将工具异常反馈给模型；`fastagent` 按执行器的失败策略处理，不保证发生逐步模型纠错。
 
-检查范围还取决于动作名和参数格式。例如 SO-101 的 `goto_pose` 将 `x` / `y` / `z` 放在嵌套的 `pose` 对象中，SafetyRail 提取这些字段后执行 Z/XY 检查。Piper 当前通过 `goto_xyzr` 接受工具尖端 XYZ/R 目标并使用标定倾角，尚未实现 `goto_pose`。
+检查范围还取决于动作名和参数格式。例如 SO-101 的 `goto_pose` 将 `x` / `y` / `z` 放在嵌套的 `pose` 对象中，SafetyRail 提取这些字段后执行 Z/XY 检查。Piper 当前通过 `goto_xyzr` 接受工具尖端 XYZ/R 目标并使用标定倾角，尚未实现 `goto_pose`。`move_direction` 也在 `motion.cartesian` 的监控集合里：参数只有方向和距离，SafetyRail 用一次法兰采样和 `api.flange_to_tip` 解析出绝对目标（基类默认把 `tool_offset_mm` 沿法兰局部 +Z 旋到基座系，竖直下垂工具数值仍是 `z - tool_offset_mm`；工具轴或欧拉约定不同的本体需覆写），用同一个 `target.tip` 套用 Z 下限和 XY 边界，并在动作走 `defaults.move_direction`（或显式传入 `resolved_target=`）时把同一个 target 交给动作执行。位姿不可读（含转换器抛错或返回坏形状）时直接拒绝；没有可调用的 `flange_to_tip` 且设置了工具偏移时同样拒绝，避免在比环境声明更紧的 rail 边界之外先动起来，也不再用独立的 `api.get_pose()` 另采一次。动作函数自己的预检仍然保留，给不经过 rail 的直接调用使用；这类拒绝带 `skip_recovery`，不会被当成已经动过而归位或松开夹持。
 
 `RecoveryRail` 根据动作标签和持物状态决定是否释放末端并尝试归位。确认持物的运动失败会保留夹持；恢复优先调用 `recovery_home()`，没有时退回 `home()`。归位本身失败时不会再次重试归位（这是 rail 的 `skip_home` 规则）。`RobotControlTool` 会把适配器异常转成 `ToolOutput(success=False)`，这类失败由 `after_tool_call` 处理；进入动作体且异常链上没有 `skip_recovery` 标记的失败（`data["dispatched"]`）才恢复，预检拒绝、声明无需恢复的动作、以及用户取消（取消令牌已置位）不会触发释放或归位。fast 执行器通过 `ctx.extra` 的 `jiuwensymbiosis.recovery_performed` 标记判断 rail 是否已处理该失败；恢复是否成功要看 trace 中的 `home_ok`/`released_ok`。恢复属于尽力执行，不能保证设备最终处于安全状态。
 
 `VisualFeedbackRail` 需要相机能力，图像在下一次模型调用前注入；没有逐步模型调用的 `fastagent` 不会因此自动获得逐步 VLM 核验。`DiagnosisRail` 依赖启用 Trace，详见 [Trace Feedback Loop](../how-to/use-trace-feedback.md)。
 
-`parallel_tool_calls` 默认关闭。当前构建器在 Env 声明 `motion.cartesian`、`motion.joint`、`grasp.suction`、`grasp.parallel` 中任一能力时拒绝开启；同时启用 Trace 也会被拒绝。这项检查尚未覆盖全部运动与抓取能力，不能据此认定其他能力可以安全并行。软件边界检查不替代设备急停与硬件保护。
+`parallel_tool_calls` 默认关闭。构建器在 Env 声明任一 `motion.*` 或 `grasp.*` 能力时拒绝开启，包括底盘、升降、腰、伺服、目标点、双臂、工具位姿，以及吸盘、平行夹爪和桨式夹持。`planning.reachability`、视觉、语音、`simulation.truth` 和分拣指令不在此列。同时启用 Trace 也会被拒绝。软件边界检查不替代设备急停与硬件保护。
 
 <a id="execution-trace"></a>
 
@@ -363,7 +367,9 @@ flowchart LR
 
 ```python
 build_xxx_session = make_builder(
-    XxxConfig, XxxEnv, XxxApi,
+    XxxConfig,
+    XxxEnv,
+    XxxApi,
     api_kwargs_from_cfg=["z_correction_mm"],
     sidecar_builders=[make_detector_sidecar()],
     managed_detector=True,

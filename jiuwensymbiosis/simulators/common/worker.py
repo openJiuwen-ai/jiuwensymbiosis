@@ -467,12 +467,20 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                             from ..genesis.rgbd import base_body_bounds, base_from_camera
 
                             arm_active = getattr(runtime, "arm_motion", None) is not None and runtime.arm_motion.active
-                            if runtime.motion is None or runtime.motion.active or arm_active:
+                            memory_capture = capture.get("capture_mode") == "spatial_memory"
+                            base_busy = runtime.motion is not None and runtime.motion.active and not memory_capture
+                            if runtime.motion is None or base_busy or arm_active:
                                 raise ValueError("RGB-D requires a stationary supported mobile robot")
                             deadline = min(capture.get("expires_at", captured_at + 2.0), captured_at + 2.0)
                             capture_id = capture.get("id")
 
-                            def check_capture(deadline=deadline, capture_id=capture_id, revision=revision):
+                            sensor_step = runtime.steps
+
+                            def check_capture(
+                                deadline=deadline,
+                                capture_id=capture_id,
+                                revision=revision,
+                            ):
                                 current = mailbox.read_control()
                                 current_capture_id = _message_id(current.get("capture"))
                                 expired = mailbox.stopping() or time.monotonic() > deadline
@@ -489,6 +497,8 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                                 check=check_capture,
                             )
                             base_sample = measure(runtime.robot)
+                            if runtime.steps != sensor_step:
+                                raise ValueError("Physics advanced during RGB-D capture")
                             runtime.renderer.last_camera["T_base_camera_mm"] = base_from_camera(
                                 np.asarray(runtime.renderer.last_camera["T_world_camera"]), base_sample
                             ).tolist()
@@ -524,6 +534,9 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                         base_sample=capture_base_sample,
                         body_bounds_m=capture_body_bounds,
                         motion_id=capture_motion_id,
+                        frozen_motion_active=runtime.motion.active
+                        if capture.get("capture_mode") == "spatial_memory"
+                        else None,
                     )
                 except Exception as exc:
                     logger.warning("Simulation image capture failed (%s)", type(exc).__name__)

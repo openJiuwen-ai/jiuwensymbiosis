@@ -9,7 +9,10 @@ as-is, and no conversion claims equivalence to the source renderer.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import tempfile
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -75,7 +78,90 @@ def inspect_stage(source: Path) -> dict[str, Any]:
     }
 
 
-def prepare_static_stage(source: Path, output: Path) -> dict[str, Any]:
+def _apply_scene_mutations(stage: Any, config: Path) -> str:
+    """Author static object edits in the composed stage's strongest layer, in Z-up world metres."""
+    from pxr import UsdGeom
+
+    raw = config.read_bytes()
+    try:
+        mutations = json.loads(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"场景编辑文件 {config} 无法解析：{exc}") from exc
+    if not isinstance(mutations, list) or not mutations:
+        raise ValueError("场景编辑文件必须包含非空 JSON 数组")
+    scale = UsdGeom.GetStageMetersPerUnit(stage)
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError("场景单位必须为有限正数")
+    paths: set[str] = set()
+    for mutation in mutations:
+        prim = _mutation_target(stage, mutation, paths)
+        if mutation["op"] == "deactivate":
+            prim.SetActive(False)
+        else:
+            _translate_prim(stage, prim, mutation["delta_m"], scale)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _mutation_target(stage, mutation, paths):
+    from pxr import Sdf
+
+    if not isinstance(mutation, dict):
+        raise ValueError("每项场景编辑都必须是 JSON 对象")
+    op, name = mutation.get("op"), mutation.get("prim_path")
+    keys = {"op", "prim_path", "delta_m"} if op == "translate_delta" else {"op", "prim_path"}
+    if op not in ("deactivate", "translate_delta") or set(mutation) != keys:
+        raise ValueError(f"编辑操作或字段无效：{op!r}，收到字段 {sorted(mutation)}")
+    if not isinstance(name, str) or not Sdf.Path.IsValidPathString(name):
+        raise ValueError(f"场景编辑 prim_path 无效： {name!r}")
+    path = Sdf.Path(name)
+    if not path.IsAbsolutePath() or not path.IsPrimPath() or not path.HasPrefix(stage.GetDefaultPrim().GetPath()):
+        raise ValueError(f"需要场景根节点下的绝对 prim 路径： {name!r}")
+    if any(name == other or name.startswith(other + "/") or other.startswith(name + "/") for other in paths):
+        raise ValueError(f"场景编辑路径重叠： {name}")
+    paths.add(name)
+    prim = stage.GetPrimAtPath(path)
+    if not prim or not prim.IsActive():
+        raise ValueError(f"目标 prim 不存在或未激活： {name}")
+    if prim.IsInstanceProxy() or prim.IsInPrototype():
+        raise ValueError(f"不能编辑实例代理或原型中的 prim： {name}")
+    return prim
+
+
+def _translate_prim(stage, prim, xyz, scale):
+    from pxr import Gf, Usd, UsdGeom
+
+    name = str(prim.GetPath())
+    if (
+        not isinstance(xyz, list)
+        or len(xyz) != 3
+        or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in xyz)
+    ):
+        raise ValueError("delta_m 需要三个有限数值，单位为米，使用 Z 向上的世界坐标")
+    xform = UsdGeom.Xformable(prim)
+    if not xform:
+        raise ValueError(f"目标 prim 不支持平移： {name}")
+    x, y, z = xyz
+    direction = Gf.Vec3d(x, z, -y) if UsdGeom.GetStageUpAxis(stage) == "Y" else Gf.Vec3d(x, y, z)
+    local = direction / scale
+    reset = xform.GetResetXformStack()
+    if not reset:
+        parent = UsdGeom.XformCache(Usd.TimeCode.Default()).GetParentToWorldTransform(prim)
+        row_scale = math.prod(math.hypot(*parent[row][:3]) for row in range(3))
+        if abs(parent.GetDeterminant()) <= 1e-15 * row_scale:
+            raise ValueError(f"父节点变换不可逆： {name}")
+        local = parent.GetInverse().TransformDir(local)
+    if not all(math.isfinite(value) for value in local):
+        raise ValueError(f"局部位移超出有限数值范围：{name}")
+    ops = xform.GetOrderedXformOps()
+    suffix = "sceneMutation"
+    if prim.HasAttribute(f"xformOp:translate:{suffix}"):
+        raise ValueError(f"场景平移操作已存在： {name}")
+    translate = xform.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble, suffix)
+    translate.Set(local)
+    xform.SetXformOpOrder([translate, *ops], resetXformStack=reset)
+
+
+def prepare_static_stage(source: Path, output: Path, *, scene_mutations_json: Path | None = None) -> dict[str, Any]:
     """Create an override layer for a bounded, collision-disabled background preview."""
     from pxr import Usd, UsdGeom, UsdPhysics
 
@@ -92,8 +178,7 @@ def prepare_static_stage(source: Path, output: Path) -> dict[str, Any]:
         )
     original = Usd.Stage.Open(str(source))
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.unlink(missing_ok=True)
-    stage = Usd.Stage.CreateNew(str(output))
+    stage = Usd.Stage.CreateInMemory()
     stage.GetRootLayer().subLayerPaths = [str(source)]
     stage.SetDefaultPrim(stage.GetPrimAtPath(original.GetDefaultPrim().GetPath()))
     UsdGeom.SetStageUpAxis(stage, UsdGeom.GetStageUpAxis(original))
@@ -105,7 +190,22 @@ def prepare_static_stage(source: Path, output: Path) -> dict[str, Any]:
             prim.SetActive(False)
         elif prim.HasAPI(UsdPhysics.RigidBodyAPI):
             prim.RemoveAPI(UsdPhysics.RigidBodyAPI)
-    stage.GetRootLayer().Save()
+    if scene_mutations_json is not None:
+        digest = _apply_scene_mutations(stage, scene_mutations_json)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        staged = Path(tmp) / output.name
+        stage.GetRootLayer().Export(str(staged))
+        if scene_mutations_json is not None:
+            report = inspect_stage(staged)
+            if not report["visible_triangles"]:
+                raise ValueError("编辑后场景没有可见几何体")
+            if not all(math.isfinite(v) for point in report["bounds_m"] for v in point):
+                raise ValueError("编辑后场景的包围盒无效。")
+            report["scene_override"] = {
+                "mutations_sha256": digest,
+                "layer_sha256": hashlib.sha256(staged.read_bytes()).hexdigest(),
+            }
+        staged.replace(output)
     return report
 
 
@@ -134,3 +234,24 @@ def initial_camera(scene_id: str, bounds: list[list[float]]) -> dict[str, Any]:
         "center": (center[0], center[1], low[2]),
         "scene_scale": max(1.01, max(span) / 3),
     }
+
+
+def publish_stage_audit(audit: dict, destination: Path) -> dict:
+    """Retain complete diagnostics on disk; bound asset paths sent over worker IPC."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(audit, ensure_ascii=False, allow_nan=False, indent=2))
+    public = {**audit, "asset_audit_path": str(destination)}
+    for field in ("missing_assets", "mdl_modules"):
+        paths = audit.get(field, [])
+        sample = [path[:512] for path in paths[:8]]
+        while len(json.dumps(sample, ensure_ascii=False).encode()) > 1024:
+            sample.pop()
+        public[field] = sample
+        public[f"{field}_count"] = len(paths)
+        public[f"{field}_truncated"] = len(paths) > len(sample) or sample != paths
+    shaders = audit.get("shaders", {})
+    public["shaders_count"] = len(shaders)
+    public["shaders_truncated"] = len(json.dumps(shaders, ensure_ascii=False).encode()) > 1024
+    if public["shaders_truncated"]:
+        public["shaders"] = {}
+    return public

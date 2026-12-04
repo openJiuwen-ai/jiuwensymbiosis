@@ -5,6 +5,8 @@
 读取 FK/IK 需要的字段，以及关节是否声明了位置限位。声明过的范围进入
 ``Chain.limits()``，供 Cruzr 的 ``joint_limits`` 安全包线和 ``turn_waist``
 裁剪使用；未声明则缺键，不编造硬件没有写过的边界。不依赖 ros/urdf_parser。
+支持 fixed、revolute、continuous 和 prismatic。省略 ``<axis>`` 时默认 (1, 0, 0)，
+与 URDF 规范一致。不支持的关节类型，以及非 fixed 关节上的零长度 axis，会在解析时报错。
 所有 revolute 关节几何旋转均折进 origin rpy，但解析保留真实 axis 以通用支持任意 URDF。
 """
 
@@ -13,6 +15,10 @@ from __future__ import annotations
 import math
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+
+_SUPPORTED_JOINT_TYPES = frozenset({"fixed", "revolute", "continuous", "prismatic"})
+_DEFAULT_AXIS = (1.0, 0.0, 0.0)
+_ZERO_AXIS = 1e-12
 
 
 class MalformedJointLimit(ValueError):
@@ -84,6 +90,10 @@ class Chain:
         invents a bound the URDF did not write. Cruzr ``joint_limits`` and
         ``turn_waist`` read this mapping, not an IK search window.
 
+
+        Units follow ``jtype``: radians for revolute and continuous, metres for
+        prismatic. Solver step clips are not unit-normalized across types.
+
         A continuous joint with no position limit is therefore omitted here.
         :meth:`ik_search_bounds` gives DLS a ±π window for that joint. The
         window is an angle range for that solver, not a hardware limit and not
@@ -150,11 +160,14 @@ def parse_chain(urdf_path: str, root_link: str, leaf_link: str) -> Chain:
     A one-sided or inverted ``<limit>`` fails here, once, with the URDF path
     and the joint name. Both bounds absent (no ``<limit>``, or effort and
     velocity only) is an undeclared range, not an error. Explicit ``0``/``0``
-    is kept.
+    is kept. Omitted ``<axis>`` defaults to (1, 0, 0).
 
     Raises:
-        MalformedJointLimit: One side of ``<limit>`` is missing, or lower > upper.
-        ValueError: The chain has a cycle or does not connect root to leaf.
+        MalformedJointLimit: One side of ``<limit>`` is missing, a bound is
+            non-finite, or lower > upper.
+        ValueError: The chain has a cycle or does not connect root to leaf,
+            the joint type is unsupported, or a non-fixed joint has a
+            zero-length axis.
     """
     root = ET.parse(urdf_path).getroot()
     # child_link -> joint element
@@ -184,14 +197,21 @@ def parse_chain(urdf_path: str, root_link: str, leaf_link: str) -> Chain:
                 lo = float(limit_el.attrib["lower"])
             if "upper" in limit_el.attrib:
                 hi = float(limit_el.attrib["upper"])
-        _reject_malformed_bounds(j.get("name") or "", lo, hi, urdf_path=urdf_path)
+        name = j.get("name")
+        jtype = j.get("type")
+        axis = _triple(axis_el.get("xyz") if axis_el is not None else None, _DEFAULT_AXIS)
+        if jtype not in _SUPPORTED_JOINT_TYPES:
+            raise ValueError(f"unsupported URDF joint type: {jtype} ({name})")
+        if jtype != "fixed" and sum(v * v for v in axis) < _ZERO_AXIS:
+            raise ValueError(f"zero URDF joint axis: {name}")
+        _reject_malformed_bounds(name or "", lo, hi, urdf_path=urdf_path)
         rev.append(
             Joint(
-                name=j.get("name"),
-                jtype=j.get("type"),
+                name=name,
+                jtype=jtype,
                 xyz=_triple(origin.get("xyz") if origin is not None else None, (0.0, 0.0, 0.0)),
                 rpy=_triple(origin.get("rpy") if origin is not None else None, (0.0, 0.0, 0.0)),
-                axis=_triple(axis_el.get("xyz") if axis_el is not None else None, (0.0, 0.0, 1.0)),
+                axis=axis,
                 lower=lo,
                 upper=hi,
             )

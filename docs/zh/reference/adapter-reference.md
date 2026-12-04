@@ -96,7 +96,7 @@ Protocol 定义在 `jiuwensymbiosis/env/protocol.py`，**按能力切片**——
 - 底盘动词用**米**（检测用毫米），返回 `{ok, reason, ...}`；
 - `grab_frames()` 返回对齐的 `(rgb_uint8, depth_m_float32)` 或 `None`；
 - `close()` 必须幂等。
-- 失败分类：预检拒绝抛 `SafetyViolationError`（默认 `skip_recovery=True`，RecoveryRail 不释放/归位）；命令已下发后才检测到的越界（如观测 tracking）必须抛显式声明 `skip_recovery = False` 的异常，让 RecoveryRail 仍释放/归位。
+- 失败分类：预检拒绝抛 `SafetyViolationError`（默认 `skip_recovery=True`，RecoveryRail 不释放/归位）。Api 层 shared defaults 的预检拒绝使用同等标记的 ValueError 子类 `PreDispatchRefusal`（`code = SAFETY_REJECTED`，字面量 `"safety_rejected"`，`skip_recovery=True`）。命令已下发后才检测到的越界（如观测 tracking）必须抛显式声明 `skip_recovery = False` 的异常，让 RecoveryRail 仍释放/归位。
 
 当前具名的 `VisionDriver` Protocol 只覆盖 eye-in-hand 标定。SO-101 等 eye-to-hand 适配器以机型专属的结构化接口暴露 `tf_base_cam` 和 `calibration`，并声明 `vision.eye_to_hand` 标记能力；目前还没有独立命名的 eye-to-hand Protocol。
 
@@ -134,7 +134,7 @@ Env 属性：
 | `joint_limits` | `None` | SafetyRail，按关节名匹配；不在映射中的关节不检查 |
 | `joint_names` | `joint_limits` 的键序 | 索引式驱动的关节顺序。SafetyRail 按名匹配 `joint_limits`；`move_joint` 在索引式驱动上仍用 `joint_names` 把名字换成向量下标。未显式声明时回退为 `joint_limits` 的键序。限位是部分映射时必须显式声明与观测、驱动同序的完整 `joint_names`，否则回退出的名字集不全，未知名字会在 `move_joint` 抛 `ValueError` |
 | `home_pose` | `None` | `Api` 的 `get_home_pose()` |
-| `tool_offset_mm` | `0.0` | TIP↔FLANGE 几何 |
+| `tool_offset_mm` | `0.0` | TIP↔FLANGE 几何；非数值或非有限则拒绝 |
 | `joint_units` | `None` | `move_joint`/观测关节的单位（`"deg"`/`"rad"`；未声明视为未知） |
 | `default_orientation_policy` | `None` | `goto_xyzr` 省略时的默认倾角 |
 | `base_step_limits` | `None` | SafetyRail，底盘单命令 `(max|translation|m, max|turn|rad)` |
@@ -143,6 +143,8 @@ Env 属性：
 | `cameras` | `(None,)` | 可感知相机列表（最佳优先）；`grab_calibrated_frame(camera)` |
 | `holding_payload` | 无 | 运动/抓取失败时，持物只抑制释放，归位仍执行（优先 `recovery_home`） |
 | `urdf_path`/`arm_chains`/`arm_joints` | `None` | 派生 `planning.reachability`；双臂各自驱动的关节 |
+
+上表中由 SafetyRail 消费的包线属性：`None` 才表示不检查；非 `None` 但畸形或非有限会直接拒绝（fail-closed），不会降级为跳过。
 
 已有默认委托：
 
@@ -166,6 +168,10 @@ Api 子类化 `BaseRobotApi`，用 `@implements(SPEC)` 绑定每条动作。内�
 | TIP/FLANGE、姿态或字段名不同 | 覆写方法体 |
 | 需要机型专属语义 | 仍是 `@implements(SPEC)`，契约来自 spec；实现只写"怎么做" |
 | 硬件有词表外的新能力 | 先完成能力扩展契约，再新增动作（在 `api/actions.py` 加 `ActionSpec` + 在 Api 上加 `@implements`） |
+
+`BaseRobotApi.flange_to_tip(flange)` 是 tip 换算的契约入口：入参是 SafetyRail / `direction_target` 解析出的法兰目标对象，返回值必须是含数值 `x` / `y` / `z` 的映射。基类默认把 `env.tool_offset_mm` 沿法兰局部 +Z 旋到基座坐标系（与共享的 `tip_offset_in_base` 相同）；对竖直下垂工具（rx=180、ry=0）数值仍是 `z - tool_offset_mm`。默认欧拉约定是 extrinsic xyz（`R = Rz@Ry@Rx`，SciPy `Rotation.from_euler("xyz", …, degrees=True)`）；缺 `rx`/`ry` 时按 180/0 处理。工具轴或欧拉约定不同的本体必须覆写。没有可调用的 `flange_to_tip` 时（例如测试桩不是 `BaseRobotApi`），有工具偏移的 `move_direction` 仍会被拒绝。Rail 审批的同一目标只会在动作走 `defaults.move_direction`（或显式传入 `resolved_target=`）时交给动作；自行覆写 `move_direction` 且不消费该目标的实现，不会自动获得这一保证。
+
+构造 `SafetyRail` 时若传入 `watch_tools`，会完全替换按能力推导的监控集合；传入空集合表示不监控任何动作。把 `move_direction` 排除出去等于关掉它在 rail 侧的绝对包线检查，该动作仍会执行并自行解析目标。
 
 `@implements` 将 `ToolMeta`（spec + 由这个本体签名推导的 `input_params`）挂到方法上；签名接不下 spec 承诺的参数时，导入即抛 `ContractViolation`。bring-up、标定与调试视图**不是动作**：不加装饰器，用 `scripts/` 下的脚本驱动。
 

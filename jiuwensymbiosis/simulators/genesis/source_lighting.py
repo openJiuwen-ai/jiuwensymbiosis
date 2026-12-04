@@ -18,11 +18,15 @@ PROFILE_PATH = Path(__file__).with_name("data") / "genesis_lighting.yaml"
 
 
 @dataclass(frozen=True)
-class RectangleEmitter:
+class AreaEmitter:
     path: str
     corners_m: tuple[tuple[float, float, float], ...]
     radiance: tuple[float, float, float]
     area_m2: float
+
+
+@dataclass(frozen=True)
+class RectangleEmitter(AreaEmitter):
     fixture_path: str | None = None
     source_area_m2: float | None = None
     center_shift_m: tuple[float, float, float] | None = None
@@ -37,11 +41,13 @@ class SourceLighting:
     rectangles: tuple[RectangleEmitter, ...]
     exposure_ev: float
     emitter_gain: float = 1.0
+    disks: tuple[AreaEmitter, ...] = ()
 
     def summary(self) -> dict:
         """Public scene state, without local asset paths or bulky vertex arrays."""
         return {
             "mode": "usd_hdr_and_emissive_rectangles",
+            "disk_count": len(self.disks),
             "rectangle_count": len(self.rectangles),
             "fitted_rectangle_count": sum(r.fixture_path is not None for r in self.rectangles),
             "emitter_gain": self.emitter_gain,
@@ -101,7 +107,7 @@ def read_source_lighting(source: Path, *, exposure_ev: float) -> SourceLighting:
         x, y, z = map(float, v)
         return np.array((x, -z, y) if up == "Y" else (x, y, z))
 
-    domes, rectangles = [], []
+    domes, rectangles, disks = [], [], []
     for prim in stage.Traverse():
         if not prim.HasAPI(UsdLux.LightAPI):
             continue
@@ -130,6 +136,10 @@ def read_source_lighting(source: Path, *, exposure_ev: float) -> SourceLighting:
                 raise ValueError("当前 Nyx HDR 接口不能保留倾斜的 DomeLight。")
             x_axis = world_zup(transform.TransformDir(Gf.Vec3d(1, 0, 0)))
             domes.append((asset.resolvedPath, math.atan2(x_axis[1], x_axis[0]), power, tuple(color)))
+        elif prim.IsA(UsdLux.DiskLight):
+            disks.append(
+                _disk_emitter(prim, transform, world_zup, scale, color * power, light.GetNormalizeAttr().Get())
+            )
         elif prim.IsA(UsdLux.RectLight):
             rect = UsdLux.RectLight(prim)
             if rect.GetTextureFileAttr().Get():
@@ -153,7 +163,51 @@ def read_source_lighting(source: Path, *, exposure_ev: float) -> SourceLighting:
             raise ValueError(f"当前源照明未实现 {prim.GetTypeName()}，不能静默丢弃灯光。")
     if len(domes) != 1:
         raise ValueError("当前源照明要求恰好一个 DomeLight。")
-    return SourceLighting(*domes[0], tuple(rectangles), exposure_ev)
+    return SourceLighting(*domes[0], tuple(rectangles), exposure_ev, disks=tuple(disks))
+
+
+def _disk_emitter(prim, transform, world_zup, scale, emission, normalized) -> AreaEmitter:
+    from pxr import Gf, UsdLux
+
+    shaping = UsdLux.ShapingAPI(prim)
+    cone_value = shaping.GetShapingConeAngleAttr().Get()
+    softness_value = shaping.GetShapingConeSoftnessAttr().Get()
+    focus_value = shaping.GetShapingFocusAttr().Get()
+    cone = 90.0 if cone_value is None else float(cone_value)
+    softness = 0.0 if softness_value is None else float(softness_value)
+    focus = 0.0 if focus_value is None else float(focus_value)
+    # USD DiskLight emits on its front hemisphere only. A neutral
+    # cutoff anywhere from 90 to 180 degrees clips none of that light.
+    # Softened/focused/IES emission requires an angular shader, which
+    # plain emissive geometry cannot preserve.
+    neutral_cone = 90 <= cone <= 180 and softness == 0 and focus == 0
+    if not neutral_cone or shaping.GetShapingIesFileAttr().Get():
+        raise ValueError("Nyx emissive area meshes require unshaped hemispherical emission")
+    radius = float(UsdLux.DiskLight(prim).GetRadiusAttr().Get())
+    if not math.isfinite(radius) or radius <= 0:
+        raise ValueError(f"Invalid DiskLight radius: {prim.GetPath()}")
+    center = world_zup(transform.Transform(Gf.Vec3d(0))) * scale
+    u = world_zup(transform.TransformDir(Gf.Vec3d(radius, 0, 0))) * scale
+    v = world_zup(transform.TransformDir(Gf.Vec3d(0, radius, 0))) * scale
+    normal = np.cross(u, v)
+    area = math.pi * float(np.linalg.norm(normal))
+    z = world_zup(transform.TransformDir(Gf.Vec3d(0, 0, 1)))
+    handedness = float(normal @ z)
+    valid_area = math.isfinite(area) and area > 1e-12
+    valid_orientation = math.isfinite(handedness) and handedness != 0
+    if not np.all(np.isfinite(center)) or not valid_area or not valid_orientation:
+        raise ValueError(f"Invalid DiskLight transform: {prim.GetPath()}")
+    # Equal-area polygon preserves analytic flux under nonuniform scale and shear.
+    # Its radius differs from the authored perimeter by less than 0.1 percent.
+    segments = 64
+    step = math.tau / segments
+    correction = math.sqrt(step / math.sin(step))
+    sign = -1 if handedness > 0 else 1
+    rim = tuple(
+        tuple(center + correction * (math.cos(i * step) * u + sign * math.sin(i * step) * v)) for i in range(segments)
+    )
+    radiance = emission / (area if normalized else 1)
+    return AreaEmitter(str(prim.GetPath()), rim, tuple(radiance), area)
 
 
 def make_environment(rig: SourceLighting):
@@ -169,19 +223,21 @@ def make_environment(rig: SourceLighting):
 
 
 def append_emitters(scene_path: Path, directory: Path, rig: SourceLighting) -> None:
-    """Add two visual triangles per lamp; never touch the physical world."""
+    """Triangulate each emissive polygon; never touch the physical world."""
     import gs_nyx.nyx_py_sdk as nps
 
     asset = nps.SceneAsset()
     if not nps.import_scene_file(str(scene_path), asset):
         raise RuntimeError("无法读取 Nyx 灯光场景。")
     start = asset.instance_size()
-    asset.instance_resize(start + len(rig.rectangles))
-    for index, rect in enumerate(rig.rectangles):
+    emitters = (*rig.rectangles, *rig.disks)
+    asset.instance_resize(start + len(emitters))
+    for index, emitter in enumerate(emitters):
         mesh = directory / f"source-emitter-{index}.obj"
         # World Z-up -> Nyx Y-up, preserving winding (proper rotation).
-        vertices = "".join(f"v {x:.12g} {z:.12g} {-y:.12g}\n" for x, y, z in rect.corners_m)
-        mesh.write_text(vertices + "f 1 2 3\nf 1 3 4\n")
+        vertices = "".join(f"v {x:.12g} {z:.12g} {-y:.12g}\n" for x, y, z in emitter.corners_m)
+        faces = "".join(f"f 1 {i} {i + 1}\n" for i in range(2, len(emitter.corners_m)))
+        mesh.write_text(vertices + faces)
         instance = nps.InstanceAsset()
         instance.type = nps.EInstanceType.Mesh
         instance.uuid = nps.generate_uuid()
@@ -193,7 +249,7 @@ def append_emitters(scene_path: Path, directory: Path, rig: SourceLighting) -> N
         instance.enabled = True
         material = nps.MaterialAsset()
         material.albedoColor = nps.float4(0, 0, 0, 1)
-        material.emission = nps.float3(*rect.radiance)
+        material.emission = nps.float3(*emitter.radiance)
         material.sidedness = nps.EMaterialSidedness.Single
         material.set_properties(
             nps.EMaterialProperty.Emission | nps.EMaterialProperty.AlbedoColor | nps.EMaterialProperty.Sidedness

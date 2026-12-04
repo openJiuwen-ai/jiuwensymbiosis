@@ -4,7 +4,7 @@
 
 ## 工具变换
 
-`tool_offset_mm = L` 是沿 **flange-local +Z** 的非负工具长度。所有读写和驱动安全检查共用 `adapters/piper/geometry.py:tip_offset_in_base`：
+`tool_offset_mm = L` 是沿 **flange-local +Z** 的非负工具长度。所有读写和驱动安全检查共用 `utils/geometry.py:tip_offset_in_base`（Piper 的 `adapters/piper/geometry.py` 只做 re-export）：
 
 ```text
 R = Rz(rz) @ Ry(ry) @ Rx(rx)
@@ -29,7 +29,7 @@ offset = (-0.5*L*cos(rz), -0.5*L*sin(rz), -sqrt(3)/2*L)
 |---|---|
 | `api.get_pose()` / `api.get_home_pose()` | TIP；home 使用存储目标的姿态进行变换 |
 | `api.goto_xyzr()` / `api.servo_to_tip()` | TIP 目标；固定上述工具倾角 |
-| `api.move_direction()` | 保持当前完整姿态进行基座轴向平移；预检和返回的 `pose` 均为 TIP |
+| `api.move_direction()` | 保持当前完整姿态进行基座轴向平移；预检和返回的 `pose` 均为 TIP；SafetyRail 在 rail 路径上解析同一 TIP 目标并做包线检查 |
 | `env.get_observation().pose` | TIP，与规划状态、状态 CLI 和 trace 中的位姿一致 |
 | `env.get_observation().extra["flange_pose"]` | 同一次采样的原始 FLANGE 位姿 |
 | `env.get_flange_pose()` / `env.home_pose` / `driver.home_pose` | FLANGE |
@@ -41,7 +41,7 @@ offset = (-0.5*L*cos(rz), -0.5*L*sin(rz), -sqrt(3)/2*L)
 
 初始化会提前诊断 home 是否满足同一套目标边界及指令量化要求：静态配置 home 在 CAN 预检查前检查；启动快照或继承实时朝向的 home 在读数完成后检查。超界会警告具体原因，并提示普通及自动恢复回位将被拒绝，但保留连接用于观测或关节标定。配置格式、非有限值等错误仍会拒绝初始化。诊断不修改 home，也不替代每次 `home()` 的运行时检查；通过检查不保证 IK 可达或回位轨迹无碰撞。
 
-`move_direction()` 从一次实时法兰采样推导目标，保留 rx/ry/rz，再换算 TIP 进行预检。`env.move_to_flange()` 与原始法兰伺服共用位姿归一化：接受原生 `FlangePose`、`Mapping`（含只读映射）及属性对象；字段为 `x/y/z/rx/ry/rz`，`r` 是 yaw 别名，同时提供时 `rz` 优先。阻塞运动要求完整位置和朝向；伺服只允许缺失朝向从一次实时读数补齐。完整目标的归一化不依赖回读。标定仍使用独立的法兰读写接口。
+`move_direction()` 从一次实时法兰采样推导目标，保留 rx/ry/rz，再换算 TIP 进行预检；走 SafetyRail 时由 rail 解析同一目标并做包线检查，再交给动作。`env.move_to_flange()` 与原始法兰伺服共用位姿归一化：接受原生 `FlangePose`、`Mapping`（含只读映射）及属性对象；字段为 `x/y/z/rx/ry/rz`，`r` 是 yaw 别名，同时提供时 `rz` 优先。阻塞运动要求完整位置和朝向；伺服只允许缺失朝向从一次实时读数补齐。完整目标的归一化不依赖回读。标定仍使用独立的法兰读写接口。
 
 `api.servo_to_tip()` 要求映射中包含完整且非 `None` 的 XYZ；缺失字段会在回读和下发前明确报错。TIP 和 FLANGE 入口共用偏航别名解析，实时朝向的补齐仍由各入口按需执行。
 
@@ -53,7 +53,7 @@ offset = (-0.5*L*cos(rz), -0.5*L*sin(rz), -sqrt(3)/2*L)
 
 - `z_min_safe` 始终是 **TIP 目标点的 Z 下限**。有锚点时取 `anchor_z + z_safe_margin_mm`；否则取 `z_min_safe_mm`，与 home 的存储方式无关。它不是整个机械臂的碰撞安全平面，也不必等于对象顶面。工具朝上时，只要 TIP 满足下限及其他目标限制，法兰低于该数值本身不会导致拒绝。
 - 驱动按**目标姿态**计算 TIP 并检查 Z 下限；倾斜工具不再被全长 L 的固定补偿误拒绝。`get_grasp_info_simple()` 把 `grasp_z` 钳到该下限后，只要其他边界也满足，该高度可以下发。
-- 配置的 X/Y 边界同时约束 TIP 和 FLANGE；`z_max_mm` 约束 FLANGE。单侧 `None` 关闭该侧检查；两侧都配置时须满足 `min <= max`，反向边界在 CAN 连接前被拒绝。越界在 `EndPoseCtrl` 之前抛出 `SafetyViolationError`，错误码为 `safety_rejected`，不再静默钳位。伺服循环将报告 `stopped` 和该错误码。
+- 配置的 X/Y 边界同时约束 TIP 和 FLANGE；`z_max_mm` 约束 FLANGE。单侧 `None` 关闭该侧检查；两侧都配置时须满足 `min <= max`，反向边界在 CAN 连接前被拒绝。越界在 `EndPoseCtrl` 之前抛出 `SafetyViolationError`，错误码为 `SAFETY_REJECTED`（字面量 `"safety_rejected"`），不再静默钳位。伺服循环将报告 `stopped` 和该错误码。
 - `flange_z_min_safe = z_min_safe + L` 是全长补偿得到的保守参考值，用于满足 TIP 下限；它不是根据法兰或夹爪外形计算的避障高度。实际命令使用完整目标姿态，因此可接受比它低、仍满足 TIP 下限的法兰目标。
 - SDK 指令精度为 0.001 mm / 0.001°。先检查原始请求，再检查量化后的实际目标；贴近 TIP 下限时，Z 按量化后的姿态向安全侧取整。若取整导致越过上限或 XY 边界，拒绝发送，不移动其他轴补偿。
 - 原始法兰伺服支持 `FlangePose`、`Mapping`（含只读映射）及属性对象。映射/属性对象必须提供完整 XYZ，只允许省略的姿态字段从实时位姿补齐；回读失败时拒绝执行。缺少 XYZ 或无法识别的对象直接报错，不再用当前位姿替代请求；完整目标不依赖回读。

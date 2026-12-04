@@ -60,15 +60,20 @@ The diagram shows one task. A Session can run multiple tasks; devices disconnect
 `jiuwensymbiosis/env/base.py` defines the hardware access interface. Adapters implement connection, disconnection, and observation, and access devices through the `low_level` driver. Env explicitly declares hardware capabilities. For example, the current `MockArmEnv` declares:
 
 ```python
-capabilities = frozenset({
-    "motion.cartesian", "motion.servo", "grasp.parallel",
-    "vision.camera", "vision.detection",
-})
+capabilities = frozenset(
+    {
+        "motion.cartesian",
+        "motion.servo",
+        "grasp.parallel",
+        "vision.camera",
+        "vision.detection",
+    }
+)
 ```
 
 `BaseRobotEnv` exposes motion, end-effector control, and image acquisition interfaces. Some have default implementations that delegate to the driver; adapters implement interfaces such as `home()`. Drivers implement the protocols in `env/protocol.py` that match their hardware capabilities, such as `CartesianDriver`, `JointDriver`, `BaseDriver`, and `CameraDriver`. A mobile base does not need to implement an arm's Cartesian motion interface.
 
-Safety-envelope properties include `z_min_safe`, `workspace_bounds`, `joint_limits`, `base_step_limits`, `lift_limits`, and `waist_step_limit_rad`. Each defaults to `None`, meaning the corresponding range check is disabled; SafetyRail still performs the relevant type and finiteness checks. Adapters supply the limits, and SafetyRail applies them consistently.
+Safety-envelope properties include `z_min_safe`, `workspace_bounds`, `joint_limits`, `base_step_limits`, `lift_limits`, and `waist_step_limit_rad`. Each defaults to `None`, meaning the corresponding range check is disabled; SafetyRail still performs the relevant type and finiteness checks. A non-`None` but malformed or non-finite value is refused (fail-closed), not degraded to a skip. Adapters supply the limits, and SafetyRail applies them consistently.
 
 Geometry and model properties are separate; their defaults do not define a safety policy:
 
@@ -123,8 +128,7 @@ For example, Cruzr's `search_target` reuses a shared implementation:
 ```python
 class CruzrApi(BaseRobotApi):
     @implements(SEARCH_TARGET)
-    def search_target(self, object_name: str = "box", reference: str | None = None,
-                      relation: str = "on") -> dict:
+    def search_target(self, object_name: str = "box", reference: str | None = None, relation: str = "on") -> dict:
         return defaults.search_target(self, object_name, reference, relation)
 ```
 
@@ -269,22 +273,22 @@ Configuration and applicable capabilities determine which Rails are enabled. Eac
 
 | Rail | Main trigger | Role |
 |---|---|---|
-| `SafetyRail` | `before_tool_call` | Check parameters and declared safety limits for watched actions |
+| `SafetyRail` | `before_tool_call`, plus `after_tool_call` / `on_tool_exception` to drop an unused resolved target | Check parameters and declared safety limits for watched actions |
 | `RecoveryRail` | `on_tool_exception`, `after_tool_call` | Attempt recovery for watched motion or grasp exceptions/failures |
 | `VisualFeedbackRail` | `after_tool_call`, `before_model_call` | Stage post-action images and inject them before a later model call |
 | `DiagnosisRail` | Exception or tool-result events, `before_model_call` | Collect failure evidence and inject a diagnosis before a later model call |
 | `TraceRail` | Tool-call and task lifecycle events | Record traces, logs, and optional images |
 | `SkillUseRail` | Skill-context loading | Provide skill descriptions; not a motion safety check |
 
-`SafetyRail` checks the Z floor, XY workspace, joint soft limits, per-command base translation/rotation limits, lift range, and waist rotation according to motion capabilities. Exceeding a limit aborts that tool call from `before_tool_call` with openjiuwen's `AbortError` (whose `cause` is the `SafetyViolationError`, still a `ValueError` subclass), so the tool body does not run. `stepagent` can feed tool exceptions back to the model; `fastagent` follows the executor's failure policy and does not guarantee model correction at each step.
+`SafetyRail` checks the Z floor, XY workspace, joint soft limits, per-command base translation/rotation limits, lift range, and waist rotation according to motion capabilities. Exceeding a limit aborts that tool call from `before_tool_call` with openjiuwen's `AbortError` (whose `cause` is the `SafetyViolationError`, still a `ValueError` subclass), so the tool body does not run. Passing `watch_tools` replaces the derived watch set entirely; an empty set watches nothing. Leaving `move_direction` out disables its rail-side absolute envelope check. `stepagent` can feed tool exceptions back to the model; `fastagent` follows the executor's failure policy and does not guarantee model correction at each step.
 
-Coverage also depends on the action name and parameter format. For example, SO-101's `goto_pose` places `x` / `y` / `z` inside a nested `pose` object; SafetyRail extracts these fields for Z/XY checks. Piper currently accepts tool-tip XYZ/R targets through `goto_xyzr` with a calibrated tilt and does not implement `goto_pose`.
+Coverage also depends on the action name and parameter format. For example, SO-101's `goto_pose` places `x` / `y` / `z` inside a nested `pose` object; SafetyRail extracts these fields for Z/XY checks. Piper currently accepts tool-tip XYZ/R targets through `goto_xyzr` with a calibrated tilt and does not implement `goto_pose`. `move_direction` is watched under `motion.cartesian` as well. It only carries a direction and a distance, so SafetyRail resolves one absolute target from a single flange sample and `api.flange_to_tip` (the base default rotates `tool_offset_mm` along the flange's local +Z; a hanging tool is still `z - tool_offset_mm`; a body with a different tool axis or Euler convention must override it), applies the Z floor and XY bounds to that same `target.tip`, and hands the same target to the action when the body goes through `defaults.move_direction` (or is given `resolved_target=`). If the pose is unreadable (including a converter or shape error), the call is refused; the same happens when a tool offset is set and no callable `flange_to_tip` is available at all, so a rail limit tighter than the env is not crossed before the tool starts, and a separate `api.get_pose()` sample is not used for the check. The action function keeps its own precheck for direct calls that never enter the rail; those refusals carry `skip_recovery` and do not home or release a gripper that never moved.
 
 `RecoveryRail` uses action tags and payload state to decide whether to release the end-effector and attempt homing. A motion failure with a confirmed payload preserves the grasp. Recovery prefers `recovery_home()`, falling back to `home()` when unavailable. A homing failure does not trigger another homing attempt (the rail's `skip_home` rule). `RobotControlTool` converts adapter exceptions into `ToolOutput(success=False)`; `after_tool_call` handles those, recovering only for a failure that entered the action body and carries no `skip_recovery` marker on its cause chain (`data["dispatched"]`). Pre-dispatch rejections, raisers that declare recovery unnecessary, and user cancellation (cancel token set) trigger neither release nor homing. The fast executor uses the `jiuwensymbiosis.recovery_performed` marker in `ctx.extra` to tell whether the rail handled the failure; whether recovery succeeded is visible in the trace's `home_ok`/`released_ok`. Recovery is best effort and cannot guarantee that the device ends in a safe state.
 
 `VisualFeedbackRail` requires camera capability and injects images before the next model call. `fastagent` rejects this module because it has no per-step model call. `DiagnosisRail` requires Trace to be enabled; see [Trace Feedback Loop](../how-to/use-trace-feedback.md).
 
-`parallel_tool_calls` is disabled by default. The current builder rejects it when Env declares any of `motion.cartesian`, `motion.joint`, `grasp.suction`, or `grasp.parallel`; combining it with Trace is also rejected. This check does not yet cover every motion and grasp capability, so its acceptance does not establish that other capabilities are safe to run concurrently. Software boundary checks do not replace device emergency stops or hardware protection.
+`parallel_tool_calls` is disabled by default. The builder rejects it when Env declares any `motion.*` or `grasp.*` capability, including base, lift, waist, servo, goal, dual-arm, and tool-pose motion, and suction, parallel, and paddle grippers. `planning.reachability`, vision, speech, `simulation.truth`, and sorting commands stay eligible. Combining parallel calls with Trace is also rejected. Software boundary checks do not replace device emergency stops or hardware protection.
 
 <a id="execution-trace"></a>
 
@@ -364,7 +368,9 @@ See [remote inference services](../how-to/remote-inference.md) for deployment, i
 
 ```python
 build_xxx_session = make_builder(
-    XxxConfig, XxxEnv, XxxApi,
+    XxxConfig,
+    XxxEnv,
+    XxxApi,
     api_kwargs_from_cfg=["z_correction_mm"],
     sidecar_builders=[make_detector_sidecar()],
     managed_detector=True,

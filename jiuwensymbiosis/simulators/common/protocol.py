@@ -16,7 +16,7 @@ Importing it must not pull the core package, ``openjiuwen`` or a GPU SDK.
 from __future__ import annotations
 
 import math
-from typing import Any, TypedDict, TypeGuard
+from typing import Any, NotRequired, TypedDict, TypeGuard
 
 
 # These TypedDicts document the wire shapes. The builders return plain JSON
@@ -29,10 +29,14 @@ class CaptureRequest(TypedDict):
     camera_name: str
     include_depth: bool
     depth_stride: int
+    capture_mode: NotRequired[str]
     expires_at: float
 
 
 class CaptureReply(TypedDict, total=False):
+    capture_mode: str
+    synchronization: dict[str, Any]
+    motion_active: bool
     id: str
     error: str
     captured_at: float
@@ -193,8 +197,13 @@ def build_capture_request(
     include_depth: bool,
     depth_stride: int,
     expires_at: float,
+    capture_mode: str = "action",
 ) -> dict[str, Any]:
     """Build a capture request for the existing control slot."""
+    if capture_mode not in ("action", "spatial_memory"):
+        raise ValueError("Unknown capture mode")
+    if capture_mode == "spatial_memory" and (not include_depth or camera_name != "head_cam"):
+        raise ValueError("Spatial memory requires head-camera RGB-D")
     if _boolean(include_depth, "capture.include_depth"):
         validate_capture_depth(camera_name, depth_stride)
     return {
@@ -204,6 +213,7 @@ def build_capture_request(
         "camera_revision": _revision(camera_revision, "capture.camera_revision"),
         "camera_name": _identifier(camera_name, "capture.camera_name"),
         "include_depth": include_depth,
+        **({"capture_mode": capture_mode} if capture_mode == "spatial_memory" else {}),
         "depth_stride": depth_stride,
         "expires_at": _number(expires_at, "capture.expires_at"),
     }
@@ -237,6 +247,7 @@ def parse_capture_request(value: Any) -> dict[str, Any]:
         camera_revision=message["camera_revision"],
         camera_name=message.get("camera_name", "observer"),
         include_depth=message.get("include_depth", False),
+        capture_mode=message.get("capture_mode", "action"),
         depth_stride=message.get("depth_stride", 8),
         expires_at=message["expires_at"],
     )
@@ -278,6 +289,7 @@ def build_capture_reply(
     base_sample: dict | None = None,
     body_bounds_m: list | None = None,
     motion_id: str | None = None,
+    frozen_motion_active: bool | None = None,
 ) -> dict[str, Any]:
     if not isinstance(width, int) or isinstance(width, bool) or width <= 0:
         raise ValueError("capture dimensions must be positive integers")
@@ -301,6 +313,12 @@ def build_capture_reply(
         if body_bounds_m is None:
             raise ValueError("RGB-D capture requires body bounds")
         reply.update(base_sample=base_sample, body_bounds_m=body_bounds_m, motion_id=motion_id)
+    if frozen_motion_active is not None:
+        reply.update(
+            capture_mode="spatial_memory",
+            motion_active=frozen_motion_active,
+            synchronization={"kind": "single_physics_state", "rgb_step": step, "depth_step": step, "pose_step": step},
+        )
     return reply
 
 
