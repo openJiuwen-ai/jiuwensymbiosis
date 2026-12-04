@@ -18,7 +18,7 @@ huggingface.co"那样误导)。
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 __all__ = [
     "Diagnosis",
@@ -268,8 +268,35 @@ _CODE_TABLE: dict[str, Diagnosis] = {
 }
 
 
-def diagnose(error_text: str, log_tail: str = "", *, code: str = "") -> Diagnosis:
-    """先按失败点给出的 ``code`` 精确查表;没有 code 才按规则表猜,都不中返回通用卡。"""
+_FALLBACK_CAUSE_MAX = 300
+
+
+def _fallback_title(status: str) -> str:
+    """Badge vocabulary stays in the fallback card title."""
+    if status in ("未完成", "已停止"):
+        return status
+    return _FALLBACK.title
+
+
+def _fallback_cause(error_text: str) -> str:
+    """Keep the 'cannot classify' line, then a short slice of the original text."""
+    raw = (error_text or "").strip()
+    if not raw:
+        return _FALLBACK.cause
+    first = raw.splitlines()[0].strip()
+    if len(first) > _FALLBACK_CAUSE_MAX:
+        first = first[:_FALLBACK_CAUSE_MAX].rstrip() + "…"
+    prefix = _FALLBACK.cause.rstrip("。")
+    return f"{prefix}。{first}"
+
+
+def diagnose(error_text: str, log_tail: str = "", *, code: str = "", status: str = "") -> Diagnosis:
+    """先按失败点给出的 ``code`` 精确查表;没有 code 才按规则表猜,都不中返回通用卡。
+
+    ``status`` is the workbench badge (未完成 / 已停止 / 运行失败). On the
+    fallback card it becomes the title so the drawer does not say "运行失败"
+    while the badge says "未完成".
+    """
     by_code = _CODE_TABLE.get(code)
     if by_code is not None:
         return by_code
@@ -278,4 +305,10 @@ def diagnose(error_text: str, log_tail: str = "", *, code: str = "") -> Diagnosi
     for rule in _RULES:
         if rule.matches(err, log):
             return rule.diagnosis
+    title = _fallback_title(status)
+    err_display = (error_text or "").strip()
+    if err_display:
+        return replace(_FALLBACK, title=title, cause=_fallback_cause(err_display))
+    if title != _FALLBACK.title:
+        return replace(_FALLBACK, title=title)
     return _FALLBACK

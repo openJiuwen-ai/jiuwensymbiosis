@@ -18,6 +18,10 @@ from jiuwensymbiosis.runtime.results import normalize_result
         ({"ok": True, "result": {"result_type": "answer", "output": "done"}}, "succeeded"),
         ({"ok": True, "result": {"result_type": "answer", "output": None}}, "succeeded"),
         ({"ok": True, "result": {"result_type": "stopped", "output": "stopped"}}, "cancelled"),
+        (
+            {"ok": True, "result": {"ok": False, "result_type": "stopped", "output": "stopped"}},
+            "cancelled",
+        ),
         ({"ok": True, "result": {"result_type": "error", "output": "max iterations"}}, "incomplete"),
         ({"ok": True, "result": {"ok": True, "steps_done": 2, "steps": [{"ok": True}]}}, "succeeded"),
         (
@@ -32,6 +36,14 @@ from jiuwensymbiosis.runtime.results import normalize_result
             "incomplete",
         ),
         ({"ok": True, "result": {"ok": False, "steps_done": 0, "steps": []}}, "incomplete"),
+        (
+            {"ok": True, "result": {"ok": False, "reason": "compile_failed: boom", "query": "pick"}},
+            "incomplete",
+        ),
+        ({"ok": True, "result": {"ok": False, "reason": "no_model_spec", "query": "pick"}}, "incomplete"),
+        # Inner ok=False with no reason still maps to incomplete (not success).
+        ({"ok": True, "result": {"ok": False}}, "incomplete"),
+        ({"ok": True, "result": {"ok": 0}}, "incomplete"),
         ({"ok": True, "result": "plain output"}, "succeeded"),
         (None, "failed"),
     ],
