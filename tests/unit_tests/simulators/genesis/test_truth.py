@@ -24,7 +24,7 @@ def registry():
     return truth.EntityRegistry(runtime)
 
 
-def test_reused_snapshot_keeps_original_step_and_explicit_truth_source(registry):
+def test_snapshot_keeps_original_step_and_truth_source_until_reset_or_expiry(registry, monkeypatch):
     first = registry.query("list_entities", {})
     registry.runtime.steps += 10
     entity = registry.query(
@@ -34,19 +34,16 @@ def test_reused_snapshot_keeps_original_step_and_explicit_truth_source(registry)
     assert entity["step"] == 12 and entity["sim_time"] == pytest.approx(0.12)
     assert entity["source"] == "simulation_ground_truth"
     assert entity["entity"]["frame"] == "world"
-    assert registry.query("list_entities", {})["step"] == 22
-
-
-@pytest.mark.parametrize("invalidate", ["reset", "expiry"])
-def test_snapshot_rejected_after_reset_or_expiry(registry, monkeypatch, invalidate):
-    monkeypatch.setattr(truth.time, "monotonic", lambda: 100.0)
-    first = registry.query("list_entities", {})
-    if invalidate == "reset":
-        registry.runtime.cycle += 1
-    else:
-        monkeypatch.setattr(truth.time, "monotonic", lambda: 161.0)
+    fresh = registry.query("list_entities", {})
+    assert fresh["step"] == 22
+    monkeypatch.setattr(truth.time, "monotonic", lambda: fresh["captured_at"] + 61)
     with pytest.raises(ValueError, match="snapshot_expired_or_scene_reset"):
-        registry.query("list_entities", {"snapshot_id": first["snapshot_id"]})
+        registry.query("list_entities", {"snapshot_id": fresh["snapshot_id"]})
+
+    current = registry.query("list_entities", {})
+    registry.runtime.cycle += 1
+    with pytest.raises(ValueError, match="snapshot_expired_or_scene_reset"):
+        registry.query("list_entities", {"snapshot_id": current["snapshot_id"]})
 
 
 @pytest.mark.parametrize("params", [{"limit": True}, {"limit": 0}, {"limit": 51}, {"offset": True}, {"offset": -1}])

@@ -49,10 +49,6 @@ async def layout(tmp_path, monkeypatch, page_slot):
     return page
 
 
-def _drop(layout: Layout, name: str, text: str) -> None:
-    layout._on_yaml_dropped(SimpleNamespace(args=[{"name": name, "text": text}]))
-
-
 def test_leaving_simulation_releases_video_and_preserves_task_state(layout, monkeypatch):
     from nicegui import ui
 
@@ -206,20 +202,20 @@ class TestReturnToStart:
         assert layout._state.start_pose_joints() is None
 
 
-def test_drop_of_body_config_opens_dialog_defaulting_to_apply_only(layout):
-    _drop(layout, "arm.local.yaml", _DROPPED_YAML)
+def test_drop_of_body_config_opens_dialog_defaulting_to_apply_only(layout, drop_yaml):
+    drop_yaml(layout, "arm.local.yaml", _DROPPED_YAML)
     assert layout._drop_dialog.value is True
     assert layout._drop_name.text == "arm.local.yaml"
     assert layout._drop_choice.value == "apply"
 
 
-def test_drop_of_non_body_yaml_is_rejected(layout):
-    _drop(layout, "tasks.yaml", "tasks: []\n")
+def test_drop_of_non_body_yaml_is_rejected(layout, drop_yaml):
+    drop_yaml(layout, "tasks.yaml", "tasks: []\n")
     assert layout._drop_dialog.value is False
 
 
-def test_apply_only_updates_config_without_writing_file(layout):
-    _drop(layout, "arm.local.yaml", _DROPPED_YAML)
+def test_apply_only_updates_config_without_writing_file(layout, drop_yaml):
+    drop_yaml(layout, "arm.local.yaml", _DROPPED_YAML)
     layout._confirm_drop()
 
     state = layout._state
@@ -227,8 +223,8 @@ def test_apply_only_updates_config_without_writing_file(layout):
     assert not registry.body_config_path(state.current_body, "arm.local").exists()
 
 
-def test_saving_dropped_config_lands_in_body_dir_and_dropdown(layout):
-    _drop(layout, "arm.local.yaml", _DROPPED_YAML)
+def test_saving_dropped_config_lands_in_body_dir_and_dropdown(layout, drop_yaml):
+    drop_yaml(layout, "arm.local.yaml", _DROPPED_YAML)
     layout._drop_choice.set_value("save")
     layout._confirm_drop()
 
@@ -310,11 +306,11 @@ def test_bad_selected_config_clears_stale_form_and_blocks_run(layout, tmp_path, 
     assert layout._state.engine is None
 
 
-def test_dropped_valid_config_can_replace_a_source_that_failed_to_load(layout, tmp_path):
+def test_dropped_valid_config_can_replace_a_source_that_failed_to_load(layout, tmp_path, drop_yaml):
     source = tmp_path / "broken.yaml"
     source.write_text("agent: [invalid]\n")
     layout._state.current_config_file = str(source)
-    _drop(layout, "fixed.yaml", _DROPPED_YAML)
+    drop_yaml(layout, "fixed.yaml", _DROPPED_YAML)
     layout._confirm_drop()
     assert layout._state.current_config().get("env.cfg.low_level.port") == "/dev/dropped"
 

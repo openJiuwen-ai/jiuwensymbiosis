@@ -81,8 +81,11 @@ def test_legacy_runner_forwards_to_existing_cli(monkeypatch):
 def test_legacy_dispatch_is_explicit_to_operator(monkeypatch, caplog):
     monkeypatch.setattr(facade, "_run_legacy", lambda _args: 0)
 
-    with caplog.at_level("WARNING", logger="eye_in_hand_calib"):
+    logger = "jiuwensymbiosis.calibration.eye_in_hand_cli"
+    with caplog.at_level("WARNING", logger=logger):
         assert facade.main(["--selftest"]) == 0
 
-    assert "compatibility mode" in caplog.text
-    assert "--replay" in facade._LEGACY_NOTICE
+    assert any(
+        record.name == logger and "compatibility mode" in record.message and "--replay" in record.message
+        for record in caplog.records
+    )

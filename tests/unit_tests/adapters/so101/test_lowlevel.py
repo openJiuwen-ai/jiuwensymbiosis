@@ -463,15 +463,20 @@ class TestMoveJointBlocking:
         last = follower.sent_actions[-1]
         assert last["shoulder_pan.pos"] == pytest.approx(1.0, abs=1e-9)
 
-    def test_out_of_limit_target_rejected_before_first_action(self, tmp_path):
+    @pytest.mark.parametrize(
+        "target",
+        [[95.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 999.0]],
+        ids=["shoulder_pan", "wrist_roll"],
+    )
+    def test_out_of_limit_target_rejected_before_first_action(self, tmp_path, target):
         cfg = _make_cfg()
         driver, follower, _ = _make_driver(cfg, tmp_path)
         driver.connect()
         sent_before = len(follower.sent_actions)
 
-        # shoulder_pan limit is [-90, 90]; 95 exceeds it.
-        with pytest.raises(ValueError, match="out of soft limits"):
-            driver.move_joint_blocking([95.0, 0.0, 0.0, 0.0, 0.0])
+        with pytest.raises(So101PreDispatchError, match="out of soft limits") as exc_info:
+            driver.move_joint_blocking(target)
+        assert error_code(exc_info.value) == SAFETY_REJECTED
 
         # No action was sent (pre-validation before first send_action).
         assert len(follower.sent_actions) == sent_before
@@ -1601,43 +1606,20 @@ class TestReachability:
         assert second_planned_pose.z > first_planned_pose.z
         assert follower._arm == [0.0, 0.0, 5.0, 0.0, 0.0]
 
-    def test_move_to_pose_rejects_position_residual_when_unreachable(self, tmp_path):
-        # FakeKinematics IK is exact for x/y/z but a mismatch on orientation is
-        # inherent for 5-DoF. Use a config with a tight position tolerance and a
-        # target the fake IK CANNOT reach (orientation-only residual is still
-        # computed). Here we make position tolerance tiny so any nonzero FK
-        # residual from rounding is rejected — but since FakeKinematics IK is
-        # exact, residual is ~0 and we must force it via orientation instead.
-        cfg = _make_cfg(
-            ik_position_tolerance_mm=0.001,
-            ik_orientation_tolerance_deg=None,  # record only
-            z_min_safe_mm=10.0,  # keep the whole path above the floor
-        )
+    def test_exact_position_with_excess_yaw_is_accepted_without_orientation_tolerance(self, tmp_path):
+        cfg = _make_cfg(ik_position_tolerance_mm=0.001, ik_orientation_tolerance_deg=None, z_min_safe_mm=10.0)
         driver, follower, _ = _make_driver(cfg, tmp_path)
         driver.connect()
-        # Safe start above the z-floor so the interpolated path stays in bounds
-        # (the new planner validates every waypoint's FK z, not just the endpoint).
-        follower._arm = [1.0, 2.0, 10.0, 0.0, 0.0]  # FK z = 100 mm
+        follower._arm = [1.0, 2.0, 10.0, 0.0, 0.0]
 
-        # FakeKinematics IK inverts x/y/z/10 exactly, so position residual ~0;
-        # orientation is exact too. This should NOT raise.
-        driver.move_to_pose_blocking(So101Pose(10.0, 20.0, 300.0, 0, 0, 0))
-
-    def test_orientation_tolerance_none_does_not_reject(self, tmp_path):
-        cfg = _make_cfg(ik_orientation_tolerance_deg=None, z_min_safe_mm=10.0)
-        driver, follower, _ = _make_driver(cfg, tmp_path)
-        driver.connect()
-        # Safe start above the z-floor (new planner validates every waypoint FK z).
-        follower._arm = [1.0, 2.0, 10.0, 0.0, 0.0]  # FK z = 100 mm
-
-        # With None tolerance, even a large orientation residual is only recorded.
-        # FakeKinematics produces zero residual, so this just completes.
-        driver.move_to_pose_blocking(So101Pose(10.0, 20.0, 300.0, 0, 0, 0))
+        driver.move_to_pose_blocking(So101Pose(10.0, 20.0, 300.0, 0, 0, 45.0))
+        assert follower.sent_actions[-1]["elbow_flex.pos"] == pytest.approx(30.0)
 
     def test_orientation_tolerance_explicit_rejects_on_excess(self, tmp_path):
-        cfg = _make_cfg(ik_orientation_tolerance_deg=0.001, z_min_safe_mm=10.0)  # 0.001 deg
+        cfg = _make_cfg(ik_position_tolerance_mm=0.001, ik_orientation_tolerance_deg=0.001, z_min_safe_mm=10.0)
         driver, follower, _ = _make_driver(cfg, tmp_path)
         driver.connect()
+        follower._arm = [1.0, 2.0, 10.0, 0.0, 0.0]
         sent_before = len(follower.sent_actions)
 
         # Force an orientation mismatch: target has nonzero Euler rz, but
@@ -1742,14 +1724,15 @@ class TestCartesianSafetyChecks:
     and pre-validates the whole interpolated path — not just the endpoint."""
 
     def test_target_below_z_floor_rejected_before_send(self, tmp_path):
-        cfg = _make_cfg(z_min_safe_mm=30.0)  # default, made explicit
+        cfg = _make_cfg(z_min_safe_mm=30.0)
         driver, follower, _ = _make_driver(cfg, tmp_path)
         driver.connect()
+        follower._arm = [0.0, 0.0, 2.0, 0.0, 0.0]  # z=20 mm, already below the floor
         sent_before = len(follower.sent_actions)
 
-        # Target z=20 < z_min_safe=30. The driver must reject before any action.
-        with pytest.raises(ValueError, match="below driver z_min_safe"):
-            driver.move_to_pose_blocking(So101Pose(0.0, 0.0, 20.0, 0, 0, 0))
+        with pytest.raises(So101PreDispatchError, match="below driver z_min_safe") as exc_info:
+            driver.move_to_pose_blocking(So101Pose(0.0, 0.0, 25.0, 0, 0, 0))
+        assert error_code(exc_info.value) == SAFETY_REJECTED
         assert len(follower.sent_actions) == sent_before
 
     def test_target_out_of_xy_bounds_rejected(self, tmp_path):
@@ -2505,19 +2488,6 @@ class TestZFloorEscapeHatch:
 
         assert follower._arm[2] == pytest.approx(5.0, abs=1e-6)
 
-    def test_commanded_target_below_the_floor_stays_rejected(self, tmp_path):
-        cfg = _make_cfg(z_min_safe_mm=30.0)
-        driver, follower, _ = _make_driver(cfg, tmp_path)
-        driver.connect()
-        follower._arm = [0.0, 0.0, 2.0, 0.0, 0.0]
-        sent_before = len(follower.sent_actions)
-
-        # Being under the floor is not a licence to command a new pose under it.
-        with pytest.raises(So101PreDispatchError, match="below driver z_min_safe"):
-            driver.move_to_pose_blocking(So101Pose(0.0, 0.0, 25.0, 0.0, 0.0, 0.0))
-
-        assert len(follower.sent_actions) == sent_before
-
     def test_a_legal_start_keeps_the_configured_floor(self, tmp_path):
         cfg = _make_cfg(z_min_safe_mm=30.0)
         driver, follower, _ = _make_driver(cfg, tmp_path)
@@ -2529,37 +2499,6 @@ class TestZFloorEscapeHatch:
             driver.move_joint_blocking([0.0, 0.0, 0.0, 0.0, 0.0])
 
         assert len(follower.sent_actions) == sent_before
-
-
-class TestPreDispatchErrorCode:
-    """Only the envelope rejections carry ``safety_rejected``.
-
-    The wrapper covers several causes; coding it on the class would label an IK
-    failure or a malformed config as a boundary violation and send the operator
-    to check the workspace instead of the real problem.
-    """
-
-    def test_soft_limit_rejection_carries_safety_rejected(self, tmp_path):
-        cfg = _make_cfg()
-        driver, _follower, _ = _make_driver(cfg, tmp_path)
-        driver.connect()
-        with pytest.raises(So101PreDispatchError) as exc_info:
-            driver.move_joint_blocking([0.0, 0.0, 0.0, 0.0, 999.0])
-        assert "out of soft limits" in str(exc_info.value)
-        assert error_code(exc_info.value) == SAFETY_REJECTED
-
-    def test_z_floor_rejection_carries_safety_rejected(self, tmp_path):
-        cfg = _make_cfg(z_min_safe_mm=30.0)
-        driver, _follower, _ = _make_driver(cfg, tmp_path)
-        driver.connect()
-        with pytest.raises(So101PreDispatchError) as exc_info:
-            driver.move_to_pose_blocking(So101Pose(0.0, 0.0, 25.0, 0.0, 0.0, 0.0))
-        assert error_code(exc_info.value) == SAFETY_REJECTED
-
-    def test_malformed_orientation_config_carries_no_code(self):
-        # An orientation config error is not a boundary violation: it must not
-        # inherit the safety card just because it shares the wrapper type.
-        assert error_code(So101PreDispatchError("orientation overrides must be numeric.")) == ""
 
 
 class TestLeRobotVersionGuard:

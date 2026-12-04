@@ -9,28 +9,18 @@ the box. ``env.holding_payload`` is what tells the rail to preserve the grip, an
 ``recovery_home`` is the retreat that keeps it.
 """
 
-from pathlib import Path
-
-import pytest
-
 import jiuwensymbiosis.adapters.cruzr.geometry as lifter_mod
 from jiuwensymbiosis.adapters.cruzr.geometry import LIFTER_JOINTS
 from jiuwensymbiosis.motion import dual_arm as _da_mod
 from tests.unit_tests.adapters.cruzr.test_grasp_box_api import (
     _DET,
     _api,
-    _Env,
     _fake_solve_arm_ik,
     _fake_solve_arm_ik_nonzero,
     _fake_solve_grasp,
     _no_move_lifter,
     _no_move_place,
 )
-
-
-def _needs_urdf():
-    if not Path(_Env.cfg.urdf_path).exists():
-        pytest.skip("urdf not present")
 
 
 class TestHoldingPayloadFlag:
@@ -41,7 +31,6 @@ class TestHoldingPayloadFlag:
         assert CruzrEnv(CruzrConfig()).holding_payload is False
 
     def test_clamped_grasp_marks_payload_held(self, monkeypatch):
-        _needs_urdf()
         import jiuwensymbiosis.adapters.cruzr.geometry as _gp_mod
 
         monkeypatch.setattr(_gp_mod, "solve_grasp", _fake_solve_grasp)
@@ -55,7 +44,6 @@ class TestHoldingPayloadFlag:
         assert env.holding_payload is True
 
     def test_grasp_without_ft_contact_leaves_payload_clear(self, monkeypatch):
-        _needs_urdf()
         import jiuwensymbiosis.adapters.cruzr.geometry as _gp_mod
 
         monkeypatch.setattr(_gp_mod, "solve_grasp", _fake_solve_grasp)
@@ -69,7 +57,6 @@ class TestHoldingPayloadFlag:
         assert env.holding_payload is False
 
     def test_place_clears_payload(self, monkeypatch):
-        _needs_urdf()
         import jiuwensymbiosis.adapters.cruzr.geometry as _gp_mod
 
         monkeypatch.setattr(_gp_mod, "solve_arm_ik", _fake_solve_arm_ik_nonzero)

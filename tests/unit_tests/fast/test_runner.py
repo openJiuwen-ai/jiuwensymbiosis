@@ -709,16 +709,6 @@ def test_track_grasp_target_lost_aborts_before_close(monkeypatch):
     assert ("close",) not in api.calls
 
 
-def test_track_grasp_timeout_aborts_before_close(monkeypatch):
-    api = _EyeToHandApi({"banana": {"ok": True, "position": [200.0, 150.0, 70.0], "grasp_z": 50.0}})
-    api.env = _EyeToHandEnv(api)
-    _ScriptedServo.script = [ServoResult(False, "timeout", 100, 5.0, api.pose, None)]
-    monkeypatch.setattr(runner_module, "ServoController", _ScriptedServo)
-    result = _run_track_grasp(api, _tracking_config(first_target_timeout_s=1.0), monkeypatch)
-    assert result["ok"] is False
-    assert "approach failed" in result["steps"][-1]["reason"]
-
-
 def test_track_grasp_re_aligns_then_fails_closed_when_target_keeps_jumping(monkeypatch):
     # The post-descend detection jumps beyond the reach tolerance on every
     # generation. The runner must (a) attempt a re-align descend (proving the

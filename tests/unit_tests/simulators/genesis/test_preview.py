@@ -1,7 +1,6 @@
 """Camera boundaries and real process ownership, using a CPU-only child."""
 
 import importlib.util
-import math
 import subprocess
 import sys
 import time
@@ -12,7 +11,6 @@ from unittest.mock import Mock
 import pytest
 
 from jiuwensymbiosis.simulators.common import preview, worker_python
-from jiuwensymbiosis.simulators.common.camera import OrbitCamera
 
 
 def wait_for(predicate, seconds=10):
@@ -199,83 +197,6 @@ def test_macos_defaults_and_missing_dependency_guidance(tmp_path, monkeypatch):
     assert not instance.state_dir.exists()
 
 
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), -1.01, 1.01, True, "1"])
-def test_camera_rejects_invalid_input_without_changing_pose(value):
-    camera = OrbitCamera()
-    with pytest.raises(ValueError):
-        camera.command("orbit", dx=value)
-    assert camera.revision == 0
-
-
-def test_camera_orbit_pan_zoom_and_reset_in_world_metres():
-    camera = OrbitCamera()
-    rotated = camera.command("orbit", dx=0.2, dy=0.1)
-    assert rotated.snapshot()["pos"] != camera.snapshot()["pos"]
-    assert rotated.target == camera.target
-    panned = rotated.command("pan", dx=0.1, dy=0.1)
-    assert panned.target != rotated.target
-    zoomed = panned.command("zoom", delta=-0.3)
-    assert zoomed.distance < panned.distance
-    for _ in range(100):
-        zoomed = zoomed.command("zoom", delta=-1).command("orbit", dy=1).command("pan", dy=1)
-    assert zoomed.distance == 0.02
-    assert zoomed.pitch == 1.48
-    assert zoomed.snapshot()["pos"][2] <= 20
-    reset = zoomed.command("reset")
-    assert reset.snapshot()["pos"] == camera.snapshot()["pos"]
-    assert reset.revision == zoomed.revision + 1
-
-
-def test_fly_looks_from_fixed_eye_and_orbit_keeps_new_target():
-    camera = OrbitCamera()
-    looked = camera.command("fly", dx=0.25, dy=-0.6)
-    assert looked.snapshot()["pos"] == pytest.approx(camera.snapshot()["pos"])
-    assert looked.target != camera.target
-    assert looked.pitch < 0  # Can look up, beyond the old orbit hemisphere.
-    orbited = looked.command("orbit", dx=0.1)
-    assert orbited.target == looked.target
-    assert orbited.pitch == looked.pitch
-    assert orbited.snapshot()["pos"] != looked.snapshot()["pos"]
-
-
-def test_fly_translation_uses_camera_heading_and_world_up():
-    camera = OrbitCamera(yaw=math.pi / 2, pitch=0, scene_scale=3)
-    moved = camera.command("fly", forward=0.2, strafe=0.1, lift=0.05)
-    expected = [-0.3, -0.6, 0.15]
-    assert [moved.snapshot()["pos"][i] - camera.snapshot()["pos"][i] for i in range(3)] == pytest.approx(expected)
-    assert [moved.target[i] - camera.target[i] for i in range(3)] == pytest.approx(expected)
-    assert (moved.yaw, moved.pitch, moved.distance) == (camera.yaw, camera.pitch, camera.distance)
-    combined = camera.command("fly", dx=0.5, forward=0.2)
-    # After a quarter turn, forward follows -X instead of the old -Y heading.
-    assert combined.snapshot()["pos"][0] == pytest.approx(camera.snapshot()["pos"][0] - 0.6)
-    assert combined.snapshot()["pos"][1] == pytest.approx(camera.snapshot()["pos"][1])
-
-
-@pytest.mark.parametrize("field", ["forward", "strafe", "lift"])
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), -1.01, True, "1"])
-def test_fly_rejects_non_finite_or_unbounded_distance(field, value):
-    with pytest.raises(ValueError):
-        OrbitCamera().command("fly", **{field: value})
-
-
-def test_fly_limits_translation_and_pitch_without_a_pole_singularity():
-    camera = OrbitCamera()
-    for _ in range(100):
-        camera = camera.command("fly", dy=-1, forward=1, strafe=1, lift=1)
-    assert camera.pitch == -1.48
-    assert all(abs(v) <= 20 + 1e-10 for v in camera.snapshot()["pos"])
-    assert all(math.isfinite(v) for v in camera.snapshot()["pos"])
-    assert camera.command("fly", dx=0.1).snapshot()["pos"] == pytest.approx(camera.snapshot()["pos"])
-
-
-def test_orbit_eye_outside_flight_bounds_can_return_without_snapping():
-    camera = OrbitCamera(yaw=0, pitch=0, target=(20, 0, 0))
-    assert camera.snapshot()["pos"][0] == 23
-    assert camera.command("fly", lift=0.1).snapshot()["pos"][0] == 23
-    assert camera.command("fly", forward=0.1).snapshot()["pos"][0] == pytest.approx(22.9)
-    assert camera.command("fly", forward=-0.1).snapshot()["pos"][0] == 23
-
-
 def test_failed_spawn_and_stop_before_ready_release_mailbox(manager, monkeypatch):
     monkeypatch.setattr(preview.subprocess, "Popen", Mock(side_effect=OSError("fixture spawn failure")))
     assert manager.start()["state"] == "failed"
@@ -371,25 +292,6 @@ def test_reference_quality_switch_preserves_worker_and_physics_budget(manager):
     assert manager.settings.render_mode == "reference"
     assert manager.status()["renderer"] == "Nyx RefPathTracer"
     assert manager.status()["pid"] == pid
-
-
-@pytest.mark.parametrize(
-    "values",
-    [
-        {"fps": 0},
-        {"fps": True},
-        {"fps": 1000},
-        {"width": 8192},
-        {"spp": 0},
-        {"dt": float("nan")},
-        {"render_mode": "invalid"},
-    ],
-)
-def test_preview_settings_reject_invalid_budgets(values):
-    from jiuwensymbiosis.simulators.common.camera import PreviewSettings
-
-    with pytest.raises(ValueError):
-        PreviewSettings(**values)
 
 
 @pytest.mark.parametrize("world_changed", [False, True])

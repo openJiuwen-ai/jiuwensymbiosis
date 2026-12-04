@@ -17,8 +17,7 @@ What is locked
    + save-load round-trip + cv2 calibrateHandEye recovery + board detection
    links). cv2-gated so CI without opencv still runs the suite.
 3. ``--generate-board`` produces an image file for both charuco and chessboard.
-4. No-args ``--non-interactive`` exits non-zero (cannot build session without
-   hardware) — locks the exit-code contract for the manual path.
+4. ``--non-interactive`` with a missing config reports the path and exits 2.
 5. ``_report_dict`` field mapping: the 14 keys consumed by the legacy JSON
    report and the §4.3 compatibility table.
 6. ``_judge`` three-band verdict (``✅`` / ``⚠️`` / ``❌``).
@@ -96,37 +95,23 @@ class TestCliExitCodes:
         for flag in ("--method", "--cross-check", "--out", "--report", "--board"):
             assert flag in r.stdout, f"{flag} missing from --help"
 
-    def test_no_args_noninteractive_exits_nonzero(self):
-        # Without hardware the session build fails; legacy CLI returns 2 (RuntimeError).
-        r = _run(["--non-interactive"])
-        assert r.returncode != 0
+    def test_missing_config_reports_session_build_failure(self, tmp_path):
+        missing = tmp_path / "missing.yaml"
+        r = _run(["--non-interactive", "--config", str(missing)])
+        assert r.returncode == 2, r.stdout + r.stderr
+        assert "构建 session 失败" in r.stderr and str(missing) in r.stderr
 
 
 class TestSelftest:
     """``--selftest`` is the offline numpy + cv2 sanity run."""
 
     @pytest.mark.skipif(not _have_cv2(), reason=_CV2_REASON)
-    def test_selftest_exits_0(self):
+    def test_selftest_runs_all_offline_checks(self):
         r = _run(["--selftest"])
         assert r.returncode == 0, r.stdout + r.stderr
         assert "全部离线自检通过" in r.stderr
-
-    @pytest.mark.skipif(not _have_cv2(), reason=_CV2_REASON)
-    def test_selftest_checks_pose_convention(self):
-        r = _run(["--selftest"])
-        assert r.returncode == 0
         assert "pose_to_tf_base_flange" in r.stderr
-
-    @pytest.mark.skipif(not _have_cv2(), reason=_CV2_REASON)
-    def test_selftest_checks_save_load_roundtrip(self):
-        r = _run(["--selftest"])
-        assert r.returncode == 0
         assert "save_calibration" in r.stderr or "round-trip" in r.stderr
-
-    @pytest.mark.skipif(not _have_cv2(), reason=_CV2_REASON)
-    def test_selftest_recovers_handeye_truth(self):
-        r = _run(["--selftest"])
-        assert r.returncode == 0
         assert "calibrateHandEye" in r.stderr
 
 
