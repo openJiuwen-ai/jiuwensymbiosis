@@ -111,3 +111,19 @@ jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--speci
 **能力。** frontmatter 声明的 `capabilities` 是独立的 requires-any 门，有没有工作流都生效：机器人至少要具备其中一项。声明为空表示通用。工作流不会替换这组声明。工作流另外加一道 all-of 门，读的是它实际调用的动作能力：每一项都必须在机器人上，失败时列出缺的那些。`track_detect` 往这道 all-of 里加上 `motion.servo` 和 `vision.detection`；机器人带 `vision.eye_to_hand` 时这个动作不可用。eye-to-hand 只能走 `track_grasp`。`track_grasp` 的 all-of 是 `motion.servo`、`vision.detection`、`vision.eye_to_hand`，并且还要具备 `grasp.parallel` 或 `grasp.suction` 之一。能力门是必要条件：caps 过了，不表示技能一定能执行。伺服绑定（`get_pose` 再加一个 servo sink）和 tracking 开关无法从 caps 推出，runner 在同一条能力规则上再判断这两项。空的 frontmatter 列表不能让只具备 `vision.detection` 的机器人通过 `close_gripper`。工作流和机器人只有部分交集时，也不能放过声明能力里缺项的技能。两道规则都要通过。省略 `--capabilities` 则不做机器人过滤。
 
 **`--json`。** stdout 是一个 JSON 对象：`{"ok": true|false, "checks": [{"name", "ok", "detail"}, ...]}`，顺序与上面的门禁一致。用法错误是 stderr 上的文本，不是这个对象。不加 `--json` 时，stdout 是 `PASS` 或 `FAIL`，再加每门一行。
+
+## jiuwensymbiosis-memory
+
+采集、回放和检查空间证据。 [空间观测证据](../how-to/spatial-memory.md)
+
+| 子命令 | 行为 |
+| --- | --- |
+| `capture OUTPUT --map-frame NAME` | 默认采集 10 帧静止观测，间隔 0.5 秒，深度步长 4。 |
+| `replay SEQUENCE OUTPUT --detections DIR` | 将冻结掩码回放到新的结果目录。证据根目录默认为输出目录的父目录，默认生成报告。 |
+| `status DATABASE` | 查询数据库计数和范围。 |
+| `query DATABASE [--label LABEL] [--near X Y Z]` | 筛选实体。邻近查询默认半径为 1 米。 |
+| `entity DATABASE ENTITY_ID` | 读取实体记录。 |
+| `visualize DATABASE OUTPUT` | 导出 HTML 查看页，使用 --snapshot 可附加 PNG。 |
+| `evaluate SUMMARY ANNOTATIONS` | 评估独立标注的标签和实体对。 |
+
+成功时输出 JSON 并返回 0。命令行参数解析错误返回 2，未处理的运行错误返回 1。用 `子命令 --help` 查看全部选项。

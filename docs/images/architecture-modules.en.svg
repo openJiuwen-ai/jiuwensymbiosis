@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="1600" viewBox="0 0 1360 1600" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="1680" viewBox="0 0 1360 1680" role="img" aria-labelledby="title desc">
   <title id="title">Module ownership and cross-layer relations</title>
   <desc id="desc">Six responsibility lanes list orchestration, Rails, tools, API, Env, and drivers. Side panels show skill workflows, WorldState snapshots, ExecutionMemory, and shared perception, motion, and kinematics algorithms. Session assembly and shared result types are shown separately at the bottom.</desc>
   <defs>
@@ -7,7 +7,7 @@
     <filter id="shadow" x="-10%" y="-15%" width="120%" height="140%"><feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#19324d" flood-opacity="0.12"/></filter>
     <style>text { font-family: "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", sans-serif; } path, line { stroke-linejoin: round; stroke-linecap: round; }</style>
   </defs>
-  <rect x="0" y="0" width="1360" height="1600" rx="24" fill="#f4f7fc"/>
+  <rect x="0" y="0" width="1360" height="1680" rx="24" fill="#f4f7fc"/>
   <text id="text-1" x="40" y="52" font-size="32" font-weight="700" fill="#172033" text-anchor="start" data-max-width="1280">Module ownership and cross-layer relations</text>
   <text id="text-2" x="40" y="91" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="1280">Locate code by responsibility. Solid arrows show selected calls; dashed arrows show planning inputs or results.</text>
   <rect x="40" y="132" width="888" height="204" rx="16" fill="#eaf3ff" stroke="#aac9f3" stroke-width="1.5"/>
@@ -150,4 +150,6 @@
   <text id="text-82" x="492" y="1573" font-size="19" font-weight="400" fill="#526174" text-anchor="start" data-max-width="250">Selected calls</text>
   <path d="M816 1566 L862 1566" fill="none" stroke="#b45309" stroke-width="2.3" stroke-dasharray="7 5" marker-end="url(#input-arrow)"/>
   <text id="text-83" x="878" y="1573" font-size="19" font-weight="400" fill="#526174" text-anchor="start" data-max-width="442">Planning inputs / action results</text>
+  <rect x="42" y="1602" width="1276" height="54" rx="12" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="680" y="1637" text-anchor="middle" font-size="21" fill="#172033">Genesis head camera → spatial/evidence → reconstruction → SQLite → inspection</text>
 </svg>

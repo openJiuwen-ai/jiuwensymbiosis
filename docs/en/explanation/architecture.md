@@ -19,6 +19,8 @@ Start with three questions: **who owns each responsibility, which actions are av
 
 `perception/` and `motion/` provide reusable perception, geometry, and motion algorithms called by action implementations. `kinematics/` handles model computations such as URDF processing and forward/inverse kinematics; these responsibilities differ from camera detection and live device observations.
 
+The spatial package owns immutable survey frames, cross-view association and offline inspection. The Genesis adapter supplies observations; the CLI composes recording and replay. [Spatial survey evidence](../how-to/spatial-memory.md)
+
 Rails perform checks, recovery, or evidence collection at tool-call, exception, and model-call events. They are not a chain of functions that every operation must traverse. `InProcessCodeTool` and real-time servoing have their own execution paths; see [tool strategies](#tool-strategies) and [real-time tracking servo](#realtime-servo).
 
 <a id="module-map"></a>

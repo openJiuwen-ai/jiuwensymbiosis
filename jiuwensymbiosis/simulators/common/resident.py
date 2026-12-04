@@ -138,8 +138,12 @@ class ResidentPreview:
                 return
             if launch:
                 self._ensure_service()
-            elif self._ping() is None:
-                raise RuntimeError("仿真后台未运行，请先启动。")
+            else:
+                health = self._ping()
+                if health is None:
+                    raise RuntimeError("仿真后台未运行或未响应，请检查后台状态。")
+                if health.get("protocol") != PROTOCOL or health.get("fingerprint") != self._fingerprint:
+                    raise RuntimeError("仿真后台版本与当前客户端不一致。")
             self._client_id = uuid.uuid4().hex
             self._rpc("attach")
             with self._state_lock:
@@ -179,6 +183,11 @@ class ResidentPreview:
                 self._state = observed
             return self._state.copy()
 
+    def connect(self) -> dict:
+        """Attach to an existing backend without launching or configuring it."""
+        self._attach()
+        return self.status()
+
     def start(self) -> dict:
         with self._lock:
             with self._state_lock:
@@ -211,13 +220,14 @@ class ResidentPreview:
         import fcntl
 
         with self._lock:
-            self._attach()  # Also permits releasing an incompatible older service.
+            if not self._attached and self._ping() is None:
+                raise RuntimeError("仿真后台未运行或未响应，请检查后台状态。")
             with self._state_lock:
                 self._stopping = True
             try:
                 with (self.state_dir / "launch.lock").open("a") as launch:
                     fcntl.flock(launch, fcntl.LOCK_EX)
-                    result = self._object("stop", timeout=20)
+                    result = self._stop_service()
                     with self._state_lock:
                         self._heartbeat_stop.set()
                         self._attached = False
@@ -232,6 +242,22 @@ class ResidentPreview:
             finally:
                 with self._state_lock:
                     self._stopping = False
+
+    def _stop_service(self) -> dict:
+        if self._attached:
+            return self._object("stop", timeout=20)
+        # Register only for shutdown. A failed stop must not grant normal access
+        # to a resident with an incompatible runtime fingerprint.
+        self._client_id = uuid.uuid4().hex
+        self._rpc("attach")
+        try:
+            return self._object("stop", timeout=20)
+        except Exception:
+            try:
+                self._rpc("detach", timeout=20)
+            except (OSError, RuntimeError, ValueError):
+                logger.warning("Could not release the shutdown client", exc_info=True)
+            raise
 
     def _wait_for_listener_release(self) -> None:
         """Confirm the service exited while its launch lock excludes a replacement."""

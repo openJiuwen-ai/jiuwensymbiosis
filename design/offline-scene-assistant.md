@@ -978,3 +978,13 @@ M2a 准备两个不同路径的场景，主场景含两个房间、三把椅子�
 当前主仓库尚未实现 Scene、公共 Chat/配置解析入口、SceneContext 注入、Chat 到 Runtime 的统一适配和场景 GUI；Genesis checkout 的局部实现不等于这些模块已合入。相邻仓库链接用于本地源码核对，不是运行时依赖。
 
 本轮基于此前源码核对补充合同与执行计划，并检查文档示例、引用及流程结构；配套 SVG/PNG 沿用此前已检查的架构版本。没有运行新 Chat 链路、真实模型、PAI 向量构建、Genesis 或硬件。此前单元测试和历史探针不作为本稿新架构已通过验收的证明，M0—M5（含 M2a/M2b）需分别留下可复现证据。
+
+## Spatial survey evidence boundary
+
+The proposed Scene assistant consumes interpreted scene state. The spatial package stores source observations with their calibration identifier, intrinsics, pose and provenance, per-frame detections, SQLite receipts, and offline association. Online target-conditioned perception supplies evidence for actions. Calibration workflows belong to the calibration subsystem. The offline Discovery protocol accepts the RGB array of one observation and returns detections with their provenance. A real-camera converter accepts a synchronized camera frame and pose; the shipped recorder uses the Genesis head camera. The CLI composes capture and inspection outside the headless job runtime. Neither reconstruction nor inspection controls the robot.
+
+```text
+Genesis capture -> Observation -> frame transaction -> SQLite -> offline inspection
+                                      ^
+                         frozen masks or Discovery
+```
