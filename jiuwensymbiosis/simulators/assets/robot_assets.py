@@ -107,6 +107,7 @@ def fetch_assets(body: str, destination: Path) -> None:
     )
     with tempfile.TemporaryDirectory(prefix=".robot-assets-", dir=destination.parent) as temporary:
         checkout = Path(temporary) / "checkout"
+        git_timeout = int(os.environ.get("JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT", "120"))
         for command in (
             [git_executable, "init", str(checkout)],
             [git_executable, "-C", str(checkout), "remote", "add", "origin", url],
@@ -114,8 +115,10 @@ def fetch_assets(body: str, destination: Path) -> None:
             [git_executable, "-C", str(checkout), "fetch", "--filter=blob:none", "--depth=1", "origin", revision],
             [git_executable, "-C", str(checkout), "checkout", "--detach", "FETCH_HEAD"],
         ):
-            subprocess.run(command, check=True, stdout=sys.stderr)
-        actual = subprocess.check_output([git_executable, "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+            subprocess.run(command, check=True, stdout=sys.stderr, timeout=git_timeout)
+        actual = subprocess.check_output(
+            [git_executable, "-C", str(checkout), "rev-parse", "HEAD"], text=True, timeout=git_timeout
+        ).strip()
         if actual != revision:
             raise AssetError("Unexpected upstream revision")
         if body == "microduck":
