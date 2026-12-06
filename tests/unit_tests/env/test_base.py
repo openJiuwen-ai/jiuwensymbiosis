@@ -43,6 +43,7 @@ class TestKnownCapabilities:
             # can look around for a target instead of only seeing what is in front of it.
             "vision.search",
             "simulation.truth",
+            "manipulation.access",
         }
         assert KNOWN_CAPABILITIES == expected
 

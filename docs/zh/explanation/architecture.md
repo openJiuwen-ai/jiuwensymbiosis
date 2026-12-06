@@ -147,7 +147,7 @@ class CruzrApi(BaseRobotApi):
 | `produces_location` | 结果提供后续步骤可使用的位置 |
 | `consumes_location` | 动作隐式读取已有位置缓存；显式 `<bind>.field` 引用另行检查 |
 | `invalidates_locations` | 动作使先前位置失效，例如改变测量坐标关系的底盘运动 |
-| `opens_access` / `closes_access` | 描述打开或关闭通路的效果；校验机制已存在，当前内置动作尚未声明这些效果 |
+| `opens_access` / `closes_access` | 打开或关闭通路。内置 `open_access` / `close_access`（能力 `manipulation.access`）声明这两个效果；门或抽屉后的目标要先打开再抓。没有实现这两条动作的本体仍走原来的回退 |
 
 共享结果类型位于 `contracts.py`，供 API、感知和运动模块共同使用。`api/` 可以调用 `perception/` 和 `motion/`；后两者不反向导入 API 层。
 

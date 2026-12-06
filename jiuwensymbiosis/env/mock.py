@@ -30,6 +30,7 @@ class MockArmEnv(BaseRobotEnv):
             "grasp.parallel",
             "vision.camera",
             "vision.detection",
+            "manipulation.access",
         }
     )
     name = "mock_arm"

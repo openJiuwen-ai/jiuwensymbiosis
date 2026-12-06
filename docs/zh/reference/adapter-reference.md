@@ -51,6 +51,7 @@ jiuwensymbiosis/calibration/adapters/<name>.py
 | `motion.dual_arm` | `dual_arm_grasp`、`dual_arm_place` |
 | `grasp.parallel` | `open_gripper`、`close_gripper` |
 | `grasp.suction` | `activate_suction`、`deactivate_suction` |
+| `manipulation.access` | `open_access`、`close_access` |
 | `grasp.paddle` | （经 `dual_arm_grasp` 实现） |
 | `vision.camera` | `get_image`、`pixel_to_base_xyz` |
 | `vision.detection` | `get_grasp_info_simple`、`locate_for_grasp`、`locate_for_place`、`analyze_scene`、`locate_target` |

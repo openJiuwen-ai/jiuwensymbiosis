@@ -398,6 +398,33 @@ def close_gripper(api: Any, force_n: float | None = None) -> dict:
     return {"ok": True, "state": "closed"}
 
 
+def _access_latch(api: Any) -> dict[str, bool]:
+    """In-memory open/closed latch. Not a hardware driver."""
+    latch = getattr(api, "access_open", None)
+    if not isinstance(latch, dict):
+        latch = {}
+        api.access_open = latch
+    return latch
+
+
+def open_access(api: Any, object_name: str) -> dict:
+    """Record that *object_name* is open. A real mechanism replaces this."""
+    name = str(object_name or "").strip()
+    if not name:
+        return {"ok": False, "object_name": "", "state": "closed", "reason": "missing object_name"}
+    _access_latch(api)[name] = True
+    return {"ok": True, "object_name": name, "state": "open"}
+
+
+def close_access(api: Any, object_name: str) -> dict:
+    """Record that *object_name* is closed. A real mechanism replaces this."""
+    name = str(object_name or "").strip()
+    if not name:
+        return {"ok": False, "object_name": "", "state": "closed", "reason": "missing object_name"}
+    _access_latch(api)[name] = False
+    return {"ok": True, "object_name": name, "state": "closed"}
+
+
 # =============================================================================
 # Camera
 # =============================================================================

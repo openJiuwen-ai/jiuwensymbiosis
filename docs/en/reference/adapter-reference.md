@@ -51,6 +51,7 @@ The `ActionSpec` contract class is defined in `api/decorators.py`, while shared 
 | `motion.dual_arm` | `dual_arm_grasp`, `dual_arm_place` |
 | `grasp.parallel` | `open_gripper`, `close_gripper` |
 | `grasp.suction` | `activate_suction`, `deactivate_suction` |
+| `manipulation.access` | `open_access`, `close_access` |
 | `grasp.paddle` | (implemented via `dual_arm_grasp`) |
 | `vision.camera` | `get_image`, `pixel_to_base_xyz` |
 | `vision.detection` | `get_grasp_info_simple`, `locate_for_grasp`, `locate_for_place`, `analyze_scene`, `locate_target` |

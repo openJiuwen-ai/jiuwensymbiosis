@@ -147,7 +147,7 @@ The `home` contract has no capability requirement (`capability=None`). `BaseRobo
 | `produces_location` | The result supplies a location that later steps can use |
 | `consumes_location` | The action implicitly reads a cached location; explicit `<bind>.field` references are checked separately |
 | `invalidates_locations` | The action invalidates earlier locations, such as base motion that changes the measurement frame relationship |
-| `opens_access` / `closes_access` | Effects that open or close access; validation exists, but current built-in actions do not declare these effects |
+| `opens_access` / `closes_access` | Open or close access. Built-in `open_access` / `close_access` (capability `manipulation.access`) declare these effects; a target behind a door or drawer is opened before it is grasped. Bodies that do not implement the actions keep the existing fallback |
 
 Shared result types live in `contracts.py` for use by API, perception, and motion modules. `api/` may call `perception/` and `motion/`; neither imports the API layer in return.
 

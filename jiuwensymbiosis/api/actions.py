@@ -53,6 +53,7 @@ from jiuwensymbiosis.api.decorators import (
 )
 from jiuwensymbiosis.contracts import (
     SPATIAL_RELATIONS,
+    AccessResult,
     ApproachFailure,
     ApproachResult,
     BasePoint,
@@ -771,6 +772,45 @@ DUAL_ARM_PLACE = ActionSpec(
 )
 
 
+# =============================================================================
+# Access — manipulation.access
+# =============================================================================
+OPEN_ACCESS = ActionSpec(
+    name="open_access",
+    description=(
+        "Open a door, drawer, lid, or other barrier so a later step can reach what is behind it. "
+        "object_name names the barrier, not the object inside. Does not grasp and does not move the base. "
+        "Call it before a grasp that reaches through the barrier. A body that does not implement this "
+        "action keeps the existing fallback for weak not-seen evidence."
+    ),
+    capability="manipulation.access",
+    params=("object_name",),
+    required_params=("object_name",),
+    result=AccessResult,
+    requires=("payload.clear",),
+    invalidates=("body.home",),
+    opens_access=True,
+    tags=("manipulation",),
+)
+
+CLOSE_ACCESS = ActionSpec(
+    name="close_access",
+    description=(
+        "Close a door, drawer, or lid that was opened. object_name names the barrier. "
+        "Requires a clear payload: place or release a held object before shutting it. "
+        "Does not grasp and does not move the base."
+    ),
+    capability="manipulation.access",
+    params=("object_name",),
+    required_params=("object_name",),
+    result=AccessResult,
+    requires=("payload.clear",),
+    invalidates=("body.home",),
+    closes_access=True,
+    tags=("manipulation",),
+)
+
+
 ACTIONS: Mapping[str, ActionSpec] = _register(
     GOTO_XYZR,
     GOTO_POSE,
@@ -810,6 +850,8 @@ ACTIONS: Mapping[str, ActionSpec] = _register(
     SEARCH_TARGET,
     DUAL_ARM_GRASP,
     DUAL_ARM_PLACE,
+    OPEN_ACCESS,
+    CLOSE_ACCESS,
 )
 
 

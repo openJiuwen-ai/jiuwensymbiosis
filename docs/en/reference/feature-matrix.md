@@ -65,7 +65,7 @@ found no target.
 
 ## 3. Framework Capability matrix
 
-Capability axes are **orthogonal and freely combinable**: motion (cartesian/joint/servo/base/base_servo/lift/waist/goal/dual_arm), sensing (camera/depth/detection/search/eye_to_hand), end effector (parallel/suction/paddle), and planning (reachability) each stand alone.
+Capability axes are **orthogonal and freely combinable**: motion (cartesian/joint/servo/base/base_servo/lift/waist/goal/dual_arm), sensing (camera/depth/detection/search/eye_to_hand), end effector (parallel/suction/paddle), access (manipulation.access), and planning (reachability) each stand alone.
 
 | Capability | Framework interface | Actions (`ActionSpec`) | MockArm | Piper | SO-101 | Cruzr |
 |---|---|---|---|---|---|---|
@@ -82,6 +82,7 @@ Capability axes are **orthogonal and freely combinable**: motion (cartesian/join
 | `grasp.parallel` | `GripperDriver` | `open_gripper`, `close_gripper` | ✅ | ✅ | ✅ | — |
 | `grasp.paddle` | Body `dual_arm_grasp` | — (implemented via `dual_arm_grasp`) | — | — | — | ✅ |
 | `grasp.suction` | `SuctionDriver` | `activate_suction`, `deactivate_suction` | — | — | — | — |
+| `manipulation.access` | In-memory latch (`api/defaults.py`); does not drive hardware | `open_access`, `close_access` | ✅ | — | — | — |
 | `vision.camera` | `grab_rgb`/`grab_calibrated_frame` | `get_image`, `pixel_to_base_xyz` | ✅ | ◐ | ◐ | ✅ |
 | `vision.depth` | `grab_calibrated_frame` | — (no standalone action) | — | ◐ | ◐ | ✅ |
 | `vision.detection` | Calibrated `CameraFrame` + detector hook + `perception/scene3d` | `get_grasp_info_simple`, `locate_for_grasp`, `locate_for_place`, `analyze_scene`, `locate_target` | ✅ | ◐ | ◐ | ◐ |

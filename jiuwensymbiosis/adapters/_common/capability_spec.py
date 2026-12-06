@@ -53,6 +53,7 @@ CAPABILITY_ACTIONS: dict[str, list[str]] = {
     "simulation.truth": ["sim_list_entities", "sim_get_robot_state", "sim_get_entity_state"],
     "vision.search": ["search_target"],
     "motion.dual_arm": ["dual_arm_grasp", "dual_arm_place"],
+    "manipulation.access": ["open_access", "close_access"],
 }
 
 # Actions ``api/defaults.py`` implements generically — an adapter gets these by
@@ -81,6 +82,8 @@ ACTIONS_WITH_GENERIC_DEFAULT: frozenset[str] = frozenset(
         "drive_arc",
         "set_lift_pose",
         "turn_waist",
+        "open_access",
+        "close_access",
     }
 )
 

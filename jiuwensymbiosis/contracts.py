@@ -163,6 +163,19 @@ class GraspResult(TypedDict, total=False):
     grasp_width_mm: float  # object extent along the gripper closing axis; top-surface grasp only
 
 
+class AccessResult(TypedDict, total=False):
+    """Result of opening or closing a door, drawer, or lid.
+
+    ``state`` is ``open`` or ``closed``. The generic default only latches that
+    in memory; a body with a real mechanism can replace the implementation.
+    """
+
+    ok: bool
+    object_name: str
+    state: str
+    reason: str | None
+
+
 class CloseEffectorResult(TypedDict, total=False):
     """Gripper open/close and suction result; evidence is optional and may be unknown.
 

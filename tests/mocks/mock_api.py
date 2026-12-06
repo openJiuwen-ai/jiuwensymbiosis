@@ -7,8 +7,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from jiuwensymbiosis.api import defaults
 from jiuwensymbiosis.api.actions import (
     ANALYZE_SCENE,
+    CLOSE_ACCESS,
     CLOSE_GRIPPER,
     GET_GRASP_INFO_SIMPLE,
     GET_HOME_POSE,
@@ -16,6 +18,7 @@ from jiuwensymbiosis.api.actions import (
     GET_POSE,
     GOTO_XYZR,
     HOME,
+    OPEN_ACCESS,
     OPEN_GRIPPER,
     PIXEL_TO_BASE_XYZ,
     implements,
@@ -106,6 +109,16 @@ class MockApi(BaseRobotApi):
         self._call_log.append("open_gripper")
         self.env.set_suction(False)
         return {"ok": True, "state": "open"}
+
+    @implements(OPEN_ACCESS)
+    def open_access(self, object_name: str) -> dict:
+        self._call_log.append(f"open_access({object_name!r})")
+        return defaults.open_access(self, object_name)
+
+    @implements(CLOSE_ACCESS)
+    def close_access(self, object_name: str) -> dict:
+        self._call_log.append(f"close_access({object_name!r})")
+        return defaults.close_access(self, object_name)
 
     # -- vision --
     @implements(GET_GRASP_INFO_SIMPLE)
