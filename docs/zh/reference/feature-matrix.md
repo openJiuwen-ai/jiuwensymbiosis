@@ -31,6 +31,7 @@
 | 平行夹爪 | ✅ 仿真状态 | ✅ 两态开合，宽度/力由配置控制 | ✅ 百分比两态，带保守接触判断 | — |
 | 夹板夹取 | — | — | — | ✅ `grasp.paddle`（双夹板各夹一面，接触力确认） |
 | 吸盘 | — | — | — | — |
+| 开合屏障 | ✅ 仅 Mock 闩，不是真机机构 | — | — | — |
 | RGB | ✅ 合成图像 | ◐ 腕部 RealSense | ◐ 桌面 RealSense D405 | ✅ 腰部 + 头部双路 |
 | 深度 | ◐ 测试场景可生成，但不声明 `vision.depth` | ◐ 相机启用时 | ◐ 相机启用时 | ✅ 腰部 RGBD |
 | 开放词汇检测 | ✅ 测试/仿真路径 | ◐ 相机 + 检测服务 | ◐ 相机 + 检测服务 | ◐ 相机 + 检测服务 |
@@ -78,7 +79,7 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 | `grasp.parallel` | `GripperDriver` | `open_gripper`、`close_gripper` | ✅ | ✅ | ✅ | — |
 | `grasp.paddle` | 本体 `dual_arm_grasp` | —（经 `dual_arm_grasp` 实现） | — | — | — | ✅ |
 | `grasp.suction` | `SuctionDriver` | `activate_suction`、`deactivate_suction` | — | — | — | — |
-| `manipulation.access` | 内存闩（`api/defaults.py`），不驱真机 | `open_access`、`close_access` | ✅ | — | — | — |
+| `manipulation.access` | 无 Driver。泛型默认 fail-closed（`reason="no mechanism"`），真机必须覆盖；测试闩只在 Mock | `open_access`、`close_access` | ✅ | — | — | — |
 | `vision.camera` | `grab_rgb`/`grab_calibrated_frame` | `get_image`、`pixel_to_base_xyz` | ✅ | ◐ | ◐ | ✅ |
 | `vision.depth` | `grab_calibrated_frame` | —（不单独生成动作） | — | ◐ | ◐ | ✅ |
 | `vision.detection` | 标定 `CameraFrame` + 检测器钩子 + `perception/scene3d` | `get_grasp_info_simple`、`locate_for_grasp`、`locate_for_place`、`analyze_scene`、`locate_target` | ✅ | ◐ | ◐ | ◐ |
@@ -108,7 +109,7 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 | fastagent 技能规划 | ◐ | `modules.skills.enabled=True` | 规划器直接读取技能库，不挂载 `SkillUseRail`；关闭后直接组合动作 |
 | stepagent 技能工作流 | ◐ | `modules.skills.enabled=False` | 单机器人 builder 开启技能后添加 `SkillUseRail` 和 `RobotControlTool` |
 | 自定义工具/Rail | ✅ | 无 | 通过 `extra_tools`、`extra_rails` 注入 |
-| 并行工具调用 | ◐ | `execution.stepagent.parallel_tool_calls=False` | 仅适合审计后的非运动工具；运动/抓取会拒绝，且不能与 Trace 同开 |
+| 并行工具调用 | ◐ | `execution.stepagent.parallel_tool_calls=False` | 仅适合审计后的非驱动工具；运动、抓取或开合屏障会拒绝，且不能与 Trace 同开 |
 | 无硬件/无模型干跑 | ✅ | `--mock` 时 | `MockArmEnv` + `MockModelClient`（工厂 `build_mock_model`，仅 Piper），不访问 CAN、相机或模型端点 |
 
 `fastagent` 要求显式 `model_spec` 用于模型规划。`robot_control` 始终注册；关闭 `modules.skills.enabled` 后直接组合动作。仅提供 `model` 时应使用 `stepagent`。

@@ -102,6 +102,7 @@ capabilities = frozenset(
 | `grasp.suction` | 吸盘控制 |
 | `grasp.parallel` | 平行夹爪控制 |
 | `grasp.paddle` | 双夹板夹持 |
+| `manipulation.access` | 打开或关闭屏障（门、抽屉、盖）。声明该能力即声明本体有真实开合机构。泛型默认 fail-closed，不会打开任何东西，必须由本体覆盖 |
 | `vision.camera` | 图像读取 |
 | `vision.depth` | 深度读取 |
 | `vision.detection` | 目标检测 |
@@ -147,7 +148,7 @@ class CruzrApi(BaseRobotApi):
 | `produces_location` | 结果提供后续步骤可使用的位置 |
 | `consumes_location` | 动作隐式读取已有位置缓存；显式 `<bind>.field` 引用另行检查 |
 | `invalidates_locations` | 动作使先前位置失效，例如改变测量坐标关系的底盘运动 |
-| `opens_access` / `closes_access` | 打开或关闭通路。内置 `open_access` / `close_access`（能力 `manipulation.access`）声明这两个效果；门或抽屉后的目标要先打开再抓。没有实现这两条动作的本体仍走原来的回退 |
+| `opens_access` / `closes_access` | 打开或关闭通路。内置 `open_access` / `close_access`（能力 `manipulation.access`）声明这两个效果。本体提供该动作时，门、抽屉或盖子后的目标要先打开再抓。没有实现这两条动作的本体仍走原来的回退 |
 
 共享结果类型位于 `contracts.py`，供 API、感知和运动模块共同使用。`api/` 可以调用 `perception/` 和 `motion/`；后两者不反向导入 API 层。
 
@@ -185,7 +186,7 @@ class CruzrApi(BaseRobotApi):
 
 `planning.reachability` 是派生能力：API 侧提供 `check_reachable`，Env 侧提供 `urdf_path` 和 `arm_chains`。模型计算由 `kinematics/` 支持，包括 URDF 解析、正运动学（FK）、逆运动学（IK）及相关几何检查。计算结论受模型、关节状态和算法假设约束，不等同于运动已经安全完成。
 
-`WorldState` 可为已记录位置添加 `reachable` 判断；无法判断时省略该字段。规划器也使用空间关系 `on` / `under` / `in` / `beside` / `near`，将目标与参照物关联。这些关系描述目标位置关系，本身不意味着机器人已经具备开门、移开障碍等动作。
+`WorldState` 可为已记录位置添加 `reachable` 判断；无法判断时省略该字段。规划器也使用空间关系 `on` / `under` / `in` / `beside` / `near`，将目标与参照物关联。这些关系描述目标位置关系，本身不意味着本体声明了 `manipulation.access`。
 
 <a id="tool-strategies"></a>
 

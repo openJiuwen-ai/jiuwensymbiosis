@@ -398,31 +398,33 @@ def close_gripper(api: Any, force_n: float | None = None) -> dict:
     return {"ok": True, "state": "closed"}
 
 
-def _access_latch(api: Any) -> dict[str, bool]:
-    """In-memory open/closed latch. Not a hardware driver."""
-    latch = getattr(api, "access_open", None)
-    if not isinstance(latch, dict):
-        latch = {}
-        api.access_open = latch
-    return latch
+def _checked_access_name(object_name: Any) -> str | dict:
+    """A usable barrier name, or a failure result. Non-strings are not coerced."""
+    if not isinstance(object_name, str):
+        return {"ok": False, "object_name": "", "state": "closed", "reason": "bad object_name"}
+    name = object_name.strip()
+    if not name:
+        return {"ok": False, "object_name": "", "state": "closed", "reason": "missing object_name"}
+    return name
+
+
+def _fail_closed_access(api: Any, object_name: str) -> dict:
+    """No mechanism is driven. A body that declares the capability overrides this."""
+    del api
+    named = _checked_access_name(object_name)
+    if isinstance(named, dict):
+        return named
+    return {"ok": False, "object_name": named, "state": "closed", "reason": "no mechanism"}
 
 
 def open_access(api: Any, object_name: str) -> dict:
-    """Record that *object_name* is open. A real mechanism replaces this."""
-    name = str(object_name or "").strip()
-    if not name:
-        return {"ok": False, "object_name": "", "state": "closed", "reason": "missing object_name"}
-    _access_latch(api)[name] = True
-    return {"ok": True, "object_name": name, "state": "open"}
+    """Fail closed. Declaring ``manipulation.access`` means the body overrides this."""
+    return _fail_closed_access(api, object_name)
 
 
 def close_access(api: Any, object_name: str) -> dict:
-    """Record that *object_name* is closed. A real mechanism replaces this."""
-    name = str(object_name or "").strip()
-    if not name:
-        return {"ok": False, "object_name": "", "state": "closed", "reason": "missing object_name"}
-    _access_latch(api)[name] = False
-    return {"ok": True, "object_name": name, "state": "closed"}
+    """Fail closed. Declaring ``manipulation.access`` means the body overrides this."""
+    return _fail_closed_access(api, object_name)
 
 
 # =============================================================================

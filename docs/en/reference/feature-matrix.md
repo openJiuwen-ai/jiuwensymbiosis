@@ -31,6 +31,7 @@ Support means that a code path and interface exist; it does not certify every ro
 | Parallel gripper | ✅ Simulated state | ✅ Two-state operation with configured width/effort | ✅ Two-state percentage control with conservative contact detection | — |
 | Paddle grasp | — | — | — | ✅ `grasp.paddle` (two plates clamp a face each; force-confirmed) |
 | Suction | — | — | — | — |
+| Barrier open/close | ✅ Mock latch only (not hardware) | — | — | — |
 | RGB | ✅ Synthetic image | ◐ Wrist RealSense | ◐ Desktop RealSense D405 | ✅ Waist + head, dual cameras |
 | Depth | ◐ Test scenes can provide it, but `vision.depth` is not advertised | ◐ With camera enabled | ◐ With camera enabled | ✅ Waist RGBD |
 | Open-vocabulary detection | ✅ Test/simulation path | ◐ Camera plus detector service | ◐ Camera plus detector service | ◐ Camera plus detector service |
@@ -82,7 +83,7 @@ Capability axes are **orthogonal and freely combinable**: motion (cartesian/join
 | `grasp.parallel` | `GripperDriver` | `open_gripper`, `close_gripper` | ✅ | ✅ | ✅ | — |
 | `grasp.paddle` | Body `dual_arm_grasp` | — (implemented via `dual_arm_grasp`) | — | — | — | ✅ |
 | `grasp.suction` | `SuctionDriver` | `activate_suction`, `deactivate_suction` | — | — | — | — |
-| `manipulation.access` | In-memory latch (`api/defaults.py`); does not drive hardware | `open_access`, `close_access` | ✅ | — | — | — |
+| `manipulation.access` | No driver. Generic default fails closed (`reason="no mechanism"`); a real body must override. The mock latch is test-only | `open_access`, `close_access` | ✅ | — | — | — |
 | `vision.camera` | `grab_rgb`/`grab_calibrated_frame` | `get_image`, `pixel_to_base_xyz` | ✅ | ◐ | ◐ | ✅ |
 | `vision.depth` | `grab_calibrated_frame` | — (no standalone action) | — | ◐ | ◐ | ✅ |
 | `vision.detection` | Calibrated `CameraFrame` + detector hook + `perception/scene3d` | `get_grasp_info_simple`, `locate_for_grasp`, `locate_for_place`, `analyze_scene`, `locate_target` | ✅ | ◐ | ◐ | ◐ |
@@ -113,7 +114,7 @@ The framework fully defines `grasp.suction`, but this repository has no built-in
 | Fastagent skill planning | ◐ | `modules.skills.enabled=True` | The planner reads the skill library directly without `SkillUseRail`; disabling skills selects action composition |
 | Stepagent skill workflows | ◐ | `modules.skills.enabled=False` | Enabling skills adds `SkillUseRail` and `RobotControlTool` in the single-robot builder |
 | Custom tools/Rails | ✅ | None | Inject through `extra_tools` and `extra_rails` |
-| Parallel tool calls | ◐ | `execution.stepagent.parallel_tool_calls=False` | Only for audited non-motion tools; motion/grasp rejects it, and it cannot run with Trace |
+| Parallel tool calls | ◐ | `execution.stepagent.parallel_tool_calls=False` | Only for audited non-actuation tools; motion, grasp, or manipulation rejects it, and it cannot run with Trace |
 | No-hardware/no-model dry run | ✅ | With `--mock` | `MockArmEnv` + `MockModelClient` (factory `build_mock_model`, Piper only); no CAN, camera, or model endpoint |
 
 `fastagent` requires an explicit `model_spec` for planning. Its executor always registers `robot_control`; disabling `modules.skills.enabled` selects action composition. Use `stepagent` when supplying only `model`.

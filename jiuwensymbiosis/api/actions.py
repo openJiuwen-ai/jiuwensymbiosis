@@ -779,7 +779,10 @@ OPEN_ACCESS = ActionSpec(
     name="open_access",
     description=(
         "Open a door, drawer, lid, or other barrier so a later step can reach what is behind it. "
-        "object_name names the barrier, not the object inside. Does not grasp and does not move the base. "
+        "object_name names the barrier, not the object inside. "
+        "Requires a clear payload (payload.clear): place or release a held object before opening it. "
+        "Invalidates body.home. "
+        "Does not grasp and does not move the base. "
         "Call it before a grasp that reaches through the barrier. A body that does not implement this "
         "action keeps the existing fallback for weak not-seen evidence."
     ),
@@ -797,7 +800,8 @@ CLOSE_ACCESS = ActionSpec(
     name="close_access",
     description=(
         "Close a door, drawer, or lid that was opened. object_name names the barrier. "
-        "Requires a clear payload: place or release a held object before shutting it. "
+        "Requires a clear payload (payload.clear): place or release a held object before shutting it. "
+        "Invalidates body.home. "
         "Does not grasp and does not move the base."
     ),
     capability="manipulation.access",

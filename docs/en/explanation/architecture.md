@@ -102,6 +102,7 @@ The capability vocabulary is defined in `env/base.py`:
 | `grasp.suction` | Suction control |
 | `grasp.parallel` | Parallel-gripper control |
 | `grasp.paddle` | Clamping with two flat paddles |
+| `manipulation.access` | Open or close a barrier (door, drawer, lid). Declaring it declares a real mechanism. The generic default fails closed and opens nothing; the body must override it |
 | `vision.camera` | Image acquisition |
 | `vision.depth` | Depth acquisition |
 | `vision.detection` | Target detection |
@@ -147,7 +148,7 @@ The `home` contract has no capability requirement (`capability=None`). `BaseRobo
 | `produces_location` | The result supplies a location that later steps can use |
 | `consumes_location` | The action implicitly reads a cached location; explicit `<bind>.field` references are checked separately |
 | `invalidates_locations` | The action invalidates earlier locations, such as base motion that changes the measurement frame relationship |
-| `opens_access` / `closes_access` | Open or close access. Built-in `open_access` / `close_access` (capability `manipulation.access`) declare these effects; a target behind a door or drawer is opened before it is grasped. Bodies that do not implement the actions keep the existing fallback |
+| `opens_access` / `closes_access` | Open or close access. Built-in `open_access` / `close_access` (capability `manipulation.access`) declare these effects. When the body offers that action, a target behind a door, drawer, or lid is opened before it is grasped. Bodies that do not implement the actions keep the existing fallback |
 
 Shared result types live in `contracts.py` for use by API, perception, and motion modules. `api/` may call `perception/` and `motion/`; neither imports the API layer in return.
 
@@ -185,7 +186,7 @@ For example, if the hardware does not declare `grasp.parallel`, the individual-t
 
 `planning.reachability` is derived: the API provides `check_reachable`, while Env provides `urdf_path` and `arm_chains`. `kinematics/` supports model computations including URDF parsing, forward kinematics (FK), inverse kinematics (IK), and related geometry checks. Conclusions depend on the model, joint state, and algorithm assumptions; they do not mean motion has already completed safely.
 
-`WorldState` can annotate recorded locations with `reachable`, omitting it when reachability cannot be determined. The planner also uses spatial relations `on` / `under` / `in` / `beside` / `near` to relate a target to a reference object. These relations describe locations; they do not imply that the robot has actions for opening doors or clearing obstacles.
+`WorldState` can annotate recorded locations with `reachable`, omitting it when reachability cannot be determined. The planner also uses spatial relations `on` / `under` / `in` / `beside` / `near` to relate a target to a reference object. These relations describe locations; they do not imply that the body declared `manipulation.access`.
 
 <a id="tool-strategies"></a>
 

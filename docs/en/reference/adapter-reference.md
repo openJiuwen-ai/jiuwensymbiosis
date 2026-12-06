@@ -58,6 +58,8 @@ The `ActionSpec` contract class is defined in `api/decorators.py`, while shared 
 | `vision.search` | `search_target` |
 | `simulation.truth` | `sim_list_entities`, `sim_get_robot_state`, `sim_get_entity_state` |
 
+Declaring `manipulation.access` declares that the body has a real open/close mechanism (a door, drawer, or lid) and must override the generic default. `defaults.open_access` / `defaults.close_access` fail closed (`ok=False`, `reason="no mechanism"`) and open nothing. They are not one-line success forwarders. The in-memory latch used by tests lives on the mock, not in `api/defaults.py`.
+
 New RGB-D/goal/simulation contracts do not automatically bind existing adapters.
 See [target approach binding prerequisites](robot-api.md#rgb-d-target-location-and-approach).
 
@@ -339,11 +341,12 @@ xyz_final, description = apply_xy_correction(
 Extend the vocabulary only when no existing string describes the hardware's real capability. One extension must update together:
 
 1. Add the string to `env/base.py:KNOWN_CAPABILITIES`;
-2. If it needs an action, add an `ActionSpec` to `api/actions.py` and an `@implements` on the Api (forward to `api/defaults` when the delegation is generic);
+2. If it needs an action, add an `ActionSpec` to `api/actions.py` and an `@implements` on the Api (forward to `api/defaults` only when that default actually performs the action; `manipulation.access` fails closed and must be overridden);
 3. Add an Env common verb when the delegation is uniform, else implement in the adapter;
 4. Env declares the capability, Api implements the action;
 5. Update `capability_spec.py`, the validator, and the tool-generation tests;
-6. Add the corresponding Rail check when the action carries motion risk, or state explicitly that the controller is responsible.
+6. Add the corresponding Rail check when the action carries motion risk, or state explicitly that the controller is responsible;
+7. Sync the capability-list documents: `AGENTS.md` (Known Capabilities), `docs/en/reference/robot-api.md`, `docs/zh/reference/robot-api.md`, and the capability tables in `docs/en/explanation/architecture.md` and `docs/zh/explanation/architecture.md`.
 
 Do not add strings casually to dodge an unknown-capability error. A marker capability may have no action, but it should have a clear consumer.
 

@@ -56,14 +56,19 @@ CAPABILITY_ACTIONS: dict[str, list[str]] = {
     "manipulation.access": ["open_access", "close_access"],
 }
 
-# Actions ``api/defaults.py`` implements generically — an adapter gets these by
-# forwarding one line. Everything else under a declared capability is real work the
-# adapter must write (vendor calibration, IK, end-effector geometry, force confirmation),
-# which is what makes forgetting one worth a warning.
+# Actions whose ``api/defaults.py`` body is a real implementation: an adapter
+# that forwards one line can treat the action as done. Everything else under a
+# declared capability is work the adapter must write (vendor calibration, IK,
+# end-effector geometry, force confirmation), which is what makes forgetting
+# one worth a warning.
 # ``move_direction`` can stay a one-line forwarder, but a body with a tool
 # offset must provide or use ``BaseRobotApi.flange_to_tip`` (the default
 # rotates ``tool_offset_mm`` along the flange's local +Z into the base
 # frame; override it only when the tool axis or Euler convention differs).
+# ``open_access`` / ``close_access`` are omitted on purpose. Their generic
+# default fails closed (``reason="no mechanism"``) and is not an
+# implementation. ``scripts/new_adapter/render.py:_GENERIC_FORWARDERS`` omits
+# them for the same reason — do not add a success forwarder there either.
 ACTIONS_WITH_GENERIC_DEFAULT: frozenset[str] = frozenset(
     {
         "home",
@@ -82,8 +87,6 @@ ACTIONS_WITH_GENERIC_DEFAULT: frozenset[str] = frozenset(
         "drive_arc",
         "set_lift_pose",
         "turn_waist",
-        "open_access",
-        "close_access",
     }
 )
 

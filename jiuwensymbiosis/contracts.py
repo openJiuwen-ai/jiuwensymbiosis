@@ -39,6 +39,8 @@ __all__ = [
     "GraspFailure",
     "DetectionReason",
     "DETECTION_REASONS",
+    # Barrier open / close
+    "AccessResult",
     # 3-D scene sensing
     "SensingFailure",
     "ObjectGeometryResult",
@@ -166,13 +168,13 @@ class GraspResult(TypedDict, total=False):
 class AccessResult(TypedDict, total=False):
     """Result of opening or closing a door, drawer, or lid.
 
-    ``state`` is ``open`` or ``closed``. The generic default only latches that
-    in memory; a body with a real mechanism can replace the implementation.
+    ``state`` is ``open`` or ``closed``. The generic default fails closed and
+    opens nothing; a body with a real mechanism replaces that implementation.
     """
 
     ok: bool
     object_name: str
-    state: str
+    state: Literal["open", "closed"]
     reason: str | None
 
 

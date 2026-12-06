@@ -58,6 +58,8 @@ jiuwensymbiosis/calibration/adapters/<name>.py
 | `vision.search` | `search_target` |
 | `simulation.truth` | `sim_list_entities`、`sim_get_robot_state`、`sim_get_entity_state` |
 
+声明 `manipulation.access` 即声明本体有真实开合机构（门、抽屉或盖），必须覆盖泛型默认。`defaults.open_access` / `defaults.close_access` 是 fail-closed（`ok=False`，`reason="no mechanism"`），不会打开任何东西，也不是一行转发就算实现。测试用的内存闩在 Mock 上，不在 `api/defaults.py`。
+
 新增 RGB-D、导航、仿真契约不会自动为旧适配器提供实现，绑定前提见
 [目标定位与接近](robot-api.md#rgb-d-目标定位与接近)。
 
@@ -331,11 +333,12 @@ xyz_final, description = apply_xy_correction(
 只有现有字符串无法描述真实硬件功能时才扩展词表。一次扩展必须同步：
 
 1. 在 `env/base.py:KNOWN_CAPABILITIES` 添加字符串；
-2. 需要动作时在 `api/actions.py` 添加 `ActionSpec`，在 Api 加 `@implements`（能通用委托的转发 `api/defaults`）；
+2. 需要动作时在 `api/actions.py` 添加 `ActionSpec`，在 Api 加 `@implements`（仅当 `api/defaults` 真的完成该动作时才转发；`manipulation.access` 是 fail-closed，必须覆盖）；
 3. 能统一委托时增加 Env 公共动词，否则由适配器实现；
 4. Env 声明能力，Api 实现动作；
 5. 更新 `capability_spec.py`、验证器和工具生成测试；
-6. 涉及动作安全时增加对应 Rail 检查或明确由控制器负责。
+6. 涉及动作安全时增加对应 Rail 检查或明确由控制器负责；
+7. 同步能力清单类文档：`AGENTS.md`（Known Capabilities）、`docs/en/reference/robot-api.md`、`docs/zh/reference/robot-api.md`，以及 `docs/en/explanation/architecture.md` 与 `docs/zh/explanation/architecture.md` 的能力表。
 
 不要为了绕过未知能力错误而随意增加字符串。标记能力可以没有动作，但应有明确消费者。
 
