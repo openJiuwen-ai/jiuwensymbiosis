@@ -134,6 +134,7 @@ class _RailRegistry:
                 "grasp.suction",
                 "grasp.parallel",
                 "motion.dual_arm",
+                "manipulation.access",
             ],
         ),
     ]
@@ -299,12 +300,12 @@ def _actuation_caps(caps: set[str]) -> set[str]:
     ``planning.reachability``, vision, speech, ``simulation.truth`` and
     ``sorting.command`` do not match and stay eligible for parallel tool calls.
     """
-    return {
-        cap
-        for cap in caps
-        if isinstance(cap, str)
-        and (cap.startswith("motion.") or cap.startswith("grasp.") or cap.startswith("manipulation."))
-    }
+    actuated: set[str] = set()
+    prefixes = ("motion.", "grasp.", "manipulation.")
+    for cap in caps:
+        if isinstance(cap, str) and cap.startswith(prefixes):
+            actuated.add(cap)
+    return actuated
 
 
 def _assert_sequential_for_motion(config: RobotAgentConfig, session: RobotSession) -> None:

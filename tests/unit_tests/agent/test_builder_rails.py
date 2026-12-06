@@ -38,6 +38,7 @@ class TestRailRegistry:
             "grasp.suction",
             "grasp.parallel",
             "motion.dual_arm",
+            "manipulation.access",
         ]
 
     @pytest.mark.parametrize(
@@ -50,6 +51,7 @@ class TestRailRegistry:
             (1, {"safety": True}, {"motion.base"}, True),
             (1, {"safety": True}, {"grasp.parallel"}, False),
             (2, {"recovery": True, "safety": True}, {"grasp.parallel"}, True),
+            (2, {"recovery": True}, {"manipulation.access"}, True),
         ],
         ids=[
             "visual-feedback-enabled",
@@ -59,6 +61,7 @@ class TestRailRegistry:
             "safety-mobile-base-only",
             "safety-no-motion-cap",
             "recovery-any-cap",
+            "recovery-access-only",
         ],
     )
     def test_should_enable_conditions(self, rail_index, flags, caps, expected):
