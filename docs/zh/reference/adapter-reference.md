@@ -60,7 +60,7 @@ jiuwensymbiosis/calibration/adapters/<name>.py
 新增 RGB-D、导航、仿真契约不会自动为旧适配器提供实现，绑定前提见
 [目标定位与接近](robot-api.md#rgb-d-目标定位与接近)。
 
-Env 手动声明硬件能力；Api 的能力**反推自它实现的动作的 spec**（加上声明的 marker 能力类属性）；有效工具能力为二者交集。Env 可声明无对应动作的标记能力，Api 有而 Env 无的能力不会生成工具。
+Env 手动声明硬件能力；Api 的能力**反推自它实现的动作的 spec**（加上声明的 marker 能力类属性）；有效工具能力为二者交集。Env 可声明无对应动作的标记能力，Api 有而 Env 无的能力不会生成工具。内置吸盘本体是 `MockSuctionEnv`（只声明 `grasp.suction`），与夹爪 `MockArmEnv` 分开；Piper、SO-101、Cruzr 仍不实现该能力。Tutorial 的 SCARA + 吸盘仍是教学实现。
 
 `adapters/_common/capability_spec.py` 提供能力→动作、能力→Driver 成员映射（`CAPABILITY_ACTIONS`、`CAPABILITY_DRIVER_MEMBERS`），供验证器与生成器共用，与 `api/defaults.py`、`env/protocol.py` 保持一致。
 

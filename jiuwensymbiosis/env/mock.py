@@ -170,3 +170,33 @@ class MockArmEnv(BaseRobotEnv):
     def set_suction(self, on: bool) -> None:
         """Set the simulated suction state."""
         self._suction = bool(on)
+
+
+class MockSuctionEnv(MockArmEnv):
+    """In-memory 4-DoF arm whose end effector is a suction cup.
+
+    ``BaseRobotEnv.set_end_effector`` dispatches ``grasp.parallel`` and
+    ``grasp.suction`` with if/elif, so one body cannot advertise both.
+    The parallel-gripper mock stays ``MockArmEnv``. This subclass drops
+    ``grasp.parallel`` and engages the cup through ``set_suction``.
+    Gripper verbs are not implemented here.
+    """
+
+    capabilities = frozenset(
+        {
+            "motion.cartesian",
+            "motion.servo",
+            "grasp.suction",
+            "vision.camera",
+            "vision.detection",
+        }
+    )
+    name = "mock_suction"
+
+    def set_end_effector(self, engaged: bool) -> None:
+        """Turn the suction cup on (True) or off (False).
+
+        Updates ``_suction`` directly. This is not a gripper: ``open_gripper``
+        and ``close_gripper`` do not belong on this body.
+        """
+        self.set_suction(engaged)
