@@ -61,10 +61,9 @@ KNOWN_SPECIAL_OPS = frozenset({TRACK_DETECT, TRACK_GRASP})
 # (requires-all) when it uses these runner ops.
 # track_detect is the wrist-camera op: the camera is on the wrist/flange, a
 # detection is in the camera or flange frame, and tracking applies a relative
-# correction. ``vision.eye_in_hand`` is that marker, so an eye-to-hand body
-# cannot keep the distilled skill. The runner still authorizes track_detect
-# for any non-eye-to-hand body that has servo + detection; it does not require
-# this marker.
+# correction. ``vision.eye_in_hand`` is that marker. The runner authorizes
+# track_detect when the session declares it, plus servo, detection, and a
+# servo binding.
 # track_grasp also needs a grasp capability, but that gate is OR
 # (``TRACK_GRASP_ANY_CAPABILITIES``). It is published on ``capabilities``
 # (requires-any), not here.

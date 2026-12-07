@@ -30,6 +30,9 @@ class MockArmEnv(BaseRobotEnv):
             "grasp.parallel",
             "vision.camera",
             "vision.detection",
+            # Wrist-relative tracking (servo_to_flange). Same marker track_detect
+            # publishes, so a skill distilled from this body still passes its gate.
+            "vision.eye_in_hand",
         }
     )
     name = "mock_arm"

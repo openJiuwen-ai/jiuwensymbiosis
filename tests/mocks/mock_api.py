@@ -36,6 +36,12 @@ class MockApi(BaseRobotApi):
     # flows on the same command-success semantics piper uses.
     trust_command_grasp = True
 
+    # Markers no action advertises. The planner filters on ``api.capabilities``,
+    # and a session's effective set is api ∩ env. MockArmEnv tracks with a
+    # wrist-relative track_detect, so leaving either marker off this side drops
+    # a skill distilled from a run this same body just completed.
+    capability = {"motion.servo", "vision.eye_in_hand"}
+
     def __init__(self, env, *, detection_result: dict | None = None, pixel_result: dict | None = None) -> None:
         super().__init__(env)
         self._call_log: list[str] = []

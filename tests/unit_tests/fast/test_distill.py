@@ -208,6 +208,37 @@ def test_distilled_special_ops_follow_piper_and_so101_capability_gates():
     assert _kept_names([grasp], eye_to_hand) == []
 
 
+def test_mock_arm_keeps_its_own_distilled_track_detect():
+    """A track_detect sequence this mock can run must survive filtering on its own api caps.
+
+    Caps come from MockArmEnv and MockApi, not a handwritten set that could drift
+    from the classes. The planner filters on ``api.capabilities``.
+    """
+    from jiuwensymbiosis.agent.fast.sequence import TRACK_DETECT, parse_sequence
+    from jiuwensymbiosis.agent.run import _resolve_fast_special_ops
+    from jiuwensymbiosis.env.mock import MockArmEnv
+    from jiuwensymbiosis.tools.robot_control_tool import _build_action_index
+    from tests.mocks.mock_api import MockApi
+
+    env = MockArmEnv()
+    api = MockApi(env)
+    special = _resolve_fast_special_ops(env.capabilities, api, env)
+    assert TRACK_DETECT in special
+
+    raw = [{"op": "track_detect", "params": {"object_name": "cup"}, "bind": "obj"}]
+    index = _build_action_index(api, env, planner_only=True)
+    parse_sequence(raw, allowed_ops=index, special_ops=special)
+    skill = distill_sequence("keep the cup in view", raw, allowed_ops=index, special_ops=special)
+    assert "vision.eye_in_hand" in skill.requires_capabilities
+
+    api_caps = sorted(api.capabilities)
+    assert "vision.eye_in_hand" in api_caps
+    assert "vision.eye_in_hand" in env.capabilities
+    assert _kept_names([_skill_md(skill)], api_caps) == [skill.name]
+    both = sorted(set(api.capabilities) & set(env.capabilities))
+    assert _kept_names([_skill_md(skill)], both) == [skill.name]
+
+
 def test_unknown_op_is_rejected():
     with pytest.raises(DistillError, match="unknown op"):
         distill_sequence("fly", [{"op": "fly_to_moon"}])

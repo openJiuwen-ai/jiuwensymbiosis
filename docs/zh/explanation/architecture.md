@@ -67,6 +67,7 @@ capabilities = frozenset(
         "grasp.parallel",
         "vision.camera",
         "vision.detection",
+        "vision.eye_in_hand",
     }
 )
 ```

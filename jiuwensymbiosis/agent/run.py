@@ -386,8 +386,8 @@ def _resolve_fast_special_ops(
         if {"motion.servo", "vision.detection"} <= caps and has_grasp and binding_available:
             return frozenset({TRACK_GRASP})
         return frozenset()
-    if {"motion.servo", "vision.detection"} <= caps and binding_available:
-        # Eye-in-hand adapters: relative tracking via track_detect.
+    # Wrist camera: the distilled skill lists this same marker.
+    if "vision.eye_in_hand" in caps and {"motion.servo", "vision.detection"} <= caps and binding_available:
         return frozenset({TRACK_DETECT})
     return frozenset()
 

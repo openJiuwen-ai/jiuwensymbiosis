@@ -36,7 +36,7 @@ def _env(
 
 
 # ---------------------------------------------------------------- eye-in-hand
-_EYE_IN_HAND_CAPS = frozenset({"motion.servo", "vision.detection"})
+_EYE_IN_HAND_CAPS = frozenset({"motion.servo", "vision.detection", "vision.eye_in_hand"})
 
 
 def test_eye_in_hand_only_api_sink_enables_track_detect():
@@ -59,6 +59,14 @@ def test_eye_in_hand_no_sink_disables_tracking():
     api = _api(has_servo_to_tip=False)
     env = _env(caps=_EYE_IN_HAND_CAPS, has_servo_to_flange=False)
     assert _resolve_fast_special_ops(env.capabilities, api, env) == frozenset()
+
+
+def test_servo_and_detection_without_mount_marker_disables_tracking():
+    # vision.eye_in_hand is required; servo + detection alone do not authorize track_detect.
+    caps = frozenset({"motion.servo", "vision.detection"})
+    api = _api(has_servo_to_tip=True)
+    env = _env(caps=caps, has_servo_to_flange=True)
+    assert _resolve_fast_special_ops(caps, api, env) == frozenset()
 
 
 def test_eye_in_hand_missing_get_pose_disables_tracking():
