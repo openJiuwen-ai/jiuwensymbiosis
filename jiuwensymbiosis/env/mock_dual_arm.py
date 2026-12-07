@@ -157,7 +157,9 @@ class MockDualArmEnv(BaseRobotEnv):
 
     def navigate_relative(self, dx_m: float, dy_m: float = 0.0, dyaw_rad: float = 0.0) -> dict:
         """Turn by ``dyaw_rad``, then translate (dx forward, dy left) along the NEW heading —
-        the order the approach planner assumes ("face the object, then advance")."""
+
+        the order the approach planner assumes ("face the object, then advance").
+        """
         self.base_yaw_rad += float(dyaw_rad)
         dx_mm, dy_mm = float(dx_m) * 1000.0, float(dy_m) * 1000.0
         self.base_xy_mm += (_rot_z(self.base_yaw_rad) @ np.array([dx_mm, dy_mm, 0.0]))[:2]
@@ -201,7 +203,8 @@ class MockDualArmEnv(BaseRobotEnv):
         out: list[dict] = []
         for i, box in enumerate(self.boxes):
             name = box.name.lower()
-            if prompt and prompt != name and prompt not in name and name not in prompt:
+            matched = (not prompt) or prompt == name or prompt in name or name in prompt
+            if not matched:
                 continue
             mask = owner == i
             if not mask.any():

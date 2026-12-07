@@ -58,4 +58,7 @@ def __getattr__(name: str) -> Any:
         "build_mock_dual_arm_session": build_mock_dual_arm_session,
     }
     globals().update(exports)
-    return exports[name]
+    value = exports.get(name)
+    if name not in exports:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return value
