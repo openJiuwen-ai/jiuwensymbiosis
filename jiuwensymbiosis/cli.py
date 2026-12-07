@@ -244,7 +244,9 @@ def replay_main() -> int:
 #   jiuwensymbiosis-actions --vocabulary [--json]     (no config: the shared vocabulary)
 #   jiuwensymbiosis-skills  [--json]
 #   jiuwensymbiosis-state   --config <yaml> [--json]
-#   jiuwensymbiosis-distill SEQUENCE.json --query TEXT [--write DIR] [--json]
+#
+# Distill is a separate entry point, not one of the introspection views:
+#   jiuwensymbiosis-distill SEQUENCE.json --query TEXT [--name NAME] [--write DIR] [--overwrite] [--json]
 # ---------------------------------------------------------------------------
 def _introspect_parser(prog: str, description: str, *, needs_config: bool) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog, description=description)

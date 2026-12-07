@@ -85,9 +85,25 @@ jiuwensymbiosis-actions --vocabulary [--json]                       # shared act
 jiuwensymbiosis-actions --config configs/cruzr/cruzr.yaml [--json]  # that vocabulary gated to one body
 jiuwensymbiosis-skills  [--json]                                    # skill library + contracts
 jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world state (connects!)
-jiuwensymbiosis-distill SEQUENCE.json --query "<task>" [--write DIR] [--json]
 ```
 
-The first three are the machine-readable views a planner / coding agent reads (see [Architecture: two-tier planning](../explanation/architecture.md#two-tier-planning)): what an action is, what a skill's pre-conditions are, and where the current world stands. `jiuwensymbiosis-distill` turns a validated action sequence into a SKILL.md (stdout, or `DIR/<name>/SKILL.md` with `--write`); it does not run after a successful task unless invoked.
+These commands are the machine-readable views a planner / coding agent reads (see [Architecture: two-tier planning](../explanation/architecture.md#two-tier-planning)): what an action is, what a skill's pre-conditions are, and where the current world stands.
 
 With `--json`, stdout contains only the JSON document; import/runtime logs and session-managed child process output go to stderr, so `jiuwensymbiosis-skills --json | jq` works. Without `--json`, third-party terminal logs may share stdout with the table; use `--json` when a program parses the output.
+
+## jiuwensymbiosis-distill
+
+Turn a validated action sequence into a SKILL.md. Nothing calls it after a successful task; you run it yourself. The sequence is the list `plan_task` returns as `PlanResult.sequence`, or the `sequence` field of the dict `run_fast_task` returns.
+
+```bash
+jiuwensymbiosis-distill SEQUENCE.json --query "<task>" [--name NAME] [--write DIR] [--overwrite] [--json]
+jiuwensymbiosis-distill - --query "<task>"    # the same JSON on stdin
+```
+
+`SEQUENCE.json` is either a JSON list of steps, or an object `{"query": "...", "sequence": [...]}`. `--query` overrides the object's `query` when both are set. `-` reads that same payload from stdin.
+
+`--name` is the skill directory name: a lowercase identifier, not a path. The default is a slug of the query. `--write DIR` writes `DIR/<name>/SKILL.md` and prints that path. An existing file is kept unless `--overwrite` is set. A `SKILL.md` symlink is refused. Writing does not register the skill; call `register_skill_dir(DIR)` before the next plan if it should enter the planning library. Without `--write`, the markdown is printed to stdout.
+
+`--json` prints one JSON object: `name`, `description`, `requires`, `may_require`, `provides`, `invalidates`, `invalidates_locations`, `capabilities` (empty for a distilled skill), `requires_capabilities` (every capability the fixed sequence uses), `sequence`, `markdown`, and `path` when `--write` was used. `capabilities` on a hand-written skill still means any one is enough; distillation does not use that field.
+
+Exit codes: `0` the skill was produced, `1` the query, sequence, or write failed, `2` the command line could not be parsed.

@@ -240,7 +240,7 @@ Fast path 还要求显式提供 `RobotAgentConfig.model_spec`，用于 HTTP 任�
 2. **动作组合（Tier 2，`compose_actions`）**：直接根据可用动作及契约生成序列。在三个条件下接管：没有可用技能；Tier 1 返回显式空序列；Tier 1 在修正重试后仍未生成有效序列。
 3. **序列校验（`parse_sequence`）**：两级生成过程都使用校验器。校验失败会反馈给模型修正；Tier 2 仍无法得到有效序列时报告规划失败。
 
-任务解析、规划重试和运行时重规划可能带来额外模型调用，因此不能将编译阶段的一次请求理解为整个任务只调用一次模型。成功的 Tier 2 序列可通过 `jiuwensymbiosis-distill`（或 `agent.fast.distill`）蒸馏为新的 SKILL.md；成功路径不会自动写文件。写出的 frontmatter 使用根状态 token；复查时仍传入带效应器作用域的前置条件，与 `parse_sequence` 的查找一致。循环可以在第一次 detect 就结束、循环体一次都不跑，因此 `provides` 只列出每次执行都会留下的 token，`invalidates` 列出任一执行会丢掉的 token。技能名必须是小写标识符；含 `..`、路径分隔符或绝对路径的名字会被拒绝。
+任务解析、规划重试和运行时重规划可能带来额外模型调用，因此不能将编译阶段的一次请求理解为整个任务只调用一次模型。成功的 Tier 2 序列可通过 `jiuwensymbiosis-distill`（或 `agent.fast.distill`）蒸馏为新的 SKILL.md；成功路径不会自动写文件。序列就是 `plan_task` 返回的 `PlanResult.sequence`，或 `run_fast_task` 结果里的 `sequence`。写出的 frontmatter 使用根状态 token；复查时仍传入带效应器作用域的前置条件，与 `parse_sequence` 的查找一致。循环有三种成功结束方式：第一次 detect 没有目标（循环体不跑）、之后某次 detect 结束，或者 `max_iters` 或运行器硬上限在循环体之后停下、不再 detect。`provides` 只列出这三种结束都会留下的 token，`invalidates` 列出任一结束会丢掉的 token。detect 建立不了、但循环体真跑起来又需要的前置写成 `may_require`，不写入 `requires`：零轮执行用不到它，仍然可以成功。蒸馏技能用 `requires_capabilities` 表示这条固定序列需要的全部能力，不写 `capabilities`；手写技能的 `capabilities` 仍是有其中任一即可。技能名必须是小写标识符；含 `..`、路径分隔符或绝对路径的名字会被拒绝。`SKILL.md` 若是符号链接，写盘时也会拒绝。`--write` 不会注册目录，下次规划前要自己调用 `register_skill_dir`。
 
 <a id="runtime-replanning"></a>
 

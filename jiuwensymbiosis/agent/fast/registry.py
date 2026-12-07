@@ -34,7 +34,13 @@ class SkillSpec:
 
     ``capabilities`` is the skill's **requires-any** gate (from frontmatter): a robot
     lacking *all* of them can't use the skill, so it's dropped before the compiler ever
-    sees it. Empty = applies to any robot (its internal per-capability branches decide).
+    sees it. Empty = no requires-any gate (its internal per-capability branches decide).
+    Hand-written skills such as ``transport`` use this. It is not changed for them.
+
+    ``requires_capabilities`` is a **requires-all** gate used by distilled fixed
+    sequences: the robot must have every listed capability, because the sequence
+    names those actions. Empty = no requires-all gate. It does not affect a skill
+    that only sets ``capabilities``.
 
     ``requires`` / ``provides`` / ``invalidates`` / ``invalidates_locations`` are the
     same planning contract an action carries (``api.state``) — a skill is a compound
@@ -42,15 +48,19 @@ class SkillSpec:
     They are derivable from the skill's own action sequence: ``requires`` =
     pre-conditions no earlier step in the sequence satisfies, ``provides`` = tokens the
     end state gained, ``invalidates`` = tokens it lost, ``invalidates_locations`` = any
-    step moves the body. The built-in skills declare them by hand; distilled skills get
-    them computed.
+    step moves the body. ``may_require`` is a loop-body precondition the detect does
+    not establish: the body might run, and zero iterations can still succeed without
+    it, so it is not part of ``requires``. The built-in skills declare the contract by
+    hand; distilled skills get it computed.
     """
 
     name: str
     description: str
     md_path: Path
     capabilities: frozenset[str] = frozenset()
+    requires_capabilities: frozenset[str] = frozenset()
     requires: tuple[str, ...] = ()
+    may_require: tuple[str, ...] = ()
     provides: tuple[str, ...] = ()
     invalidates: tuple[str, ...] = ()
     invalidates_locations: bool = False
@@ -89,12 +99,17 @@ def _load_skill(skill_dir: Path) -> SkillSpec | None:
         return None
     meta = _parse_frontmatter(md.read_text(encoding="utf-8"))
     caps = meta.get("capabilities") or []
+    required_caps = meta.get("requires_capabilities") or []
     return SkillSpec(
         name=skill_dir.name,
         description=str(meta.get("description", "")),
         md_path=md,
         capabilities=frozenset(str(c) for c in caps) if isinstance(caps, list) else frozenset(),
+        requires_capabilities=(
+            frozenset(str(c) for c in required_caps) if isinstance(required_caps, list) else frozenset()
+        ),
         requires=_frontmatter_tokens(meta, "requires", owner=skill_dir.name),
+        may_require=_frontmatter_tokens(meta, "may_require", owner=skill_dir.name),
         provides=_frontmatter_tokens(meta, "provides", owner=skill_dir.name),
         invalidates=_frontmatter_tokens(meta, "invalidates", owner=skill_dir.name),
         invalidates_locations=bool(meta.get("invalidates_locations", False)),
@@ -138,9 +153,11 @@ class SkillRegistry:
 
         The compact planning view (no markdown): enough for skill-level planning to
         reason about which skills apply and in what order, without reading any prose.
+        ``requires_capabilities`` and ``may_require`` are included only when set.
         """
-        return [
-            {
+        entries: list[dict[str, Any]] = []
+        for s in self._skills.values():
+            entry: dict[str, Any] = {
                 "name": s.name,
                 "description": s.description,
                 "capabilities": sorted(s.capabilities),
@@ -149,8 +166,12 @@ class SkillRegistry:
                 "invalidates": list(s.invalidates),
                 "invalidates_locations": s.invalidates_locations,
             }
-            for s in self._skills.values()
-        ]
+            if s.requires_capabilities:
+                entry["requires_capabilities"] = sorted(s.requires_capabilities)
+            if s.may_require:
+                entry["may_require"] = list(s.may_require)
+            entries.append(entry)
+        return entries
 
     def skills_markdown(self) -> list[dict[str, Any]]:
         """The catalogue view plus each skill's full ``SKILL.md`` text."""

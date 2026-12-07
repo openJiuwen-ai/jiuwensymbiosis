@@ -43,7 +43,12 @@ logger = logging.getLogger(__name__)
 def _format_effects(entry: Mapping[str, Any]) -> str:
     """Render one action's / skill's pre-conditions and effects as a compact clause."""
     bits = []
-    for key, label in (("requires", "需要"), ("provides", "产生"), ("invalidates", "作废")):
+    for key, label in (
+        ("requires", "需要"),
+        ("may_require", "可能需要"),
+        ("provides", "产生"),
+        ("invalidates", "作废"),
+    ):
         values = entry.get(key)
         if values:
             bits.append(f"{label}{list(values)}")
@@ -593,11 +598,17 @@ def _filter_skills_md_by_capability(
 
     out: list[dict[str, str]] = []
     for skill in skills_md:
-        # Skill-level gate: a skill's frontmatter `capabilities` is requires-any — a
-        # robot with none of them can't use the whole skill (e.g. `transport` needs a
-        # movable base/waist). Drop it entirely so its prose can't leak actions either.
+        # Two independent skill-level gates. `capabilities` is requires-any: a robot
+        # with none of them can't use the skill (e.g. `transport` needs a movable
+        # base or waist). `requires_capabilities` is requires-all, used by a distilled
+        # fixed sequence that names every action. Empty on either field adds nothing,
+        # so a hand-written skill that only sets `capabilities` keeps its old meaning.
+        # Drop the whole skill so its prose can't leak actions either.
         req = set(skill.get("capabilities") or ())
         if req and caps.isdisjoint(req):
+            continue
+        needed = skill.get("requires_capabilities") or ()
+        if needed and not set(needed) <= caps:
             continue
         kept: list[str] = []
         drop_level = 0  # >0 → inside a dropped section headed at this level
@@ -655,6 +666,9 @@ def _format_skills_md(skills_md: Sequence[Mapping[str, Any]]) -> str:
         gate = s.get("capabilities")
         if gate:
             head += f"\n能力门（有其中任一即可用）：{', '.join(sorted(gate))}"
+        all_needed = s.get("requires_capabilities")
+        if all_needed:
+            head += f"\n能力门（须全部具备）：{', '.join(sorted(all_needed))}"
         effects = _format_effects(s)
         if effects:
             head += f"\n{effects}"

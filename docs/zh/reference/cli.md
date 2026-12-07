@@ -83,9 +83,25 @@ jiuwensymbiosis-actions --vocabulary [--json]                       # 共享动�
 jiuwensymbiosis-actions --config configs/cruzr/cruzr.yaml [--json]  # 门控到一个本体的动作词表
 jiuwensymbiosis-skills  [--json]                                    # 技能库 + 契约
 jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # 实时世界状态（会连接硬件）
-jiuwensymbiosis-distill SEQUENCE.json --query "<任务>" [--write DIR] [--json]
 ```
 
-前三者是规划器 / 编码智能体读取的机器可读视图（见[架构指南：两级自主规划](../explanation/architecture.md#two-tier-planning)）：一个动作是什么、一条技能有什么前置条件、当前世界都在哪个位置。`jiuwensymbiosis-distill` 把已校验的动作序列蒸馏成 SKILL.md（默认写 stdout，`--write` 则写入 `DIR/<name>/SKILL.md`）；任务成功路径不会自动调用。
+这几条命令是规划器 / 编码智能体读取的机器可读视图（见[架构指南：两级自主规划](../explanation/architecture.md#two-tier-planning)）：一个动作是什么、一条技能有什么前置条件、当前世界都在哪个位置。
 
 带 `--json` 时 stdout 只有 JSON 文档，导入期、运行期日志以及会话托管子进程的输出都写到 stderr，因此 `jiuwensymbiosis-skills --json | jq` 可直接使用。不带 `--json` 时第三方终端日志可能与表格共用 stdout；需要被程序解析时请用 `--json`。
+
+## jiuwensymbiosis-distill
+
+把一条已经校验过的动作序列写成 SKILL.md。任务成功之后不会自动调用，需要自己跑。序列来自 `plan_task` 的 `PlanResult.sequence`，或 `run_fast_task` 返回结果里的 `sequence`。
+
+```bash
+jiuwensymbiosis-distill SEQUENCE.json --query "<任务>" [--name NAME] [--write DIR] [--overwrite] [--json]
+jiuwensymbiosis-distill - --query "<任务>"    # 同样的 JSON 从 stdin 读
+```
+
+`SEQUENCE.json` 可以是步骤组成的 JSON 数组，也可以是对象 `{"query": "...", "sequence": [...]}`。两边都给了 query 时，以 `--query` 为准。`-` 表示从 stdin 读同一份 JSON。
+
+`--name` 是技能目录名，必须是小写标识符，不能是路径；省略时按 query 生成一个小写名字。`--write DIR` 会写入 `DIR/<name>/SKILL.md`，并把路径打到 stdout。目标已存在时保留原文件，除非带了 `--overwrite`。`SKILL.md` 如果是符号链接，直接拒绝。写盘不会把技能注册进规划库；要让下次规划看得到，得再调用 `register_skill_dir(DIR)`。不带 `--write` 时，stdout 就是 markdown。
+
+`--json` 往 stdout 打一个 JSON 对象，字段有 `name`、`description`、`requires`、`may_require`、`provides`、`invalidates`、`invalidates_locations`、`capabilities`（蒸馏结果里为空）、`requires_capabilities`（这条固定序列用到的全部能力）、`sequence`、`markdown`；带了 `--write` 时还有 `path`。手写技能的 `capabilities` 仍表示有其中任一即可；蒸馏不占用这个字段。
+
+退出码：`0` 已经生成技能，`1` query、序列或写盘失败，`2` 命令行解析失败。

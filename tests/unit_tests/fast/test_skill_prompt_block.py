@@ -22,8 +22,17 @@ from jiuwensymbiosis.agent.fast.planner import (
     _strip_frontmatter,
 )
 
-_FRONTMATTER_KEYS = {"name", "description", "capabilities", "requires", "provides",
-                     "invalidates", "invalidates_locations"}
+_FRONTMATTER_KEYS = {
+    "name",
+    "description",
+    "capabilities",
+    "requires_capabilities",
+    "requires",
+    "may_require",
+    "provides",
+    "invalidates",
+    "invalidates_locations",
+}
 
 
 @pytest.fixture
@@ -41,7 +50,14 @@ def test_every_frontmatter_field_survives_in_the_header(skills):
         assert s["name"] in head and s["description"][:20] in head
         for cap in s.get("capabilities") or ():
             assert cap in head, f"{s['name']}: capability gate {cap} lost"
-        for token in (*s.get("requires", ()), *s.get("provides", ()), *s.get("invalidates", ())):
+        for cap in s.get("requires_capabilities") or ():
+            assert cap in head, f"{s['name']}: requires-all capability {cap} lost"
+        for token in (
+            *s.get("requires", ()),
+            *s.get("may_require", ()),
+            *s.get("provides", ()),
+            *s.get("invalidates", ()),
+        ):
             assert token in head, f"{s['name']}: contract token {token} lost"
 
 

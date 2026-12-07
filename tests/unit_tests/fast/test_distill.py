@@ -40,13 +40,18 @@ def test_fake_sequence_derives_the_planning_contract():
     assert "payload.held" in skill.provides
     assert "body.home" in skill.invalidates
     assert skill.invalidates_locations is True
-    assert skill.capabilities == ("grasp.parallel", "vision.detection", "motion.cartesian")
+    # Fixed sequence: every capability is required. ``capabilities`` stays empty
+    # so the hand-written requires-any gate is not what this skill publishes.
+    assert skill.capabilities == ()
+    assert skill.requires_capabilities == ("grasp.parallel", "vision.detection", "motion.cartesian")
     text = skill.markdown()
     assert text.startswith("---")
     meta = yaml.safe_load(text.split("---", 2)[1])
     assert meta["name"] == skill.name
     assert meta["provides"] == list(skill.provides)
     assert meta["invalidates_locations"] is True
+    assert "capabilities" not in meta
+    assert meta["requires_capabilities"] == list(skill.requires_capabilities)
 
 
 def test_unmet_precondition_becomes_skill_requires():
@@ -55,7 +60,8 @@ def test_unmet_precondition_becomes_skill_requires():
     assert skill.provides == ("payload.held",)
     assert "payload.clear" in skill.invalidates
     assert skill.invalidates_locations is False
-    assert skill.capabilities == ("grasp.parallel",)
+    assert skill.capabilities == ()
+    assert skill.requires_capabilities == ("grasp.parallel",)
 
 
 def test_empty_sequence_is_rejected():
@@ -100,9 +106,12 @@ def test_written_skill_is_loadable_via_register_skill_dir(tmp_path):
     loaded = isolated.get("distilled_pick_cup")
     assert loaded is not None
     assert loaded.requires == skill.requires
+    assert loaded.may_require == skill.may_require
     assert loaded.provides == skill.provides
     assert loaded.invalidates == skill.invalidates
     assert loaded.invalidates_locations is True
+    assert loaded.capabilities == frozenset()
+    assert loaded.requires_capabilities == frozenset(skill.requires_capabilities)
     assert loaded.description == skill.description
 
     before = set(DEFAULT_REGISTRY.names())
@@ -239,17 +248,34 @@ def test_effector_close_feeds_a_later_unscoped_step():
     assert "payload.stowed" in skill.provides
 
 
-def _loop(body, detect=None):
+def _loop(body, detect=None, max_iters=None):
     if detect is None:
         detect = {"op": "get_grasp_info_simple", "params": {"object_name": "cup"}}
-    return [{"loop": {"detect": detect, "bind": "obj", "body": body}}]
+    loop = {"detect": detect, "bind": "obj", "body": body}
+    if max_iters is not None:
+        loop["max_iters"] = max_iters
+    return [{"loop": loop}]
 
 
-def test_loop_body_does_not_promise_what_zero_iterations_skip():
+def test_loop_body_require_missing_from_detect_is_conditional():
+    """Zero iterations need nothing; a real body still needs what detect did not establish."""
     skill = distill_sequence("pick every cup", _loop([{"op": "close_gripper"}]))
     assert skill.requires == ()
+    assert skill.may_require == ("payload.clear",)
     assert "payload.held" not in skill.provides
     assert "payload.clear" in skill.invalidates
+    meta = _frontmatter(skill)
+    assert "requires" not in meta
+    assert meta["may_require"] == ["payload.clear"]
+
+
+def test_loop_body_require_established_by_detect_is_not_published():
+    skill = distill_sequence(
+        "close what the loop opened",
+        _loop([{"op": "close_gripper"}], detect={"op": "open_gripper"}),
+    )
+    assert "payload.clear" not in skill.requires
+    assert "payload.clear" not in skill.may_require
 
 
 def test_loop_body_drop_is_union_and_kept_token_is_intersection():
@@ -261,14 +287,43 @@ def test_loop_body_drop_is_union_and_kept_token_is_intersection():
     assert "body.home" in skill.invalidates
 
 
-def test_loop_ending_detect_counts_on_every_path():
+def test_hard_cap_can_end_after_the_body_without_another_detect():
+    """An omitted max_iters still stops on the runner hard cap, after the body."""
     skill = distill_sequence(
         "home each look",
         _loop([{"op": "goto_xyzr", "params": {"x": 1, "y": 2, "z": 3}}], detect={"op": "home"}),
     )
-    assert "body.home" in skill.provides
-    assert "body.home" not in skill.invalidates
+    assert "body.home" not in skill.provides
+    assert "body.home" in skill.invalidates
     assert skill.invalidates_locations is True
+
+
+def test_max_iters_one_ends_after_the_body():
+    skill = distill_sequence(
+        "home once",
+        _loop(
+            [{"op": "goto_xyzr", "params": {"x": 1, "y": 2, "z": 3}}],
+            detect={"op": "home"},
+            max_iters=1,
+        ),
+    )
+    assert "body.home" not in skill.provides
+    assert "body.home" in skill.invalidates
+
+
+def test_max_iters_one_does_not_invent_a_later_detect():
+    """One iteration never runs the detect that would follow the body."""
+    skill = distill_sequence(
+        "grip once",
+        _loop([{"op": "close_gripper"}], detect={"op": "open_gripper"}, max_iters=1),
+    )
+    assert "payload.held" not in skill.provides
+    assert "payload.held" not in skill.invalidates
+    unlimited = distill_sequence(
+        "grip until clear",
+        _loop([{"op": "close_gripper"}], detect={"op": "open_gripper"}),
+    )
+    assert "payload.held" in unlimited.invalidates
 
 
 def test_token_kept_on_every_loop_path_stays_provided():
@@ -328,3 +383,75 @@ def test_safe_name_resolves_inside_the_catalogue(tmp_path):
     assert resolved.is_relative_to(tmp_path.resolve())
     assert resolved.parent.name == "distilled_safe_name"
     assert resolved.name == "SKILL.md"
+    assert not md_path.is_symlink()
+
+
+def test_allowed_ops_rejects_a_body_action_outside_the_set():
+    sequence = _loop([{"op": "goto_xyzr", "params": {"x": 1, "y": 2, "z": 3}}], detect={"op": "home"})
+    with pytest.raises(DistillError, match="goto_xyzr"):
+        distill_sequence("home only", sequence, allowed_ops={"home"})
+    with pytest.raises(DistillError, match="goto_xyzr"):
+        distill_sequence("home only", sequence, allowed_ops={"home": lambda **_kwargs: None})
+    home = distill_sequence("go home", [{"op": "home"}], allowed_ops={"home"})
+    assert home.name == "go_home"
+
+
+def test_allowed_ops_still_reads_the_shared_contract():
+    skill = distill_sequence(
+        "grip",
+        [{"op": "close_gripper"}],
+        allowed_ops={"close_gripper": lambda **_kwargs: None},
+    )
+    assert skill.requires == ("payload.clear",)
+    assert skill.requires_capabilities == ("grasp.parallel",)
+    with pytest.raises(DistillError, match="home"):
+        distill_sequence(
+            "grip then home",
+            [{"op": "close_gripper"}, {"op": "home"}],
+            allowed_ops={"close_gripper"},
+        )
+
+
+def test_write_skill_refuses_a_dangling_skill_md_symlink(tmp_path):
+    skill = distill_sequence("pick the red cup", _PICK, name="distilled_link")
+    skill_dir = tmp_path / skill.name
+    skill_dir.mkdir()
+    outside = tmp_path / "outside.md"
+    (skill_dir / "SKILL.md").symlink_to(outside)
+    with pytest.raises(DistillError, match="symlink"):
+        write_skill(skill, tmp_path)
+    assert not outside.exists()
+    assert (skill_dir / "SKILL.md").is_symlink()
+
+
+def test_write_skill_refuses_to_overwrite_through_a_symlink(tmp_path):
+    skill = distill_sequence("pick the red cup", _PICK, name="distilled_link")
+    outside = tmp_path / "outside.md"
+    outside.write_text("secret", encoding="utf-8")
+    skill_dir = tmp_path / skill.name
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").symlink_to(outside)
+    with pytest.raises(DistillError, match="symlink"):
+        write_skill(skill, tmp_path, overwrite=True)
+    assert outside.read_text(encoding="utf-8") == "secret"
+
+
+def test_description_keeps_a_literal_ellipsis():
+    skill = distill_sequence("pick the red cup ...", [{"op": "home"}])
+    meta = _frontmatter(skill)
+    assert meta["description"] == "pick the red cup ..."
+    assert skill.description == "pick the red cup ..."
+
+
+def test_distilled_gates_show_up_in_the_planner_header(tmp_path):
+    from jiuwensymbiosis.agent.fast.planner import _format_skills_md
+
+    skill = distill_sequence("pick every cup", _loop([{"op": "close_gripper"}]), name="distilled_every_cup")
+    write_skill(skill, tmp_path)
+    catalogue = SkillRegistry()
+    catalogue.register_dir(tmp_path)
+    block = _format_skills_md(catalogue.skills_markdown())
+    assert "可能需要" in block and "payload.clear" in block
+    assert "须全部具备" in block
+    assert "vision.detection" in block and "grasp.parallel" in block
+    assert "有其中任一即可用" not in block

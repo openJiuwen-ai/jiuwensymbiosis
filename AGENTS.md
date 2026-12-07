@@ -61,7 +61,7 @@ jiuwensymbiosis-actions --vocabulary [--json]                       # the SHARED
 jiuwensymbiosis-actions --config configs/cruzr/cruzr.yaml [--json]  # that vocabulary, gated to one body
 jiuwensymbiosis-skills  [--json]                                    # skill library + contracts
 jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world state (connects!)
-jiuwensymbiosis-distill SEQUENCE.json --query "<任务>" [--write DIR] [--json]  # distill a validated sequence into SKILL.md
+jiuwensymbiosis-distill SEQUENCE.json --query "<任务>" [--name NAME] [--write DIR] [--overwrite] [--json]  # distill a validated sequence into SKILL.md
 
 # Run the existing workbench through the unified GUI launcher
 jiuwensymbiosis-gui --list-guis
@@ -199,7 +199,7 @@ Full fields and mode restrictions: [Agent configuration](docs/zh/reference/agent
 - **`parse_sequence`** (`agent/fast/sequence.py`) is the safety net between them: it simulates the state forward, checks `requires ⊆ state`, validates every `<bind>.field` against the producing op's `returns`, and names *which action would produce* a missing pre-condition so the compiler's retry loop can self-correct. It rejects unmet pre-conditions, **not** orderings — any permutation that type-checks is accepted.
 - **Runtime re-planning** (`runner.py`): before each step the runner re-measures `WorldState` and re-plans (capped by `max_replans`) when the world *contradicts* the next step's pre-conditions. Contradiction, not absence — a body that cannot report a token is ignorant, not falsified, and treating ignorance as falsehood would re-plan forever.
 
-Distilling a successful Tier 2 sequence back into a SKILL.md is available via `jiuwensymbiosis-distill` / `agent/fast/distill.py` (derives `requires` / `provides` / `invalidates` / `invalidates_locations` from the sequence; writes only on explicit `--write`). Frontmatter keeps root tokens; the re-check passes effector-scoped preconditions. A loop may finish before its body runs, so `provides` is the intersection of end states and `invalidates` is the union. Skill names are lowercase identifiers; path-like names are refused. The fast path does not auto-save skills after a successful run. See the architecture guide's two-tier planning section.
+Distilling a successful Tier 2 sequence back into a SKILL.md is available via `jiuwensymbiosis-distill` / `agent/fast/distill.py` (derives `requires` / `provides` / `invalidates` / `invalidates_locations` from the sequence; writes only on explicit `--write`, and the directory enters the planner only after `register_skill_dir`). Frontmatter keeps root tokens; the re-check passes effector-scoped preconditions. A loop ends on the first detect, on a later detect, or when `max_iters` / the runner hard cap stops after the body. `provides` is the intersection of those end states and `invalidates` is the union of what any of them drops. A body precondition the detect does not establish is `may_require`, not `requires` (zero iterations can still succeed). Distilled skills publish `requires_capabilities` (requires-all) and leave `capabilities` empty; hand-written `capabilities` stays requires-any. Skill names are lowercase identifiers; path-like names and a `SKILL.md` symlink are refused. The fast path does not auto-save skills after a successful run. See the architecture guide's two-tier planning section.
 
 ### Execution Trace & Replay
 

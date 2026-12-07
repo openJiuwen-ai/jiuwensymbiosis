@@ -14,11 +14,18 @@ Frontmatter tokens are roots (``payload.held``), never effector-qualified.
 The follow-up ``parse_sequence(initial_state=...)`` receives the scoped
 preconditions, because that is what the validator looks up.
 
-A finished loop ends on its detect step. The body in between may never run
-(the first detect can already report no target). ``provides`` keeps tokens
-held at the end of every such execution; ``invalidates`` keeps tokens any
-execution drops. Later steps are checked the way ``parse_sequence`` checks
-them: a loop does not publish those effects outward.
+A loop can end three ways: the first detect already sees no target (the body
+never runs), a later detect ends it, or ``max_iters`` / the runner hard cap
+stops it after the body without another detect. ``provides`` keeps tokens held
+at the end of every such execution; ``invalidates`` keeps tokens any execution
+drops. A body precondition the detect does not establish is ``may_require``:
+the body might run, and zero iterations can still succeed without it, so it is
+not added to ``requires``. Later steps are checked the way ``parse_sequence``
+checks them: a loop does not publish those effects outward.
+
+A distilled skill is one fixed sequence, so it publishes
+``requires_capabilities`` (the robot needs every one). It leaves
+``capabilities`` empty. On a hand-written skill that field is requires-any.
 """
 
 from __future__ import annotations
@@ -27,8 +34,10 @@ import argparse
 import hashlib
 import json
 import logging
+import os
 import re
 import sys
+import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,10 +71,14 @@ class DistilledSkill:
     description: str
     sequence: list[dict[str, Any]]
     requires: tuple[str, ...] = ()
+    may_require: tuple[str, ...] = ()
     provides: tuple[str, ...] = ()
     invalidates: tuple[str, ...] = ()
     invalidates_locations: bool = False
+    # Hand-written skills use ``capabilities`` as requires-any. A fixed sequence
+    # must not: any one capability would keep a skill that needs all of them.
     capabilities: tuple[str, ...] = ()
+    requires_capabilities: tuple[str, ...] = ()
 
     def markdown(self) -> str:
         """SKILL.md text the registry loader can parse (frontmatter + workflow)."""
@@ -77,10 +90,12 @@ class DistilledSkill:
             "name": self.name,
             "description": self.description,
             "requires": list(self.requires),
+            "may_require": list(self.may_require),
             "provides": list(self.provides),
             "invalidates": list(self.invalidates),
             "invalidates_locations": self.invalidates_locations,
             "capabilities": list(self.capabilities),
+            "requires_capabilities": list(self.requires_capabilities),
             "sequence": self.sequence,
             "markdown": self.markdown(),
         }
@@ -106,7 +121,9 @@ def distill_sequence(
             (no ``..``, separator, or absolute path), and not a built-in skill.
         allowed_ops: action index (``{name: bound_method}``) or a set of names.
             ``None`` uses the shared ``ACTIONS`` vocabulary, so distillation
-            needs no robot.
+            needs no robot. A mapping or iterable is an allow-list: only those
+            names are accepted. A callable keeps its own contract; otherwise the
+            shared spec for that name is used.
         special_ops: extra compound ops to authorize. ``None`` authorizes every
             known special op that actually appears in ``sequence``.
 
@@ -136,8 +153,10 @@ def distill_sequence(
     contract = _derive_contract(raw, ops)
     # Frontmatter publishes root tokens. The validator looks effector-scoped
     # payload tokens up, so the re-check has to see those scoped preconditions.
+    # ``may_require`` stays out of this state: zero loop iterations never need
+    # those tokens, and ``parse_sequence`` does not check inside a loop body.
     try:
-        parse_sequence(raw, allowed_ops=ops, special_ops=authorized, initial_state=contract.scoped)
+        parse_sequence(raw, allowed_ops=ops, special_ops=authorized, initial_state=contract.scoped_requires)
     except SequenceError as exc:
         raise DistillError(str(exc)) from exc
 
@@ -147,10 +166,12 @@ def distill_sequence(
         description=description,
         sequence=raw,
         requires=contract.requires,
+        may_require=contract.may_require,
         provides=contract.provides,
         invalidates=contract.invalidates,
         invalidates_locations=contract.invalidates_locations,
-        capabilities=contract.capabilities,
+        capabilities=(),
+        requires_capabilities=contract.requires_capabilities,
     )
 
 
@@ -159,15 +180,21 @@ def write_skill(skill: DistilledSkill, directory: Path | str, *, overwrite: bool
 
     Refuses the built-in names and any path inside the packaged ``skills/``
     directory. Existing user files are refused unless ``overwrite=True``.
+    A ``SKILL.md`` symlink is refused too, including a dangling one: ``write_text``
+    would follow it and create or overwrite a file outside the catalogue.
     """
     catalogue = Path(directory)
     skill_dir = _protected_skill_dir(catalogue, skill.name)
     md_path = skill_dir / "SKILL.md"
+    _refuse_markdown_escape(catalogue, md_path)
     if md_path.exists() and not overwrite:
         raise DistillError(f"skill {skill.name!r} already exists at {md_path}")
     catalogue.mkdir(parents=True, exist_ok=True)
     skill_dir.mkdir(parents=True, exist_ok=True)
-    md_path.write_text(skill.markdown(), encoding="utf-8")
+    _refuse_markdown_escape(catalogue, md_path)
+    if md_path.exists() and not overwrite:
+        raise DistillError(f"skill {skill.name!r} already exists at {md_path}")
+    _replace_text(md_path, skill.markdown())
     return md_path
 
 
@@ -206,7 +233,11 @@ def main(argv: list[str] | None = None) -> int:
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="jiuwensymbiosis-distill",
-        description="Distill a validated action sequence into a SKILL.md (no LLM).",
+        description=(
+            "Distill a validated action sequence into a SKILL.md (no LLM). "
+            "Exit 0 on success, 1 when the query, sequence, or write fails, "
+            "2 when the arguments cannot be parsed."
+        ),
     )
     parser.add_argument(
         "sequence",
@@ -298,9 +329,11 @@ class _Facts:
 
     requires: list[str] = field(default_factory=list)
     seen_requires: set[str] = field(default_factory=set)
+    may_require: list[str] = field(default_factory=list)
+    seen_may: set[str] = field(default_factory=set)
     scoped: list[str] = field(default_factory=list)
     seen_scoped: set[str] = field(default_factory=set)
-    capabilities: list[str] = field(default_factory=list)
+    requires_capabilities: list[str] = field(default_factory=list)
     seen_caps: set[str] = field(default_factory=set)
     invalidates_locations: bool = False
 
@@ -310,7 +343,7 @@ class _Facts:
         cap = meta.capability
         if cap and cap not in self.seen_caps:
             self.seen_caps.add(cap)
-            self.capabilities.append(cap)
+            self.requires_capabilities.append(cap)
         if meta.invalidates_locations:
             self.invalidates_locations = True
 
@@ -323,6 +356,18 @@ class _Facts:
         if token not in self.seen_scoped:
             self.seen_scoped.add(token)
             self.scoped.append(token)
+
+    def record_may(self, token: str) -> None:
+        """Remember a body precondition the detect did not establish.
+
+        This is not a skill-level ``requires``: the body may never run. Roots
+        already published as unconditional requires are not repeated.
+        """
+        root = _root_token(token)
+        if root in self.seen_requires or root in self.seen_may:
+            return
+        self.seen_may.add(root)
+        self.may_require.append(root)
 
 
 def _next_state(state: frozenset[str], meta: ToolMeta, effector: Any) -> tuple[frozenset[str], tuple[str, ...]]:
@@ -349,20 +394,36 @@ def _step_call(item: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
     return op, params if isinstance(params, dict) else {}
 
 
-def _loop_parts(item: Mapping[str, Any]) -> tuple[str | None, dict[str, Any], list[Any]]:
+@dataclass(frozen=True)
+class _LoopParts:
+    """One loop, including the cap the runner actually stops on."""
+
+    detect_op: str | None
+    detect_params: dict[str, Any]
+    body: list[Any]
+    max_iters: int | None
+
+
+def _loop_parts(item: Mapping[str, Any]) -> _LoopParts | None:
     loop = item.get("loop")
     if not isinstance(loop, dict):
-        return None, {}, []
+        return None
     detect = loop.get("detect")
     if not isinstance(detect, dict):
         detect = {}
     op = detect.get("op")
     params = detect.get("params")
     body = loop.get("body")
-    detect_op = op if isinstance(op, str) and op else None
-    detect_params = params if isinstance(params, dict) else {}
-    steps = body if isinstance(body, list) else []
-    return detect_op, detect_params, steps
+    raw_cap = loop.get("max_iters")
+    # ``bool`` is an ``int``; a flag is not a cap. ``parse_sequence`` already
+    # rejects a non-positive cap, so anything else here means "no explicit cap".
+    max_iters = raw_cap if isinstance(raw_cap, int) and not isinstance(raw_cap, bool) and raw_cap > 0 else None
+    return _LoopParts(
+        detect_op=op if isinstance(op, str) and op else None,
+        detect_params=params if isinstance(params, dict) else {},
+        body=body if isinstance(body, list) else [],
+        max_iters=max_iters,
+    )
 
 
 def _walk(
@@ -376,8 +437,9 @@ def _walk(
 ) -> tuple[list[_Held], frozenset[str]]:
     """Advance ``worlds``. ``aligned`` matches ``parse_sequence`` and ignores loop effects.
 
-    ``optional`` is a loop body: it may not run, so unmet requires stay local to
-    that branch and are not published on the skill.
+    ``optional`` is a loop body: it may not run. Unmet requires of that branch
+    are ``may_require`` when the state the body actually starts from does not
+    already hold them. They are not skill-level ``requires``.
     """
     for item in raw:
         if not isinstance(item, dict):
@@ -394,12 +456,34 @@ def _walk(
         if meta is None:
             continue
         effector = params.get("effector")
-        if not optional:
-            aligned, unmet = _next_state(aligned, meta, effector)
-            for token in unmet:
+        aligned, unmet = _next_state(aligned, meta, effector)
+        for token in unmet:
+            if optional:
+                facts.record_may(token)
+            else:
                 facts.record(token)
         worlds = [_apply_held(world, meta, effector) for world in worlds]
     return worlds, aligned
+
+
+def _merge_worlds(worlds: list[_Held]) -> list[_Held]:
+    """Collapse branches that end in the same state.
+
+    ``provides`` is the intersection of end states and ``invalidates`` is the
+    union of tokens a branch held and then dropped. Worlds that share a state
+    can therefore share one ``ever`` set (the union) without changing either
+    answer. Without this, each loop triples the branch list.
+    """
+    order: list[frozenset[str]] = []
+    ever_by_state: dict[frozenset[str], set[str]] = {}
+    for held in worlds:
+        bucket = ever_by_state.get(held.state)
+        if bucket is None:
+            order.append(held.state)
+            ever_by_state[held.state] = set(held.ever)
+        else:
+            bucket.update(held.ever)
+    return [_Held(state, frozenset(ever_by_state[state])) for state in order]
 
 
 def _branch_loop(
@@ -411,37 +495,50 @@ def _branch_loop(
     *,
     record_detect: bool,
 ) -> list[_Held]:
-    """Split each world into "body skipped" and "body ran once".
+    """Split each world into the endings the runner can actually return.
 
-    A successful loop always finishes on detect: zero targets means that one
-    detect, and a target means detect, the body, then the terminating detect.
-    The body is the optional part. Detect effects are not copied into
-    ``aligned``, because ``parse_sequence`` does not fold a loop into the
-    outer state either.
+    Three successful endings exist. The first detect can already report no
+    target, so the body never runs. When another iteration is allowed, a later
+    detect can end the loop after the body. ``max_iters`` (and, when it is
+    omitted, the runner hard cap) stops after the body and does not detect
+    again. ``max_iters`` of 1 has no later detect: the only body path is the cap.
+
+    Detect effects are not copied into ``aligned``, because ``parse_sequence``
+    does not fold a loop into the outer state either. The body is checked
+    against the post-detect world, which is the state it really starts from.
     """
-    detect_op, detect_params, body = _loop_parts(item)
+    parts = _loop_parts(item)
+    if parts is None:
+        return worlds
     meta: ToolMeta | None = None
     effector: Any = None
-    if detect_op is not None:
-        meta = _meta_for(detect_op, ops)
+    if parts.detect_op is not None:
+        meta = _meta_for(parts.detect_op, ops)
         facts.note(meta)
-        effector = detect_params.get("effector")
+        effector = parts.detect_params.get("effector")
         if meta is not None:
-            if record_detect:
-                unmet = missing_requirements(aligned, meta.requires, effector=effector)
-                for token in unmet:
+            unmet = missing_requirements(aligned, meta.requires, effector=effector)
+            for token in unmet:
+                if record_detect:
                     facts.record(token)
+                else:
+                    facts.record_may(token)
             worlds = [_apply_held(world, meta, effector) for world in worlds]
+    # A second iteration is what runs the terminating detect. One explicit
+    # iteration ends after the body. An omitted cap still uses the runner's
+    # hard cap, so both the later detect and the cap ending stay possible.
+    later_detect = meta is not None and (parts.max_iters is None or parts.max_iters > 1)
     branched: list[_Held] = []
     for world in worlds:
         branched.append(world)
-        if not body:
+        if not parts.body:
             continue
-        run, _ignored = _walk(body, [world], world.state, ops, facts, optional=True)
-        if meta is not None:
-            run = [_apply_held(held, meta, effector) for held in run]
+        run, _ignored = _walk(parts.body, [world], world.state, ops, facts, optional=True)
         branched.extend(run)
-    return branched
+        if later_detect and meta is not None:
+            for held in run:
+                branched.append(_apply_held(held, meta, effector))
+    return _merge_worlds(branched)
 
 
 @dataclass(frozen=True)
@@ -449,11 +546,12 @@ class _DerivedContract:
     """Root contract plus the scoped requires used for the follow-up re-check."""
 
     requires: tuple[str, ...]
+    may_require: tuple[str, ...]
     provides: tuple[str, ...]
     invalidates: tuple[str, ...]
     invalidates_locations: bool
-    capabilities: tuple[str, ...]
-    scoped: tuple[str, ...]
+    requires_capabilities: tuple[str, ...]
+    scoped_requires: tuple[str, ...]
 
 
 def _derive_contract(raw: list[Any], ops: Mapping[str, Any]) -> _DerivedContract:
@@ -461,7 +559,9 @@ def _derive_contract(raw: list[Any], ops: Mapping[str, Any]) -> _DerivedContract
 
     ``provides`` is the roots held at the end of every branch, minus the roots
     the skill asks for up front. ``invalidates`` is the union of roots some
-    branch held and did not keep. ``scoped`` is the re-check initial state.
+    branch held and did not keep. ``may_require`` is a body precondition no
+    unconditional require already covers. ``scoped_requires`` is the re-check
+    initial state.
     """
     facts = _Facts()
     worlds, _aligned = _walk(raw, [_Held()], frozenset(), ops, facts, optional=False)
@@ -471,15 +571,19 @@ def _derive_contract(raw: list[Any], ops: Mapping[str, Any]) -> _DerivedContract
     for held, final in zip(worlds, finals, strict=True):
         dropped.update(held.ever - final)
     requires = validate_tokens(facts.requires, field="requires", owner="distilled")
-    provides = validate_tokens(sorted(guaranteed - set(requires)), field="provides", owner="distilled")
+    required = set(requires)
+    conditional = [token for token in facts.may_require if token not in required]
+    may_require = validate_tokens(conditional, field="may_require", owner="distilled")
+    provides = validate_tokens(sorted(guaranteed - required), field="provides", owner="distilled")
     invalidates = validate_tokens(sorted(dropped), field="invalidates", owner="distilled")
     return _DerivedContract(
         requires=requires,
+        may_require=may_require,
         provides=provides,
         invalidates=invalidates,
         invalidates_locations=facts.invalidates_locations,
-        capabilities=tuple(facts.capabilities),
-        scoped=tuple(facts.scoped),
+        requires_capabilities=tuple(facts.requires_capabilities),
+        scoped_requires=tuple(facts.scoped),
     )
 
 
@@ -524,17 +628,35 @@ def _root_token(token: str) -> str:
 # Action contracts without a robot
 # --------------------------------------------------------------------------- #
 def _ops_with_contracts(allowed_ops: Mapping[str, Any] | Iterable[str] | None) -> dict[str, Any]:
-    """Vocabulary callables, overlaid with a caller-supplied action index when given."""
-    ops = {name: _callable_for(spec) for name, spec in ACTIONS.items()}
+    """Allow-list of action callables, with contracts filled from ``ACTIONS``.
+
+    ``None`` is the shared vocabulary. A mapping or iterable restricts the names
+    ``parse_sequence`` will accept and does not add the rest of ``ACTIONS``.
+    A supplied callable keeps its own ``ToolMeta`` when it has one; otherwise
+    the shared spec for that same name is used.
+    """
+    vocabulary = {name: _callable_for(spec) for name, spec in ACTIONS.items()}
     if allowed_ops is None:
-        return ops
+        return vocabulary
+    selected: dict[str, Any] = {}
+    pairs: Iterable[tuple[Any, Any]]
     if isinstance(allowed_ops, Mapping):
-        ops.update(allowed_ops)
-        return ops
-    for name in allowed_ops:
-        if name not in ops:
-            ops[name] = _bare_op(name)
-    return ops
+        pairs = allowed_ops.items()
+    else:
+        pairs = ((name, None) for name in allowed_ops)
+    for name, fn in pairs:
+        if not isinstance(name, str) or not name:
+            continue
+        meta = getattr(fn, "__tool_meta__", None) if fn is not None else None
+        if isinstance(meta, ToolMeta):
+            selected[name] = fn
+        elif name in vocabulary:
+            selected[name] = vocabulary[name]
+        elif fn is not None:
+            selected[name] = fn
+        else:
+            selected[name] = _bare_op(name)
+    return selected
 
 
 def _callable_for(spec: ActionSpec) -> Any:
@@ -575,11 +697,10 @@ def _is_path_name(name: str) -> bool:
 
 def _validated_name(name: str) -> str:
     candidate = name.strip()
-    if _is_path_name(candidate) or not _NAME_RE.match(candidate):
-        raise DistillError(
-            f"skill name {name!r} must match {_NAME_RE.pattern} "
-            f"(lowercase identifier, not a path)"
-        )
+    if _is_path_name(candidate):
+        raise DistillError(f"skill name {name!r} must match {_NAME_RE.pattern} (lowercase identifier, not a path)")
+    if not _NAME_RE.match(candidate):
+        raise DistillError(f"skill name {name!r} must match {_NAME_RE.pattern} (lowercase identifier)")
     if candidate in BUILTIN_SKILL_NAMES:
         raise DistillError(f"refusing to overwrite built-in skill {candidate!r}")
     return candidate
@@ -596,6 +717,39 @@ def _protected_skill_dir(catalogue: Path, name: str) -> Path:
     if not skill_dir.is_relative_to(catalogue.resolve()):
         raise DistillError(f"skill name {name!r} escapes the catalogue directory")
     return catalogue / safe
+
+
+def _refuse_markdown_escape(catalogue: Path, md_path: Path) -> None:
+    """Refuse a ``SKILL.md`` that is a symlink or resolves outside ``catalogue``.
+
+    ``Path.exists`` is false for a dangling symlink, and ``write_text`` follows
+    the link, so the check has to look at the directory entry itself.
+    """
+    if md_path.is_symlink():
+        raise DistillError(
+            f"refusing to follow symlink at {md_path}; SKILL.md must be a regular file inside the catalogue"
+        )
+    root = catalogue.resolve()
+    resolved = md_path.resolve()
+    if not resolved.is_relative_to(root):
+        raise DistillError(f"refusing to write {resolved} outside the catalogue ({root})")
+
+
+def _replace_text(path: Path, text: str) -> None:
+    """Write ``text`` by replacing ``path`` with a sibling temp file.
+
+    ``os.replace`` swaps the directory entry. It does not follow a symlink that
+    appears at ``path``, so a raced link is replaced instead of written through.
+    """
+    fd, tmp_name = tempfile.mkstemp(prefix=".SKILL.md.", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _one_line(query: str) -> str:
@@ -617,11 +771,16 @@ def _copy_sequence(sequence: Any) -> list[Any]:
 
 
 def _yaml_scalar(value: str) -> str:
-    """Render one YAML scalar without a document-end marker."""
+    """Render one YAML scalar without a document-end marker.
+
+    PyYAML may still append a bare ``...`` line. Only that trailing line is a
+    document end; a literal ``...`` inside the scalar has to stay.
+    """
     dumped = yaml.safe_dump(value, allow_unicode=True, default_style=None, explicit_end=False)
-    # PyYAML may still append document-end markers; strip them so frontmatter stays one document.
-    dumped = dumped.replace("...\n", "\n").removesuffix("...").strip()
-    return dumped
+    lines = dumped.splitlines()
+    if lines and lines[-1] == "...":
+        lines.pop()
+    return "\n".join(lines).strip()
 
 
 def _flow_list(items: Sequence[str]) -> str:
@@ -636,8 +795,12 @@ def _render_frontmatter(skill: DistilledSkill) -> str:
     ]
     if skill.capabilities:
         lines.append(f"capabilities: {_flow_list(skill.capabilities)}")
+    if skill.requires_capabilities:
+        lines.append(f"requires_capabilities: {_flow_list(skill.requires_capabilities)}")
     if skill.requires:
         lines.append(f"requires: {_flow_list(skill.requires)}")
+    if skill.may_require:
+        lines.append(f"may_require: {_flow_list(skill.may_require)}")
     if skill.provides:
         lines.append(f"provides: {_flow_list(skill.provides)}")
     if skill.invalidates:
