@@ -114,7 +114,7 @@ jiuwensymbiosis-eval --suite suite.yaml [--json]
 
 | 字段 | 含义 |
 |---|---|
-| `name` / `kind` | 至少要有一个。列举时按 `next_offset` 翻页（每页 20 条），并把列表返回的 `snapshot_id` 传给 `sim_get_entity_state`。 |
+| `name` / `kind` | 至少要有一个。列举时按 `next_offset` 翻页（每页 20 条，最多 64 页 / 1280 行），并把列表返回的 `snapshot_id` 传给 `sim_get_entity_state`。 |
 | `exists` | 默认 `true`。 |
 | `z_min_mm` / `z_max_mm` | 几何中心高度闭区间，单位毫米。 |
 | `center_mm`（别名 `center`） | 期望几何中心 `[x, y, z]`，单位毫米，必须是有限值。 |
@@ -122,7 +122,7 @@ jiuwensymbiosis-eval --suite suite.yaml [--json]
 
 位姿只读 `center_m`（米）或测试假数据上的 `center_mm`。没有 `center_m` 就判无法判定；不会用作者坐标系里的 `position_m` 顶替。真值里的 NaN、Inf 或非数值记为判定失败（退出码 `2`），不是用法错误。规格本身不合法（未知字段、非法 token、文件里的 `center_mm` 非有限）才是用法错误，退出码 `1`。
 
-`--run-result` 是 JSON 对象，至少含 `{ok: bool}`，也可以直接用 `run_sequence` 的返回值。`--json` 时 stdout 只打 `OutcomeReport`：`{ok, failed, passed}`；日志在 stderr。判定失败时仍然输出这份 JSON，退出码 `2`。
+`--run-result` 是 JSON 文件，内容至少含 `{ok: bool}`。把 `run_sequence` 的返回值写成这个文件即可，不能把返回值对象直接当参数传入。`--json` 时 stdout 只打 `OutcomeReport`：`{ok, failed, passed}`；日志在 stderr。判定失败时仍然输出这份 JSON，退出码 `2`。
 
 mock 真值场景里只有一个名为 `block` 的物体，几何中心在桌面上方 20 mm（边长 40 mm 的立方体）。
 
@@ -139,4 +139,4 @@ mock 真值场景里只有一个名为 `block` 的物体，几何中心在桌面
 | `setup.gripper` | 可选，`held` 或 `clear`。 |
 | `sequence` | 可选动作列表，走 `parse_sequence` / `run_sequence`（不调模型，recovery 关闭）。 |
 
-`--json` 时 stdout 是 `EvalReport`：`{ok, passed, failed, cases}`，每条 case 为 `{name, ok, failed, passed}`。某条用例在构造会话、setup、跑序列或判定时抛错，只记该条失败，其余继续，进程退出码 `2`。随包 mock 导入失败仍是整条命令退出码 `1`。
+`--json` 时 stdout 是 `EvalReport`：`{ok, passed, failed, cases}`，每条 case 为 `{name, ok, failed, passed}`。某条用例在构造会话、setup、跑序列或判定时抛错，只记该条失败，其余继续，进程退出码 `2`。非法套件/checks 规格是加载阶段的用法错误，退出码 `1`，后面的用例不会跑。随包 mock 导入失败仍是整条命令退出码 `1`。

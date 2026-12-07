@@ -116,7 +116,7 @@ Entity fields:
 
 | Field | Meaning |
 |---|---|
-| `name` / `kind` | At least one is required. Listing paginates with `next_offset` (page size 20) and passes the list `snapshot_id` to `sim_get_entity_state`. |
+| `name` / `kind` | At least one is required. Listing paginates with `next_offset` (page size 20, at most 64 pages / 1280 rows) and passes the list `snapshot_id` to `sim_get_entity_state`. |
 | `exists` | Default `true`. |
 | `z_min_mm` / `z_max_mm` | Inclusive height band of the geometric center, millimetres. |
 | `center_mm` (alias `center`) | Expected geometric center `[x, y, z]` in millimetres. Must be finite. |
@@ -124,7 +124,7 @@ Entity fields:
 
 Pose checks read `center_m` (metres) or a fake `center_mm`. Missing `center_m` fails the check; authored `position_m` is not used as a stand-in. NaN, Inf, or non-numeric truth centers fail the check (exit `2`); they are not usage errors. A malformed spec (unknown fields, illegal tokens, non-finite `center_mm` in the file) is usage and exits `1`.
 
-`--run-result` is a JSON object, at least `{ok: bool}`. A `run_sequence` return value is accepted. `--json` prints `OutcomeReport` `{ok, failed, passed}` on stdout (logs on stderr) even when the spec fails.
+`--run-result` is a JSON file whose object is at least `{ok: bool}`. A `run_sequence` return value written into that file is accepted; the object itself is not a CLI argument. `--json` prints `OutcomeReport` `{ok, failed, passed}` on stdout (logs on stderr) even when the spec fails.
 
 The mock truth scene is one object named `block` whose geometric center is 20 mm above the table (40 mm cube).
 
@@ -141,4 +141,4 @@ Exit codes: `0` the spec holds, `2` the judgment failed, `1` usage (bad spec, mi
 | `setup.gripper` | Optional `held` or `clear`. |
 | `sequence` | Optional action list run with `parse_sequence` / `run_sequence` (no model, recovery off). |
 
-`--json` prints `EvalReport` `{ok, passed, failed, cases}` where each case is `{name, ok, failed, passed}`. A case that raises while it is built, set up, run, or judged is a failure of that case; the rest of the suite still runs and the process exits `2`. Import failure of the packaged mock is still exit `1` for the whole command.
+`--json` prints `EvalReport` `{ok, passed, failed, cases}` where each case is `{name, ok, failed, passed}`. A case that raises while its mock session is built, set up, run, or judged is a failure of that case; the rest of the suite still runs and the process exits `2`. A malformed suite or check spec is a usage error at suite load (exit `1`); later cases do not run. Import failure of the packaged mock is still exit `1` for the whole command.

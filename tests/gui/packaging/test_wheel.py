@@ -132,6 +132,36 @@ entry.load()()
         ("jiuwensymbiosis-eval", "--suite"),
     ):
         assert needle in run([sys.executable, "-I", "-c", probe, str(installed), entry])
+    # --help returns before build_mock_session; a real --mock run must import
+    # the packaged helper or the probe would still pass with it missing.
+    checks = tmp_path / "wheel-outcome.yaml"
+    checks.write_text("sequence_ok: false\n", encoding="utf-8")
+    outcome_run = """
+import importlib.metadata
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+root = Path(sys.argv[1])
+user_dir = root.parent / "user"
+Path.home = classmethod(lambda cls: user_dir)
+import jiuwensymbiosis
+assert Path(jiuwensymbiosis.__file__).is_relative_to(root)
+dist = importlib.metadata.distribution("jiuwensymbiosis")
+entry = next(e for e in dist.entry_points if e.name == "jiuwensymbiosis-outcome")
+sys.argv = [entry.name, "--checks", sys.argv[2], "--mock"]
+raise SystemExit(entry.load()())
+"""
+    outcome = subprocess.run(
+        [sys.executable, "-I", "-c", outcome_run, str(installed), str(checks)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    combined = outcome.stdout + outcome.stderr
+    assert outcome.returncode in (0, 2), combined
+    assert "ModuleNotFoundError" not in combined
     env["PYTHONPATH"] = str(installed)
     assert "--gui" in run([sys.executable, "-m", "jiuwensymbiosis.gui", "--help"])
 
