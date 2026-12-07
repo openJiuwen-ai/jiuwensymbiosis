@@ -85,8 +85,9 @@ jiuwensymbiosis-actions --vocabulary [--json]                       # shared act
 jiuwensymbiosis-actions --config configs/cruzr/cruzr.yaml [--json]  # that vocabulary gated to one body
 jiuwensymbiosis-skills  [--json]                                    # skill library + contracts
 jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world state (connects!)
+jiuwensymbiosis-distill SEQUENCE.json --query "<task>" [--write DIR] [--json]
 ```
 
-These three are the machine-readable views a planner / coding agent reads (see [Architecture: two-tier planning](../explanation/architecture.md#two-tier-planning)): what an action is, what a skill's pre-conditions are, and where the current world stands.
+The first three are the machine-readable views a planner / coding agent reads (see [Architecture: two-tier planning](../explanation/architecture.md#two-tier-planning)): what an action is, what a skill's pre-conditions are, and where the current world stands. `jiuwensymbiosis-distill` turns a validated action sequence into a SKILL.md (stdout, or `DIR/<name>/SKILL.md` with `--write`); it does not run after a successful task unless invoked.
 
 With `--json`, stdout contains only the JSON document; import/runtime logs and session-managed child process output go to stderr, so `jiuwensymbiosis-skills --json | jq` works. Without `--json`, third-party terminal logs may share stdout with the table; use `--json` when a program parses the output.

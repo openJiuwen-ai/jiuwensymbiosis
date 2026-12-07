@@ -210,6 +210,7 @@ jiuwensymbiosis-calibrate-eye-to-hand = "scripts.calibrate.eye_to_hand_calib:mai
 jiuwensymbiosis-actions = "jiuwensymbiosis.cli:actions_main"
 jiuwensymbiosis-skills = "jiuwensymbiosis.cli:skills_main"
 jiuwensymbiosis-state = "jiuwensymbiosis.cli:state_main"
+jiuwensymbiosis-distill = "jiuwensymbiosis.cli:distill_main"
 
 [tool.setuptools]
 license-files = ["LICENSE", "Open_Source_Software_Notice.txt"]

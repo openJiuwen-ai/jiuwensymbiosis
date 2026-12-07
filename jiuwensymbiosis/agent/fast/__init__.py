@@ -11,10 +11,18 @@ derives a sequence from the action contracts when it does not — one LLM call f
 the first, a second only when it declines; see ``planner`` for the three
 conditions that route between them.
 
-Add a skill = add a ``SKILL.md`` directory (auto-discovered by the registry) or
-``register_skill_dir(path)``. No Python executor per skill.
+Add a skill = add a ``SKILL.md`` directory (auto-discovered by the registry),
+``register_skill_dir(path)``, or distill a validated sequence with
+``distill_sequence`` / ``jiuwensymbiosis-distill``. No Python executor per skill.
 """
 
+from jiuwensymbiosis.agent.fast.distill import (
+    BUILTIN_SKILL_NAMES,
+    DistilledSkill,
+    DistillError,
+    distill_sequence,
+    write_skill,
+)
 from jiuwensymbiosis.agent.fast.planner import (
     PlanResult,
     compile_sequence,
@@ -64,4 +72,9 @@ __all__ = [
     "DEFAULT_REGISTRY",
     "register_skill",
     "register_skill_dir",
+    "distill_sequence",
+    "write_skill",
+    "DistilledSkill",
+    "DistillError",
+    "BUILTIN_SKILL_NAMES",
 ]

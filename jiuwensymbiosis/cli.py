@@ -244,6 +244,7 @@ def replay_main() -> int:
 #   jiuwensymbiosis-actions --vocabulary [--json]     (no config: the shared vocabulary)
 #   jiuwensymbiosis-skills  [--json]
 #   jiuwensymbiosis-state   --config <yaml> [--json]
+#   jiuwensymbiosis-distill SEQUENCE.json --query TEXT [--write DIR] [--json]
 # ---------------------------------------------------------------------------
 def _introspect_parser(prog: str, description: str, *, needs_config: bool) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog, description=description)
@@ -364,3 +365,10 @@ def state_main(*, resource_manager=None) -> int:
             state = WorldState.snapshot(session).describe()
         introspect.emit(state, introspect.render_state(state), as_json=args.json, stream=out)
         return 0
+
+
+def distill_main() -> int:
+    """Console-script entry: distill a validated sequence into a SKILL.md."""
+    from jiuwensymbiosis.agent.fast.distill import main
+
+    return main()

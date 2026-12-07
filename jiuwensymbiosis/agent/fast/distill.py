@@ -1,0 +1,481 @@
+# coding: utf-8
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""Turn a validated action sequence into a SKILL.md the registry can load.
+
+A successful Tier 2 plan is already a compound action: the same ``requires`` /
+``provides`` / ``invalidates`` / ``invalidates_locations`` a hand-authored skill
+declares can be derived by simulating the sequence with ``api.state`` (the same
+effects ``parse_sequence`` uses). This module does that derivation and writes a
+SKILL.md. It never calls an LLM, and the fast-path success handler does not call
+it — writing is opt-in through ``write_skill`` or ``jiuwensymbiosis-distill``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import logging
+import re
+import sys
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, TextIO
+
+import yaml
+
+from jiuwensymbiosis.api.actions import ACTIONS
+from jiuwensymbiosis.api.decorators import ActionSpec, ToolMeta
+from jiuwensymbiosis.api.state import apply_effects, missing_requirements, validate_tokens
+from jiuwensymbiosis.skills import SKILLS_DIR
+
+logger = logging.getLogger(__name__)
+
+# Built-in catalogue names. Distillation may not reuse them, even in a user directory.
+BUILTIN_SKILL_NAMES: frozenset[str] = frozenset({"visual_pick", "visual_place", "transport"})
+
+_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
+_SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+
+class DistillError(ValueError):
+    """The sequence, query, or write target cannot become a skill."""
+
+
+@dataclass(frozen=True)
+class DistilledSkill:
+    """A derived skill: planning contract plus the sequence it was distilled from."""
+
+    name: str
+    description: str
+    sequence: list[dict[str, Any]]
+    requires: tuple[str, ...] = ()
+    provides: tuple[str, ...] = ()
+    invalidates: tuple[str, ...] = ()
+    invalidates_locations: bool = False
+    capabilities: tuple[str, ...] = ()
+
+    def markdown(self) -> str:
+        """SKILL.md text the registry loader can parse (frontmatter + workflow)."""
+        return f"{_render_frontmatter(self)}\n\n{_render_body(self)}\n"
+
+    def as_dict(self) -> dict[str, Any]:
+        """JSON-able view, including the rendered markdown."""
+        return {
+            "name": self.name,
+            "description": self.description,
+            "requires": list(self.requires),
+            "provides": list(self.provides),
+            "invalidates": list(self.invalidates),
+            "invalidates_locations": self.invalidates_locations,
+            "capabilities": list(self.capabilities),
+            "sequence": self.sequence,
+            "markdown": self.markdown(),
+        }
+
+
+def distill_sequence(
+    query: str,
+    sequence: Any,
+    *,
+    name: str | None = None,
+    allowed_ops: Mapping[str, Any] | Iterable[str] | None = None,
+    special_ops: frozenset[str] | set[str] | None = None,
+) -> DistilledSkill:
+    """Derive a skill contract from ``query`` and a validated action sequence.
+
+    Args:
+        query: the task the sequence solved; becomes the skill description and
+            the default name slug.
+        sequence: a raw action sequence (``list[dict]``), already in the shape
+            ``parse_sequence`` accepts. Empty / malformed / illegal sequences
+            raise ``DistillError``.
+        name: optional skill directory name. Must be a lowercase identifier and
+            must not collide with the built-in skills.
+        allowed_ops: action index (``{name: bound_method}``) or a set of names.
+            ``None`` uses the shared ``ACTIONS`` vocabulary, so distillation
+            needs no robot.
+        special_ops: extra compound ops to authorize. ``None`` authorizes every
+            known special op that actually appears in ``sequence``.
+
+    Returns:
+        A ``DistilledSkill`` whose frontmatter the skill loader can parse.
+
+    Raises:
+        DistillError: empty query, empty/illegal sequence, or a reserved name.
+    """
+    from jiuwensymbiosis.agent.fast.sequence import KNOWN_SPECIAL_OPS, SequenceError, parse_sequence
+
+    description = _one_line(query)
+    if not description:
+        raise DistillError("query must be a non-empty string")
+    raw = _copy_sequence(sequence)
+    if not raw:
+        raise DistillError("sequence must be a non-empty list")
+
+    ops = _ops_with_contracts(allowed_ops)
+    present = _collect_ops(raw)
+    authorized = frozenset(special_ops) if special_ops is not None else (present & KNOWN_SPECIAL_OPS)
+    try:
+        parse_sequence(raw, allowed_ops=ops, special_ops=authorized)
+    except SequenceError as exc:
+        raise DistillError(str(exc)) from exc
+
+    requires, provides, invalidates, invalidates_locations, capabilities = _derive_contract(raw, ops)
+    # The derived pre-conditions must be enough for the same validator that
+    # rejected unmet requires at plan time — otherwise the skill would not compile.
+    try:
+        parse_sequence(raw, allowed_ops=ops, special_ops=authorized, initial_state=requires)
+    except SequenceError as exc:
+        raise DistillError(str(exc)) from exc
+
+    skill_name = _validated_name(name or slugify_skill_name(description))
+    return DistilledSkill(
+        name=skill_name,
+        description=description,
+        sequence=raw,
+        requires=requires,
+        provides=provides,
+        invalidates=invalidates,
+        invalidates_locations=invalidates_locations,
+        capabilities=capabilities,
+    )
+
+
+def write_skill(skill: DistilledSkill, directory: Path | str, *, overwrite: bool = False) -> Path:
+    """Write ``directory/<name>/SKILL.md``. Returns the markdown path.
+
+    Refuses the built-in names and any path inside the packaged ``skills/``
+    directory. Existing user files are refused unless ``overwrite=True``.
+    """
+    catalogue = Path(directory)
+    skill_dir = _protected_skill_dir(catalogue, skill.name)
+    md_path = skill_dir / "SKILL.md"
+    if md_path.exists() and not overwrite:
+        raise DistillError(f"skill {skill.name!r} already exists at {md_path}")
+    catalogue.mkdir(parents=True, exist_ok=True)
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    md_path.write_text(skill.markdown(), encoding="utf-8")
+    return md_path
+
+
+def slugify_skill_name(query: str) -> str:
+    """Map a query to a portable skill directory name."""
+    slug = _SLUG_RE.sub("_", query.lower()).strip("_")
+    slug = re.sub(r"_+", "_", slug)
+    if slug and slug[0].isdigit():
+        slug = f"skill_{slug}"
+    slug = slug[:63].rstrip("_")
+    if _NAME_RE.match(slug or ""):
+        return slug
+    digest = hashlib.sha256(query.encode("utf-8")).hexdigest()[:8]
+    return f"distilled_{digest}"
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Console-script body for ``jiuwensymbiosis-distill``."""
+    args = _parse_args(argv)
+    from jiuwensymbiosis.cli import _machine_output
+
+    with _machine_output(args.json) as out:
+        try:
+            return _run_cli(args, out)
+        except DistillError as exc:
+            logger.error("%s", exc)
+            return 1
+        except (OSError, json.JSONDecodeError, UnicodeError) as exc:
+            logger.error("%s", exc)
+            return 1
+
+
+# --------------------------------------------------------------------------- #
+# CLI
+# --------------------------------------------------------------------------- #
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="jiuwensymbiosis-distill",
+        description="Distill a validated action sequence into a SKILL.md (no LLM).",
+    )
+    parser.add_argument(
+        "sequence",
+        help="JSON file of a sequence (a list, or an object with a 'sequence' key). '-' reads stdin.",
+    )
+    parser.add_argument(
+        "--query",
+        help="Task the sequence solved. Optional when the JSON object already has 'query'.",
+    )
+    parser.add_argument("--name", help="Skill directory name (lowercase identifier).")
+    parser.add_argument(
+        "--write",
+        metavar="DIR",
+        help="Write DIR/<name>/SKILL.md (a catalogue directory for register_skill_dir).",
+    )
+    parser.add_argument("--json", action="store_true", help="Emit JSON instead of markdown.")
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace an existing user SKILL.md at the write path.",
+    )
+    return parser.parse_args(argv)
+
+
+def _run_cli(args: argparse.Namespace, out: TextIO) -> int:
+    payload_query, sequence = load_sequence_file(args.sequence)
+    query = args.query or payload_query
+    if not query:
+        raise DistillError("query is required (--query, or a 'query' field in the JSON object)")
+    skill = distill_sequence(query, sequence, name=args.name)
+    written: Path | None = None
+    if args.write:
+        written = write_skill(skill, args.write, overwrite=args.overwrite)
+    if args.json:
+        payload = skill.as_dict()
+        if written is not None:
+            payload["path"] = str(written)
+        json.dump(payload, out, ensure_ascii=False, indent=2)
+        out.write("\n")
+        return 0
+    if written is not None:
+        print(written, file=out)
+        return 0
+    out.write(skill.markdown())
+    if not skill.markdown().endswith("\n"):
+        out.write("\n")
+    return 0
+
+
+def load_sequence_file(path: str) -> tuple[str | None, list[Any]]:
+    """Read a sequence JSON file (or stdin). Returns ``(query_or_None, sequence)``."""
+    if path == "-":
+        raw_text = sys.stdin.read()
+    else:
+        raw_text = Path(path).read_text(encoding="utf-8")
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise DistillError(f"invalid sequence JSON: {exc}") from exc
+    return _split_payload(data)
+
+
+def _split_payload(data: Any) -> tuple[str | None, list[Any]]:
+    if isinstance(data, list):
+        return None, data
+    if isinstance(data, dict):
+        sequence = data.get("sequence")
+        if not isinstance(sequence, list):
+            raise DistillError("JSON object must contain a list 'sequence'")
+        query = data.get("query")
+        return query if isinstance(query, str) else None, sequence
+    raise DistillError(f"sequence JSON must be a list or an object, got {type(data).__name__}")
+
+
+# --------------------------------------------------------------------------- #
+# Contract derivation
+# --------------------------------------------------------------------------- #
+def _derive_contract(
+    raw: list[Any], ops: Mapping[str, Any]
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool, tuple[str, ...]]:
+    """Simulate the sequence; return requires/provides/invalidates/locations/capabilities."""
+    state: frozenset[str] = frozenset()
+    requires: list[str] = []
+    seen_requires: set[str] = set()
+    ever: set[str] = set()
+    invalidates_locations = False
+    capabilities: list[str] = []
+    seen_caps: set[str] = set()
+
+    for op, params in _iter_ops(raw):
+        meta = _meta_for(op, ops)
+        cap = meta.capability if meta is not None else None
+        if cap and cap not in seen_caps:
+            seen_caps.add(cap)
+            capabilities.append(cap)
+        if meta is not None and meta.invalidates_locations:
+            invalidates_locations = True
+        if meta is None:
+            continue
+        unmet = missing_requirements(state, meta.requires, effector=params.get("effector"))
+        for token in unmet:
+            root = _root_token(token)
+            if root not in seen_requires:
+                seen_requires.add(root)
+                requires.append(root)
+            state = frozenset(state | {token})
+            ever.add(root)
+        ever.update(_root_token(t) for t in state)
+        state = apply_effects(
+            state, provides=meta.provides, invalidates=meta.invalidates, effector=params.get("effector")
+        )
+        ever.update(_root_token(t) for t in state)
+
+    initial = frozenset(requires)
+    final_roots = frozenset(_root_token(t) for t in state)
+    provides = tuple(sorted(final_roots - initial))
+    invalidates = tuple(sorted(ever - final_roots))
+    req = validate_tokens(requires, field="requires", owner="distilled")
+    prov = validate_tokens(provides, field="provides", owner="distilled")
+    inv = validate_tokens(invalidates, field="invalidates", owner="distilled")
+    return req, prov, inv, invalidates_locations, tuple(capabilities)
+
+
+def _iter_ops(raw: Sequence[Any]) -> Iterable[tuple[str, dict[str, Any]]]:
+    """Yield ``(op, params)`` for every action, walking one pass of each loop."""
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        if "loop" in item:
+            loop = item.get("loop")
+            if not isinstance(loop, dict):
+                continue
+            detect = loop.get("detect") or {}
+            if isinstance(detect, dict) and isinstance(detect.get("op"), str):
+                params = detect.get("params") if isinstance(detect.get("params"), dict) else {}
+                yield detect["op"], params
+            body = loop.get("body")
+            if isinstance(body, list):
+                yield from _iter_ops(body)
+            continue
+        op = item.get("op")
+        if isinstance(op, str) and op:
+            params = item.get("params") if isinstance(item.get("params"), dict) else {}
+            yield op, params
+
+
+def _collect_ops(raw: Sequence[Any]) -> set[str]:
+    return {op for op, _params in _iter_ops(raw)}
+
+
+def _root_token(token: str) -> str:
+    """Strip an optional ``:effector`` qualifier so frontmatter stays in the closed vocabulary."""
+    return token.split(":", 1)[0]
+
+
+# --------------------------------------------------------------------------- #
+# Action contracts without a robot
+# --------------------------------------------------------------------------- #
+def _ops_with_contracts(allowed_ops: Mapping[str, Any] | Iterable[str] | None) -> dict[str, Any]:
+    """Vocabulary callables, overlaid with a caller-supplied action index when given."""
+    ops = {name: _callable_for(spec) for name, spec in ACTIONS.items()}
+    if allowed_ops is None:
+        return ops
+    if isinstance(allowed_ops, Mapping):
+        ops.update(allowed_ops)
+        return ops
+    for name in allowed_ops:
+        if name not in ops:
+            ops[name] = _bare_op(name)
+    return ops
+
+
+def _callable_for(spec: ActionSpec) -> Any:
+    def fn(**_kwargs: Any) -> None:
+        return None
+
+    props = {p: {} for p in (spec.params or ())}
+    input_params: dict[str, Any] = {"type": "object", "properties": props}
+    if spec.required_params:
+        input_params["required"] = list(spec.required_params)
+    fn.__tool_meta__ = ToolMeta(spec=spec, input_params=input_params)  # type: ignore[attr-defined]
+    return fn
+
+
+def _bare_op(name: str) -> Any:
+    def fn(**_kwargs: Any) -> None:
+        return None
+
+    fn.__name__ = name
+    return fn
+
+
+def _meta_for(op: str, ops: Mapping[str, Any]) -> ToolMeta | None:
+    fn = ops.get(op)
+    meta = getattr(fn, "__tool_meta__", None)
+    return meta if isinstance(meta, ToolMeta) else None
+
+
+# --------------------------------------------------------------------------- #
+# Names, paths, rendering
+# --------------------------------------------------------------------------- #
+def _validated_name(name: str) -> str:
+    candidate = name.strip()
+    if not _NAME_RE.match(candidate):
+        raise DistillError(
+            f"skill name {name!r} must match {_NAME_RE.pattern} "
+            f"(lowercase identifier, not a path)"
+        )
+    if candidate in BUILTIN_SKILL_NAMES:
+        raise DistillError(f"refusing to overwrite built-in skill {candidate!r}")
+    return candidate
+
+
+def _protected_skill_dir(catalogue: Path, name: str) -> Path:
+    _validated_name(name)
+    packaged = SKILLS_DIR.resolve()
+    skill_dir = (catalogue / name).resolve()
+    if skill_dir.parent == packaged or packaged == skill_dir or packaged in skill_dir.parents:
+        raise DistillError(f"refusing to write into the packaged skills directory ({packaged})")
+    if name in BUILTIN_SKILL_NAMES:
+        raise DistillError(f"refusing to overwrite built-in skill {name!r}")
+    return catalogue / name
+
+
+def _one_line(query: str) -> str:
+    if not isinstance(query, str):
+        return ""
+    return " ".join(query.split())
+
+
+def _copy_sequence(sequence: Any) -> list[Any]:
+    if not isinstance(sequence, list):
+        raise DistillError(f"sequence must be a list, got {type(sequence).__name__}")
+    try:
+        copied = json.loads(json.dumps(sequence))
+    except (TypeError, ValueError) as exc:
+        raise DistillError(f"sequence is not JSON-serializable: {exc}") from exc
+    if not isinstance(copied, list):
+        raise DistillError("sequence must be a list")
+    return copied
+
+
+def _yaml_scalar(value: str) -> str:
+    """Render one YAML scalar without a document-end marker."""
+    dumped = yaml.safe_dump(value, allow_unicode=True, default_style=None, explicit_end=False)
+    # PyYAML may still append document-end markers; strip them so frontmatter stays one document.
+    dumped = dumped.replace("...\n", "\n").removesuffix("...").strip()
+    return dumped
+
+def _flow_list(items: Sequence[str]) -> str:
+    return "[" + ", ".join(items) + "]"
+
+
+def _render_frontmatter(skill: DistilledSkill) -> str:
+    lines = [
+        "---",
+        f"name: {skill.name}",
+        f"description: {_yaml_scalar(skill.description)}",
+    ]
+    if skill.capabilities:
+        lines.append(f"capabilities: {_flow_list(skill.capabilities)}")
+    if skill.requires:
+        lines.append(f"requires: {_flow_list(skill.requires)}")
+    if skill.provides:
+        lines.append(f"provides: {_flow_list(skill.provides)}")
+    if skill.invalidates:
+        lines.append(f"invalidates: {_flow_list(skill.invalidates)}")
+    if skill.invalidates_locations:
+        lines.append("invalidates_locations: true")
+    lines.append("---")
+    return "\n".join(lines)
+
+
+def _render_body(skill: DistilledSkill) -> str:
+    workflow = json.dumps(skill.sequence, ensure_ascii=False, indent=2)
+    return (
+        f"# {skill.name}\n\n"
+        "Distilled from a successful action sequence.\n\n"
+        f"{skill.description}\n\n"
+        "## Workflow\n\n"
+        f"```json\n{workflow}\n```"
+    )
