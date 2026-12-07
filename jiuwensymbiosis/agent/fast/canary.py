@@ -119,11 +119,13 @@ def run_canary(
     return CanaryResult(ok=all(item["ok"] for item in checks), checks=checks)
 
 
-def canary_main(argv: list[str] | None = None) -> int:
+def canary_main(argv: list[str] | None = None, out: TextIO | None = None) -> int:
     """Console-script entry: ``jiuwensymbiosis-canary``.
 
     Exit ``0`` when every gate passes, ``2`` when one fails, ``1`` on usage errors.
     """
+    if out is None:
+        out = sys.stderr
     parser = _Parser(
         prog="jiuwensymbiosis-canary",
         description="Load a skill and check its contract, sequence, capabilities, and name. No model.",
@@ -142,17 +144,17 @@ def canary_main(argv: list[str] | None = None) -> int:
     try:
         args = parser.parse_args(argv)
     except _UsageError as exc:
-        sys.stderr.write(f"error: {exc}\n")
+        out.write(f"error: {exc}\n")
         return EXIT_USAGE
 
     path = Path(args.skill)
     if not path.exists():
-        sys.stderr.write(f"error: not found: {path}\n")
+        out.write(f"error: not found: {path}\n")
         return EXIT_USAGE
 
     from jiuwensymbiosis.cli import _machine_output
 
-    with _machine_output(args.json) as out:
+    with _machine_output(args.json) as report_out:
         try:
             skill_dir, markdown = _source_from_path(path)
             caps = _split_capabilities(args.capabilities)
@@ -163,9 +165,9 @@ def canary_main(argv: list[str] | None = None) -> int:
                 allow_builtin=args.allow_builtin,
             )
         except (OSError, ValueError) as exc:
-            sys.stderr.write(f"error: {exc}\n")
+            out.write(f"error: {exc}\n")
             return EXIT_USAGE
-        _emit(result, as_json=args.json, out=out)
+        _emit(result, as_json=args.json, out=report_out)
         return EXIT_OK if result.ok else EXIT_FAILED
 
 
