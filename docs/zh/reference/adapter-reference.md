@@ -370,3 +370,5 @@ xyz_final, description = apply_xy_correction(
 | Session | `adapters/piper/session.py` | `adapters/so101/session.py` | `adapters/cruzr/session.py` |
 
 Piper 的 30° 倾斜工具、历史嵌套 YAML 和临时 Z 校正都属于机型特例；新适配器只在硬件确有相同约束时复用。工具偏移修复的坐标契约、边界和升级影响见 [Piper 坐标与迁移说明](piper-coordinates.md)。Cruzr 的双臂 + 升降可达性（`Reachability` 覆写）、头/腰双路相机、ROS 2 驱动也属于机型特例，通用机制（`scene3d`/`approach`/`dual_arm` 共享实现）不要复制到别处。
+
+离线 Mock 双臂不在上表里。没有 Cruzr 和 ROS 时，规划和回归用 `jiuwensymbiosis/env/mock_dual_arm.py` 的 `build_mock_dual_arm_session`。它不参加 YAML 适配器发现，也不是已经验收的真机。

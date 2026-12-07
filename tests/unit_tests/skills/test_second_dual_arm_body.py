@@ -17,6 +17,7 @@ to genuinely converge rather than be told that it did.
 
 from __future__ import annotations
 
+import importlib
 import json
 from pathlib import Path
 
@@ -53,6 +54,8 @@ def _skill_text(caps: list[str]) -> str:
 def test_the_body_borrows_nothing_from_an_adapter():
     s = _session()
     assert "adapters" not in Path(mock_dual_arm.__file__).read_text(encoding="utf-8")
+    impl = importlib.import_module(type(s.env).__module__)
+    assert "adapters" not in Path(impl.__file__).read_text(encoding="utf-8")
     origins = {c.__module__ for c in (*type(s.api).__mro__, *type(s.env).__mro__)}
     assert not [m for m in origins if m.startswith("jiuwensymbiosis.adapters")]
 
@@ -131,11 +134,11 @@ def test_one_rgbd_camera_bolted_to_the_base_is_enough_to_search():
     """
     s = _session()
     assert "vision.search" in s.env.capabilities
-    assert s.env.cameras == (None,)              # the plain single-camera default
+    assert s.env.cameras == (None,)  # the plain single-camera default
 
     out = s.api.search_target("crate")
     assert out["found"] is True
-    assert "bearing_rad" in out                  # a direction, which is all searching promises
+    assert "bearing_rad" in out  # a direction, which is all searching promises
     assert "search_target" in _build_action_index(s.api, env=s.env, planner_only=True)
 
 
@@ -161,14 +164,14 @@ def test_a_body_with_no_aimable_camera_searches_by_turning_itself():
     behind = WorldBox("crate", (-1500.0, 0.0, 300.0), (400.0, 500.0, 600.0))
     s = MockDualArmSession([behind])
 
-    assert s.api.locate_for_grasp("crate")["ok"] is False   # nothing in the current view
+    assert s.api.locate_for_grasp("crate")["ok"] is False  # nothing in the current view
 
     out = approach._sweep_for_bearing(s.api, "crate")
 
     assert out["found"] is True
-    assert out["exhaustive"] is True                        # the whole circle was covered
-    assert out["turned_rad"] > math.pi / 2                  # it really did turn to find it
-    assert abs(out["total_bearing"]) < 0.5                  # and ended up roughly facing it
+    assert out["exhaustive"] is True  # the whole circle was covered
+    assert out["turned_rad"] > math.pi / 2  # it really did turn to find it
+    assert abs(out["total_bearing"]) < 0.5  # and ended up roughly facing it
 
 
 def test_a_sweep_that_covered_the_circle_is_not_asked_to_turn_round_again():
@@ -195,8 +198,11 @@ def test_finding_the_target_ends_the_search_and_hands_over_a_measurement():
     s = MockDualArmSession([behind])
 
     out = approach.face_by_sweep(
-        s.api, s.api.locate_for_grasp, "crate",
-        result_key="detection", not_found_reason="object_not_found",
+        s.api,
+        s.api.locate_for_grasp,
+        "crate",
+        result_key="detection",
+        not_found_reason="object_not_found",
     )
 
     assert out["ok"] is True and out["status"] == "acquired"

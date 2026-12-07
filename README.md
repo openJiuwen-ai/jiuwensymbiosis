@@ -93,7 +93,7 @@ with `--gui <key>`.
 | SO-101 | Built-in real adapter | 5-DoF motion, parallel gripper, eye-to-hand RealSense vision | Python 3.12 + `[so101]`; add `[remote,camera]` for HTTP detection and RealSense; run the detector service in `[full]`/`[vision-server]` |
 | Cruzr | Built-in real adapter | Mobile dual-arm (base + lift + waist), paddle grasp, waist/head dual cameras | `[cruzr]`; add `[full]` for vision; requires sourcing the ROS workspace at runtime |
 
-`MockArmEnv` remains available as a built-in in-memory simulation Env and powers `--mock` (Piper only), but it is not a hardware adapter.
+`MockArmEnv` remains available as a built-in in-memory simulation Env and powers `--mock` (Piper only), but it is not a hardware adapter. The offline mobile dual-arm body is `build_mock_dual_arm_session` (`jiuwensymbiosis-actions --mock-dual-arm` lists its action contracts). It is not a real-robot adapter and does not replace Cruzr.
 
 SCARA and suction are supported extension contracts, but this repository does not currently ship a hardware-accepted built-in adapter for them. See the [Feature Matrix](docs/en/reference/feature-matrix.md) for exact activation conditions.
 

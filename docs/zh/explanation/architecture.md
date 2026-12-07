@@ -113,7 +113,7 @@ capabilities = frozenset(
 
 这些能力描述不同维度，适配器按实际支持情况组合。能力名称本身不保证某个任务可执行：任务还需要对应动作、满足前置条件，并提供必要的传感器和模型数据。
 
-`MockArmEnv` 和 `build_mock_model` 可用于无硬件、无真实 LLM 的逻辑验证。当前 `examples/run_task.py --mock` 的硬件替身仅针对 Piper 路径，并强制使用 `stepagent`；新适配器需提供自己的测试替身。
+`MockArmEnv` 和 `build_mock_model` 可用于无硬件、无真实 LLM 的逻辑验证。当前 `examples/run_task.py --mock` 的硬件替身仅针对 Piper 路径，并强制使用 `stepagent`；新适配器需提供自己的测试替身。没有 Cruzr 和 ROS 时，移动双臂的规划与回归用 `build_mock_dual_arm_session`（`jiuwensymbiosis/env/mock_dual_arm.py`），它不是 YAML 里的真机适配器。
 
 ## 四、API 层：动作契约与 `@implements`
 

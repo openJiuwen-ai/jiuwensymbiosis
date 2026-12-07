@@ -17,37 +17,38 @@
 
 ## 2. 内置硬件适配器矩阵
 
-| 特性 | MockArm | Piper | SO-101 | Cruzr |
-|---|---|---|---|---|
-| 定位 | 内存 4-DoF 仿真臂 | AgileX Piper 6-DoF CAN 机械臂 | LeRobot SO-101 5-DoF 欠驱动机械臂 | Cruzr 移动双臂（底盘 + 升降 + 腰部） |
-| 会话入口 | `MockArmEnv` + Mock Api/Model | `build_piper_session` | `build_so101_session` | `build_cruzr_session` |
-| 笛卡尔运动 | ✅ 内存位姿 | ✅ `goto_xyzr`（工具尖端 XYZ/R，标定倾角） | ✅ XYZ + 最佳努力姿态 IK | — |
-| 关节运动 | — | ✅ 六关节 | ✅ 五个机械臂关节 | ✅ 双臂（named joint，弧度） |
-| 实时伺服 | ✅ 仿真 sink | ✅ `servo_to_tip`/`servo_to_flange`（fast path 伺服 op 驱动） | ✅ `servo_to_tip`/`servo_to_flange`（fast path 伺服 op 驱动） | — |
-| 移动底盘 | — | — | — | ✅ `navigate_relative`/`rotate_base`/`drive_arc`；连续 `base_servo` |
-| 升降 / 腰部 | — | — | — | ✅ `set_lift_pose`/`lift_to_clearance`/`turn_waist` |
-| 目标接近 | — | — | — | ✅ `approach_for_grasp`/`approach_for_place`（`motion.goal`） |
-| 双臂协同 | — | — | — | ✅ `dual_arm_grasp`/`dual_arm_place`（`motion.dual_arm`） |
-| 平行夹爪 | ✅ 仿真状态 | ✅ 两态开合，宽度/力由配置控制 | ✅ 百分比两态，带保守接触判断 | — |
-| 夹板夹取 | — | — | — | ✅ `grasp.paddle`（双夹板各夹一面，接触力确认） |
-| 吸盘 | — | — | — | — |
-| RGB | ✅ 合成图像 | ◐ 腕部 RealSense | ◐ 桌面 RealSense D405 | ✅ 腰部 + 头部双路 |
-| 深度 | ◐ 测试场景可生成，但不声明 `vision.depth` | ◐ 相机启用时 | ◐ 相机启用时 | ✅ 腰部 RGBD |
-| 开放词汇检测 | ✅ 测试/仿真路径 | ◐ 相机 + 检测服务 | ◐ 相机 + 检测服务 | ◐ 相机 + 检测服务 |
-| 主动搜索 | — | — | — | ✅ `vision.search` + `search_target`（当前朝向检查头/腰相机并报方位） |
-| 相机安装模型 | 合成场景 | eye-in-hand | eye-to-hand | eye-to-hand（腰部 + 头部随动） |
-| 手眼变换 | 测试几何 | `T_base_flange(live) @ T_flange_cam` | 固定 `T_base_cam` | 实时 `T_base_cam`（TF 查找，静态标定回退；头部按关节实时算） |
-| 可达性（URDF） | — | — | — | ✅ `planning.reachability`（双臂 + 自适应升降判据） |
-| HTTP 检测服务 | — | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` |
-| 本地托管检测子进程（sidecar） | — | ◐ 仅 `mode: local` | ◐ 仅 `mode: local` | ◐ 仅 `mode: local` |
-| 主要可选依赖 | `dev`（测试） | `piper`；HTTP 客户端 `remote`；RealSense `camera` | Python 3.12 + `so101`；HTTP 客户端 `remote`；RealSense `camera` | `cruzr`；HTTP 客户端 `remote`；运行时需 source ROS 工作区 |
-| 配置目录 | 测试或示例内构造 | `configs/piper/` | `configs/so101/` | `configs/cruzr/` |
+| 特性 | MockArm | Piper | SO-101 | Cruzr | 离线 Mock 双臂 |
+|---|---|---|---|---|---|
+| 定位 | 内存 4-DoF 仿真臂 | AgileX Piper 6-DoF CAN 机械臂 | LeRobot SO-101 5-DoF 欠驱动机械臂 | Cruzr 移动双臂（底盘 + 升降 + 腰部） | 内存移动双臂，无 Cruzr / ROS；供规划与回归，不是已验收真机 |
+| 会话入口 | `MockArmEnv` + Mock Api/Model | `build_piper_session` | `build_so101_session` | `build_cruzr_session` | `build_mock_dual_arm_session` |
+| 笛卡尔运动 | ✅ 内存位姿 | ✅ `goto_xyzr`（工具尖端 XYZ/R，标定倾角） | ✅ XYZ + 最佳努力姿态 IK | — | — |
+| 关节运动 | — | ✅ 六关节 | ✅ 五个机械臂关节 | ✅ 双臂（named joint，弧度） | — |
+| 实时伺服 | ✅ 仿真 sink | ✅ `servo_to_tip`/`servo_to_flange`（fast path 伺服 op 驱动） | ✅ `servo_to_tip`/`servo_to_flange`（fast path 伺服 op 驱动） | — | — |
+| 移动底盘 | — | — | — | ✅ `navigate_relative`/`rotate_base`/`drive_arc`；连续 `base_servo` | ✅ `navigate_relative`/`rotate_base`（内存位姿，无连续伺服） |
+| 升降 / 腰部 | — | — | — | ✅ `set_lift_pose`/`lift_to_clearance`/`turn_waist` | ✅ `set_lift_pose`/`lift_to_clearance`/`turn_waist` |
+| 目标接近 | — | — | — | ✅ `approach_for_grasp`/`approach_for_place`（`motion.goal`） | ✅ `approach_for_grasp`/`approach_for_place`（`motion.goal`） |
+| 双臂协同 | — | — | — | ✅ `dual_arm_grasp`/`dual_arm_place`（`motion.dual_arm`） | ✅ `dual_arm_grasp`/`dual_arm_place`（`motion.dual_arm`） |
+| 平行夹爪 | ✅ 仿真状态 | ✅ 两态开合，宽度/力由配置控制 | ✅ 百分比两态，带保守接触判断 | — | — |
+| 夹板夹取 | — | — | — | ✅ `grasp.paddle`（双夹板各夹一面，接触力确认） | ✅ `grasp.paddle`（内存判定，无实测接触力） |
+| 吸盘 | — | — | — | — | — |
+| RGB | ✅ 合成图像 | ◐ 腕部 RealSense | ◐ 桌面 RealSense D405 | ✅ 腰部 + 头部双路 | ✅ 合成图像 |
+| 深度 | ◐ 测试场景可生成，但不声明 `vision.depth` | ◐ 相机启用时 | ◐ 相机启用时 | ✅ 腰部 RGBD | ✅ 声明 `vision.depth`，射线求交 |
+| 开放词汇检测 | ✅ 测试/仿真路径 | ◐ 相机 + 检测服务 | ◐ 相机 + 检测服务 | ◐ 相机 + 检测服务 | ✅ 按物体名匹配合成场景，不访问检测服务 |
+| 主动搜索 | — | — | — | ✅ `vision.search` + `search_target`（当前朝向检查头/腰相机并报方位） | ✅ `vision.search` + `search_target` |
+| 相机安装模型 | 合成场景 | eye-in-hand | eye-to-hand | eye-to-hand（腰部 + 头部随动） | 合成前视 RGB-D，装在底盘上 |
+| 手眼变换 | 测试几何 | `T_base_flange(live) @ T_flange_cam` | 固定 `T_base_cam` | 实时 `T_base_cam`（TF 查找，静态标定回退；头部按关节实时算） | 测试几何 |
+| 可达性（URDF） | — | — | — | ✅ `planning.reachability`（双臂 + 自适应升降判据） | — |
+| HTTP 检测服务 | — | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` | — |
+| 本地托管检测子进程（sidecar） | — | ◐ 仅 `mode: local` | ◐ 仅 `mode: local` | ◐ 仅 `mode: local` | — |
+| 主要可选依赖 | `dev`（测试） | `piper`；HTTP 客户端 `remote`；RealSense `camera` | Python 3.12 + `so101`；HTTP 客户端 `remote`；RealSense `camera` | `cruzr`；HTTP 客户端 `remote`；运行时需 source ROS 工作区 | 核心安装即可 |
+| 配置目录 | 测试或示例内构造 | `configs/piper/` | `configs/so101/` | `configs/cruzr/` | 代码构造，无 YAML 适配器 |
 
 视觉条件有一处实现差异：
 
 - Piper Env 的类级能力包含视觉，`camera_serial` 未配置时不会创建相机；运行视觉任务仍必须提供相机、标定和检测服务。
 - SO-101 根据 `camera_serial` 生成实例能力；未配置相机时不会声明视觉能力，已连接 Driver 若报告相机不可用还会进一步收窄能力。配置了相机但启动失败时，连接按 fail-closed 处理。
 - Cruzr 声明腰部 + 头部双路相机与深度；与其他正式适配器共用 `detector.mode` 和 HTTP 客户端。
+- 离线 Mock 双臂用合成前视 RGB-D 覆盖 `vision.depth` / `vision.detection` / `vision.search`，不声明 `vision.camera`，也不接 HTTP 检测。它能跑 `motion.base` / `motion.lift` / `motion.waist` / `motion.goal` / `motion.dual_arm` / `grasp.paddle`，给没有 Cruzr 和 ROS 时的规划、回归用。会话入口是 `build_mock_dual_arm_session`，`jiuwensymbiosis-actions --mock-dual-arm` 列出动作契约。这不是已经验收过的真机适配器，Cruzr 列的含义不变。
 
 三个适配器的检测配置缺省为 `disabled`。`local` 表示由 Session 管理的本地托管子进程
 （sidecar）；`remote` 表示外部管理的 HTTP 推理服务，包含独立运行在 `localhost` 的服务。
@@ -63,30 +64,30 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 
 能力轴**正交、可自由组合**：运动（cartesian/joint/servo/base/base_servo/lift/waist/goal/dual_arm）、传感（camera/depth/detection/search/eye_to_hand）、末端（parallel/suction/paddle）、规划（reachability）各是各的。
 
-| Capability | 框架接口 | 动作（`ActionSpec`） | MockArm | Piper | SO-101 | Cruzr |
-|---|---|---|---|---|---|---|
-| `motion.cartesian` | `CartesianDriver` | `goto_xyzr`、`goto_pose`、`move_direction`、`get_pose`、`get_home_pose` | ✅ | ✅ | ✅ | — |
-| `motion.joint` | `JointDriver`/`NamedJointDriver` | `move_joint`、`move_named_joint`、`get_joint_positions` | — | ✅ | ✅ | ✅ |
-| `motion.tool_pose` | Genesis planner | `move_tool_poses` | — | — | — | — |
-| `motion.servo` | `ServoDriver` + fast controller hook | —（无独立公共动作，由 fast path 实时伺服 op 驱动） | ✅ | ✅ | ✅ | — |
-| `motion.base` | Env 动词 `navigate_relative`/`navigate_arc` | `navigate_relative`、`rotate_base`、`drive_arc` | — | — | — | ✅ |
-| `motion.base_servo` | Env 动词 `start_base_drive` 等 | —（连续底盘驱动原语） | — | — | — | ✅ |
-| `motion.lift` | Env 动词 `set_lifter` | `set_lift_pose`、`lift_to_clearance` | — | — | — | ✅ |
-| `motion.waist` | Env 动词 `turn_waist` | `turn_waist` | — | — | — | ✅ |
-| `motion.goal` | `motion/approach`、`motion/target_approach` 与导航契约 | `approach_for_grasp`、`approach_for_place`、`approach_target`、`navigate_to_pose`、`navigate_to_entity` | — | — | — | ✅ |
-| `motion.dual_arm` | `motion/dual_arm` | `dual_arm_grasp`、`dual_arm_place` | — | — | — | ✅ |
-| `grasp.parallel` | `GripperDriver` | `open_gripper`、`close_gripper` | ✅ | ✅ | ✅ | — |
-| `grasp.paddle` | 本体 `dual_arm_grasp` | —（经 `dual_arm_grasp` 实现） | — | — | — | ✅ |
-| `grasp.suction` | `SuctionDriver` | `activate_suction`、`deactivate_suction` | — | — | — | — |
-| `vision.camera` | `grab_rgb`/`grab_calibrated_frame` | `get_image`、`pixel_to_base_xyz` | ✅ | ◐ | ◐ | ✅ |
-| `vision.depth` | `grab_calibrated_frame` | —（不单独生成动作） | — | ◐ | ◐ | ✅ |
-| `vision.detection` | 标定 `CameraFrame` + 检测器钩子 + `perception/scene3d` | `get_grasp_info_simple`、`locate_for_grasp`、`locate_for_place`、`analyze_scene`、`locate_target` | ✅ | ◐ | ◐ | ◐ |
-| `vision.eye_to_hand` | 相机安装标记 | —（不生成独立动作） | — | — | ◐ | — |
-| `vision.search` | `motion/approach.search_target` | `search_target` | — | — | — | ✅ |
-| `planning.reachability` | `Reachability`（派生） | —（规划期判据） | — | — | — | ✅ |
-| `sorting.command` | 词表和适配器扩展点 | —（无内置通用工具） | — | — | — | — |
-| `speech.tts` | 词表标记；语音前端独立提供 TTS | —（无内置机器人动作） | — | — | — | — |
-| `simulation.truth` | 显式仿真快照契约 | `sim_list_entities`、`sim_get_robot_state`、`sim_get_entity_state` | — | — | — | — |
+| Capability | 框架接口 | 动作（`ActionSpec`） | MockArm | Piper | SO-101 | Cruzr | 离线 Mock 双臂 |
+|---|---|---|---|---|---|---|---|
+| `motion.cartesian` | `CartesianDriver` | `goto_xyzr`、`goto_pose`、`move_direction`、`get_pose`、`get_home_pose` | ✅ | ✅ | ✅ | — | — |
+| `motion.joint` | `JointDriver`/`NamedJointDriver` | `move_joint`、`move_named_joint`、`get_joint_positions` | — | ✅ | ✅ | ✅ | — |
+| `motion.tool_pose` | Genesis planner | `move_tool_poses` | — | — | — | — | — |
+| `motion.servo` | `ServoDriver` + fast controller hook | —（无独立公共动作，由 fast path 实时伺服 op 驱动） | ✅ | ✅ | ✅ | — | — |
+| `motion.base` | Env 动词 `navigate_relative`/`navigate_arc` | `navigate_relative`、`rotate_base`、`drive_arc` | — | — | — | ✅ | ✅ |
+| `motion.base_servo` | Env 动词 `start_base_drive` 等 | —（连续底盘驱动原语） | — | — | — | ✅ | — |
+| `motion.lift` | Env 动词 `set_lifter` | `set_lift_pose`、`lift_to_clearance` | — | — | — | ✅ | ✅ |
+| `motion.waist` | Env 动词 `turn_waist` | `turn_waist` | — | — | — | ✅ | ✅ |
+| `motion.goal` | `motion/approach`、`motion/target_approach` 与导航契约 | `approach_for_grasp`、`approach_for_place`、`approach_target`、`navigate_to_pose`、`navigate_to_entity` | — | — | — | ✅ | ✅ |
+| `motion.dual_arm` | `motion/dual_arm` | `dual_arm_grasp`、`dual_arm_place` | — | — | — | ✅ | ✅ |
+| `grasp.parallel` | `GripperDriver` | `open_gripper`、`close_gripper` | ✅ | ✅ | ✅ | — | — |
+| `grasp.paddle` | 本体 `dual_arm_grasp` | —（经 `dual_arm_grasp` 实现） | — | — | — | ✅ | ✅ |
+| `grasp.suction` | `SuctionDriver` | `activate_suction`、`deactivate_suction` | — | — | — | — | — |
+| `vision.camera` | `grab_rgb`/`grab_calibrated_frame` | `get_image`、`pixel_to_base_xyz` | ✅ | ◐ | ◐ | ✅ | — |
+| `vision.depth` | `grab_calibrated_frame` | —（不单独生成动作） | — | ◐ | ◐ | ✅ | ✅ |
+| `vision.detection` | 标定 `CameraFrame` + 检测器钩子 + `perception/scene3d` | `get_grasp_info_simple`、`locate_for_grasp`、`locate_for_place`、`analyze_scene`、`locate_target` | ✅ | ◐ | ◐ | ◐ | ✅ |
+| `vision.eye_to_hand` | 相机安装标记 | —（不生成独立动作） | — | — | ◐ | — | — |
+| `vision.search` | `motion/approach.search_target` | `search_target` | — | — | — | ✅ | ✅ |
+| `planning.reachability` | `Reachability`（派生） | —（规划期判据） | — | — | — | ✅ | — |
+| `sorting.command` | 词表和适配器扩展点 | —（无内置通用工具） | — | — | — | — | — |
+| `speech.tts` | 词表标记；语音前端独立提供 TTS | —（无内置机器人动作） | — | — | — | — | — |
+| `simulation.truth` | 显式仿真快照契约 | `sim_list_entities`、`sim_get_robot_state`、`sim_get_entity_state` | — | — | — | — | — |
 
 新增目标感知/接近和导航动作目前提供契约及共享算法，生产绑定后续接入；现有本体标记
 不代表已支持这些新动作，详见 [RGB-D 绑定前提](robot-api.md#rgb-d-目标定位与接近)。
@@ -160,7 +161,7 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 | 浏览器 GUI | ◐ | `pip install -e ".[gui]"`；`jiuwensymbiosis-gui --gui workbench`，默认 `127.0.0.1:8770`；`--list-guis` 列出已安装插件 |
 | 语音前端 | ◐ | 远程使用 `.[remote,voice-io]`；ASR 默认 disabled，TTS 默认 null；本地 FunASR/ChatTTS 显式可选 |
 | 手眼标定 | ◐ | `pip install -e ".[calib,piper]"` 或 `.[calib,so101]` |
-| 动作/技能/状态自省 | ✅ | `jiuwensymbiosis-actions` / `-skills` / `-state` |
+| 动作/技能/状态自省 | ✅ | `jiuwensymbiosis-actions` / `-skills` / `-state`；`--mock-dual-arm` 列出离线双臂动作契约 |
 | Trace 回放 | ✅ | `jiuwensymbiosis-replay` |
 | 核心测试 | ✅ | `pip install -e ".[dev]"`；`make test-core` |
 | GUI 测试 | ◐ | `pip install -e ".[dev,gui]"`；`make test-gui` |
@@ -176,5 +177,6 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 - [`api/actions.py`](../../../jiuwensymbiosis/api/actions.py)：动作词表（`ActionSpec`）；
 - [`adapters/_common/capability_spec.py`](../../../jiuwensymbiosis/adapters/_common/capability_spec.py)：能力→动作映射；
 - [Piper Env](../../../jiuwensymbiosis/adapters/piper/env.py)、[SO-101 Env](../../../jiuwensymbiosis/adapters/so101/env.py)、[Cruzr Env](../../../jiuwensymbiosis/adapters/cruzr/env.py)：适配器声明；
+- [离线 Mock 双臂](../../../jiuwensymbiosis/env/mock_dual_arm.py)：无硬件移动双臂，不参加 YAML 适配器发现；
 - [`agent/config.py`](../../../jiuwensymbiosis/agent/config.py) 与 [`agent/builder.py`](../../../jiuwensymbiosis/agent/builder.py)：执行和 Rail 开关；
 - [`pyproject.toml`](../../../pyproject.toml)：Python、可选依赖和 CLI 入口。

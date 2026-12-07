@@ -378,3 +378,5 @@ Common validation outcomes (the validator prints numbered Chinese messages; thes
 | Session | `adapters/piper/session.py` | `adapters/so101/session.py` | `adapters/cruzr/session.py` |
 
 Piper's 30° tilted tool, historical nested YAML, and temporary Z correction are body-specific; a new adapter should reuse them only when the hardware genuinely has the same constraint. See [Piper Coordinates and Migration](piper-coordinates.md) for the tool-offset fix's coordinate contract, bounds, and upgrade impact. Cruzr's dual-arm + lift reachability (`Reachability` override), head/waist dual cameras, and ROS 2 driver are also body-specific — the generic mechanisms (`scene3d`/`approach`/`dual_arm` shared implementations) must not be copied elsewhere.
+
+The offline mock dual-arm is not in the table above. When Cruzr and ROS are absent, planning and regression use `build_mock_dual_arm_session` in `jiuwensymbiosis/env/mock_dual_arm.py`. It is not selected by YAML adapter discovery and it is not an accepted real robot.

@@ -83,10 +83,11 @@ The GUI's 「工具 → 手眼标定」 wizard drives these same workflows and a
 ```bash
 jiuwensymbiosis-actions --vocabulary [--json]                       # shared action vocabulary (no robot)
 jiuwensymbiosis-actions --config configs/cruzr/cruzr.yaml [--json]  # that vocabulary gated to one body
+jiuwensymbiosis-actions --mock-dual-arm [--json]                    # offline mock dual-arm contracts (no hardware, no config)
 jiuwensymbiosis-skills  [--json]                                    # skill library + contracts
 jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world state (connects!)
 ```
 
-These three are the machine-readable views a planner / coding agent reads (see [Architecture: two-tier planning](../explanation/architecture.md#two-tier-planning)): what an action is, what a skill's pre-conditions are, and where the current world stands.
+These three are the machine-readable views a planner / coding agent reads (see [Architecture: two-tier planning](../explanation/architecture.md#two-tier-planning)): what an action is, what a skill's pre-conditions are, and where the current world stands. `--mock-dual-arm` reads no config and connects to no hardware; it builds the offline mock dual-arm and prints the action contracts that body implements.
 
 With `--json`, stdout contains only the JSON document; import/runtime logs and session-managed child process output go to stderr, so `jiuwensymbiosis-skills --json | jq` works. Without `--json`, third-party terminal logs may share stdout with the table; use `--json` when a program parses the output.

@@ -113,7 +113,7 @@ The capability vocabulary is defined in `env/base.py`:
 
 These capabilities describe different dimensions and are combined according to actual support. A capability name alone does not guarantee that a task can run: the task also needs corresponding actions, satisfied preconditions, and the necessary sensor and model data.
 
-`MockArmEnv` and `build_mock_model` support logic checks without hardware or a real LLM. The hardware substitute in `examples/run_task.py --mock` currently supports only the Piper path and forces `stepagent`; new adapters need their own test doubles.
+`MockArmEnv` and `build_mock_model` support logic checks without hardware or a real LLM. The hardware substitute in `examples/run_task.py --mock` currently supports only the Piper path and forces `stepagent`; new adapters need their own test doubles. Without Cruzr and ROS, mobile dual-arm planning and regression use `build_mock_dual_arm_session` (`jiuwensymbiosis/env/mock_dual_arm.py`). That entry is not a YAML real-robot adapter.
 
 ## 4. API layer: action contracts and `@implements`
 

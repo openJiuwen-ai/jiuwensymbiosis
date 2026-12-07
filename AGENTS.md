@@ -59,6 +59,7 @@ jiuwensymbiosis-run --config configs/piper/piper.yaml --mock --query "<任务>"
 # instead of adapter source or SKILL.md prose (see the architecture guide's two-tier planning section, docs/zh/explanation/architecture.md)
 jiuwensymbiosis-actions --vocabulary [--json]                       # the SHARED action vocabulary (no robot)
 jiuwensymbiosis-actions --config configs/cruzr/cruzr.yaml [--json]  # that vocabulary, gated to one body
+jiuwensymbiosis-actions --mock-dual-arm [--json]                    # offline mock dual-arm contracts (no hardware)
 jiuwensymbiosis-skills  [--json]                                    # skill library + contracts
 jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world state (connects!)
 
@@ -318,7 +319,8 @@ jiuwensymbiosis/          # Main package
                           #   decorators.py (ActionSpec + ToolMeta), @implements,
                           #   defaults.py (generic forwarders), reachability.py (planning-time judge),
                           #   state.py (state vocabulary), memory.py (ExecutionMemory), world_state.py
-  env/                    # BaseRobotEnv, MockArmEnv, KNOWN_CAPABILITIES, protocol.py (driver Protocols)
+  env/                    # BaseRobotEnv, MockArmEnv, MockDualArmEnv (offline mobile dual-arm),
+                          #   KNOWN_CAPABILITIES, protocol.py (driver Protocols)
   tools/                  # build_robot_tools, RobotControlTool, InProcessCodeTool
   rails/                  # SafetyRail, RecoveryRail, VisualFeedbackRail, DiagnosisRail
   skills/                 # Built-in SKILL.md files (visual_pick, visual_place, transport)
