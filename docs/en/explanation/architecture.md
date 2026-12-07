@@ -237,8 +237,8 @@ This diagram expands `fastagent` planning in [stage B of the complete task lifec
 
 ![Two-tier planning: execute a validated skill composition, or fall back to action composition under defined conditions](../../images/architecture-planning.en.svg)
 
-1. **Skill composition (Tier 1, `compile_sequence`)**: selects capability-filtered skills and expands them into a flat action sequence. If the first generated sequence passes validation, this compilation stage needs only one LLM request.
-2. **Action composition (Tier 2, `compose_actions`)**: generates a sequence directly from available actions and their contracts. It takes over under three conditions: no skills are available; Tier 1 returns an explicit empty sequence; or Tier 1 still produces no valid sequence after correction retries.
+1. **Skill composition (Tier 1, `compile_sequence`)**: selects capability-filtered skills and expands them into a flat action sequence. A library no larger than the recall cap (default 8) is passed through unchanged. A larger library is cut to a lexical shortlist for the task before the model sees it. If the first generated sequence passes validation, this compilation stage needs only one LLM request.
+2. **Action composition (Tier 2, `compose_actions`)**: generates a sequence directly from available actions and their contracts. It takes over when the library is empty, the capability gate removes every skill, recall keeps nothing, Tier 1 returns an explicit empty sequence, or Tier 1 still produces no valid sequence after correction retries. The first three reasons stay distinct, so a non-empty library is not reported as empty.
 3. **Sequence validation (`parse_sequence`)**: both tiers use the validator. Validation failures are fed back to the model for correction; if Tier 2 still cannot produce a valid sequence, planning fails.
 
 Task parsing, planning retries, and runtime replanning may add model calls, so one compilation request does not mean one model call for the entire task. Automatically saving successful sequences as new SKILL.md files is not implemented.

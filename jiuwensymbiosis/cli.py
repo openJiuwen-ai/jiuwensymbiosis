@@ -243,6 +243,7 @@ def replay_main() -> int:
 #   jiuwensymbiosis-actions --config <yaml> [--json]
 #   jiuwensymbiosis-actions --vocabulary [--json]     (no config: the shared vocabulary)
 #   jiuwensymbiosis-skills  [--json]
+#   jiuwensymbiosis-skills  --recall TASK [--recall-k N] [--json]
 #   jiuwensymbiosis-state   --config <yaml> [--json]
 # ---------------------------------------------------------------------------
 def _introspect_parser(prog: str, description: str, *, needs_config: bool) -> argparse.ArgumentParser:
@@ -334,12 +335,45 @@ def actions_main() -> int:
 
 def skills_main() -> int:
     """Console-script entry: print the skill library's planning view."""
-    args = _introspect_parser(
+    parser = _introspect_parser(
         "jiuwensymbiosis-skills", "Print the registered skills and their planning contracts.", needs_config=False
-    ).parse_args()
+    )
+    parser.add_argument(
+        "--recall",
+        metavar="TASK",
+        help="Rank registered skills against this task and print the shortlist with scores. No model call.",
+    )
+    parser.add_argument(
+        "--recall-k",
+        type=int,
+        default=None,
+        help="Maximum skills to print with --recall (default 8).",
+    )
+    args = parser.parse_args()
     with _machine_output(args.json) as out:
         from jiuwensymbiosis import introspect
 
+        if args.recall is not None:
+            from jiuwensymbiosis.agent.fast.recall import (
+                DEFAULT_RECALL_K,
+                render_recall,
+                score_skill,
+                select_skills,
+            )
+            from jiuwensymbiosis.agent.fast.registry import DEFAULT_REGISTRY
+
+            k = DEFAULT_RECALL_K if args.recall_k is None else args.recall_k
+            chosen = select_skills(args.recall, DEFAULT_REGISTRY.skills_markdown(), k=k)
+            payload = [
+                {
+                    "name": skill["name"],
+                    "score": round(score_skill(args.recall, skill), 4),
+                    "description": skill.get("description", ""),
+                }
+                for skill in chosen
+            ]
+            introspect.emit(payload, render_recall(payload), as_json=args.json, stream=out)
+            return 0
         skills = introspect.skill_contracts()
         introspect.emit(skills, introspect.render_skills(skills), as_json=args.json, stream=out)
         return 0

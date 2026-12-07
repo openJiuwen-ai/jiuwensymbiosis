@@ -60,6 +60,7 @@ jiuwensymbiosis-run --config configs/piper/piper.yaml --mock --query "<任务>"
 jiuwensymbiosis-actions --vocabulary [--json]                       # the SHARED action vocabulary (no robot)
 jiuwensymbiosis-actions --config configs/cruzr/cruzr.yaml [--json]  # that vocabulary, gated to one body
 jiuwensymbiosis-skills  [--json]                                    # skill library + contracts
+jiuwensymbiosis-skills  --recall "task" [--recall-k N] [--json]     # lexical shortlist with scores (no model)
 jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world state (connects!)
 
 # Run the existing workbench through the unified GUI launcher
@@ -193,8 +194,8 @@ Full fields and mode restrictions: [Agent configuration](docs/zh/reference/agent
 
 `agent/fast/planner.py:plan_task` turns a task into one flat action sequence, then `run_sequence` executes it with **no per-step LLM call**:
 
-- **Tier 1 — skill composition** (`compile_sequence`): given the world state and the capability-filtered skill library, pick the skills *and* expand their workflows into a flat sequence in **one** inference. The happy path therefore costs exactly one LLM round trip.
-- **Tier 2 — action composition** (`compose_actions`): no SKILL.md at all — derive a sequence from the action contracts (`requires`/`provides`/location freshness) alone. It takes over on exactly three **decidable** conditions, never on the model's say-so: (1) no skill survives the capability gate, (2) Tier 1 returns an explicit empty array (it is instructed to when nothing fits), (3) Tier 1 exhausts its correction retries — which subsumes "the chosen skills' pre-conditions cannot hold from the current state", since `parse_sequence` rejects that expansion and feeds the reason back.
+- **Tier 1 — skill composition** (`compile_sequence`): given the world state and the capability-filtered skill library, pick the skills *and* expand their workflows into a flat sequence in **one** inference. The happy path therefore costs exactly one LLM round trip. When more skills survive the gate than `recall_k` (default 8), `plan_task` first keeps a lexical shortlist (`agent/fast/recall.py`); a smaller library is passed through whole. `recall=False` disables the cut.
+- **Tier 2 — action composition** (`compose_actions`): no SKILL.md at all — derive a sequence from the action contracts (`requires`/`provides`/location freshness) alone. It takes over on decidable conditions, never on the model's say-so: (1) nothing is offered to Tier 1 — the library is empty, the capability gate removed every skill, or recall kept nothing (those three reasons stay distinct), (2) Tier 1 returns an explicit empty array (it is instructed to when nothing fits), (3) Tier 1 exhausts its correction retries — which subsumes "the chosen skills' pre-conditions cannot hold from the current state", since `parse_sequence` rejects that expansion and feeds the reason back.
 - **`parse_sequence`** (`agent/fast/sequence.py`) is the safety net between them: it simulates the state forward, checks `requires ⊆ state`, validates every `<bind>.field` against the producing op's `returns`, and names *which action would produce* a missing pre-condition so the compiler's retry loop can self-correct. It rejects unmet pre-conditions, **not** orderings — any permutation that type-checks is accepted.
 - **Runtime re-planning** (`runner.py`): before each step the runner re-measures `WorldState` and re-plans (capped by `max_replans`) when the world *contradicts* the next step's pre-conditions. Contradiction, not absence — a body that cannot report a token is ignorant, not falsified, and treating ignorance as falsehood would re-plan forever.
 
