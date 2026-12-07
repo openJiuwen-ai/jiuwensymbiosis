@@ -92,7 +92,7 @@ def _tokens(text: str) -> set[str]:
         for index, _char in enumerate(compact):
             found.add(compact[index])
             if index + 1 < len(compact):
-                found.add(compact[index : index + 2])
+                found.add(compact[slice(index, index + 2)])
     return found
 
 
@@ -103,7 +103,7 @@ def _brief(markdown: str) -> str:
         end = text.find("\n---", 3)
         if end != -1:
             newline = text.find("\n", end + 4)
-            text = "" if newline == -1 else text[newline + 1 :]
+            text = "" if newline == -1 else text[slice(newline + 1, None)]
     lines: list[str] = []
     for raw in text.splitlines():
         stripped = raw.strip()
