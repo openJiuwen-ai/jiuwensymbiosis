@@ -74,6 +74,42 @@ def test_non_list_sequence_is_rejected():
         distill_sequence("pick", {"op": "home"})
 
 
+def test_track_detect_contributes_special_op_capabilities():
+    skill = distill_sequence(
+        "keep the cup in view",
+        [{"op": "track_detect", "params": {"object_name": "cup"}, "bind": "obj"}],
+    )
+    assert skill.capabilities == ()
+    assert skill.requires_capabilities == ("motion.servo", "vision.detection")
+
+
+def test_track_grasp_contributes_special_op_capabilities():
+    skill = distill_sequence(
+        "track and grasp the cup",
+        [{"op": "track_grasp", "params": {"object_name": "cup", "approach_mm": 50}, "bind": "obj"}],
+    )
+    assert skill.capabilities == ()
+    assert skill.requires_capabilities == ("motion.servo", "vision.detection", "vision.eye_to_hand")
+    # grasp.* stays out: the runtime gate is OR (parallel or suction).
+
+
+def test_track_grasp_keeps_action_capabilities():
+    skill = distill_sequence(
+        "track grasp then close",
+        [
+            {"op": "track_grasp", "params": {"object_name": "cup", "approach_mm": 50}, "bind": "obj"},
+            {"op": "close_gripper"},
+        ],
+    )
+    assert skill.capabilities == ()
+    assert skill.requires_capabilities == (
+        "motion.servo",
+        "vision.detection",
+        "vision.eye_to_hand",
+        "grasp.parallel",
+    )
+
+
 def test_unknown_op_is_rejected():
     with pytest.raises(DistillError, match="unknown op"):
         distill_sequence("fly", [{"op": "fly_to_moon"}])

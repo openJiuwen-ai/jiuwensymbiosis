@@ -41,6 +41,7 @@ from jiuwensymbiosis.agent.fast.registry import (
 from jiuwensymbiosis.agent.fast.runner import TrackingConfig, run_sequence
 from jiuwensymbiosis.agent.fast.sequence import (
     KNOWN_SPECIAL_OPS,
+    SPECIAL_OP_CAPABILITIES,
     TRACK_DETECT,
     TRACK_GRASP,
     ActionStep,
@@ -63,6 +64,7 @@ __all__ = [
     "TRACK_DETECT",
     "TRACK_GRASP",
     "KNOWN_SPECIAL_OPS",
+    "SPECIAL_OP_CAPABILITIES",
     # planning tiers (plan_task drives both; exposed for tests and distillation)
     "compile_sequence",
     "compose_actions",

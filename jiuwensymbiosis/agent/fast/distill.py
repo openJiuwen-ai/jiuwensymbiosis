@@ -347,6 +347,15 @@ class _Facts:
         if meta.invalidates_locations:
             self.invalidates_locations = True
 
+    def note_op(self, op: str, meta: ToolMeta | None) -> None:
+        from jiuwensymbiosis.agent.fast.sequence import SPECIAL_OP_CAPABILITIES
+
+        self.note(meta)
+        for cap in SPECIAL_OP_CAPABILITIES.get(op, ()):
+            if cap and cap not in self.seen_caps:
+                self.seen_caps.add(cap)
+                self.requires_capabilities.append(cap)
+
     def record(self, token: str) -> None:
         """Remember one unmet precondition: root for frontmatter, raw token for the re-check."""
         root = _root_token(token)
@@ -452,7 +461,7 @@ def _walk(
             continue
         op, params = step
         meta = _meta_for(op, ops)
-        facts.note(meta)
+        facts.note_op(op, meta)
         if meta is None:
             continue
         effector = params.get("effector")
@@ -514,7 +523,7 @@ def _branch_loop(
     effector: Any = None
     if parts.detect_op is not None:
         meta = _meta_for(parts.detect_op, ops)
-        facts.note(meta)
+        facts.note_op(parts.detect_op, meta)
         effector = parts.detect_params.get("effector")
         if meta is not None:
             unmet = missing_requirements(aligned, meta.requires, effector=effector)

@@ -57,6 +57,15 @@ TRACK_DETECT = "track_detect"
 TRACK_GRASP = "track_grasp"
 KNOWN_SPECIAL_OPS = frozenset({TRACK_DETECT, TRACK_GRASP})
 
+# Capabilities a distilled sequence must require when it uses these runner ops.
+# track_grasp also needs some grasp.* capability at run time, but that gate is
+# OR (grasp.parallel or grasp.suction), so it cannot go into
+# requires_capabilities, which is requires-all.
+SPECIAL_OP_CAPABILITIES: dict[str, tuple[str, ...]] = {
+    TRACK_DETECT: ("motion.servo", "vision.detection"),
+    TRACK_GRASP: ("motion.servo", "vision.detection", "vision.eye_to_hand"),
+}
+
 # Fields ``normalize_detection`` synthesises on top of whatever the action returned.
 # They are always addressable, so field checking must not reject them.
 _SYNTHETIC_BINDING_FIELDS = frozenset({"x", "y", "z"})
