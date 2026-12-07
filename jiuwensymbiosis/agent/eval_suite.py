@@ -23,6 +23,7 @@ from jiuwensymbiosis.agent.outcome import (
     EXIT_FAILED,
     EXIT_OK,
     EXIT_USAGE,
+    MockSessionUnavailable,
     _Parser,
     _UsageError,
     build_mock_session,
@@ -102,7 +103,7 @@ def eval_main(argv: list[str] | None = None) -> int:
     try:
         args = parser.parse_args(argv)
     except _UsageError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        sys.stderr.write(f"error: {exc}\n")
         return EXIT_USAGE
 
     from jiuwensymbiosis.cli import _machine_output
@@ -110,8 +111,8 @@ def eval_main(argv: list[str] | None = None) -> int:
     with _machine_output(args.json) as out:
         try:
             report = run_suite(args.suite)
-        except (OSError, ValueError, json.JSONDecodeError, yaml.YAMLError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
+        except (MockSessionUnavailable, OSError, ValueError, yaml.YAMLError) as exc:
+            sys.stderr.write(f"error: {exc}\n")
             return EXIT_USAGE
         _emit(report, as_json=args.json, out=out)
         return EXIT_OK if report.ok else EXIT_FAILED
@@ -124,10 +125,10 @@ def _emit(report: EvalReport, *, as_json: bool, out: Any) -> None:
         return
     for case in report.cases:
         mark = "PASS" if case["ok"] else "FAIL"
-        print(f"{mark} {case['name']}", file=out)
+        out.write(f"{mark} {case['name']}\n")
         for line in case["failed"]:
-            print(f"  - {line}", file=out)
-    print(f"{report.passed} passed, {report.failed} failed", file=out)
+            out.write(f"  - {line}\n")
+    out.write(f"{report.passed} passed, {report.failed} failed\n")
 
 
 def _read_suite(path: Path) -> Any:
@@ -176,14 +177,15 @@ def _canonical_case(item: Any, index: int) -> dict[str, Any]:
 def _run_case(case: Mapping[str, Any]) -> dict[str, Any]:
     name = str(case["name"])
     checks = case["checks"]
+    # Import failure is a usage error for the whole command, not one case.
+    session = build_mock_session(with_truth=any(spec.get("entity") for spec in checks))
     try:
-        session = build_mock_session(with_truth=any(spec.get("entity") for spec in checks))
         _apply_setup(session, case.get("setup") or {})
         run_result = _run_sequence(session, case.get("sequence"))
+        report = evaluate_outcome(session, checks, run_result=run_result)
     except Exception as exc:  # noqa: BLE001 - one case must not abort the suite
-        logger.warning("[eval] case %s failed before outcome: %s", name, exc)
+        logger.warning("[eval] case %s failed: %s", name, exc)
         return {"name": name, "ok": False, "failed": [f"{type(exc).__name__}: {exc}"], "passed": []}
-    report = evaluate_outcome(session, checks, run_result=run_result)
     return {"name": name, "ok": report.ok, "failed": report.failed, "passed": report.passed}
 
 

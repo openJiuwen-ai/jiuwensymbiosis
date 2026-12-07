@@ -27,12 +27,8 @@ from typing import Any
 
 import yaml
 
-from jiuwensymbiosis.api.state import UnknownStateToken, validate_tokens
+from jiuwensymbiosis.api.state import validate_tokens
 from jiuwensymbiosis.api.world_state import current_tokens
-from jiuwensymbiosis.env.mock import MockArmEnv
-from jiuwensymbiosis.utils.logging import get_logger
-
-logger = get_logger(__name__)
 
 EXIT_OK = 0
 EXIT_USAGE = 1
@@ -45,9 +41,8 @@ _MOCK_BLOCK_CENTER_MM = (0.0, 0.0, 20.0)
 _MOCK_BLOCK_SIZE_MM = (40.0, 40.0, 40.0)
 
 _SPEC_KEYS = frozenset({"name", "require_tokens", "forbid_tokens", "sequence_ok", "entity", "checks"})
+_BODY_KEYS = frozenset({"require_tokens", "forbid_tokens", "sequence_ok", "entity"})
 _ENTITY_KEYS = frozenset({"name", "kind", "exists", "z_min_mm", "z_max_mm", "center_mm", "center", "tolerance_mm"})
-
-_MOCK_TRUTH_API: type | None = None
 
 
 class _UsageError(Exception):
@@ -118,7 +113,9 @@ def load_checks(source: Any) -> list[dict[str, Any]]:
     YAML and JSON paths are both accepted (``.json`` is parsed as JSON; anything
     else as YAML, which also accepts JSON). Returns a list of canonical specs.
     A single mapping becomes a one-element list. A document may wrap the spec
-    under a ``checks`` key.
+    under a ``checks`` key, with an optional ``name``. ``checks`` combined with
+    ``require_tokens``, ``forbid_tokens``, ``sequence_ok``, or ``entity`` is a
+    ValueError: those fields must not be accepted and then ignored.
 
     Raises:
         ValueError: the document is not a legal spec.
@@ -131,36 +128,40 @@ def load_checks(source: Any) -> list[dict[str, Any]]:
     return [_canonical_spec(item, index=index) for index, item in enumerate(_split_specs(data))]
 
 
+class MockSessionUnavailable(Exception):
+    """The packaged in-memory mock cannot be imported. A usage error, exit 1."""
+
+
+def _import_mock_builder() -> Any:
+    from jiuwensymbiosis.testing.outcome_session import build_outcome_mock_session
+
+    return build_outcome_mock_session
+
+
 def build_mock_session(*, with_truth: bool = False) -> Any:
-    """In-memory ``MockArmEnv`` + ``MockApi`` session for the outcome CLI and eval.
+    """In-memory ``MockArmEnv`` session for the outcome CLI and eval.
 
     When ``with_truth`` is set, the env advertises ``simulation.truth`` and the
     api serves one inline block named ``block`` (center 20 mm above the table).
-    A :class:`tests.mocks.mock_scene.MockScene` with the same cube is attached
-    so observation and truth describe one object.
+    A scene with the same cube is attached so observation and truth describe
+    one object. The builder ships in :mod:`jiuwensymbiosis.testing` and does
+    not import the tests tree.
+
+    Raises:
+        MockSessionUnavailable: the packaged helper cannot be imported.
     """
-    from jiuwensymbiosis.agent.session import RobotSession
-    from tests.mocks.mock_api import MockApi
-
-    if not with_truth:
-        env = MockArmEnv()
-        return RobotSession(env=env, api=MockApi(env), name="outcome-mock")
-
-    from tests.mocks.mock_scene import MockObject, MockScene
-
-    scene = MockScene(
-        objects=[
-            MockObject(
-                name=_MOCK_BLOCK_NAME,
-                base_xy_mm=(_MOCK_BLOCK_CENTER_MM[0], _MOCK_BLOCK_CENTER_MM[1]),
-                size_mm=_MOCK_BLOCK_SIZE_MM,
-                color=(200, 80, 40),
-            )
-        ]
-    )
-    env = _MockTruthEnv(scene=scene)
-    api = _mock_truth_type()(env, [_mock_block_entity()])
-    return RobotSession(env=env, api=api, name="outcome-mock")
+    try:
+        builder = _import_mock_builder()
+        return builder(
+            with_truth=with_truth,
+            block_name=_MOCK_BLOCK_NAME,
+            center_mm=_MOCK_BLOCK_CENTER_MM,
+            size_mm=_MOCK_BLOCK_SIZE_MM,
+        )
+    except ImportError as exc:
+        raise MockSessionUnavailable(
+            f"in-memory mock session is unavailable in this install ({type(exc).__name__}: {exc})"
+        ) from exc
 
 
 def outcome_main(argv: list[str] | None = None) -> int:
@@ -173,10 +174,10 @@ def outcome_main(argv: list[str] | None = None) -> int:
     try:
         args = parser.parse_args(argv)
     except _UsageError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        sys.stderr.write(f"error: {exc}\n")
         return EXIT_USAGE
     if not args.mock:
-        print("error: pass --mock to evaluate against an in-memory MockArm session", file=sys.stderr)
+        sys.stderr.write("error: pass --mock to evaluate against an in-memory MockArm session\n")
         return EXIT_USAGE
 
     from jiuwensymbiosis.cli import _machine_output
@@ -187,17 +188,11 @@ def outcome_main(argv: list[str] | None = None) -> int:
             run_result = _load_run_result(args.run_result) if args.run_result else None
             session = build_mock_session(with_truth=_needs_truth(specs))
             report = evaluate_outcome(session, specs, run_result=run_result)
-        except (OSError, ValueError, json.JSONDecodeError, yaml.YAMLError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
+        except (MockSessionUnavailable, OSError, ValueError, yaml.YAMLError) as exc:
+            sys.stderr.write(f"error: {exc}\n")
             return EXIT_USAGE
         _emit_report(report, as_json=args.json, out=out)
         return EXIT_OK if report.ok else EXIT_FAILED
-
-
-class _MockTruthEnv(MockArmEnv):
-    """Mock arm whose scene is allowed to answer ``simulation.truth`` queries."""
-
-    capabilities = frozenset(set(MockArmEnv.capabilities) | {"simulation.truth"})
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -213,7 +208,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mock",
         action="store_true",
-        help="Build a MockArmEnv + MockApi session. Required; entity checks attach simulation.truth.",
+        help="Build an in-memory MockArm session. Required; entity checks attach simulation.truth.",
     )
     parser.add_argument(
         "--run-result",
@@ -228,11 +223,11 @@ def _emit_report(report: OutcomeReport, *, as_json: bool, out: Any) -> None:
         json.dump(report.as_dict(), out, ensure_ascii=False, indent=2)
         out.write("\n")
         return
-    print("PASS" if report.ok else "FAIL", file=out)
+    out.write("PASS\n" if report.ok else "FAIL\n")
     for line in report.passed:
-        print(f"  + {line}", file=out)
+        out.write(f"  + {line}\n")
     for line in report.failed:
-        print(f"  - {line}", file=out)
+        out.write(f"  - {line}\n")
 
 
 def _load_run_result(path: str) -> Any:
@@ -260,12 +255,32 @@ def _read_structured(path: Path) -> Any:
         raise ValueError(f"invalid checks YAML: {exc}") from exc
 
 
+def _peel_checks(item: Any, where: str) -> Any:
+    """Unwrap a pure ``checks`` wrapper. Reject one mixed with other spec keys.
+
+    A document may be ``{"checks": <spec or list>, "name": ...}``. The same
+    shape inside a list is unwrapped here. ``checks`` next to
+    ``require_tokens`` / ``forbid_tokens`` / ``sequence_ok`` / ``entity`` used
+    to be stored and ignored; that is a ValueError.
+    """
+    for _ in range(8):
+        if not isinstance(item, Mapping) or "checks" not in item:
+            return item
+        combined = sorted(_BODY_KEYS & set(item))
+        if combined:
+            prefix = "" if where == "checks" else f"{where}: "
+            listed = ", ".join(combined)
+            raise ValueError(f"{prefix}checks cannot be combined with {listed}")
+        inner = item.get("checks")
+        if isinstance(inner, Mapping) and "name" in item and "name" not in inner:
+            inner = {**inner, "name": item.get("name")}
+        item = inner
+    raise ValueError(f"{where}: checks wrapper is nested too deeply")
+
+
 def _split_specs(data: Any) -> list[Any]:
-    if isinstance(data, dict) and "checks" in data and not (_SPEC_KEYS & (set(data) - {"checks", "name"})):
-        inner = data["checks"]
-        if isinstance(inner, dict) and "name" in data and "name" not in inner:
-            inner = {**inner, "name": data["name"]}
-        data = inner
+    if isinstance(data, dict) and "checks" in data:
+        data = _peel_checks(data, "checks")
     if isinstance(data, dict):
         items: list[Any] = [data]
     elif isinstance(data, list):
@@ -281,6 +296,9 @@ def _canonical_spec(item: Any, *, index: int) -> dict[str, Any]:
     where = f"checks[{index}]" if index else "checks"
     if not isinstance(item, Mapping):
         raise ValueError(f"{where} must be a mapping, got {type(item).__name__}")
+    item = _peel_checks(item, where)
+    if not isinstance(item, Mapping):
+        raise ValueError(f"{where}.checks must be a mapping, got {type(item).__name__}")
     unknown = sorted(set(item) - _SPEC_KEYS)
     if unknown:
         raise ValueError(f"{where} has unknown field(s) {unknown}")
@@ -311,10 +329,7 @@ def _token_list(raw: Any, *, field: str, owner: str) -> list[str]:
         return []
     if isinstance(raw, str) or not isinstance(raw, list) or not all(isinstance(token, str) for token in raw):
         raise ValueError(f"{owner}.{field} must be a list of strings")
-    try:
-        validated = validate_tokens(raw, field=field, owner=owner)
-    except UnknownStateToken:
-        raise
+    validated = validate_tokens(raw, field=field, owner=owner)
     seen: list[str] = []
     for token in validated:
         if token not in seen:
@@ -610,106 +625,11 @@ def _compare_pose(
         passed.append(f"{prefix}entity {label}: center within {tolerance} mm")
 
 
-def _mock_block_entity() -> dict[str, Any]:
-    cx, cy, cz = (axis / 1000.0 for axis in _MOCK_BLOCK_CENTER_MM)
-    sx, sy, sz = (axis / 1000.0 for axis in _MOCK_BLOCK_SIZE_MM)
-    return {
-        "entity_id": _MOCK_BLOCK_NAME,
-        "name": _MOCK_BLOCK_NAME,
-        "kind": "object",
-        "category": None,
-        "dynamic": False,
-        "collision": False,
-        "position_m": [cx, cy, 0.0],
-        "center_m": [cx, cy, cz],
-        "bounds_m": [[cx - sx / 2, cy - sy / 2, 0.0], [cx + sx / 2, cy + sy / 2, sz]],
-        "frame": "world",
-    }
-
-
-def _mock_truth_type() -> type:
-    """MockApi subclass that serves the inline block. Built lazily so imports stay light."""
-    global _MOCK_TRUTH_API
-    if _MOCK_TRUTH_API is not None:
-        return _MOCK_TRUTH_API
-    from jiuwensymbiosis.api.actions import SIM_GET_ENTITY_STATE, SIM_LIST_ENTITIES, implements
-    from tests.mocks.mock_api import MockApi
-
-    class MockTruthApi(MockApi):
-        """MockApi plus ``simulation.truth`` reads over a fixed entity table."""
-
-        def __init__(self, env: MockArmEnv, entities: list[dict[str, Any]]) -> None:
-            super().__init__(env)
-            self._truth_entities = entities
-
-        @implements(SIM_LIST_ENTITIES)
-        def sim_list_entities(
-            self, query: str = "", kind: str = "", limit: int = 20, offset: int = 0, snapshot_id: str = ""
-        ) -> dict[str, Any]:
-            return _list_truth(
-                self._truth_entities, query=query, kind=kind, limit=limit, offset=offset, snapshot_id=snapshot_id
-            )
-
-        @implements(SIM_GET_ENTITY_STATE)
-        def sim_get_entity_state(self, entity_id: str, frame: str = "world", snapshot_id: str = "") -> dict[str, Any]:
-            return _get_truth(self._truth_entities, entity_id, frame=frame, snapshot_id=snapshot_id)
-
-    _MOCK_TRUTH_API = MockTruthApi
-    return _MOCK_TRUTH_API
-
-
-def _truth_envelope(snapshot_id: str, frame: str = "world") -> dict[str, Any]:
-    return {
-        "source": "simulation_ground_truth",
-        "scene_instance_id": "outcome-mock",
-        "reset_generation": 0,
-        "snapshot_id": snapshot_id or "outcome-mock",
-        "step": 0,
-        "sim_time": 0.0,
-        "captured_at": 0.0,
-        "frame": frame,
-        "units": {"length": "m", "angle": "rad", "time": "s"},
-    }
-
-
-def _list_truth(
-    entities: Sequence[Mapping[str, Any]],
-    *,
-    query: str,
-    kind: str,
-    limit: int,
-    offset: int,
-    snapshot_id: str,
-) -> dict[str, Any]:
-    folded = str(query or "").casefold()
-    rows = [
-        {key: entity.get(key) for key in ("entity_id", "name", "kind", "category", "dynamic", "collision")}
-        for entity in entities
-        if (not folded or folded in str(entity.get("name") or "").casefold())
-        and (not kind or kind == entity.get("kind"))
-    ]
-    start = offset if isinstance(offset, int) and offset >= 0 else 0
-    count = limit if isinstance(limit, int) and limit > 0 else len(rows)
-    page = rows[start : start + count]
-    return {**_truth_envelope(snapshot_id), "entities": page, "total": len(rows), "next_offset": None}
-
-
-def _get_truth(
-    entities: Sequence[Mapping[str, Any]], entity_id: str, *, frame: str, snapshot_id: str
-) -> dict[str, Any]:
-    if frame not in {"world", "base"}:
-        raise ValueError("frame_must_be_world_or_base")
-    for entity in entities:
-        if entity.get("entity_id") == entity_id:
-            # The inline scene has no mobile base, so the base frame equals world.
-            return {**_truth_envelope(snapshot_id, frame), "entity": dict(entity)}
-    raise ValueError("unknown_entity_id")
-
-
 __all__ = [
     "EXIT_FAILED",
     "EXIT_OK",
     "EXIT_USAGE",
+    "MockSessionUnavailable",
     "OutcomeReport",
     "build_mock_session",
     "evaluate_outcome",

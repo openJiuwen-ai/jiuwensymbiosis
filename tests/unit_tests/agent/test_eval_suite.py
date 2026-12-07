@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from jiuwensymbiosis.agent import eval_suite as eval_suite_mod
 from jiuwensymbiosis.agent.eval_suite import eval_main, load_suite, run_suite
 
 
@@ -36,6 +37,70 @@ def test_setup_and_sequence_are_judged_on_the_mock() -> None:
     )
     assert report.ok, report.cases
     assert report.passed == 3 and report.failed == 0
+
+
+def test_forbid_token_present_fails_the_case() -> None:
+    report = run_suite(
+        [
+            {
+                "name": "held-is-forbidden",
+                "setup": {"gripper": "held"},
+                "checks": {"forbid_tokens": ["payload.held"]},
+            }
+        ]
+    )
+    assert not report.ok
+    assert report.failed == 1
+    assert any("forbid token payload.held is present" in line for line in report.cases[0]["failed"])
+
+
+def test_judgement_exception_fails_that_case_only(monkeypatch, tmp_path, capsys) -> None:
+    real = eval_suite_mod.evaluate_outcome
+
+    def flaky(session, checks, run_result=None):
+        specs = checks if isinstance(checks, list) else [checks]
+        if any(isinstance(spec, dict) and spec.get("require_tokens") == ["payload.held"] for spec in specs):
+            raise RuntimeError("truth reader broke")
+        return real(session, checks, run_result=run_result)
+
+    monkeypatch.setattr(eval_suite_mod, "evaluate_outcome", flaky)
+    suite = tmp_path / "suite.yaml"
+    suite.write_text(
+        "- name: boom\n"
+        "  checks:\n"
+        "    require_tokens: [payload.held]\n"
+        "    sequence_ok: false\n"
+        "- name: clear\n"
+        "  setup:\n"
+        "    gripper: clear\n"
+        "  checks:\n"
+        "    require_tokens: [payload.clear]\n"
+        "    sequence_ok: false\n",
+        encoding="utf-8",
+    )
+    code = eval_main(["--suite", str(suite)])
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "Traceback" not in captured.out
+    assert "Traceback" not in captured.err
+    assert "FAIL boom" in captured.out
+    assert "PASS clear" in captured.out
+    assert "1 passed, 1 failed" in captured.out
+
+
+def test_eval_mock_import_failure_is_a_usage_error(monkeypatch, tmp_path, capsys) -> None:
+    def broken() -> None:
+        raise ImportError("no outcome_session")
+
+    monkeypatch.setattr("jiuwensymbiosis.agent.outcome._import_mock_builder", broken)
+    suite = tmp_path / "suite.yaml"
+    suite.write_text("- name: one\n  checks: {}\n", encoding="utf-8")
+    code = eval_main(["--suite", str(suite)])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "unavailable" in captured.err
+    assert "Traceback" not in captured.err
+    assert "Traceback" not in captured.out
 
 
 def test_failed_case_is_reported_and_does_not_raise() -> None:

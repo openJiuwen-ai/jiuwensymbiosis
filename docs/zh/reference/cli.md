@@ -96,6 +96,6 @@ jiuwensymbiosis-outcome --checks checks.yaml --mock [--run-result run.json] [--j
 jiuwensymbiosis-eval --suite suite.yaml [--json]
 ```
 
-`jiuwensymbiosis-outcome` 用一份声明式规格判断内存中的 MockArm 会话：必须出现和不得出现的状态 token、可选的 `sequence_ok`（只有带了 `--run-result` 才检查），以及规格里写了 `entity` 时的实体是否存在、位姿是否接近。mock 真值场景里只有一个名为 `block` 的物体，几何中心在桌面上方 20 mm。规格成立退出码 `0`，判定失败 `2`，用法错误 `1`。
+`jiuwensymbiosis-outcome` 用一份声明式规格判断内存中的 MockArm 会话：必须出现和不得出现的状态 token、可选的 `sequence_ok`（只有带了 `--run-result` 才检查），以及规格里写了 `entity` 时的实体是否存在、位姿是否接近。mock 真值场景里只有一个名为 `block` 的物体，几何中心在桌面上方 20 mm。文件可以用 `checks` 包一层规格（可再带 `name`）。`checks` 若和 `require_tokens`、`forbid_tokens`、`sequence_ok` 或 `entity` 同时出现，算用法错误，这些字段不会被静默丢掉。规格成立退出码 `0`，判定失败 `2`，用法错误 `1`。随包的 mock 辅助导入失败同样是退出码 `1`。
 
-`jiuwensymbiosis-eval` 跑一组 mock 用例（`name`、`checks`、可选 `setup.gripper` 为 `held` 或 `clear`、可选确定性 `sequence`），打印通过/失败计数。不调用模型。退出码约定相同。`--json` 时报告在 stdout，日志在 stderr。
+`jiuwensymbiosis-eval` 跑一组 mock 用例（`name`、`checks`、可选 `setup.gripper` 为 `held` 或 `clear`、可选确定性 `sequence`），打印通过/失败计数。不调用模型。退出码约定相同。某一条用例在判定时抛错，记为该用例失败，其余用例继续，进程退出码是 `2` 不是 `1`。`--json` 时报告在 stdout，日志在 stderr。

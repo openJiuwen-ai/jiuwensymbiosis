@@ -6,12 +6,14 @@
 from __future__ import annotations
 
 import json
+import tomllib
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from jiuwensymbiosis.agent.fast.runner import direct_executor
-from jiuwensymbiosis.agent.outcome import evaluate_outcome, load_checks, outcome_main
+from jiuwensymbiosis.agent.outcome import build_mock_session, evaluate_outcome, load_checks, outcome_main
 from jiuwensymbiosis.agent.session import RobotSession
 from jiuwensymbiosis.api.actions import SIM_GET_ENTITY_STATE, SIM_LIST_ENTITIES, implements
 from jiuwensymbiosis.env.mock import MockArmEnv
@@ -70,6 +72,14 @@ def _cup_session() -> RobotSession:
     return RobotSession(env=env, api=_TruthApi(env, entities), name="truth")
 
 
+def test_forbid_token_fails_when_the_token_is_present() -> None:
+    session = make_mock_session()
+    assert direct_executor(session.api)("close_gripper", {})["ok"]
+    report = evaluate_outcome(session, {"forbid_tokens": ["payload.held"]})
+    assert not report.ok
+    assert any("forbid token payload.held is present" in line for line in report.failed)
+
+
 def test_tokens_follow_mock_gripper_open_and_close() -> None:
     session = make_mock_session()
     run = direct_executor(session.api)
@@ -116,6 +126,29 @@ def test_entity_pose_and_existence() -> None:
     assert kind.ok, kind.failed
 
 
+def test_entity_mismatches_fail_with_a_readable_reason() -> None:
+    session = _cup_session()
+
+    present = evaluate_outcome(session, {"entity": {"name": "cup", "exists": False}})
+    assert not present.ok
+    assert any("expected absent" in line and "found" in line for line in present.failed)
+
+    too_low = evaluate_outcome(session, {"entity": {"name": "cup", "z_min_mm": 80, "z_max_mm": 120}})
+    assert not too_low.ok
+    assert any("below" in line and "z_min_mm" in line for line in too_low.failed)
+
+    too_high = evaluate_outcome(session, {"entity": {"name": "cup", "z_min_mm": 0, "z_max_mm": 10}})
+    assert not too_high.ok
+    assert any("above" in line and "z_max_mm" in line for line in too_high.failed)
+
+    off_center = evaluate_outcome(
+        session,
+        {"entity": {"name": "cup", "center_mm": [0, 0, 0], "tolerance_mm": 1}},
+    )
+    assert not off_center.ok
+    assert any("tolerance" in line and "center" in line for line in off_center.failed)
+
+
 def test_entity_check_fails_without_simulation_truth() -> None:
     session = make_mock_session()
     report = evaluate_outcome(session, {"entity": {"name": "cup", "exists": True}})
@@ -159,6 +192,40 @@ def test_missing_session_parts_fail_without_raising() -> None:
     no_env = evaluate_outcome(_NoEnv(), {"forbid_tokens": ["payload.held"]})
     assert not no_env.ok
     assert any("env" in line for line in no_env.failed)
+
+
+def test_checks_key_cannot_be_combined_with_other_spec_keys() -> None:
+    wrapped = load_checks({"name": "pick", "checks": {"require_tokens": ["payload.clear"]}})
+    assert wrapped[0]["name"] == "pick"
+    assert wrapped[0]["require_tokens"] == ["payload.clear"]
+
+    several = load_checks(
+        {
+            "checks": [
+                {"require_tokens": ["payload.clear"]},
+                {"forbid_tokens": ["payload.stowed"]},
+            ]
+        }
+    )
+    assert several[0]["require_tokens"] == ["payload.clear"]
+    assert several[1]["forbid_tokens"] == ["payload.stowed"]
+
+    with pytest.raises(ValueError, match="checks cannot be combined with"):
+        load_checks(
+            {
+                "checks": {"require_tokens": ["payload.clear"]},
+                "forbid_tokens": ["payload.held"],
+            }
+        )
+    with pytest.raises(ValueError, match="checks cannot be combined with"):
+        load_checks(
+            [
+                {
+                    "require_tokens": ["payload.clear"],
+                    "checks": {"forbid_tokens": ["payload.held"]},
+                }
+            ]
+        )
 
 
 def test_illegal_checks_raise() -> None:
@@ -225,3 +292,48 @@ def test_cli_mock_pass_fail_and_usage(tmp_path, capsys) -> None:
     assert outcome_main([]) == 1
     assert outcome_main(["--checks", str(checks)]) == 1
     assert outcome_main(["--checks", str(tmp_path / "missing.yaml"), "--mock"]) == 1
+
+
+def test_packaged_mock_session_serves_the_block() -> None:
+    session = build_mock_session(with_truth=True)
+    listed = session.api.sim_list_entities(query="block")
+    assert listed["entities"][0]["name"] == "block"
+    observation = session.env.get_observation()
+    assert observation.rgb.shape == (480, 640, 3)
+    assert observation.depth.shape == (480, 640)
+
+
+def test_mock_import_failure_is_a_usage_error(monkeypatch, tmp_path, capsys) -> None:
+    def broken() -> None:
+        raise ImportError("no outcome_session")
+
+    monkeypatch.setattr("jiuwensymbiosis.agent.outcome._import_mock_builder", broken)
+    checks = tmp_path / "checks.yaml"
+    checks.write_text("sequence_ok: false\n", encoding="utf-8")
+    code = outcome_main(["--checks", str(checks), "--mock"])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "unavailable" in captured.err
+    assert "Traceback" not in captured.err
+    assert "Traceback" not in captured.out
+
+
+def test_production_outcome_modules_do_not_import_tests() -> None:
+    root = Path(__file__).resolve().parents[3]
+    paths = [
+        root / "jiuwensymbiosis/agent/outcome.py",
+        root / "jiuwensymbiosis/agent/eval_suite.py",
+        root / "jiuwensymbiosis/testing/outcome_session.py",
+    ]
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        assert "import tests" not in text
+        assert "from tests" not in text
+
+
+def test_documented_outcome_commands_are_console_scripts() -> None:
+    root = Path(__file__).resolve().parents[3]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    scripts = project["project"]["scripts"]
+    assert scripts["jiuwensymbiosis-outcome"] == "jiuwensymbiosis.agent.outcome:outcome_main"
+    assert scripts["jiuwensymbiosis-eval"] == "jiuwensymbiosis.agent.eval_suite:eval_main"
