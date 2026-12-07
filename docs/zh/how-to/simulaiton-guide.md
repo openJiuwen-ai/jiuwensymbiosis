@@ -116,6 +116,20 @@ Genesis 的已验证依赖以 [`pyproject.toml`](../../../pyproject.toml) 为准
 `outputs/vendor/jumper` 或 `outputs/vendor/microduck_rl`；可用 `--home` 指定本机仿真数据根。
 导入模块、启动工作台和加载场景都不会自动下载资产。
 
+`--fetch` 的 git 下载受 `JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT` 约束，默认 `120` 秒：
+
+```bash
+# 弱网或大仓库时放宽到 600 秒
+JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT=600 .venv-sim4/bin/python -m jiuwensymbiosis.simulators.assets register-robot jumper --fetch
+```
+
+- 该值是**每条 git 命令**的上限（`init`、`remote add`、`sparse-checkout`、`fetch`、`checkout`、
+  `rev-parse` 共 6 条），不是整个 `--fetch` 的总预算，最坏情况约为 6 倍该值。
+- 取值须为正数秒数；写成 `120s`、`2m`、`0`、负数或非有限值时命令立即失败并报出变量名，
+  不会开始下载，也不会留下空目录。`0` **不表示**不限时——`subprocess` 会把它当作已到期。
+- `--complete` 补齐 Microduck 出厂策略走的是 HTTP 下载，有自己的 120 秒/socket 超时，
+  **不受**该变量控制。
+
 | 来源 | 固定版本 | 校验与许可 |
 |---|---|---|
 | [KingKongRobotics/jumper](https://github.com/KingKongRobotics/jumper) | `198686eac0d188815d0943e9fee50de415edc80a` | 校验 bundle 和所引用文件的 SHA256；保留 LICENSE/NOTICE。 |

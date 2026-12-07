@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -81,6 +82,51 @@ def complete_policies(body: str, root: Path) -> None:
                 verify_digest(target, digest)
 
 
+TIMEOUT_ENV = "JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT"
+DEFAULT_GIT_TIMEOUT = 120.0
+
+
+def _asset_git_timeout() -> float:
+    """Resolve the asset git timeout, reporting bad input as ``AssetError``.
+
+    A bare ``int(os.environ.get(...))`` raises an unattributed ``ValueError``
+    ("invalid literal for int() with base 10: '120s'") that never names the
+    variable, breaking this module's ``AssetError`` contract. ``timeout<=0`` is
+    rejected too: ``subprocess`` treats it as already expired, so an operator
+    who sets ``0`` meaning "no limit" would kill every fetch instantly.
+    """
+    raw = os.environ.get(TIMEOUT_ENV)
+    if raw is None:
+        return DEFAULT_GIT_TIMEOUT
+    try:
+        value = float(str(raw).strip())
+    except (TypeError, ValueError) as exc:
+        raise AssetError(f"{TIMEOUT_ENV} must be a number of seconds, got {raw!r}") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise AssetError(f"{TIMEOUT_ENV} must be a positive number of seconds, got {raw!r}")
+    return value
+
+
+def _run_git(args: list[str], executable: str, timeout: float, body: str, revision: str) -> None:
+    """Run one git command, mapping every subprocess failure onto ``AssetError``.
+
+    ``TimeoutExpired``/``CalledProcessError`` both escape ``AssetError`` and
+    ``OSError``; without this the CLI prints a traceback for the very scenario
+    the timeout was added to handle. The message names the variable so an
+    operator can act on it, and keeps the command but not the temp path.
+    """
+    label = f"git {args[2] if args[0] == '-C' else args[0]}"
+    try:
+        subprocess.run([executable, *args], check=True, stdout=sys.stderr, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise AssetError(
+            f"{label} timed out after {timeout:g}s for {body} ({revision[:12]}); "
+            f"raise {TIMEOUT_ENV} if the network is slow"
+        ) from exc
+    except subprocess.CalledProcessError as exc:
+        raise AssetError(f"{label} failed with exit {exc.returncode} for {body} ({revision[:12]})") from exc
+
+
 def fetch_assets(body: str, destination: Path) -> None:
     """Fetch official assets once; refuse to alter any existing destination."""
     destination = destination.expanduser().absolute()
@@ -91,6 +137,9 @@ def fetch_assets(body: str, destination: Path) -> None:
     git_executable = shutil.which("git")
     if git_executable is None:
         raise AssetError("Git executable is required to fetch robot assets")
+    # 在创建任何目录之前校验配置：非法值不应留下空的 destination.parent，
+    # 与 test_fetch_requires_git_before_creating_directories 的约定保持一致。
+    git_timeout = _asset_git_timeout()
     url, revision = REVISIONS[body]
     destination.parent.mkdir(parents=True, exist_ok=True)
     patterns = (
@@ -107,18 +156,29 @@ def fetch_assets(body: str, destination: Path) -> None:
     )
     with tempfile.TemporaryDirectory(prefix=".robot-assets-", dir=destination.parent) as temporary:
         checkout = Path(temporary) / "checkout"
-        git_timeout = int(os.environ.get("JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT", "120"))
-        for command in (
-            [git_executable, "init", str(checkout)],
-            [git_executable, "-C", str(checkout), "remote", "add", "origin", url],
-            [git_executable, "-C", str(checkout), "sparse-checkout", "set", "--no-cone", *patterns],
-            [git_executable, "-C", str(checkout), "fetch", "--filter=blob:none", "--depth=1", "origin", revision],
-            [git_executable, "-C", str(checkout), "checkout", "--detach", "FETCH_HEAD"],
+        for args in (
+            ["init", str(checkout)],
+            ["-C", str(checkout), "remote", "add", "origin", url],
+            ["-C", str(checkout), "sparse-checkout", "set", "--no-cone", *patterns],
+            ["-C", str(checkout), "fetch", "--filter=blob:none", "--depth=1", "origin", revision],
+            ["-C", str(checkout), "checkout", "--detach", "FETCH_HEAD"],
         ):
-            subprocess.run(command, check=True, stdout=sys.stderr, timeout=git_timeout)
-        actual = subprocess.check_output(
-            [git_executable, "-C", str(checkout), "rev-parse", "HEAD"], text=True, timeout=git_timeout
-        ).strip()
+            _run_git(args, git_executable, git_timeout, body, revision)
+        try:
+            actual = subprocess.check_output(
+                [git_executable, "-C", str(checkout), "rev-parse", "HEAD"],
+                text=True,
+                timeout=git_timeout,
+            ).strip()
+        except subprocess.TimeoutExpired as exc:
+            raise AssetError(
+                f"git rev-parse timed out after {git_timeout:g}s for {body} ({revision[:12]}); "
+                f"raise {TIMEOUT_ENV} if the network is slow"
+            ) from exc
+        except subprocess.CalledProcessError as exc:
+            raise AssetError(
+                f"git rev-parse failed with exit {exc.returncode} for {body} ({revision[:12]})"
+            ) from exc
         if actual != revision:
             raise AssetError("Unexpected upstream revision")
         if body == "microduck":

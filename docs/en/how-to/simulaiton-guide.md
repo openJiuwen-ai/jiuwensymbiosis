@@ -120,6 +120,21 @@ Registration appends to the local asset configuration and rebuilds the index wit
 Use `--home` to select a simulator data root. Without `--source`, the destination is
 `outputs/vendor/jumper` or `outputs/vendor/microduck_rl` under that data root. Startup never downloads assets.
 
+Git downloads issued by `--fetch` are bounded by `JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT`, 120 seconds by default:
+
+```bash
+# Raise to 600 seconds on a slow network or for a large repository
+JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT=600 .venv-sim4/bin/python -m jiuwensymbiosis.simulators.assets register-robot jumper --fetch
+```
+
+- The value caps **each git command** (`init`, `remote add`, `sparse-checkout`, `fetch`, `checkout`,
+  `rev-parse` — six in total). It is not a deadline for the whole `--fetch`, so the worst case is about six times it.
+- The value must be a positive number of seconds. `120s`, `2m`, `0`, negative values and non-finite values
+  fail immediately with an error naming the variable; nothing is downloaded and no empty directory is left behind.
+  `0` does **not** mean "no limit" — `subprocess` treats it as already expired.
+- The Microduck factory-policy downloads added by `--complete` go over HTTP with their own 120 s/socket timeout
+  and are **not** governed by this variable.
+
 Refresh the workbench, select MuJoCo and the robot, choose RGB-only observation, configure a
 model and enable Agent control. The [Jumper](#jumper-control) and [Microduck](#microduck-control)
 sections below describe the supported commands and control limits.
