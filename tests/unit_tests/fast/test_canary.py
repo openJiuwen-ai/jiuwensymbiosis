@@ -610,6 +610,124 @@ def test_track_grasp_authorization_checks_its_schema() -> None:
     assert "approach_mm" in _checks(rejected)["reparse"]["detail"]
 
 
+def test_track_grasp_base_only_fails_capability_gate(tmp_path, capsys) -> None:
+    sequence = [{"op": "track_grasp", "params": {"object_name": "box", "approach_mm": 40}, "bind": "box"}]
+    markdown = _markdown(requires=[], provides=[], invalidates=[], sequence=sequence)
+    result = run_canary(markdown=markdown, special_ops=["track_grasp"], capabilities=["motion.base"])
+    checks = _checks(result)
+    assert not result.ok
+    assert checks["contract_consistency"]["ok"]
+    assert "contract skipped, schema only" in checks["contract_consistency"]["detail"]
+    assert checks["reparse"]["ok"]
+    gate = checks["capability_gate"]
+    assert not gate["ok"]
+    assert "motion.servo" in gate["detail"]
+    assert "vision.detection" in gate["detail"]
+    assert "vision.eye_to_hand" in gate["detail"]
+    assert "motion.base" in gate["detail"]
+
+    skill_dir = _write_skill(tmp_path, "grasp_block", markdown)
+    assert canary_main([str(skill_dir), "--special-ops", "track_grasp", "--capabilities", "motion.base"]) == 2
+    assert "FAIL" in capsys.readouterr().out
+
+
+def test_special_op_passes_when_required_capabilities_are_present() -> None:
+    detect = [{"op": "track_detect", "params": {"object_name": "box"}, "bind": "box"}]
+    detected = run_canary(
+        markdown=_markdown(requires=[], provides=[], invalidates=[], sequence=detect),
+        special_ops=["track_detect"],
+        capabilities=["motion.servo", "vision.detection"],
+    )
+    assert detected.ok
+    assert "contract skipped, schema only" in _checks(detected)["contract_consistency"]["detail"]
+    assert "all present" in _checks(detected)["capability_gate"]["detail"]
+
+    grasp = [{"op": "track_grasp", "params": {"object_name": "box", "approach_mm": 40}, "bind": "box"}]
+    grasp_md = _markdown(requires=[], provides=[], invalidates=[], sequence=grasp)
+    servo = ["motion.servo", "vision.detection", "vision.eye_to_hand"]
+    parallel = run_canary(
+        markdown=grasp_md,
+        special_ops=["track_grasp"],
+        capabilities=[*servo, "grasp.parallel"],
+    )
+    assert parallel.ok
+    assert "contract skipped, schema only" in _checks(parallel)["contract_consistency"]["detail"]
+    assert "grasp.parallel" in _checks(parallel)["capability_gate"]["detail"]
+
+    suction = run_canary(
+        markdown=grasp_md,
+        special_ops=["track_grasp"],
+        capabilities=[*servo, "grasp.suction"],
+    )
+    assert suction.ok
+    assert "grasp.suction" in _checks(suction)["capability_gate"]["detail"]
+
+    no_grasp = run_canary(markdown=grasp_md, special_ops=["track_grasp"], capabilities=servo)
+    assert not no_grasp.ok
+    assert _checks(no_grasp)["contract_consistency"]["ok"]
+    assert "schema only" in _checks(no_grasp)["contract_consistency"]["detail"]
+    assert _checks(no_grasp)["reparse"]["ok"]
+    gate = _checks(no_grasp)["capability_gate"]
+    assert not gate["ok"]
+    assert "grasp.parallel" in gate["detail"]
+    assert "grasp.suction" in gate["detail"]
+
+
+def test_mixed_special_workflow_still_checks_ordinary_contract() -> None:
+    sequence = [
+        {"op": "track_detect", "params": {"object_name": "box"}, "bind": "box"},
+        {"op": "home"},
+    ]
+    hidden = run_canary(
+        markdown=_markdown(
+            requires=[],
+            provides=[],
+            invalidates=[],
+            invalidates_locations=False,
+            sequence=sequence,
+        ),
+        special_ops=["track_detect"],
+    )
+    assert not hidden.ok
+    contract = _checks(hidden)["contract_consistency"]
+    assert not contract["ok"]
+    assert "provides" in contract["detail"]
+    assert "body.home" in contract["detail"]
+    assert "invalidates_locations" in contract["detail"]
+    assert "schema only" not in contract["detail"]
+    assert _checks(hidden)["reparse"]["ok"]
+
+    matched = run_canary(
+        markdown=_markdown(
+            requires=[],
+            provides=["body.home"],
+            invalidates=[],
+            invalidates_locations=True,
+            sequence=sequence,
+        ),
+        special_ops=["track_detect"],
+        capabilities=["motion.servo", "vision.detection"],
+    )
+    assert matched.ok
+    assert "matches" in _checks(matched)["contract_consistency"]["detail"]
+    assert "schema only" not in _checks(matched)["contract_consistency"]["detail"]
+    assert "all present" in _checks(matched)["capability_gate"]["detail"]
+
+
+def test_unknown_special_op_is_usage_before_reparse(tmp_path, capsys) -> None:
+    markdown = _markdown(sequence=_CLOSE)
+    with pytest.raises(ValueError, match=r"unknown special ops: \['track_detectt'\]"):
+        run_canary(markdown=markdown, special_ops=["track_detectt"])
+
+    skill_dir = _write_skill(tmp_path, "grasp_block", markdown)
+    assert canary_main([str(skill_dir), "--special-ops", "track_detectt"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("error:")
+    assert "track_detectt" in captured.err
+    assert "FAIL" not in captured.out
+
+
 def test_invalidates_mismatch_fails_contract() -> None:
     result = run_canary(markdown=_markdown(invalidates=[], sequence=_CLOSE))
     checks = _checks(result)

@@ -73,9 +73,13 @@ jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--speci
 #   A broken JSON fence fails contract and reparse unless a later fence yields the workflow.
 #   Declared capabilities are an independent requires-any gate. A workflow adds an all-of
 #   gate on the actions' capabilities. Both must pass. An empty frontmatter list does not
-#   hide close_gripper.
-#   --special-ops authorizes track_detect / track_grasp. Those ops then skip the contract
-#   comparison and reparse schema-checks only. Without the flag they fail both gates.
+#   hide close_gripper. track_detect adds motion.servo and vision.detection to that all-of
+#   gate; track_grasp also adds vision.eye_to_hand and requires grasp.parallel or grasp.suction.
+#   --special-ops authorizes track_detect / track_grasp. A workflow of only those ops skips
+#   the four-field contract comparison and reparse schema-checks only. Ordinary steps in a
+#   mixed workflow are still compared on requires / provides / invalidates /
+#   invalidates_locations. Without the flag, special ops fail both gates. An unknown
+#   --special-ops value is a usage error.
 #   --json prints {"ok", "checks"} on stdout; usage errors go to stderr.
 
 # Run the existing workbench through the unified GUI launcher
