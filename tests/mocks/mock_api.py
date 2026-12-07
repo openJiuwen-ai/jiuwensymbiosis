@@ -131,11 +131,11 @@ class MockApi(BaseRobotApi):
 
 
 class MockSceneTruthApi(MockApi):
-    """MockApi plus the simulation.truth vocabulary.
+    """Tests-only pairing for ``simulation.truth`` on a Mock arm.
 
-    Tools are still gated by the env. A MockArm without a scene does not
-    declare ``simulation.truth``, so the planner does not see these actions
-    until a MockScene is attached.
+    Not used by production ``--mock``, which builds a bare ``MockArmEnv``.
+    Tools stay gated by the env. Truth is declared only when the scene
+    exposes ``objects``.
     """
 
     @implements(SIM_LIST_ENTITIES)

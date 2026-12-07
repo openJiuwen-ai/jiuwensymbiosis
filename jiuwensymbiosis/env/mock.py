@@ -22,6 +22,10 @@ class MockArmEnv(BaseRobotEnv):
     ``get_observation`` renders RGB + depth from the scene instead of the
     default gray frame + center marker. This enables scene-aware mock apis
     to run the real perception pipeline against synthetic ground truth.
+
+    ``simulation.truth`` is separate from rendering. It is declared only when
+    the scene exposes ``objects``. A render-only scene still draws frames and
+    does not advertise ground truth.
     """
 
     capabilities = frozenset(
@@ -48,7 +52,8 @@ class MockArmEnv(BaseRobotEnv):
         Args:
             scene: Optional scene object with ``render_rgb() -> np.ndarray`` and
                 ``render_depth_m() -> np.ndarray`` methods. When set,
-                ``get_observation`` renders from the scene.
+                ``get_observation`` renders from the scene. Ground truth is
+                added only when the scene also exposes ``objects``.
         """
         self._home = home_pose or {"x": 200.0, "y": 0.0, "z": 250.0, "r": 0.0}
         self._pose = dict(self._home)
@@ -59,12 +64,12 @@ class MockArmEnv(BaseRobotEnv):
         self._image_hw = image_hw
         self._move_log: list[dict] = []
         self._scene = scene
-        # simulation.truth only exists when a scene is actually attached.
+        # Truth follows a provider that exposes objects, not a render scene.
         # The class-level set stays gripper/vision only, so a bare mock arm
         # does not advertise ground truth.
         self._truth: MockSceneTruth | None = None
-        if scene is not None:
-            self._truth = MockSceneTruth(self, scene)
+        if scene is not None and getattr(scene, "objects", None) is not None:
+            self._truth = MockSceneTruth(scene)
             self.capabilities = frozenset(type(self).capabilities | {"simulation.truth"})
 
     # ------------------------------------------------ formal hardware contract
@@ -93,9 +98,9 @@ class MockArmEnv(BaseRobotEnv):
             self._truth.invalidate()
 
     def query_truth(self, operation: str, params: dict | None = None) -> dict:
-        """Read simulator ground truth. Requires a scene attached at init."""
+        """Read simulator ground truth. Requires a scene that exposes ``objects``."""
         if self._truth is None:
-            raise RuntimeError(f"{self.name}: simulation.truth requires an attached MockScene")
+            raise RuntimeError(f"{self.name}: simulation.truth requires an attached MockScene with objects")
         return self._truth.query(operation, params)
 
     # ----------------------------------------------------------------- query

@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+import math
+
+import numpy as np
 import pytest
 
 from jiuwensymbiosis.env.mock import MockArmEnv
@@ -24,6 +27,26 @@ _CONTRACT = (
     "frame",
     "units",
 )
+# Genesis entity after snapshot fill-in, and the list_entities row.
+# simulators/genesis/truth.py
+_GENESIS_ENTITY_KEYS = {
+    "entity_id",
+    "name",
+    "kind",
+    "category",
+    "semantic_source",
+    "dynamic",
+    "articulated",
+    "collision",
+    "position_m",
+    "quaternion_wxyz",
+    "position_reference",
+    "bounds_m",
+    "center_m",
+    "size_m",
+    "frame",
+}
+_GENESIS_LIST_KEYS = {"entity_id", "name", "kind", "category", "dynamic", "collision"}
 
 
 def _object(name: str, x: float, kind: str = "object") -> MockObject:
@@ -88,11 +111,17 @@ class TestThreeQueries:
         assert len(entity["entity"]["position_m"]) == 3
         assert entity["entity"]["size_m"] == pytest.approx([0.02, 0.01, 0.03])
 
-        # Frozen robot pose is the pre-move tip, in metres.
-        assert third["robot"]["position_m"] == pytest.approx([0.1, 0.0, 0.25])
+        # Fixed-arm base is the authored root. The tip move above (including
+        # yaw 90) must not leak into this snapshot or the next measurement.
+        assert third["step"] == first["step"]
+        assert third["robot"]["position_m"] == pytest.approx([0.0, 0.0, 0.0])
+        assert third["robot"]["body_yaw_rad"] == pytest.approx(0.0)
+        assert third["robot"]["position_reference"] == "authored_root"
         fresh = api.sim_get_robot_state()
         assert fresh["snapshot_id"] != snap
-        assert fresh["robot"]["position_m"] == pytest.approx([0.4, 0.05, 0.3])
+        assert fresh["step"] == first["step"] + 1
+        assert fresh["robot"]["position_m"] == pytest.approx([0.0, 0.0, 0.0])
+        assert fresh["robot"]["body_yaw_rad"] == pytest.approx(0.0)
 
     def test_duplicate_names_and_unknown_kind(self):
         _env, api = _armed()
@@ -154,16 +183,95 @@ class TestCapabilityGate:
         with pytest.raises(RuntimeError, match="MockScene"):
             bare.query_truth("list_entities", {})
 
-    def test_base_frame_is_relative_to_the_captured_tip(self):
+    def test_render_only_scene_does_not_declare_truth(self):
+        class _RenderOnly:
+            def render_rgb(self):
+                return np.zeros((4, 4, 3), dtype=np.uint8)
+
+            def render_depth_m(self):
+                return np.zeros((4, 4), dtype=np.float64)
+
+        env = MockArmEnv(scene=_RenderOnly())
+        assert env.has("simulation.truth") is False
+        assert "simulation.truth" not in env.capabilities
+        assert "simulation.truth" not in MockArmEnv.capabilities
+        api = MockSceneTruthApi(env)
+        index = _build_action_index(api, env=env, planner_only=True)
+        assert "sim_list_entities" not in index
+        assert "sim_get_robot_state" not in index
+        assert "sim_get_entity_state" not in index
+        with pytest.raises(RuntimeError, match="MockScene"):
+            env.query_truth("list_entities", {})
+        obs = env.get_observation()
+        assert obs.rgb.shape == (4, 4, 3)
+        assert int(obs.rgb[0, 0, 0]) == 0
+
+    def test_base_frame_ignores_a_moved_tip(self):
         env, api = _armed()
-        env.move(0.0, 0.0, 0.0, 0.0)
+        # tip ≠ 0 and yaw ≠ 0. A tip-anchored frame would shift the box by the
+        # arm and rotate its quaternion by -90°.
+        env.move(180.0, -40.0, 220.0, 90.0)
         listed = api.sim_list_entities(limit=1)
-        state = api.sim_get_entity_state(
-            listed["entities"][0]["entity_id"],
-            frame="base",
-            snapshot_id=listed["snapshot_id"],
-        )
-        assert state["frame"] == "base"
-        assert state["entity"]["frame"] == "base"
-        # Tip is at the origin and yaw is 0, so base position matches world.
-        assert state["entity"]["position_m"] == pytest.approx(listed["entities"][0]["position_m"])
+        snap = listed["snapshot_id"]
+        entity_id = listed["entities"][0]["entity_id"]
+        world = api.sim_get_entity_state(entity_id, frame="world", snapshot_id=snap)
+        base = api.sim_get_entity_state(entity_id, frame="base", snapshot_id=snap)
+        robot = api.sim_get_robot_state(snapshot_id=snap)
+
+        assert robot["robot"]["position_m"] == pytest.approx([0.0, 0.0, 0.0])
+        assert robot["robot"]["body_yaw_rad"] == pytest.approx(0.0)
+        assert robot["robot"]["position_reference"] == "authored_root"
+        assert base["frame"] == "base"
+        assert base["entity"]["frame"] == "base"
+        assert base["entity"]["position_m"] == pytest.approx(world["entity"]["position_m"])
+        assert base["entity"]["quaternion_wxyz"] == pytest.approx([1.0, 0.0, 0.0, 0.0])
+        assert base["entity"]["size_m"] == pytest.approx([0.02, 0.01, 0.03])
+        assert base["entity"]["center_m"] == pytest.approx(world["entity"]["center_m"])
+        assert base["entity"]["bounds_m"][0] == pytest.approx(world["entity"]["bounds_m"][0])
+        assert base["entity"]["bounds_m"][1] == pytest.approx(world["entity"]["bounds_m"][1])
+
+    def test_base_transform_rotates_quaternion_and_recomputes_size(self):
+        import jiuwensymbiosis.env.mock_truth as truth_mod
+
+        entity = {
+            "position_m": [2.0, 3.0, 0.0],
+            "quaternion_wxyz": [1.0, 0.0, 0.0, 0.0],
+            "bounds_m": [[1.5, 2.0, 0.0], [2.5, 4.0, 1.0]],
+            "center_m": [2.0, 3.0, 0.5],
+            "size_m": [1.0, 2.0, 1.0],
+            "frame": "world",
+        }
+        robot = {"position_m": [1.0, 1.0, 0.0], "body_yaw_rad": math.pi / 2}
+        result = truth_mod._in_base(entity, robot)
+        half = math.sqrt(0.5)
+        assert result["position_m"] == pytest.approx([2.0, -1.0, 0.0])
+        assert result["quaternion_wxyz"] == pytest.approx([half, 0.0, 0.0, -half])
+        assert result["bounds_m"][0] == pytest.approx([1.0, -1.5, 0.0])
+        assert result["bounds_m"][1] == pytest.approx([3.0, -0.5, 1.0])
+        assert result["size_m"] == pytest.approx([2.0, 1.0, 1.0])
+        assert result["center_m"] == pytest.approx([2.0, -1.0, 0.5])
+        assert result["frame"] == "base"
+        assert entity["frame"] == "world"
+        assert entity["quaternion_wxyz"] == [1.0, 0.0, 0.0, 0.0]
+        assert entity["size_m"] == [1.0, 2.0, 1.0]
+
+
+class TestEntityShape:
+    def test_keys_match_genesis_truth(self):
+        _env, api = _armed()
+        listed = api.sim_list_entities(limit=1)
+        row = listed["entities"][0]
+        assert _GENESIS_LIST_KEYS <= set(row)
+        assert row["category"] is None
+        state = api.sim_get_entity_state(row["entity_id"], snapshot_id=listed["snapshot_id"])
+        entity = state["entity"]
+        assert set(entity) == _GENESIS_ENTITY_KEYS
+        assert entity["position_reference"] == "geometric_center"
+        assert entity["center_m"] == pytest.approx([0.0, 0.0, 0.015])
+        assert entity["center_m"] == pytest.approx(entity["position_m"])
+        assert entity["bounds_m"][0] == pytest.approx([-0.01, -0.005, 0.0])
+        assert entity["bounds_m"][1] == pytest.approx([0.01, 0.005, 0.03])
+        assert entity["size_m"] == pytest.approx([0.02, 0.01, 0.03])
+        base = api.sim_get_entity_state(row["entity_id"], frame="base", snapshot_id=listed["snapshot_id"])
+        assert set(base["entity"]) == _GENESIS_ENTITY_KEYS
+        assert base["entity"]["category"] is None

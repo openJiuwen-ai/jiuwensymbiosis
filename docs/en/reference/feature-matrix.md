@@ -90,7 +90,12 @@ Capability axes are **orthogonal and freely combinable**: motion (cartesian/join
 | `planning.reachability` | `Reachability` (derived) | — (planning-time judge) | — | — | — | ✅ |
 | `sorting.command` | Vocabulary and adapter extension point | — (no built-in generic tool) | — | — | — | — |
 | `speech.tts` | Vocabulary marker; voice front end provides TTS separately | — (no built-in robot action) | — | — | — | — |
-| `simulation.truth` | Explicit simulator snapshot contracts | `sim_list_entities`, `sim_get_robot_state`, `sim_get_entity_state` | ◐ | — | — | — |
+| `simulation.truth` | Explicit simulator snapshot contracts | `sim_list_entities`, `sim_get_robot_state`, `sim_get_entity_state` | ◐¹ | — | — | — |
+
+¹ MockArm only, and tests only. `MockSceneTruthApi` (`tests.mocks.mock_api`) pairs with
+`MockArmEnv` when the scene exposes `objects` (for example `tests.mocks.mock_scene.MockScene`).
+It is not part of the installed package. Production `--mock` constructs a bare `MockArmEnv()`
+and has no ground-truth entry.
 
 The new target and navigation actions are contracts/shared algorithms awaiting production
 bindings; the existing body marks do not claim support for them. See
@@ -100,7 +105,13 @@ A ✅ capability entry means the body provides actions under that capability, no
 
 The framework fully defines `grasp.suction`, but this repository has no built-in real suction adapter. The Tutorial's SCARA-with-suction implementation is educational and is not hardware-accepted built-in support.
 
-A Mock arm with a `MockScene` attached declares `simulation.truth`: paged entity listing by name or kind, and robot pose plus entity pose and size compared under one `snapshot_id`. At most 16 snapshots are kept, each for 60 seconds, and `reset` drops them immediately. Piper, SO-101, and Cruzr do not provide this capability.
+A Mock arm declares `simulation.truth` only when its scene exposes `objects`. Callers can page
+entities by name or kind and, under one `snapshot_id`, compare the fixed-arm base (authored root
+at the origin, yaw 0) with an entity's geometric center (`position_reference` is
+`geometric_center`), bounds, center and size. `frame="base"` rotates the quaternion and
+recomputes bounds and size about that root. At most 16 snapshots are kept, each for 60 seconds,
+and `reset` drops them immediately. The three actions are the tests-only `MockSceneTruthApi`
+noted above; Piper, SO-101, and Cruzr do not provide this capability.
 
 ## 4. Execution and tool strategy matrix
 

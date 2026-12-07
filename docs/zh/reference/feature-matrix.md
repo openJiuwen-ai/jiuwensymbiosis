@@ -86,7 +86,11 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 | `planning.reachability` | `Reachability`（派生） | —（规划期判据） | — | — | — | ✅ |
 | `sorting.command` | 词表和适配器扩展点 | —（无内置通用工具） | — | — | — | — |
 | `speech.tts` | 词表标记；语音前端独立提供 TTS | —（无内置机器人动作） | — | — | — | — |
-| `simulation.truth` | 显式仿真快照契约 | `sim_list_entities`、`sim_get_robot_state`、`sim_get_entity_state` | ◐ | — | — | — |
+| `simulation.truth` | 显式仿真快照契约 | `sim_list_entities`、`sim_get_robot_state`、`sim_get_entity_state` | ◐¹ | — | — | — |
+
+¹ 仅 MockArm，且只在测试中。`MockSceneTruthApi`（`tests.mocks.mock_api`）与场景暴露了 `objects` 的
+`MockArmEnv` 配对，例如 `tests.mocks.mock_scene.MockScene`。它不随安装包分发。生产 `--mock`
+构造的是不带场景的 `MockArmEnv()`，没有真值入口。
 
 新增目标感知/接近和导航动作目前提供契约及共享算法，生产绑定后续接入；现有本体标记
 不代表已支持这些新动作，详见 [RGB-D 绑定前提](robot-api.md#rgb-d-目标定位与接近)。
@@ -95,7 +99,11 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 
 `grasp.suction` 已有完整框架契约，但当前仓库没有内置吸盘真机适配器；Tutorial 中的 SCARA + 吸盘是教学实现，不应视为经过真机验收的内置硬件支持。
 
-挂上 `MockScene` 的 Mock 臂声明 `simulation.truth`，可按名称或种类分页查询物体，并在同一 `snapshot_id` 下比较机器人位姿与实体位姿、尺寸。快照最多保留 16 份、60 秒内有效，`reset` 后立即失效。Piper、SO-101、Cruzr 不提供该能力。
+只有场景暴露 `objects` 时，Mock 臂才声明 `simulation.truth`。调用方可以按名称或种类分页查询物体，
+并在同一 `snapshot_id` 下把固定臂基座（authored root，原点、yaw 为 0）与实体的几何中心
+（`position_reference` 为 `geometric_center`）、包围盒、中心和尺寸对照。`frame="base"` 会绕该基座
+旋转四元数，并重算包围盒和尺寸。快照最多保留 16 份、60 秒内有效，`reset` 后立即失效。这三条动作
+就是上面脚注里的、仅测试使用的 `MockSceneTruthApi`。Piper、SO-101、Cruzr 不提供该能力。
 
 ## 4. 执行与工具策略矩阵
 
