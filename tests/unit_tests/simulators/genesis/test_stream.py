@@ -20,6 +20,7 @@ class CpuPreview:
         self.camera = OrbitCamera()
         self.sequence = 0
         self.starts = self.stops = 0
+        self.worker_id = "cpu-worker"
         self.encoder = None
         self.keyframe_requests = 0
         self.keyframe_event = threading.Event()
@@ -31,7 +32,7 @@ class CpuPreview:
         return self.status()
 
     def status(self):
-        return {"state": self.state}
+        return {"state": self.state, "worker_id": self.worker_id if self.state == "ready" else None}
 
     def start(self):
         self.starts += 1
@@ -134,6 +135,7 @@ async def test_real_cpu_webrtc_decodes_frames_and_reconnect_keeps_scene():
         pc.addTransceiver("video", direction="recvonly")
         await pc.setLocalDescription(await pc.createOffer())
         answer = await service.offer(pc.localDescription.sdp)
+        assert answer["worker_id"] == service.status()["worker_id"]
         assert "VP8" not in answer["sdp"]
         assert "H264/90000" in answer["sdp"]
         assert "profile-level-id=42e033" in answer["sdp"]
@@ -169,12 +171,53 @@ async def test_real_cpu_webrtc_decodes_frames_and_reconnect_keeps_scene():
         service.heartbeat(new)
         assert service.status()["connection"] == "connected"
         assert backend.starts == 1
+        # A different resident client replaced the worker before the old peer's watchdog tick.
+        backend.worker_id = "replacement"
+        replacement, _ = await connect()
+        await service.disconnect(new)
+        service.heartbeat(replacement)
         await service.stop()
-        assert service.status() == {"state": "stopped", "connection": "closed"}
+        assert service.status() == {"state": "stopped", "connection": "closed", "worker_id": None}
     finally:
         await service.stop()
         for pc in clients:
             await pc.close()
+
+
+async def test_offer_rejects_worker_replaced_during_negotiation(monkeypatch):
+    import aiortc as rtc
+
+    backend = CpuPreview()
+    service = PreviewStream(backend)
+    await service.start()
+    pc = rtc.RTCPeerConnection(rtc.RTCConfiguration(iceServers=[]))
+    set_streaming = backend.set_streaming
+    retired_peers = []
+
+    def replace_worker_at_stream_start(enabled):
+        set_streaming(enabled)
+        if enabled and backend.worker_id == "cpu-worker":
+            retired_peers.append(service._peer)
+            backend.worker_id = "replacement"
+        elif not enabled:
+            raise LookupError("old encoder already removed")
+
+    try:
+        pc.addTransceiver("video", direction="recvonly")
+        await pc.setLocalDescription(await pc.createOffer())
+        with monkeypatch.context() as patch:
+            patch.setattr(backend, "set_streaming", replace_worker_at_stream_start)
+            with pytest.raises(StreamError, match="仿真后台已切换") as rejected:
+                await service.offer(pc.localDescription.sdp)
+        assert rejected.value.status_code == 409
+        assert [peer.connectionState for peer in retired_peers] == ["closed"]
+        assert service._session_worker is None and not backend.streaming
+        answer = await service.offer(pc.localDescription.sdp)
+        assert answer["worker_id"] == "replacement"
+        service.heartbeat(answer["session_id"])
+    finally:
+        await service.stop()
+        await pc.close()
 
 
 async def test_invalid_offer_releases_viewer_lease():
@@ -212,9 +255,16 @@ async def test_unanswered_offer_expires_even_with_heartbeats():
 
 
 @pytest.mark.parametrize(
-    "state,elapsed,closed", [("reconfiguring", 15, False), ("reconfiguring", 181, True), ("ready", 0, True)]
+    "state,elapsed,frame_age,worker_id,closed",
+    [
+        ("reconfiguring", 15, 15000, "cpu-worker", False),
+        ("reconfiguring", 181, 15000, "cpu-worker", True),
+        ("ready", 0, 15000, "cpu-worker", True),
+        ("ready", 0, 0, "cpu-worker", False),
+        ("ready", 0, 0, "replacement", True),
+    ],
 )
-async def test_watchdog_allows_frame_gap_only_during_bounded_switch(monkeypatch, state, elapsed, closed):
+async def test_watchdog_expires_stale_worker_or_frames(monkeypatch, state, elapsed, frame_age, worker_id, closed):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -223,7 +273,11 @@ async def test_watchdog_allows_frame_gap_only_during_bounded_switch(monkeypatch,
     peer = SimpleNamespace(connectionState="connected", close=AsyncMock())
     service._peer, service._session = peer, "viewer"
     service._last_seen = time.monotonic()
-    monkeypatch.setattr(backend, "status", lambda: {"state": state, "switch_elapsed_s": elapsed, "frame_age_ms": 15000})
+    monkeypatch.setattr(
+        backend,
+        "status",
+        lambda: {"state": state, "worker_id": worker_id, "switch_elapsed_s": elapsed, "frame_age_ms": frame_age},
+    )
     iterations = 0
 
     async def next_tick(_):
@@ -234,12 +288,12 @@ async def test_watchdog_allows_frame_gap_only_during_bounded_switch(monkeypatch,
 
     monkeypatch.setattr("jiuwensymbiosis.simulators.common.stream.asyncio.sleep", next_tick)
     if closed:
-        await service._watch("viewer")
+        await service._watch("viewer", "cpu-worker")
         peer.close.assert_awaited_once()
         assert service._session is None
     else:
         with pytest.raises(asyncio.CancelledError):
-            await service._watch("viewer")
+            await service._watch("viewer", "cpu-worker")
         peer.close.assert_not_awaited()
         assert service._session == "viewer"
 
@@ -287,6 +341,23 @@ async def test_stale_packet_is_acknowledged_and_waits_for_fresh_idr():
         assert packet.pts == 0
     finally:
         track.stop()
+
+
+async def test_retiring_a_peer_propagates_cancellation(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    backend = CpuPreview()
+    service = PreviewStream(backend)
+    track = service._track = Mock()
+    peer = service._peer = AsyncMock()
+    result = {"state": "starting", "worker_restarted": True}
+    monkeypatch.setattr(backend, "configure", Mock(return_value=result))
+    monkeypatch.setattr(backend, "set_streaming", Mock(side_effect=asyncio.CancelledError))
+
+    with pytest.raises(asyncio.CancelledError):
+        await service.configure({"backend": "mujoco", "resolution": "960x540", "fps": 30})
+    track.stop.assert_called_once_with()
+    peer.close.assert_awaited_once_with()
 
 
 @pytest.mark.parametrize("action", ["start", "configure"])
@@ -387,3 +458,33 @@ async def test_reset_between_frame_and_status_discards_old_world_packet():
         assert preview.acknowledge_frame.call_count == 2
     finally:
         track.stop()
+
+
+@pytest.mark.parametrize("action", ["start", "configure"])
+async def test_configuration_closes_peer_only_after_worker_restart(monkeypatch, action):
+    from unittest.mock import AsyncMock, Mock
+
+    preview = CpuPreview()
+    service = PreviewStream(preview)
+    peer = AsyncMock()
+    service._peer = peer
+    service._session = "active"
+    preview.set_streaming(True)
+    options = {"backend": "mujoco", "resolution": "960x540", "fps": 30}
+    monkeypatch.setattr(preview, "configure", Mock(side_effect=RuntimeError("busy")))
+    with pytest.raises(StreamError, match="busy"):
+        await service.configure(options)
+    assert service._peer is peer and preview.streaming
+    monkeypatch.setattr(preview, "configure", Mock(return_value={"state": "reconfiguring"}))
+    await service.configure(options)
+    assert service._peer is peer and preview.streaming
+    monkeypatch.setattr(preview, "configure", Mock(return_value={"state": "starting", "worker_restarted": True}))
+    configure = getattr(service, action)
+    start = Mock(side_effect=AssertionError("worker already launched"))
+    monkeypatch.setattr(preview, "start", start)
+    monkeypatch.setattr(preview, "set_streaming", Mock(side_effect=OSError("resident unavailable")))
+    assert await configure(options) == {"state": "starting", "worker_restarted": True}
+    start.assert_not_called()
+    peer.close.assert_awaited_once()
+    assert service._session is None and service._peer is None
+    preview.set_streaming.assert_called_once_with(False)

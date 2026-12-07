@@ -101,6 +101,49 @@ def headers(action):
     return {"Origin": "http://127.0.0.1:8770", "X-Genesis-Action": action}
 
 
+@pytest.mark.parametrize("action", ["start", "configure"])
+def test_configure_denial_is_a_conflict_on_either_route(client, action, monkeypatch):
+    http, backend, _ = client
+
+    def busy(**_values):
+        raise RuntimeError("motion owner active")
+
+    monkeypatch.setattr(backend, "configure", busy)
+    response = http.post(
+        f"/simulation/backend/{action}",
+        json={},
+        headers={"Origin": "http://127.0.0.1:8770", "X-Simulation-Action": action},
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"] == "motion owner active"
+    assert backend.starts == 0
+
+
+@pytest.mark.parametrize("failed_resource", ["track", "peer"])
+def test_configure_returns_committed_restart_on_media_cleanup_error(client, monkeypatch, failed_resource):
+    from unittest.mock import AsyncMock, Mock
+
+    http, backend, service = client
+    result = {"state": "starting", "worker_restarted": True}
+    monkeypatch.setattr(backend, "configure", Mock(return_value=result))
+    track = service._track = Mock()
+    peer = service._peer = AsyncMock()
+    service._session = "old-session"
+    cleanup = track.stop if failed_resource == "track" else peer.close
+    cleanup.side_effect = LookupError("old media resource already removed")
+
+    response = http.post(
+        "/simulation/backend/configure",
+        headers={"Origin": "http://127.0.0.1:8770", "X-Simulation-Action": "configure"},
+        json={"backend": "mujoco"},
+    )
+    assert response.status_code == 200
+    assert response.json() == result
+    assert service.status()["connection"] == "closed"
+    track.stop.assert_called_once_with()
+    peer.close.assert_awaited_once_with()
+
+
 def test_canonical_routes_accept_the_player_header_and_preserve_engine(client):
     http, backend, _ = client
     response = http.post(

@@ -136,6 +136,7 @@ class SimulationPreview:
             PreviewSettings(width=960, height=540, fps=30) if sys.platform == "darwin" else PreviewSettings()
         )
         self._requested_settings = self.settings
+        self._worker_id: str | None = None
         self._config_revision = 0
         self._observed_revision = -1
         self._switch_started = 0.0
@@ -202,6 +203,7 @@ class SimulationPreview:
                 "requested_config_revision": self._config_revision,
                 "stream_epoch": self._stream_epoch,
                 "log_path": str(self.state_dir / "worker.log"),
+                "worker_id": self._worker_id if self._process is not None else None,
                 "pid": self._process.pid if self._process is not None else None,
                 "requested_camera": self._camera.snapshot(),
             }
@@ -328,7 +330,10 @@ class SimulationPreview:
         # A live mapping cannot be resized safely while the worker reads it.
         self._mailbox = Mailbox(self._mailbox_path, frame_bytes=1920 * 1080 * 3)
         self._camera, self._frame, self._streaming = OrbitCamera(), None, False
-        self._config_revision, self._observed_revision, self._switch_started = 0, -1, 0.0
+        if self._worker_id is not None:
+            self._config_revision += 1
+        self._worker_id = uuid.uuid4().hex
+        self._observed_revision, self._switch_started = -1, 0.0
         self._requested_settings = self.settings
         self._pick_request = None
         self._base_request = None
@@ -577,14 +582,18 @@ class SimulationPreview:
             )
             if settings == self.settings:
                 return self.status()
+            if self._motion_owner is not None:
+                raise RuntimeError("运动任务持有控制权，请先结束任务再切换配置。")
+            if any(slot is not None for slot in (self._capture_request, self._scene_query, self._pick_request)):
+                raise RuntimeError("感知请求正在执行，请稍后再切换配置。")
             if backend != self.settings.backend and self._process is not None and self._process.poll() is None:
                 worker_env = _worker_environment()
                 python = _worker_python(settings, worker_env)
                 self.stop()
                 self.settings = self._requested_settings = settings
-                return self._launch(python, worker_env)
-            if self._motion_owner is not None:
-                raise RuntimeError("运动任务持有控制权，请先结束任务再切换配置。")
+                self._stream_epoch += 1
+                result = self._launch(python, worker_env)
+                return {**result, "worker_restarted": True}
             self._base_request = None
             if self._process is not None and self._process.poll() is None:
                 if state != "ready":

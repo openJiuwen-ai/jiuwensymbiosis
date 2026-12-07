@@ -28,14 +28,21 @@ def manager(tmp_path, monkeypatch):
     monkeypatch.setattr(preview.sys, "platform", "linux")
     worker = tmp_path / "cpu_worker.py"
     worker.write_text(
-        "import sys, time\nfrom pathlib import Path\n"
+        "import sys, time, uuid\nfrom pathlib import Path\n"
         f"sys.path.insert(0, {str(preview._WORKER.parent)!r})\n"
         "from ipc import Mailbox\n"
         "assert not any(k.startswith('openjiuwen') for k in sys.modules)\n"
         "mailbox = Mailbox(Path(sys.argv[1]))\nstep = 0\n"
+        "scene_key = scene_id = None\n"
         "while not mailbox.stopping():\n"
         "    command = mailbox.read_control()\n    step += 1\n"
-        "    mailbox.write_status({'state':'ready', 'steps':step, 'streaming': command['streaming'], 'revision':command['camera']['revision'], 'settings':command['settings'], 'config_revision':command.get('config_revision',0)})\n"
+        "    key = command['settings']['scene_id']\n"
+        "    if key != scene_key: scene_key, scene_id = key, uuid.uuid4().hex\n"
+        "    mailbox.write_status({'scene': {'instance_id':scene_id},\n"
+        "        'robot':{'control_mode':'wheel_velocity_physics'}, 'measured_at':time.monotonic(),\n"
+        "        'state':'ready', 'steps':step, 'streaming':command['streaming'],\n"
+        "        'revision':command['camera']['revision'], 'settings':command['settings'],\n"
+        "        'config_revision':command.get('config_revision',0)})\n"
         "    time.sleep(.02)\n"
         "mailbox.close()\n"
     )
@@ -122,20 +129,64 @@ def test_backend_switch_and_restart_use_compatible_mujoco_python(manager, monkey
     manager.start()
     wait_for(lambda: manager.status()["state"] == "ready")
     old = manager._process
-    manager._motion_owner = "old-owner"
-    manager._motion_binding = ("old-scene", 0)
+    manager.set_streaming(True)
+    before = manager.status()
+    owner = manager.acquire_motion()
+    with pytest.raises(RuntimeError, match="控制权"):
+        manager.configure(backend="mujoco", width=960, height=540, fps=30)
+    assert manager.status()["pid"] == old.pid and old.poll() is None
+    assert manager._streaming and manager._motion_owner == owner
+    assert manager.status()["scene"] == before["scene"]
+    manager.release_motion(owner)
     manager.configure(backend="mujoco", width=960, height=540, fps=30)
     wait_for(lambda: manager.status()["state"] == "ready")
     assert old.poll() is not None and manager.status()["pid"] != old.pid
     assert manager.status()["backend"] == "mujoco"
+    assert manager.status()["scene"] != before["scene"]
+    assert manager.status()["worker_id"] != before["worker_id"]
+    assert manager.status()["config_revision"] > before["config_revision"]
+    assert manager.status()["stream_epoch"] > before["stream_epoch"]
     assert manager._process.args[0] == str(fallback)
     with pytest.raises(RuntimeError, match="会话已失效"):
-        manager.motion_state("old-owner")
+        manager.motion_state(owner)
+    switched_revision = manager.status()["config_revision"]
     manager.stop()
     manager.start()
     wait_for(lambda: manager.status()["state"] == "ready")
     assert manager._process.args[0] == str(fallback)
+    assert manager.status()["config_revision"] > switched_revision
     assert probes == [sys.executable, str(fallback)] * 2
+
+
+@pytest.mark.parametrize("slot", ["_capture_request", "_scene_query", "_pick_request"])
+@pytest.mark.parametrize("backend", ["genesis", "mujoco"])
+def test_pending_perception_preserves_worker_and_stream(manager, slot, backend):
+    manager.start()
+    wait_for(lambda: manager.status()["state"] == "ready")
+    manager.set_streaming(True)
+    before = manager.status()
+    old = manager._process
+    with manager._one_shot_request(slot, lambda: {"id": "pending"}):
+        with pytest.raises(RuntimeError, match="感知请求"):
+            manager.configure(backend=backend, width=1920, height=1080, fps=30)
+        after = manager.status()
+        for key in ("pid", "scene", "stream_epoch", "config_revision"):
+            assert after[key] == before[key]
+        assert manager._streaming and getattr(manager, slot)["id"] == "pending"
+        assert old.poll() is None
+
+
+def test_scene_change_in_same_worker_has_a_new_scene_id(manager, monkeypatch):
+    monkeypatch.setattr(preview, "scene_path", lambda *_: None)
+    manager.start()
+    wait_for(lambda: manager.status()["state"] == "ready")
+    before = manager.status()
+    manager.configure(scene_id="room", width=1280, height=720, fps=30)
+    wait_for(lambda: manager.status()["state"] == "ready")
+    after = manager.status()
+    assert after["pid"] == before["pid"]
+    assert after["worker_id"] == before["worker_id"]
+    assert after["scene"]["instance_id"] != before["scene"]["instance_id"]
 
 
 def test_missing_target_dependency_preserves_running_engine(manager, monkeypatch):
