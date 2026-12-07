@@ -108,7 +108,7 @@ capabilities = frozenset(
 | `vision.depth` | 深度读取 |
 | `vision.detection` | 目标检测 |
 | `vision.eye_to_hand` | 使用固定相机的手眼几何关系 |
-| `vision.eye_in_hand` | 相机在腕或法兰上；检测在相机或法兰坐标系，跟踪用相对修正，不是桌面固定相机 |
+| `vision.eye_in_hand` | 相机在腕或法兰上。检测是基座系点；跟踪把目标自入场以来的位移加到入场位姿。不是桌面固定相机 |
 | `vision.search` | 目标方位搜索；是否移动机器人由具体动作决定 |
 | `planning.reachability` | 基于机器人模型的可达性检查；由实现和模型派生 |
 | `sorting.command` | 设备专用分拣协议 |

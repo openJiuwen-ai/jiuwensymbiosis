@@ -31,9 +31,7 @@ class MockArmEnv(BaseRobotEnv):
             "vision.camera",
             "vision.detection",
             # Fixed top-down camera (see tests/mocks/mock_scene.py: "NOT eye-in-hand").
-            # Do not declare vision.eye_in_hand here: the default detection is a
-            # pose-independent base point, so track_detect's relative correction
-            # would be identically zero. Wrist-camera gate tests use
+            # Do not declare vision.eye_in_hand here. Wrist-camera gate tests use
             # EyeInHandMockArmEnv below.
         }
     )
@@ -183,8 +181,8 @@ class EyeInHandMockArmEnv(MockArmEnv):
     The default ``MockArmEnv`` keeps the fixed top-down camera and does not
     declare ``vision.eye_in_hand``. This subclass only adds that marker so a
     test can authorize ``track_detect``. It does not change the camera
-    geometry. Pair it with ``EyeInHandMockApi``, which reports a detection
-    that moves with the flange.
+    geometry. Pair it with ``EyeInHandMockApi``, which reports the object as a
+    base-frame point. Moving the flange alone does not move that point.
     """
 
     capabilities = frozenset(MockArmEnv.capabilities | {"vision.eye_in_hand"})

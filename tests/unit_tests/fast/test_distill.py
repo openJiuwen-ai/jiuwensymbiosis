@@ -264,8 +264,64 @@ def test_default_mock_drops_distilled_track_detect():
     assert _kept_names([_skill_md(skill)], both) == []
 
 
-def test_eye_in_hand_fixture_detection_moves_with_the_flange():
-    """track_detect's relative correction is pose0 + (latest - first); the fixture's delta is not 0."""
+def _run_eye_in_hand_track_detect(monkeypatch, api, env, *, before_follow=None):
+    """Run ``track_detect`` against the wrist-camera fixture with a synchronous tracker.
+
+    The tracker calls the real detect function. ``before_follow`` runs once,
+    after the entry detection is locked and before the servo samples again.
+    """
+    from types import SimpleNamespace
+
+    from jiuwensymbiosis.agent.execution_config import ServoConfig
+    from jiuwensymbiosis.agent.fast import runner
+    from jiuwensymbiosis.agent.fast.runner import TrackingConfig
+
+    class _Tracker:
+        def __init__(self, detect_fn, **kwargs):
+            self._detect_fn = detect_fn
+            self._locks = 0
+            self._before_follow = before_follow
+
+        def start(self):
+            return self
+
+        def wait_first(self, timeout_s, *, cancel_token=None):
+            return self._detect_fn() is not None
+
+        def latest_target(self):
+            if self._locks == 1 and self._before_follow is not None:
+                self._before_follow()
+                self._before_follow = None
+            sample = self._detect_fn()
+            self._locks += 1
+            return None if sample is None else dict(sample)
+
+        def target_is_live(self, **kwargs):
+            return True
+
+        def stop(self):
+            return None
+
+        def raise_if_failed(self):
+            return None
+
+    monkeypatch.setattr(runner, "BackgroundTracker", _Tracker)
+    cfg = TrackingConfig(
+        servo=ServoConfig(
+            control_hz=100.0,
+            max_lin_step_mm=1000.0,
+            pos_tol_mm=0.01,
+            ang_tol_deg=0.01,
+            settle_ticks=1,
+            timeout_s=2.0,
+            absolute_timeout_s=3.0,
+        )
+    )
+    return runner._track_detect(SimpleNamespace(api=api, env=env), "cup", cfg, {}, occluded=False)
+
+
+def test_eye_in_hand_fixture_reports_a_base_frame_point():
+    """A flange move leaves a stationary object put. Moving the object moves both readings."""
     from jiuwensymbiosis.env.mock import EyeInHandMockArmEnv, MockArmEnv
     from tests.mocks.mock_api import EyeInHandMockApi, MockApi
 
@@ -275,20 +331,73 @@ def test_eye_in_hand_fixture_detection_moves_with_the_flange():
     first = api.get_grasp_info_simple("cup")["position"]
     env.move(pose0.x + 40.0, pose0.y - 15.0, pose0.z)
     latest = api.get_grasp_info_simple("cup")["position"]
-    dx = float(latest[0]) - float(first[0])
-    dy = float(latest[1]) - float(first[1])
-    assert (dx, dy) != (0.0, 0.0)
-    assert dx == pytest.approx(-40.0)
-    assert dy == pytest.approx(15.0)
+    assert latest == pytest.approx(first)
+    pixel = api.pixel_to_base_xyz(320, 240, 0.2)
+    assert (pixel["x"], pixel["y"], pixel["z"]) == pytest.approx((first[0], first[1], first[2]))
 
-    # The default mock's canned detection does not move, which is why it must not
-    # carry the wrist-camera marker.
+    api.set_object_xyz(first[0] + 25.0, first[1] - 8.0, first[2] + 3.0)
+    moved = api.get_grasp_info_simple("cup")["position"]
+    assert moved == pytest.approx([first[0] + 25.0, first[1] - 8.0, first[2] + 3.0])
+    pixel = api.pixel_to_base_xyz(320, 240, 0.2)
+    assert (pixel["x"], pixel["y"], pixel["z"]) == pytest.approx((moved[0], moved[1], moved[2]))
+    pose1 = env.get_flange_pose()
+    env.move(pose1.x - 10.0, pose1.y + 6.0, pose1.z)
+    assert api.get_grasp_info_simple("cup")["position"] == pytest.approx(moved)
+
+    # The default top-down mock is also a constant base point, and still has no wrist marker.
     plain_env = MockArmEnv()
     plain = MockApi(plain_env)
     held = plain.get_grasp_info_simple("cup")["position"]
     flange = plain_env.get_flange_pose()
     plain_env.move(flange.x + 40.0, flange.y - 15.0, flange.z)
     assert plain.get_grasp_info_simple("cup")["position"] == held
+    assert "vision.eye_in_hand" not in plain_env.capabilities
+    assert "vision.eye_in_hand" not in plain.capabilities
+
+
+def test_track_detect_keeps_the_entry_pose_when_the_object_stays_put(monkeypatch):
+    """Flange travel is not a detection. A stationary base-frame target holds the entry pose."""
+    from jiuwensymbiosis.env.mock import EyeInHandMockArmEnv
+    from tests.mocks.mock_api import EyeInHandMockApi
+
+    env = EyeInHandMockArmEnv()
+    api = EyeInHandMockApi(env)
+    home = env.get_flange_pose()
+    held = api.get_grasp_info_simple("cup")["position"]
+    env.move(home.x + 40.0, home.y - 15.0, home.z)
+    assert api.get_grasp_info_simple("cup")["position"] == pytest.approx(held)
+
+    entry = api.get_pose()
+    result = _run_eye_in_hand_track_detect(monkeypatch, api, env)
+    final = api.get_pose()
+    assert result["x"] == pytest.approx(held[0])
+    assert result["y"] == pytest.approx(held[1])
+    assert final["x"] == pytest.approx(entry["x"])
+    assert final["y"] == pytest.approx(entry["y"])
+    assert final["z"] == pytest.approx(entry["z"])
+
+
+def test_track_detect_adds_base_frame_object_motion_to_the_entry_pose(monkeypatch):
+    """track_detect adds the object's base-frame displacement to the pose sampled at entry."""
+    from jiuwensymbiosis.env.mock import EyeInHandMockArmEnv
+    from tests.mocks.mock_api import EyeInHandMockApi
+
+    env = EyeInHandMockArmEnv()
+    api = EyeInHandMockApi(env)
+    entry = api.get_pose()
+    first = api.get_grasp_info_simple("cup")["position"]
+    dx, dy = 30.0, -12.0
+
+    def move_object():
+        api.set_object_xyz(first[0] + dx, first[1] + dy, first[2])
+
+    result = _run_eye_in_hand_track_detect(monkeypatch, api, env, before_follow=move_object)
+    final = api.get_pose()
+    assert result["x"] == pytest.approx(first[0] + dx)
+    assert result["y"] == pytest.approx(first[1] + dy)
+    assert final["x"] == pytest.approx(entry["x"] + dx)
+    assert final["y"] == pytest.approx(entry["y"] + dy)
+    assert final["z"] == pytest.approx(entry["z"])
 
 
 def test_unknown_op_is_rejected():

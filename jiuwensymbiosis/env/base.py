@@ -50,8 +50,9 @@ KNOWN_CAPABILITIES: frozenset[str] = frozenset(
         "vision.depth",  # depth stream available
         "vision.detection",  # high-level object detection
         "vision.eye_to_hand",  # camera is fixed in the robot base/world frame
-        # Camera is mounted on the wrist/flange. A detection is in the camera or
-        # flange frame, and tracking applies a relative correction. Not a desk-fixed camera.
+        # Camera is mounted on the wrist/flange. A detection is a base-frame point;
+        # tracking adds the target's displacement since entry onto the entry pose.
+        # Not a desk-fixed camera.
         "vision.eye_in_hand",
         # The body can turn/move whatever carries a camera (head, waist or the base
         # itself), so it can look around for a target instead of only seeing what

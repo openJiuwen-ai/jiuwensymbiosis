@@ -54,7 +54,8 @@ class TestPiperApiStructure:
                 # them and the agent gates on api ∩ env: an ability the hardware has and
                 # the api omits is switched off in silence. motion.servo is what allows
                 # the fast path to FOLLOW a moving target. eye_in_hand says the wrist
-                # camera's detection is a relative correction, not a desk-fixed point.
+                # camera's detection is a base-frame point; tracking adds the target's
+                # displacement since entry onto the entry pose.
                 "motion.servo",
                 "vision.depth",
                 "vision.eye_in_hand",

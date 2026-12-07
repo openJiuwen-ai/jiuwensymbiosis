@@ -60,10 +60,10 @@ KNOWN_SPECIAL_OPS = frozenset({TRACK_DETECT, TRACK_GRASP})
 # Capabilities a distilled sequence must list in ``requires_capabilities``
 # (requires-all) when it uses these runner ops.
 # track_detect is the wrist-camera op: the camera is on the wrist/flange, a
-# detection is in the camera or flange frame, and tracking applies a relative
-# correction. ``vision.eye_in_hand`` is that marker. The runner authorizes
-# track_detect when the session declares it, plus servo, detection, and a
-# servo binding.
+# detection is a base-frame point, and tracking adds the target's displacement
+# since entry onto the entry pose. ``vision.eye_in_hand`` is that marker. The
+# runner authorizes track_detect when the session declares it, plus servo,
+# detection, and a servo binding.
 # track_grasp also needs a grasp capability, but that gate is OR
 # (``TRACK_GRASP_ANY_CAPABILITIES``). It is published on ``capabilities``
 # (requires-any), not here.

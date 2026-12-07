@@ -38,8 +38,9 @@ class PiperEnv(BaseRobotEnv):
             "vision.camera",
             "vision.depth",
             "vision.detection",
-            # Wrist/flange camera: detections are in the camera or flange frame
-            # and tracking uses a relative correction. Not a desk-fixed camera.
+            # Wrist/flange camera. A detection is a base-frame point; tracking
+            # adds the target's displacement since entry onto the entry pose.
+            # Not a desk-fixed camera.
             "vision.eye_in_hand",
         }
     )

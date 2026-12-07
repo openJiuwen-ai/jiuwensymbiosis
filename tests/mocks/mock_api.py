@@ -139,11 +139,16 @@ class EyeInHandMockApi(MockApi):
     """Wrist-camera test double for the track_detect gate. Not the default top-down mock.
 
     Declare ``vision.eye_in_hand`` on this side as well as on
-    ``EyeInHandMockArmEnv``. ``get_grasp_info_simple`` reports a fixed scene
-    point minus the flange's XY travel since construction, so the coordinates
-    change when the wrist moves and ``track_detect``'s ``(latest - first)``
-    correction is not identically zero. The default ``MockApi`` detection stays
-    a constant base point.
+    ``EyeInHandMockArmEnv``. ``get_grasp_info_simple`` reports the object as a
+    base-frame point. Moving the flange does not change it: a stationary
+    object stays put, so ``track_detect`` adds nothing and holds the entry
+    pose. ``set_object_xyz`` moves the object in the base frame; tracking adds
+    that displacement to the entry pose.
+
+    ``pixel_to_base_xyz`` returns the same base-frame point. It does not
+    back-project ``(u, v, depth_m)`` through the wrist camera, and a separate
+    ``pixel_result`` does not override it. The default ``MockApi`` detection
+    stays a constant base point and does not declare this marker.
     """
 
     # Same shape as the piper/so101 marker block: a class attr, because no
@@ -158,23 +163,29 @@ class EyeInHandMockApi(MockApi):
                 "declares vision.eye_in_hand (EyeInHandMockArmEnv)"
             )
         super().__init__(env, detection_result=detection_result, pixel_result=pixel_result)
-        flange = env.get_flange_pose()
-        self._flange_xy0 = (float(flange.x), float(flange.y))
         raw = self._detection_result.get("position") or [230.0, 0.0, 50.0]
-        self._scene_xyz = (
+        self.set_object_xyz(
             float(raw[0]),
             float(raw[1]) if len(raw) > 1 else 0.0,
             float(raw[2]) if len(raw) > 2 else 0.0,
         )
 
+    def set_object_xyz(self, x: float, y: float, z: float) -> None:
+        """Move the detected object in the base frame.
+
+        The flange pose is not an input. ``get_grasp_info_simple`` and
+        ``pixel_to_base_xyz`` both report this point afterwards.
+        """
+        point = (float(x), float(y), float(z))
+        self._scene_xyz = point
+        self._pixel_result = {"x": point[0], "y": point[1], "z": point[2]}
+        self._detection_result["position"] = [point[0], point[1], point[2]]
+
     @implements(GET_GRASP_INFO_SIMPLE)
     def get_grasp_info_simple(self, object_name: str) -> dict:
         self._call_log.append(f"get_grasp_info_simple({object_name!r})")
-        flange = self.env.get_flange_pose()
         ox, oy, oz = self._scene_xyz
-        dx = float(flange.x) - self._flange_xy0[0]
-        dy = float(flange.y) - self._flange_xy0[1]
         result = dict(self._detection_result)
         result["ok"] = True
-        result["position"] = [ox - dx, oy - dy, oz]
+        result["position"] = [ox, oy, oz]
         return result

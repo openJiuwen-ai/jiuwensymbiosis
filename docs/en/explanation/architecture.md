@@ -108,7 +108,7 @@ The capability vocabulary is defined in `env/base.py`:
 | `vision.depth` | Depth acquisition |
 | `vision.detection` | Target detection |
 | `vision.eye_to_hand` | Fixed-camera hand–eye geometry |
-| `vision.eye_in_hand` | Camera on the wrist or flange; detection is in the camera or flange frame and tracking uses a relative correction, not a desk-fixed camera |
+| `vision.eye_in_hand` | Camera on the wrist or flange. A detection is a base-frame point; tracking adds the target's displacement since entry onto the entry pose. Not a desk-fixed camera |
 | `vision.search` | Target bearing search; whether the robot moves depends on the action |
 | `planning.reachability` | Model-based reachability checks, derived from the implementation and model |
 | `sorting.command` | Device-specific sorting protocol |
