@@ -90,3 +90,11 @@ jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world
 These three are the machine-readable views a planner / coding agent reads (see [Architecture: two-tier planning](../explanation/architecture.md#two-tier-planning)): what an action is, what a skill's pre-conditions are, and where the current world stands.
 
 With `--json`, stdout contains only the JSON document; import/runtime logs and session-managed child process output go to stderr, so `jiuwensymbiosis-skills --json | jq` works. Without `--json`, third-party terminal logs may share stdout with the table; use `--json` when a program parses the output.
+
+## Skill canary (jiuwensymbiosis-canary)
+
+```bash
+jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--allow-builtin] [--json]
+```
+
+`jiuwensymbiosis-canary` loads a skill directory or a `SKILL.md` and checks, with no model: the file loads, a JSON workflow sequence (when present) matches the declared requires/provides/invalidates contract, `parse_sequence` accepts that sequence from the declared pre-conditions, capabilities intersect the robot's (empty skill capabilities fit every robot; omitting `--capabilities` applies no filter), and the name is legal. Built-in names `visual_pick`, `visual_place`, and `transport` are reserved outside the packaged catalogue unless `--allow-builtin` is set. Exit `0` when every gate passes, `2` when one fails, `1` on usage errors. `--json` keeps the report on stdout.

@@ -88,3 +88,11 @@ jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # 实时世�
 这三者是规划器 / 编码智能体读取的机器可读视图（见[架构指南：两级自主规划](../explanation/architecture.md#two-tier-planning)）：一个动作是什么、一条技能有什么前置条件、当前世界都在哪个位置。
 
 带 `--json` 时 stdout 只有 JSON 文档，导入期、运行期日志以及会话托管子进程的输出都写到 stderr，因此 `jiuwensymbiosis-skills --json | jq` 可直接使用。不带 `--json` 时第三方终端日志可能与表格共用 stdout；需要被程序解析时请用 `--json`。
+
+## 技能金丝雀（jiuwensymbiosis-canary）
+
+```bash
+jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--allow-builtin] [--json]
+```
+
+`jiuwensymbiosis-canary` 加载技能目录或 `SKILL.md`，不调用模型，依次检查：文件能被加载、若有 JSON 工作流序列则其 requires/provides/invalidates 与声明一致、`parse_sequence` 能从声明的前置条件重解析该序列、技能能力与机器人能力相交（技能能力为空表示通用；省略 `--capabilities` 则不做能力过滤）、名称合法。内置名 `visual_pick`、`visual_place`、`transport` 在包装目录之外默认保留，需 `--allow-builtin` 才能占用。全部门禁通过退出码 `0`，任一未通过 `2`，用法错误 `1`。`--json` 时报告在 stdout。
