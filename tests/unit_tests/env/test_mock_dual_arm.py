@@ -202,16 +202,17 @@ def _resolved_lazy_module(base: str, name: str) -> str | None:
     return None
 
 
-def _is_blocked(module: str, *, allow_api: bool, importer: str = "") -> bool:
+def _is_blocked(module: str, *, allow_api: bool, allow_mock_dual_arm: bool = False) -> bool:
     """Whether this import crosses the env boundary.
 
     ``api``, ``adapters``, and ``agent`` are forbidden. ``api`` is allowed only
     when ``allow_api`` is set (``mock_dual_arm.py``). Importing
-    ``env.mock_dual_arm`` pulls ``api`` in, so it counts as that import. The env
-    package itself is the lazy loader and may name that module.
+    ``env.mock_dual_arm`` pulls ``api`` in, so it counts as that import.
+    ``allow_mock_dual_arm`` is set only inside the env package's ``__getattr__``
+    body or a ``TYPE_CHECKING`` block, which do not load it at import time.
     """
     if module == _MOCK_DUAL_ARM_MODULE or module.startswith(f"{_MOCK_DUAL_ARM_MODULE}."):
-        return not (allow_api or importer == _ENV_PACKAGE)
+        return not (allow_api or allow_mock_dual_arm)
     parts = module.split(".")
     if len(parts) < 2 or parts[0] != _PACKAGE or parts[1] not in _FORBIDDEN_ROOTS:
         return False
@@ -277,6 +278,27 @@ def _attribute_chain(node: ast.Attribute) -> list[str] | None:
     return parts
 
 
+def _import_from_base(node: ast.ImportFrom, *, module: str, is_package: bool) -> str | None:
+    """Absolute module path of the ``from`` clause, or None when it cannot be resolved."""
+    if node.level == 0:
+        base_parts = node.module.split(".") if node.module else []
+    else:
+        base_parts = _package_parts(module, is_package=is_package)
+        climb = node.level - 1
+        if climb > len(base_parts):
+            return None
+        base_parts = base_parts[: len(base_parts) - climb]
+        if node.module:
+            base_parts.extend(node.module.split("."))
+    return ".".join(base_parts) or None
+
+
+def _is_type_checking_test(test: ast.AST) -> bool:
+    if isinstance(test, ast.Name):
+        return test.id == "TYPE_CHECKING"
+    return isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+
+
 class _EnvImportBoundary(ast.NodeVisitor):
     """Imports of api, adapters, or agent, including the bypasses a name-only scan misses."""
 
@@ -284,12 +306,22 @@ class _EnvImportBoundary(ast.NodeVisitor):
         self._module = module
         self._is_package = is_package
         self._allow_api = allow_api
-        self._scopes: list[set[str]] = [set()]
+        # Local name -> module path it is bound to (the package root or the env package).
+        self._scopes: list[dict[str, str]] = [{}]
+        self._getattr_depth = 0
+        self._type_checking_depth = 0
         self._seen: set[tuple[int, str]] = set()
         self.hits: list[tuple[int, str]] = []
 
+    def _allow_mock_dual_arm(self) -> bool:
+        return self._module == _ENV_PACKAGE and (self._getattr_depth > 0 or self._type_checking_depth > 0)
+
     def _add(self, lineno: int, module: str) -> None:
-        if not _is_blocked(module, allow_api=self._allow_api, importer=self._module):
+        if not _is_blocked(
+            module,
+            allow_api=self._allow_api,
+            allow_mock_dual_arm=self._allow_mock_dual_arm(),
+        ):
             return
         key = (lineno, module)
         if key in self._seen:
@@ -297,45 +329,79 @@ class _EnvImportBoundary(ast.NodeVisitor):
         self._seen.add(key)
         self.hits.append(key)
 
-    def _binds_package(self, name: str) -> bool:
-        return any(name in scope for scope in self._scopes)
+    def _lookup(self, name: str) -> str | None:
+        for scope in reversed(self._scopes):
+            if name in scope:
+                return scope[name]
+        return None
+
+    def _bind(self, name: str, module: str) -> None:
+        if module in (_PACKAGE, _ENV_PACKAGE):
+            self._scopes[-1][name] = module
 
     def _enter(self) -> None:
-        self._scopes.append(set())
+        self._scopes.append({})
 
     def _leave(self) -> None:
         self._scopes.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        is_getattr = node.name == "__getattr__" and self._module == _ENV_PACKAGE
+        if is_getattr:
+            self._getattr_depth += 1
         self._enter()
         self.generic_visit(node)
         self._leave()
+        if is_getattr:
+            self._getattr_depth -= 1
 
     visit_AsyncFunctionDef = visit_FunctionDef
     visit_ClassDef = visit_FunctionDef
 
+    def visit_If(self, node: ast.If) -> None:
+        if not _is_type_checking_test(node.test):
+            self.generic_visit(node)
+            return
+        self._type_checking_depth += 1
+        for statement in node.body:
+            self.visit(statement)
+        self._type_checking_depth -= 1
+        for statement in node.orelse:
+            self.visit(statement)
+
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
-            root = alias.name.split(".", 1)[0]
             if alias.asname:
-                if alias.name == _PACKAGE:
-                    self._scopes[-1].add(alias.asname)
-            elif root == _PACKAGE:
-                # ``import jiuwensymbiosis.api`` still binds the name ``jiuwensymbiosis``.
-                self._scopes[-1].add(root)
+                # ``import jiuwensymbiosis.env as e`` binds ``e`` to the env package.
+                self._bind(alias.asname, alias.name)
+            else:
+                root = alias.name.split(".", 1)[0]
+                if root == _PACKAGE:
+                    # ``import jiuwensymbiosis.env`` still binds the name ``jiuwensymbiosis``.
+                    self._bind(root, _PACKAGE)
             self._add(node.lineno, alias.name)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         for imported in _resolve_import_from(node, module=self._module, is_package=self._is_package):
             self._add(node.lineno, imported)
+        base = _import_from_base(node, module=self._module, is_package=self._is_package)
+        if base is None:
+            return
+        for alias in node.names:
+            if alias.name != "*":
+                # ``from jiuwensymbiosis import env`` binds ``env`` to the env package.
+                self._bind(alias.asname or alias.name, f"{base}.{alias.name}")
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         chain = _attribute_chain(node)
-        if chain is not None and self._binds_package(chain[0]) and len(chain) >= 2:
-            self._add(node.lineno, f"{_PACKAGE}.{chain[1]}")
-            real = _lazy_module(chain[1])
-            if real:
-                self._add(node.lineno, real)
+        current = self._lookup(chain[0]) if chain is not None else None
+        if chain is not None and current is not None:
+            for part in chain[1:]:
+                self._add(node.lineno, f"{current}.{part}")
+                real = _resolved_lazy_module(current, part)
+                if real:
+                    self._add(node.lineno, real)
+                current = f"{current}.{part}"
         self.generic_visit(node)
 
 
@@ -360,8 +426,8 @@ def test_env_package_import_boundary_except_mock_dual_arm():
     access on ``import jiuwensymbiosis``, package-root lazy names
     (``BaseRobotApi``, ``RobotSession``, ...), and env-package lazy dual-arm
     names (``MockDualArmApi``, ``MockDualArmSession``, ...) are all checked.
-    The env package loader may import ``env.mock_dual_arm`` to re-export those
-    names. Skipping the whole mock_dual_arm file is not an exemption for
+    The env package may import ``env.mock_dual_arm`` only inside ``__getattr__``
+    or ``TYPE_CHECKING``. Skipping the whole mock_dual_arm file is not an exemption for
     adapters or agent.
     """
     env_root = Path(env_pkg.__file__).resolve().parent
@@ -588,6 +654,41 @@ def test_lazy_module_reader_skips_a_bad_row():
             False,
             "jiuwensymbiosis.env.mock_dual_arm",
         ),
+        (
+            "import jiuwensymbiosis.env as e\nvalue = e.MockDualArmApi\n",
+            "jiuwensymbiosis.env.mock",
+            False,
+            False,
+            "jiuwensymbiosis.env.mock_dual_arm",
+        ),
+        (
+            "from jiuwensymbiosis import env\nvalue = env.MockDualArmApi\n",
+            "jiuwensymbiosis.env.mock",
+            False,
+            False,
+            "jiuwensymbiosis.env.mock_dual_arm",
+        ),
+        (
+            "import jiuwensymbiosis\nvalue = jiuwensymbiosis.env.MockDualArmApi\n",
+            "jiuwensymbiosis.env.mock",
+            False,
+            False,
+            "jiuwensymbiosis.env.mock_dual_arm",
+        ),
+        (
+            "from jiuwensymbiosis.env.mock_dual_arm import MockDualArmApi\n",
+            "jiuwensymbiosis.env",
+            True,
+            False,
+            "jiuwensymbiosis.env.mock_dual_arm",
+        ),
+        (
+            "from . import *\n",
+            "jiuwensymbiosis.env",
+            True,
+            False,
+            "jiuwensymbiosis.env.mock_dual_arm",
+        ),
     ],
 )
 def test_env_import_boundary_rejects_bypasses(
@@ -627,9 +728,21 @@ def test_env_import_boundary_rejects_bypasses(
         ("from jiuwensymbiosis.env import BaseRobotEnv\n", "jiuwensymbiosis.env.mock", False, False),
         ("from . import MockArmEnv\n", "jiuwensymbiosis.env.mock", False, False),
         ("from jiuwensymbiosis import BaseRobotEnv as Env\n", "jiuwensymbiosis.env.mock", False, False),
-        ("from jiuwensymbiosis.env.mock_dual_arm import MockDualArmApi\n", "jiuwensymbiosis.env", True, False),
+        (
+            "def __getattr__(name):\n"
+            "    from jiuwensymbiosis.env.mock_dual_arm import MockDualArmApi\n"
+            "    return MockDualArmApi\n",
+            "jiuwensymbiosis.env",
+            True,
+            False,
+        ),
+        (
+            "if TYPE_CHECKING:\n    from jiuwensymbiosis.env.mock_dual_arm import MockDualArmApi\n",
+            "jiuwensymbiosis.env",
+            True,
+            False,
+        ),
         ("from jiuwensymbiosis.env import *\n", "jiuwensymbiosis.env.mock_dual_arm", False, True),
-        ("from . import *\n", "jiuwensymbiosis.env", True, False),
     ],
 )
 def test_env_import_boundary_allows_env_and_the_api_exception(
