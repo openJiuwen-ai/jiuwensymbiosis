@@ -62,6 +62,15 @@ jiuwensymbiosis-actions --config configs/cruzr/cruzr.yaml [--json]  # that vocab
 jiuwensymbiosis-skills  [--json]                                    # skill library + contracts
 jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world state (connects!)
 
+# Skill canary — promotion gate, no model.
+# Exit 0 pass, 2 a gate failed, 1 usage. Invalid UTF-8 is a gate failure (2).
+jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--allow-builtin] [--json]
+#   Directory frontmatter `name` must be a string equal to the directory name.
+#   Contract fields: requires / provides / invalidates / invalidates_locations.
+#   With no workflow, contract and reparse pass. A workflow is gated on the
+#   actions' capabilities, not on an empty frontmatter list.
+#   --json prints {"ok", "checks"} on stdout; usage errors go to stderr.
+
 # Run the existing workbench through the unified GUI launcher
 jiuwensymbiosis-gui --list-guis
 jiuwensymbiosis-gui --gui workbench --config configs/piper/piper.yaml

@@ -5,11 +5,13 @@
 
 from __future__ import annotations
 
+import io
 import json
 
 import pytest
 
 from jiuwensymbiosis.agent.fast.canary import canary_main, run_canary
+from jiuwensymbiosis.agent.fast.sequence import SequenceError, parse_sequence
 from jiuwensymbiosis.skills import SKILLS_DIR
 
 _CLOSE = [{"op": "close_gripper"}]
@@ -124,7 +126,7 @@ def test_unknown_op_fails_reparse() -> None:
 
 
 def test_reserved_builtin_name_requires_allow(tmp_path) -> None:
-    skill_dir = _write_skill(tmp_path, "visual_pick", _markdown(sequence=_CLOSE))
+    skill_dir = _write_skill(tmp_path, "visual_pick", _markdown(name="visual_pick", sequence=_CLOSE))
     blocked = run_canary(skill_dir)
     assert not blocked.ok
     assert not _checks(blocked)["name_safe"]["ok"]
@@ -262,10 +264,188 @@ def test_bad_effector_fails_gates_not_usage(tmp_path, capsys, effector) -> None:
     assert "error:" not in captured.err
 
 
-def test_cli_invalid_utf8_is_usage(tmp_path, capsys) -> None:
-    path = tmp_path / "draft.md"
-    path.write_bytes(b"\xff\xfe not utf-8")
-    assert canary_main([str(path)]) == 1
+def test_invalid_utf8_is_a_content_failure_for_dir_skill_and_draft(tmp_path, capsys) -> None:
+    payload = b"\xff\xfe not utf-8"
+    skill_dir = tmp_path / "grasp_block"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_bytes(payload)
+    from_dir = run_canary(skill_dir)
+    assert not from_dir.ok
+    assert "UnicodeDecodeError" in _checks(from_dir)["load"]["detail"]
+    assert "not run" in _checks(from_dir)["reparse"]["detail"]
+
+    assert canary_main([str(skill_dir)]) == 2
+    directory_out = capsys.readouterr()
+    assert directory_out.out.startswith("FAIL\n")
+    assert "UnicodeDecodeError" in directory_out.out
+    assert "error:" not in directory_out.err
+
+    skill_md = tmp_path / "other_skill" / "SKILL.md"
+    skill_md.parent.mkdir()
+    skill_md.write_bytes(payload)
+    assert canary_main([str(skill_md)]) == 2
+    skill_out = capsys.readouterr()
+    assert skill_out.out.startswith("FAIL\n")
+    assert "UnicodeDecodeError" in skill_out.out
+    assert "error:" not in skill_out.err
+
+    draft = tmp_path / "draft.md"
+    draft.write_bytes(payload)
+    assert canary_main([str(draft)]) == 2
+    draft_out = capsys.readouterr()
+    assert draft_out.out.startswith("FAIL\n")
+    assert "[FAIL] load:" in draft_out.out
+    assert "UnicodeDecodeError" in draft_out.out
+    assert "error:" not in draft_out.err
+    assert "not run" in draft_out.out
+
+
+def test_directory_name_must_match_frontmatter_name(tmp_path) -> None:
+    mismatch = _write_skill(tmp_path, "good_skill", _markdown(name="other_skill"))
+    result = run_canary(mismatch)
+    assert not result.ok
+    assert "does not match directory 'good_skill'" in _checks(result)["load"]["detail"]
+    assert "not run" in _checks(result)["name_safe"]["detail"]
+    assert canary_main([str(mismatch)]) == 2
+
+    bad_dir = tmp_path / "Bad-Name"
+    bad_dir.mkdir()
+    (bad_dir / "SKILL.md").write_text(_markdown(name="good_skill"), encoding="utf-8")
+    bad = run_canary(bad_dir)
+    assert not _checks(bad)["load"]["ok"]
+    assert "does not match directory 'Bad-Name'" in _checks(bad)["load"]["detail"]
+
+    draft = run_canary(markdown=_markdown(name="Bad-Name!"))
+    assert _checks(draft)["load"]["ok"]
+    assert not _checks(draft)["name_safe"]["ok"]
+
+
+@pytest.mark.parametrize("raw_name", ["true", "1", "[visual_pick]"])
+def test_non_string_frontmatter_name_fails_load(tmp_path, raw_name: str) -> None:
+    text = f"---\nname: {raw_name}\ndescription: x\n---\n\nProse.\n"
+    from_md = run_canary(markdown=text)
+    assert _checks(from_md)["load"]["detail"] == "frontmatter name must be a string"
+    skill_dir = tmp_path / "good_skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text(text, encoding="utf-8")
+    assert _checks(run_canary(skill_dir))["load"]["detail"] == "frontmatter name must be a string"
+
+
+def test_empty_declared_capabilities_do_not_admit_workflow_ops() -> None:
+    blocked = run_canary(
+        markdown=_markdown(capabilities=[], sequence=_CLOSE),
+        capabilities=["vision.detection"],
+    )
+    assert not blocked.ok
+    gate = _checks(blocked)["capability_gate"]
+    assert not gate["ok"]
+    assert "grasp.parallel" in gate["detail"]
+    assert "vision.detection" in gate["detail"]
+
+    admitted = run_canary(
+        markdown=_markdown(capabilities=[], sequence=_CLOSE),
+        capabilities=["grasp.parallel"],
+    )
+    assert admitted.ok
+
+
+def test_effector_skill_reparses_from_scoped_requires() -> None:
+    sequence = [{"op": "close_gripper", "params": {"effector": "left"}}]
+    result = run_canary(markdown=_markdown(sequence=sequence))
+    assert result.ok
+    denied = run_canary(markdown=_markdown(sequence=sequence), initial_tokens=["payload.clear"])
+    assert not _checks(denied)["reparse"]["ok"]
+    assert "payload.clear:left" in _checks(denied)["reparse"]["detail"]
+
+
+def test_special_op_is_not_a_silent_pass() -> None:
+    sequence = [{"op": "track_detect", "params": {"object_name": "box"}, "bind": "box"}]
+    result = run_canary(
+        markdown=_markdown(requires=[], provides=[], invalidates=[], sequence=sequence),
+    )
+    assert not result.ok
+    checks = _checks(result)
+    assert not checks["contract_consistency"]["ok"]
+    assert not checks["reparse"]["ok"]
+    assert "track_detect" in checks["contract_consistency"]["detail"]
+    assert "track_detect" in checks["reparse"]["detail"]
+    assert "matches" not in checks["contract_consistency"]["detail"]
+
+
+def test_allowed_ops_does_not_keep_the_rest_of_the_vocabulary() -> None:
+    restricted = run_canary(markdown=_markdown(sequence=_CLOSE), allowed_ops=["open_gripper"])
+    assert not _checks(restricted)["reparse"]["ok"]
+    assert "close_gripper" in _checks(restricted)["reparse"]["detail"]
+
+    def bare(**_kwargs: object) -> None:
+        return None
+
+    overlaid = run_canary(markdown=_markdown(sequence=_CLOSE), allowed_ops={"open_gripper": bare})
+    assert not _checks(overlaid)["reparse"]["ok"]
+    assert "close_gripper" in _checks(overlaid)["reparse"]["detail"]
+
+    held = run_canary(markdown=_markdown(sequence=_CLOSE), allowed_ops=["close_gripper"])
+    assert held.ok
+
+
+@pytest.mark.parametrize("detect", ["x", 1, ["close_gripper"]])
+def test_loop_detect_must_be_an_object(detect) -> None:
+    sequence = [{"loop": {"detect": detect, "body": [{"op": "close_gripper"}]}}]
+    result = run_canary(markdown=_markdown(sequence=sequence))
+    assert not result.ok
+    assert _checks(result)["load"]["ok"]
+    assert not _checks(result)["reparse"]["ok"]
+    with pytest.raises(SequenceError, match="loop.detect must be an object"):
+        parse_sequence(sequence, allowed_ops={"close_gripper"})
+
+
+def test_loop_detect_cli_does_not_traceback(tmp_path, capsys) -> None:
+    sequence = [{"loop": {"detect": "x", "body": [{"op": "close_gripper"}]}}]
+    skill_dir = _write_skill(tmp_path, "grasp_block", _markdown(sequence=sequence))
+    assert canary_main([str(skill_dir)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out.startswith("FAIL\n")
+    assert "Traceback" not in captured.out
+    assert "Traceback" not in captured.err
+    assert "error:" not in captured.err
+
+
+def test_loop_detect_capability_is_part_of_the_gate() -> None:
+    sequence = [
+        {
+            "loop": {
+                "detect": {"op": "locate_for_grasp", "params": {"object_name": "box"}},
+                "body": [{"op": "close_gripper"}],
+            }
+        }
+    ]
+    admitted = run_canary(
+        markdown=_markdown(capabilities=[], sequence=sequence),
+        capabilities=["vision.detection"],
+    )
+    assert admitted.ok
+    assert "vision.detection" in _checks(admitted)["capability_gate"]["detail"]
+    blocked = run_canary(
+        markdown=_markdown(capabilities=[], sequence=sequence),
+        capabilities=["motion.base"],
+    )
+    assert not _checks(blocked)["capability_gate"]["ok"]
+
+
+def test_broken_json_fence_fails_both_sequence_gates() -> None:
+    result = run_canary(markdown=_markdown(body="```json\n{not json\n```\n"))
+    checks = _checks(result)
+    assert not checks["contract_consistency"]["ok"]
+    assert not checks["reparse"]["ok"]
+    assert "did not parse" in checks["contract_consistency"]["detail"]
+
+
+def test_out_receives_usage_diagnostics(capsys) -> None:
+    buf = io.StringIO()
+    assert canary_main([], out=buf) == 1
+    text = buf.getvalue()
+    assert "usage:" in text
+    assert "error:" in text
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err.startswith("error:")
+    assert captured.err == ""

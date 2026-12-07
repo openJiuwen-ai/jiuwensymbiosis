@@ -95,4 +95,16 @@ jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # 实时世�
 jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--allow-builtin] [--json]
 ```
 
-`jiuwensymbiosis-canary` 加载技能目录或 `SKILL.md`，不调用模型，依次检查：文件能被加载、若有 JSON 工作流序列则其 requires/provides/invalidates 与声明一致、`parse_sequence` 能从声明的前置条件重解析该序列、技能能力与机器人能力相交（技能能力为空表示通用；省略 `--capabilities` 则不做能力过滤）、名称合法。技能目录和 markdown 草稿用同一套 frontmatter 判据：必须能解析且含 `name`，否则加载失败，不会把坏 frontmatter 当成空契约放行。序列派生或重解析抛出的 `ValueError`（例如 `effector` 为空或不是字符串）记为契约不一致和重解析失败。内置名 `visual_pick`、`visual_place`、`transport` 在包装目录之外默认保留，需 `--allow-builtin` 才能占用。全部门禁通过退出码 `0`，任一未通过 `2`，用法错误 `1`。`--json` 时报告在 stdout。
+`jiuwensymbiosis-canary` 加载技能目录或 markdown 草稿，不调用模型。全部门禁通过退出码 `0`，任一未通过 `2`，用法错误（缺参数、路径不存在）`1`。目录、`SKILL.md` 或 `.md` 草稿里的无效 UTF-8 都是内容错误，不是用法错误：load 失败，退出码 `2`。
+
+门禁顺序：`load`、`contract_consistency`、`reparse`、`capability_gate`、`name_safe`。
+
+**加载与名称。** frontmatter 必须能解析，且 `name` 必须是字符串。目录（含 `SKILL.md` 路径，它选定的就是该目录）在 `name` 与目录名不一致时 load 失败。markdown 草稿用 frontmatter 的 `name` 作为技能名。名称还须匹配 `^[a-z][a-z0-9_]{0,62}$`。`visual_pick`、`visual_place`、`transport` 在包装目录之外默认保留，需 `--allow-builtin` 才能占用。
+
+**契约。** 四个字段是 `requires`、`provides`、`invalidates`、`invalidates_locations`。有工作流时，canary 用与 `parse_sequence` 相同的效果做模拟，这四个字段必须一致。工作流是第一段能解析成 JSON 列表的 `json` 围栏，或 `sequence` 为列表的对象。某一围栏解析失败时，若后面还有围栏能给出该列表，则跳过坏围栏；若每段 JSON 围栏都解析失败，契约和重解析都失败。不是列表、也没有 `sequence` 列表的 JSON 不算工作流。没有工作流时，契约和重解析两门都通过，不做模拟。
+
+**重解析。** 同一序列从声明的前置条件再交给 `parse_sequence`。工作流里出现的每个 effector，载荷 token 还会以 `payload.*:effector` 的形式种进初始状态，与 `parse_sequence` 的查找方式一致。已知特殊动作（`track_detect`、`track_grasp`）不会被隐式授权，也不会被当成一份空契约通过。派生或重解析抛出的 `ValueError`、`TypeError`、`AttributeError`、`KeyError` 记为这两门失败，不打印 traceback。
+
+**能力。** 没有工作流时，门禁读 frontmatter 声明的 `capabilities`（满足任一即可）。声明为空表示通用；省略 `--capabilities` 则不做机器人过滤。有工作流时，门禁读该工作流里动作的能力，因此空的 frontmatter 列表不能让只具备 `vision.detection` 的机器人通过 `close_gripper`。
+
+**`--json`。** stdout 是一个 JSON 对象：`{"ok": true|false, "checks": [{"name", "ok", "detail"}, ...]}`，顺序与上面的门禁一致。用法错误是 stderr 上的文本，不是这个对象。不加 `--json` 时，stdout 是 `PASS` 或 `FAIL`，再加每门一行。

@@ -467,7 +467,10 @@ def _parse_loop(
     """
     if not isinstance(loop, dict):
         raise SequenceError(f"step {step_i}: 'loop' must be an object")
-    detect = loop.get("detect") or {}
+    detect = loop.get("detect")
+    if not isinstance(detect, dict):
+        kind = type(detect).__name__
+        raise SequenceError(f"step {step_i}: loop.detect must be an object, got {kind}")
     detect_op = detect.get("op")
     if not isinstance(detect_op, str) or (detect_op not in special_ops and detect_op not in allowed_ops):
         raise SequenceError(f"step {step_i}: loop.detect.op invalid/unknown: {detect_op!r}")

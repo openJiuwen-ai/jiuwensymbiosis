@@ -26,12 +26,24 @@ from typing import Any, TextIO
 from jiuwensymbiosis.agent.fast.registry import (
     SkillSpec,
     _frontmatter_tokens,
-    _load_skill,
     _parse_frontmatter,
+)
+from jiuwensymbiosis.agent.fast.sequence import (
+    KNOWN_SPECIAL_OPS,
+    ActionStep,
+    LoopStep,
+    SequenceError,
+    parse_sequence,
 )
 from jiuwensymbiosis.api.actions import ACTIONS
 from jiuwensymbiosis.api.decorators import ActionSpec, ToolMeta
-from jiuwensymbiosis.api.state import apply_effects, missing_requirements, validate_tokens
+from jiuwensymbiosis.api.state import (
+    PAYLOAD_TOKENS,
+    apply_effects,
+    missing_requirements,
+    scoped_payload,
+    validate_tokens,
+)
 from jiuwensymbiosis.skills import SKILLS_DIR
 from jiuwensymbiosis.utils.logging import get_logger
 
@@ -54,11 +66,19 @@ class _UsageError(Exception):
     """CLI arguments are missing or inconsistent."""
 
 
+class _ContentError(Exception):
+    """Skill bytes are not valid text. This fails the load gate, not usage."""
+
+
 class _Parser(argparse.ArgumentParser):
     """Argument errors raise :class:`_UsageError` instead of exiting the process."""
 
+    def __init__(self, *args: Any, err_stream: TextIO, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._err_stream = err_stream
+
     def error(self, message: str) -> None:
-        self.print_usage(sys.stderr)
+        self.print_usage(self._err_stream)
         raise _UsageError(message)
 
 
@@ -87,15 +107,24 @@ def run_canary(
     """Run the promotion gate on a skill directory or a markdown draft.
 
     Pass exactly one of ``skill_dir`` or ``markdown``. ``sequence`` overrides a
-    `` ```json `` `` list embedded in the markdown. ``capabilities`` is the robot's
+    fenced JSON list embedded in the markdown. ``capabilities`` is the robot's
     capability set; omit it (or pass an empty set) and the registry rule applies:
-    no robot filter, and a skill with empty ``capabilities`` is universal.
+    no robot filter. A skill with no workflow and empty ``capabilities`` is
+    universal. A workflow is gated on the capabilities of its actions, so an
+    empty frontmatter list does not hide ``close_gripper``.
 
-    ``initial_tokens`` defaults to the skill's declared ``requires``, which is
-    what "re-parse the same task" means. Checks do not raise for a failed gate:
-    a directory whose frontmatter does not parse, or has no ``name``, fails load
-    the same way a markdown draft does, and a ``ValueError`` while simulating the
-    sequence fails the contract and reparse checks.
+    ``initial_tokens`` defaults to the skill's declared ``requires``. Payload
+    tokens in that default are also seeded as ``payload.*:effector`` for each
+    effector the workflow names, because ``parse_sequence`` looks them up that
+    way. An explicit ``initial_tokens`` is used as given.
+
+    ``allowed_ops`` keeps only those names. It is not merged onto the full
+    action catalogue. Omit it to use the catalogue.
+
+    Checks do not raise for a failed gate. A missing or non-string frontmatter
+    ``name``, a directory name that does not match that ``name``, invalid UTF-8,
+    and ``ValueError`` / ``TypeError`` / ``AttributeError`` / ``KeyError`` while
+    simulating the sequence all fail a gate instead of escaping.
     """
     if (skill_dir is None) == (markdown is None):
         raise ValueError("pass exactly one of skill_dir or markdown")
@@ -109,12 +138,13 @@ def run_canary(
     checks.append(_check("load", loaded.error is None, loaded.error or loaded.detail))
     if loaded.spec is None:
         why = loaded.error or "skill did not load"
-        for name in ("contract_consistency", "reparse", "capability_gate", "name_safe"):
+        for name in _CHECK_ORDER[1:]:
             checks.append(_check(name, False, f"not run: {why}"))
         return CanaryResult(ok=False, checks=checks)
 
-    checks.extend(_contract_and_reparse(loaded.spec, workflow, workflow_error, ops, initial_tokens))
-    checks.append(_capability_gate(loaded.spec, robot_caps))
+    contract_checks, workflow_caps = _contract_and_reparse(loaded.spec, workflow, workflow_error, ops, initial_tokens)
+    checks.extend(contract_checks)
+    checks.append(_capability_gate(loaded.spec, robot_caps, workflow_caps))
     checks.append(_name_gate(loaded.spec.name, allow_builtin=allow_builtin or loaded.packaged))
     return CanaryResult(ok=all(item["ok"] for item in checks), checks=checks)
 
@@ -123,12 +153,15 @@ def canary_main(argv: list[str] | None = None, out: TextIO | None = None) -> int
     """Console-script entry: ``jiuwensymbiosis-canary``.
 
     Exit ``0`` when every gate passes, ``2`` when one fails, ``1`` on usage errors.
+    ``out`` receives usage diagnostics (stderr when omitted). The gate report,
+    including ``--json``, is written to stdout.
     """
     if out is None:
         out = sys.stderr
     parser = _Parser(
         prog="jiuwensymbiosis-canary",
         description="Load a skill and check its contract, sequence, capabilities, and name. No model.",
+        err_stream=out,
     )
     parser.add_argument("skill", help="Skill directory or SKILL.md path.")
     parser.add_argument(
@@ -164,11 +197,22 @@ def canary_main(argv: list[str] | None = None, out: TextIO | None = None) -> int
                 capabilities=caps,
                 allow_builtin=args.allow_builtin,
             )
+        except _ContentError as exc:
+            _emit(_blocked_report(str(exc)), as_json=args.json, out=report_out)
+            return EXIT_FAILED
         except (OSError, ValueError) as exc:
             out.write(f"error: {exc}\n")
             return EXIT_USAGE
         _emit(result, as_json=args.json, out=report_out)
         return EXIT_OK if result.ok else EXIT_FAILED
+
+
+def _blocked_report(why: str) -> CanaryResult:
+    """Five gates, load failed, the rest not run. Same shape as ``run_canary``."""
+    checks = [_check("load", False, why)]
+    for name in _CHECK_ORDER[1:]:
+        checks.append(_check(name, False, f"not run: {why}"))
+    return CanaryResult(ok=False, checks=checks)
 
 
 def _emit(result: CanaryResult, *, as_json: bool, out: TextIO) -> None:
@@ -189,12 +233,18 @@ def _split_capabilities(raw: str | None) -> frozenset[str] | None:
 
 
 def _source_from_path(path: Path) -> tuple[Path | None, str | None]:
-    """Return ``(skill_dir, markdown)`` with exactly one of them set."""
-    if path.is_dir():
-        return path, None
-    text = path.read_text(encoding="utf-8")
-    if path.name == "SKILL.md":
-        return path.parent, None
+    """Return ``(skill_dir, markdown)`` with exactly one of them set.
+
+    A directory and a ``SKILL.md`` path both load as that directory, so the file
+    is read once inside the loader. Invalid UTF-8 in a draft is a content error
+    (gate exit 2), same as a directory whose ``SKILL.md`` is not UTF-8.
+    """
+    if path.is_dir() or path.name == "SKILL.md":
+        return (path if path.is_dir() else path.parent), None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise _ContentError(f"UnicodeDecodeError: {exc}") from exc
     return None, text
 
 
@@ -227,27 +277,42 @@ def _require_named_frontmatter(markdown: str) -> tuple[dict[str, Any] | None, st
     except Exception as exc:  # frontmatter parse is best-effort; this is a backstop
         return None, "", f"{type(exc).__name__}: {exc}"
     raw_name = meta.get("name")
-    name = str(raw_name).strip() if raw_name is not None else ""
-    if not name:
+    if isinstance(raw_name, str):
+        name = raw_name.strip()
+        if not name:
+            return None, "", "frontmatter name is missing"
+        return meta, name, None
+    if raw_name is None:
         return None, "", "frontmatter name is missing"
-    return meta, name, None
+    return None, "", "frontmatter name must be a string"
 
 
 def _load_dir(path: Path) -> _Loaded:
     packaged = _is_packaged(path)
-    try:
-        spec = _load_skill(path)
-    except (OSError, ValueError) as exc:
-        return _Loaded(None, "", packaged, "", f"{type(exc).__name__}: {exc}")
-    if spec is None:
+    md_path = path / "SKILL.md"
+    if not md_path.is_file():
         return _Loaded(None, "", packaged, "", f"no SKILL.md in {path}")
     try:
-        text = spec.markdown()
+        text = md_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        return _Loaded(None, "", packaged, "", f"UnicodeDecodeError: {exc}")
     except OSError as exc:
         return _Loaded(None, "", packaged, "", f"OSError: {exc}")
     meta, name, error = _require_named_frontmatter(text)
     if error is not None or meta is None or not name:
         return _Loaded(None, text, packaged, "", error or "frontmatter name is missing")
+    if name != path.name:
+        return _Loaded(
+            None,
+            text,
+            packaged,
+            "",
+            f"frontmatter name {name!r} does not match directory {path.name!r}",
+        )
+    try:
+        spec = _spec_from_meta(meta, name=path.name, md_path=md_path)
+    except (OSError, ValueError) as exc:
+        return _Loaded(None, text, packaged, "", f"{type(exc).__name__}: {exc}")
     return _Loaded(spec, text, packaged, f"loaded {spec.name}", None)
 
 
@@ -319,37 +384,52 @@ def _contract_and_reparse(
     workflow_error: str | None,
     ops: Mapping[str, Any],
     initial_tokens: Iterable[str] | None,
-) -> list[dict[str, Any]]:
-    if workflow_error is not None and not isinstance(workflow, list):
-        return [
-            _check("contract_consistency", False, workflow_error),
-            _check("reparse", False, workflow_error),
-        ]
-    if workflow is None:
-        return [
-            _check("contract_consistency", True, "no workflow sequence; contract not simulated"),
-            _check("reparse", True, "no workflow sequence; reparse not applied"),
-        ]
+) -> tuple[list[dict[str, Any]], frozenset[str] | None]:
+    """Return contract/reparse checks and, when a workflow was simulated, its caps.
+
+    ``None`` for the capability set means there was no workflow to derive from.
+    An empty set means the workflow's actions advertise no capability, so the
+    gate keeps the declared frontmatter set.
+    """
     if not isinstance(workflow, list):
-        raise TypeError(f"workflow must be a list, got {type(workflow).__name__}")
+        if workflow is None and workflow_error is None:
+            return [
+                _check("contract_consistency", True, "no workflow sequence; contract not simulated"),
+                _check("reparse", True, "no workflow sequence; reparse not applied"),
+            ], None
+        detail = workflow_error or f"workflow must be a list, got {type(workflow).__name__}"
+        return [
+            _check("contract_consistency", False, detail),
+            _check("reparse", False, detail),
+        ], None
     try:
         derived = _derive_contract(workflow, ops)
         contract_ok, contract_detail = _compare_contract(spec, derived)
         reparse_ok, reparse_detail = _reparse(spec, workflow, ops, initial_tokens)
     except ValueError as exc:
         # A bad effector (or any other simulation error) is a failed gate, not usage.
-        detail = f"{type(exc).__name__}: {exc}"
-        return [
-            _check("contract_consistency", False, detail),
-            _check("reparse", False, detail),
-        ]
+        return _simulation_failure(exc), None
+    except (AttributeError, TypeError, KeyError) as exc:
+        # Same mapping for crashes parse_sequence would otherwise traceback.
+        return _simulation_failure(exc), None
     return [
         _check("contract_consistency", contract_ok, contract_detail),
         _check("reparse", reparse_ok, reparse_detail),
+    ], frozenset(derived.capabilities)
+
+
+def _simulation_failure(exc: BaseException) -> list[dict[str, Any]]:
+    detail = f"{type(exc).__name__}: {exc}"
+    return [
+        _check("contract_consistency", False, detail),
+        _check("reparse", False, detail),
     ]
 
 
 def _compare_contract(spec: SkillSpec, derived: _Derived) -> tuple[bool, str]:
+    if derived.special_ops:
+        shown = ", ".join(derived.special_ops)
+        return False, f"special ops [{shown}] have no action contract and are not skipped"
     declared = {
         "requires": set(spec.requires),
         "provides": set(spec.provides),
@@ -382,35 +462,87 @@ def _reparse(
     ops: Mapping[str, Any],
     initial_tokens: Iterable[str] | None,
 ) -> tuple[bool, str]:
-    from jiuwensymbiosis.agent.fast.sequence import KNOWN_SPECIAL_OPS, SequenceError, parse_sequence
-
-    initial = tuple(initial_tokens) if initial_tokens is not None else tuple(spec.requires)
-    present = _collect_ops(workflow)
-    special = present & KNOWN_SPECIAL_OPS
+    if initial_tokens is not None:
+        initial = tuple(initial_tokens)
+    else:
+        initial = _scoped_initial(spec.requires, workflow)
     try:
-        parse_sequence(workflow, allowed_ops=ops, special_ops=special, initial_state=initial)
+        # Special ops stay unauthorized unless a future caller passes them.
+        # Auto-authorizing whatever the workflow mentions would skip their
+        # schema and report a green reparse for track_detect / track_grasp.
+        parse_sequence(workflow, allowed_ops=ops, special_ops=frozenset(), initial_state=initial)
     except SequenceError as exc:
         return False, str(exc)
     return True, f"parse_sequence passed from {sorted(initial) or ['—']}"
 
 
-def _capability_gate(spec: SkillSpec, robot_caps: frozenset[str]) -> dict[str, Any]:
-    """Same requires-any rule as the skill registry: empty skill caps fit every robot.
+def _scoped_initial(requires: Iterable[str], workflow: Sequence[Any]) -> tuple[str, ...]:
+    """Declared requires, with payload tokens also qualified by each effector.
+
+    Frontmatter stays in the unscoped vocabulary. ``parse_sequence`` looks a
+    payload token up as ``token:effector`` when the step names an effector, so
+    seeding only the bare token makes a self-consistent ``effector="left"``
+    skill fail reparse.
+    """
+    effectors = _workflow_effectors(workflow)
+    initial: list[str] = []
+    seen: set[str] = set()
+    for token in requires:
+        _remember(initial, seen, token)
+        if token not in PAYLOAD_TOKENS:
+            continue
+        for effector in effectors:
+            for scoped in scoped_payload((token,), effector):
+                _remember(initial, seen, scoped)
+    return tuple(initial)
+
+
+def _workflow_effectors(raw: Sequence[Any]) -> tuple[str, ...]:
+    found: list[str] = []
+    seen: set[str] = set()
+    for _op, params in _iter_ops(raw):
+        effector = params.get("effector")
+        if isinstance(effector, str) and effector and effector not in seen:
+            seen.add(effector)
+            found.append(effector)
+    return tuple(found)
+
+
+def _remember(items: list[str], seen: set[str], token: str) -> None:
+    if token in seen:
+        return
+    seen.add(token)
+    items.append(token)
+
+
+def _capability_gate(
+    spec: SkillSpec,
+    robot_caps: frozenset[str],
+    workflow_caps: frozenset[str] | None,
+) -> dict[str, Any]:
+    """Requires-any, same rule as the skill registry.
+
+    With no workflow, the declared frontmatter set is the gate and an empty
+    set fits every robot. With a workflow, the gate reads the capabilities of
+    the actions that workflow actually calls. An empty declared list then does
+    not admit ``close_gripper``. Actions that advertise no capability leave the
+    declared set in place.
 
     An empty robot set does not filter, matching ``_filter_skills_md_by_capability``
     when no capabilities were supplied.
     """
-    if not spec.capabilities:
+    skill_caps = workflow_caps if workflow_caps else spec.capabilities
+    if not skill_caps:
         return _check("capability_gate", True, "skill capabilities empty; applies to any robot")
     if not robot_caps:
         return _check("capability_gate", True, "no robot capabilities supplied; registry does not filter")
-    if spec.capabilities.isdisjoint(robot_caps):
+    if skill_caps.isdisjoint(robot_caps):
         return _check(
             "capability_gate",
             False,
-            f"skill requires any of {sorted(spec.capabilities)}; robot has {sorted(robot_caps)}",
+            f"skill requires any of {sorted(skill_caps)}; robot has {sorted(robot_caps)}",
         )
-    overlap = sorted(spec.capabilities & robot_caps)
+    overlap = sorted(skill_caps & robot_caps)
     return _check("capability_gate", True, f"overlap {overlap}")
 
 
@@ -439,15 +571,46 @@ class _Derived:
     invalidates: tuple[str, ...]
     invalidates_locations: bool
     capabilities: tuple[str, ...]
+    special_ops: tuple[str, ...] = ()
 
 
 def _derive_contract(raw: Sequence[Any], ops: Mapping[str, Any]) -> _Derived:
-    """Simulate the sequence. Same requires/provides/invalidates idea as distillation.
+    """Simulate the sequence with the same effects ``parse_sequence`` applies.
+
+    When the workflow parses, the steps are the ones ``parse_sequence`` returned
+    (one pass of each loop, effector kept on the step). A sequence that fails
+    that parse is still simulated from the raw ops so an illegal parameter can
+    fail reparse without hiding a contract mismatch. Known special ops are
+    recorded and are not treated as an empty contract.
 
     Pre-conditions are tokens no earlier step established. Provides are tokens the
     end state gained. Invalidates are tokens that were true at some point and are
     not true at the end. ``invalidates_locations`` is true if any step moves the body.
     """
+    parsed = _parsed_steps(raw, ops)
+    pairs = _steps_as_pairs(parsed) if parsed is not None else _iter_ops(raw)
+    return _accumulate(pairs, ops)
+
+
+def _parsed_steps(raw: Sequence[Any], ops: Mapping[str, Any]) -> list[ActionStep | LoopStep] | None:
+    """Steps ``parse_sequence`` accepts with state checking left off, or ``None``."""
+    try:
+        return parse_sequence(raw, allowed_ops=ops, special_ops=frozenset(), initial_state=None)
+    except SequenceError:
+        return None
+
+
+def _steps_as_pairs(steps: Sequence[Any]) -> Iterable[tuple[str, dict[str, Any]]]:
+    for step in steps:
+        if isinstance(step, LoopStep):
+            yield step.detect_op, dict(step.detect_params)
+            yield from _steps_as_pairs(step.body)
+            continue
+        if isinstance(step, ActionStep):
+            yield step.op, dict(step.params)
+
+
+def _accumulate(pairs: Iterable[tuple[str, dict[str, Any]]], ops: Mapping[str, Any]) -> _Derived:
     state: frozenset[str] = frozenset()
     requires: list[str] = []
     seen_requires: set[str] = set()
@@ -455,18 +618,24 @@ def _derive_contract(raw: Sequence[Any], ops: Mapping[str, Any]) -> _Derived:
     invalidates_locations = False
     capabilities: list[str] = []
     seen_caps: set[str] = set()
+    specials: list[str] = []
+    seen_specials: set[str] = set()
 
-    for op, params in _iter_ops(raw):
+    for op, params in pairs:
         meta = _meta_for(op, ops)
-        cap = meta.capability if meta is not None else None
+        if meta is None:
+            if op in KNOWN_SPECIAL_OPS and op not in seen_specials:
+                seen_specials.add(op)
+                specials.append(op)
+            continue
+        cap = meta.capability
         if cap and cap not in seen_caps:
             seen_caps.add(cap)
             capabilities.append(cap)
-        if meta is not None and meta.invalidates_locations:
+        if meta.invalidates_locations:
             invalidates_locations = True
-        if meta is None:
-            continue
-        unmet = missing_requirements(state, meta.requires, effector=params.get("effector"))
+        effector = params.get("effector")
+        unmet = missing_requirements(state, meta.requires, effector=effector)
         for token in unmet:
             root = _root_token(token)
             if root not in seen_requires:
@@ -475,9 +644,7 @@ def _derive_contract(raw: Sequence[Any], ops: Mapping[str, Any]) -> _Derived:
             state = frozenset(set(state) | {token})
             ever.add(root)
         ever.update(_root_token(token) for token in state)
-        state = apply_effects(
-            state, provides=meta.provides, invalidates=meta.invalidates, effector=params.get("effector")
-        )
+        state = apply_effects(state, provides=meta.provides, invalidates=meta.invalidates, effector=effector)
         ever.update(_root_token(token) for token in state)
 
     initial = frozenset(requires)
@@ -490,6 +657,7 @@ def _derive_contract(raw: Sequence[Any], ops: Mapping[str, Any]) -> _Derived:
         invalidates=validate_tokens(invalidates, field="invalidates", owner="canary"),
         invalidates_locations=invalidates_locations,
         capabilities=tuple(capabilities),
+        special_ops=tuple(specials),
     )
 
 
@@ -516,29 +684,27 @@ def _iter_ops(raw: Sequence[Any]) -> Iterable[tuple[str, dict[str, Any]]]:
             yield op, params
 
 
-def _collect_ops(raw: Sequence[Any]) -> set[str]:
-    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
-        return set()
-    return {op for op, _params in _iter_ops(raw)}
-
-
 def _root_token(token: str) -> str:
     """Strip an optional ``:effector`` suffix so frontmatter stays in the closed vocabulary."""
     return token.split(":", 1)[0]
 
 
 def _ops_with_contracts(allowed_ops: Mapping[str, Any] | Iterable[str] | None) -> dict[str, Any]:
-    """Vocabulary callables carrying ``ToolMeta``, overlaid with a caller index when given."""
-    ops = {name: _callable_for(spec) for name, spec in ACTIONS.items()}
+    """Vocabulary callables carrying ``ToolMeta``.
+
+    ``None`` is the shared catalogue. A mapping or a list of names keeps only
+    those names; it does not overlay them onto every other action.
+    """
+    catalogue = {name: _callable_for(spec) for name, spec in ACTIONS.items()}
     if allowed_ops is None:
-        return ops
+        return catalogue
     if isinstance(allowed_ops, Mapping):
-        ops.update(allowed_ops)
-        return ops
+        return {str(name): fn for name, fn in allowed_ops.items()}
+    selected: dict[str, Any] = {}
     for name in allowed_ops:
-        if name not in ops:
-            ops[name] = _bare_op(str(name))
-    return ops
+        key = str(name)
+        selected[key] = catalogue.get(key, _bare_op(key))
+    return selected
 
 
 def _callable_for(spec: ActionSpec) -> Any:
