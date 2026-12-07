@@ -740,16 +740,23 @@ def _replace_text(path: Path, text: str) -> None:
 
     ``os.replace`` swaps the directory entry. It does not follow a symlink that
     appears at ``path``, so a raced link is replaced instead of written through.
+    The sibling is unlinked if replace does not take it, so a failed write does
+    not leave a temp file behind.
     """
     fd, tmp_name = tempfile.mkstemp(prefix=".SKILL.md.", dir=path.parent)
     tmp_path = Path(tmp_name)
+    replaced = False
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
             handle.write(text)
         os.replace(tmp_path, path)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
+        replaced = True
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        if not replaced:
+            tmp_path.unlink(missing_ok=True)
 
 
 def _one_line(query: str) -> str:
