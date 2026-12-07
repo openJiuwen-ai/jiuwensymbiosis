@@ -96,6 +96,47 @@ jiuwensymbiosis-outcome --checks checks.yaml --mock [--run-result run.json] [--j
 jiuwensymbiosis-eval --suite suite.yaml [--json]
 ```
 
-`jiuwensymbiosis-outcome` 用一份声明式规格判断内存中的 MockArm 会话：必须出现和不得出现的状态 token、可选的 `sequence_ok`（只有带了 `--run-result` 才检查），以及规格里写了 `entity` 时的实体是否存在、位姿是否接近。mock 真值场景里只有一个名为 `block` 的物体，几何中心在桌面上方 20 mm。文件可以用 `checks` 包一层规格（可再带 `name`）。`checks` 若和 `require_tokens`、`forbid_tokens`、`sequence_ok` 或 `entity` 同时出现，算用法错误，这些字段不会被静默丢掉。规格成立退出码 `0`，判定失败 `2`，用法错误 `1`。随包的 mock 辅助导入失败同样是退出码 `1`。
+这两条命令都只评 **内存里的 MockArm 会话**，不是真机路径。`jiuwensymbiosis-outcome` 必须带 `--mock`；eval 的每条用例都会自己建一份 mock。会话构造在随包的 `jiuwensymbiosis.testing.outcome_session` 里；导入失败时进程退出码 `1`，给出可读原因，不打 traceback。
 
-`jiuwensymbiosis-eval` 跑一组 mock 用例（`name`、`checks`、可选 `setup.gripper` 为 `held` 或 `clear`、可选确定性 `sequence`），打印通过/失败计数。不调用模型。退出码约定相同。某一条用例在判定时抛错，记为该用例失败，其余用例继续，进程退出码是 `2` 不是 `1`。`--json` 时报告在 stdout，日志在 stderr。
+### jiuwensymbiosis-outcome
+
+`--checks` 是 YAML 或 JSON 文件（`.json` 按 JSON 解析，其余按 YAML）。文档可以是一份 spec 映射、非空 spec 列表，或 `{"checks": <spec 或列表>}` 包装。包装上的 `name` 只在内层是映射时生效；用 `name` 去包一份列表是用法错误，请把 `name` 写在每条 spec 上。`checks` 旁边出现任何额外字段（包括 `require_token`、`sequence_okk` 这类拼写错误）都是用法错误。`checks` 若再和 `require_tokens`、`forbid_tokens`、`sequence_ok` 或 `entity` 同时出现，同样是用法错误：这些字段不会被收下后丢掉。
+
+| 字段 | 含义 |
+|---|---|
+| `name` | 可选，会出现在报告行前缀里。 |
+| `require_tokens` | 必须已经为真的自身状态 token（`payload.held`、`payload.clear`、`payload.stowed`、`body.home`）。缺失或 unknown 都算判定失败。 |
+| `forbid_tokens` | 必须已经能证明不成立的 token。观测到该 token 会失败；**unknown 也失败**——空观测不能当成「不存在」。只有观测到互斥 token（例如 `payload.clear`）时，才能认定 `payload.held` 不在。 |
+| `sequence_ok` | 默认 `true`。只有给了 `--run-result` 才会检查；没有 run result 时跳过。 |
+| `entity` | 一个映射或列表。需要能力 `simulation.truth`。 |
+
+`entity` 字段：
+
+| 字段 | 含义 |
+|---|---|
+| `name` / `kind` | 至少要有一个。列举时按 `next_offset` 翻页（每页 20 条），并把列表返回的 `snapshot_id` 传给 `sim_get_entity_state`。 |
+| `exists` | 默认 `true`。 |
+| `z_min_mm` / `z_max_mm` | 几何中心高度闭区间，单位毫米。 |
+| `center_mm`（别名 `center`） | 期望几何中心 `[x, y, z]`，单位毫米，必须是有限值。 |
+| `tolerance_mm` | 相对 `center_mm` 的允许距离。写了中心时默认 `5`。必须为正，且依赖 `center_mm`。位姿约束要求 `exists: true`。 |
+
+位姿只读 `center_m`（米）或测试假数据上的 `center_mm`。没有 `center_m` 就判无法判定；不会用作者坐标系里的 `position_m` 顶替。真值里的 NaN、Inf 或非数值记为判定失败（退出码 `2`），不是用法错误。规格本身不合法（未知字段、非法 token、文件里的 `center_mm` 非有限）才是用法错误，退出码 `1`。
+
+`--run-result` 是 JSON 对象，至少含 `{ok: bool}`，也可以直接用 `run_sequence` 的返回值。`--json` 时 stdout 只打 `OutcomeReport`：`{ok, failed, passed}`；日志在 stderr。判定失败时仍然输出这份 JSON，退出码 `2`。
+
+mock 真值场景里只有一个名为 `block` 的物体，几何中心在桌面上方 20 mm（边长 40 mm 的立方体）。
+
+退出码：`0` 规格成立，`2` 判定失败，`1` 用法错误（规格不合法、缺少 `--mock`、文件不存在、随包 mock 不可用）。`--help` 退出码 `0`。
+
+### jiuwensymbiosis-eval
+
+`--suite` 是 YAML/JSON 用例列表，或 `{"cases": [...]}`。每条用例：
+
+| 字段 | 含义 |
+|---|---|
+| `name` | 必填，非空。 |
+| `checks` | 必填，格式与 `--checks` 相同。 |
+| `setup.gripper` | 可选，`held` 或 `clear`。 |
+| `sequence` | 可选动作列表，走 `parse_sequence` / `run_sequence`（不调模型，recovery 关闭）。 |
+
+`--json` 时 stdout 是 `EvalReport`：`{ok, passed, failed, cases}`，每条 case 为 `{name, ok, failed, passed}`。某条用例在构造会话、setup、跑序列或判定时抛错，只记该条失败，其余继续，进程退出码 `2`。随包 mock 导入失败仍是整条命令退出码 `1`。

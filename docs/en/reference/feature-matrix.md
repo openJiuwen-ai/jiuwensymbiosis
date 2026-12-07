@@ -166,7 +166,7 @@ Built-in skills include `visual_pick`, `visual_place`, and `transport`. See the 
 | Voice front end | ◐ | Remote uses `.[remote,voice-io]`; ASR defaults to disabled, TTS to null; local FunASR/ChatTTS are explicit options |
 | Hand-eye calibration | ◐ | `pip install -e ".[calib,piper]"` or `.[calib,so101]` |
 | Actions/skills/state introspection | ✅ | `jiuwensymbiosis-actions` / `-skills` / `-state` |
-| Declarative outcome checks | ✅ | `jiuwensymbiosis-outcome` / `jiuwensymbiosis-eval` |
+| Declarative outcome checks | ✅ | Packaged mock only: `jiuwensymbiosis-outcome --checks FILE --mock` judges `require_tokens` / `forbid_tokens` / optional `entity` pose / optional `sequence_ok`. `jiuwensymbiosis-eval --suite FILE` runs named mock cases (`setup.gripper`, optional `sequence`). Unknown `forbid_tokens` fail; entity lists paginate and do not fall back from `position_m`. Exit `0` / `2` (judgment) / `1` (usage, including a missing packaged mock). Not a live-robot judge. |
 | Trace replay | ✅ | `jiuwensymbiosis-replay` |
 | Core tests | ✅ | `pip install -e ".[dev]"`; `make test-core` |
 | GUI tests | ◐ | `pip install -e ".[dev,gui]"`; `make test-gui` |

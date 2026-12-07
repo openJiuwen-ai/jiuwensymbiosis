@@ -321,11 +321,19 @@ def _list_truth(
         for key in _LIST_FIELDS:
             row[key] = entity.get(key)
         rows.append(row)
-    start = offset if isinstance(offset, int) and offset >= 0 else 0
-    count = limit if isinstance(limit, int) and limit > 0 else len(rows)
-    end = start + count
-    page = rows[start:end]
-    return {**_truth_envelope(snapshot_id), "entities": page, "total": len(rows), "next_offset": None}
+    if type(limit) is not int or not 1 <= limit <= 50:
+        raise ValueError("invalid_pagination")
+    if type(offset) is not int or offset < 0:
+        raise ValueError("invalid_pagination")
+    end = offset + limit
+    page = rows[offset:end]
+    next_offset = end if end < len(rows) else None
+    return {
+        **_truth_envelope(snapshot_id),
+        "entities": page,
+        "total": len(rows),
+        "next_offset": next_offset,
+    }
 
 
 def _get_truth(

@@ -179,13 +179,15 @@ def _canonical_case(item: Any, index: int) -> dict[str, Any]:
 def _run_case(case: Mapping[str, Any]) -> dict[str, Any]:
     name = str(case["name"])
     checks = case["checks"]
-    # Import failure is a usage error for the whole command, not one case.
-    session = build_mock_session(with_truth=any(spec.get("entity") for spec in checks))
     try:
+        # Import failure is a usage error for the whole command, not one case.
+        session = build_mock_session(with_truth=any(spec.get("entity") for spec in checks))
         _apply_setup(session, case.get("setup") or {})
         run_result = _run_sequence(session, case.get("sequence"))
         report = evaluate_outcome(session, checks, run_result=run_result)
     except Exception as exc:  # noqa: BLE001 - one case must not abort the suite
+        if isinstance(exc, MockSessionUnavailable):
+            raise
         logger.warning("[eval] case %s failed: %s", name, exc)
         return {"name": name, "ok": False, "failed": [f"{type(exc).__name__}: {exc}"], "passed": []}
     return {"name": name, "ok": report.ok, "failed": report.failed, "passed": report.passed}

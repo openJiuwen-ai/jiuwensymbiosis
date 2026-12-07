@@ -161,7 +161,7 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 | 语音前端 | ◐ | 远程使用 `.[remote,voice-io]`；ASR 默认 disabled，TTS 默认 null；本地 FunASR/ChatTTS 显式可选 |
 | 手眼标定 | ◐ | `pip install -e ".[calib,piper]"` 或 `.[calib,so101]` |
 | 动作/技能/状态自省 | ✅ | `jiuwensymbiosis-actions` / `-skills` / `-state` |
-| 声明式任务成功判定 | ✅ | `jiuwensymbiosis-outcome` / `jiuwensymbiosis-eval` |
+| 声明式任务成功判定 | ✅ | 仅随包 mock：`jiuwensymbiosis-outcome --checks FILE --mock` 判定 `require_tokens` / `forbid_tokens` / 可选 `entity` 位姿 / 可选 `sequence_ok`。`jiuwensymbiosis-eval --suite FILE` 跑具名 mock 用例（`setup.gripper`、可选 `sequence`）。`forbid_tokens` 在 unknown 时失败；实体列表会翻页，缺 `center_m` 不用 `position_m` 顶替。退出码 `0` / `2`（判定） / `1`（用法错误，含随包 mock 不可用）。不是真机判定。 |
 | Trace 回放 | ✅ | `jiuwensymbiosis-replay` |
 | 核心测试 | ✅ | `pip install -e ".[dev]"`；`make test-core` |
 | GUI 测试 | ◐ | `pip install -e ".[dev,gui]"`；`make test-gui` |

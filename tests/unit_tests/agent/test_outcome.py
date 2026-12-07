@@ -30,46 +30,86 @@ class _TruthEnv(MockArmEnv):
 class _TruthApi(MockApi):
     """Minimal sim_list_entities / sim_get_entity_state stand-in for outcome tests."""
 
-    def __init__(self, env: MockArmEnv, entities: list[dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        env: MockArmEnv,
+        entities: list[dict[str, Any]],
+        *,
+        filter_query: bool = True,
+    ) -> None:
         super().__init__(env)
         self._entities = entities
+        self._filter_query = filter_query
+        self.snapshot_id = "truth-snap"
+        self.list_offsets: list[int] = []
+        self.got_snapshots: list[str] = []
 
     @implements(SIM_LIST_ENTITIES)
     def sim_list_entities(
         self, query: str = "", kind: str = "", limit: int = 20, offset: int = 0, snapshot_id: str = ""
     ) -> dict[str, Any]:
-        del limit, offset, snapshot_id
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise ValueError("invalid_pagination")
+        if type(offset) is not int or offset < 0:
+            raise ValueError("invalid_pagination")
         folded = query.casefold()
         rows = []
         for entity in self._entities:
-            if folded and folded not in str(entity["name"]).casefold():
+            if self._filter_query and folded and folded not in str(entity["name"]).casefold():
                 continue
-            if kind and kind != entity["kind"]:
+            if self._filter_query and kind and kind != entity["kind"]:
                 continue
             rows.append({"entity_id": entity["entity_id"], "name": entity["name"], "kind": entity["kind"]})
-        return {"source": "simulation_ground_truth", "entities": rows}
+        self.list_offsets.append(offset)
+        snap = snapshot_id or self.snapshot_id
+        end = offset + limit
+        page = rows[offset:end]
+        return {
+            "source": "simulation_ground_truth",
+            "snapshot_id": snap,
+            "entities": page,
+            "total": len(rows),
+            "next_offset": end if end < len(rows) else None,
+        }
 
     @implements(SIM_GET_ENTITY_STATE)
     def sim_get_entity_state(self, entity_id: str, frame: str = "world", snapshot_id: str = "") -> dict[str, Any]:
-        del frame, snapshot_id
+        del frame
+        self.got_snapshots.append(snapshot_id)
         for entity in self._entities:
             if entity["entity_id"] == entity_id:
-                return {"source": "simulation_ground_truth", "entity": dict(entity)}
+                return {"source": "simulation_ground_truth", "snapshot_id": snapshot_id, "entity": dict(entity)}
         raise ValueError("unknown_entity_id")
 
 
-def _cup_session() -> RobotSession:
-    entities = [
-        {
-            "entity_id": "cup-1",
-            "name": "cup",
-            "kind": "object",
-            "center_m": [0.10, 0.02, 0.05],
-        },
-        {"entity_id": "base-1", "name": "table", "kind": "environment", "center_m": [0.0, 0.0, 0.0]},
-    ]
+def _truth_session(entities: list[dict[str, Any]], *, filter_query: bool = True) -> tuple[RobotSession, _TruthApi]:
     env = _TruthEnv()
-    return RobotSession(env=env, api=_TruthApi(env, entities), name="truth")
+    api = _TruthApi(env, entities, filter_query=filter_query)
+    return RobotSession(env=env, api=api, name="truth"), api
+
+
+def _cup_session() -> RobotSession:
+    session, _api = _truth_session(
+        [
+            {
+                "entity_id": "cup-1",
+                "name": "cup",
+                "kind": "object",
+                "center_m": [0.10, 0.02, 0.05],
+            },
+            {"entity_id": "base-1", "name": "table", "kind": "environment", "center_m": [0.0, 0.0, 0.0]},
+        ]
+    )
+    return session
+
+
+def _implemented_names(cls: type) -> set[str]:
+    names: set[str] = set()
+    for value in vars(cls).values():
+        meta = getattr(value, "__tool_meta__", None)
+        if meta is not None:
+            names.add(meta.spec.name)
+    return names
 
 
 def test_forbid_token_fails_when_the_token_is_present() -> None:
@@ -78,6 +118,18 @@ def test_forbid_token_fails_when_the_token_is_present() -> None:
     report = evaluate_outcome(session, {"forbid_tokens": ["payload.held"]})
     assert not report.ok
     assert any("forbid token payload.held is present" in line for line in report.failed)
+
+
+def test_forbid_token_unknown_on_fresh_mock_fails() -> None:
+    session = make_mock_session()
+    report = evaluate_outcome(session, {"forbid_tokens": ["payload.held"]})
+    assert not report.ok
+    assert any("forbid token payload.held unknown" in line for line in report.failed)
+
+    packaged = build_mock_session()
+    packaged_report = evaluate_outcome(packaged, {"forbid_tokens": ["payload.held"]})
+    assert not packaged_report.ok
+    assert any("unknown" in line for line in packaged_report.failed)
 
 
 def test_tokens_follow_mock_gripper_open_and_close() -> None:
@@ -147,6 +199,72 @@ def test_entity_mismatches_fail_with_a_readable_reason() -> None:
     )
     assert not off_center.ok
     assert any("tolerance" in line and "center" in line for line in off_center.failed)
+
+
+def test_entity_nan_and_non_numeric_center_fail_the_check() -> None:
+    nan_session, _nan_api = _truth_session(
+        [{"entity_id": "cup-1", "name": "cup", "kind": "object", "center_m": [float("nan"), 0.0, 0.05]}]
+    )
+    nan_report = evaluate_outcome(nan_session, {"entity": {"name": "cup", "center_mm": [100, 0, 50]}})
+    assert not nan_report.ok
+    assert nan_report.failed
+    assert all("usage" not in line.lower() for line in nan_report.failed)
+
+    inf_session, _inf_api = _truth_session(
+        [{"entity_id": "cup-1", "name": "cup", "kind": "object", "center_m": [float("inf"), 0.0, 0.05]}]
+    )
+    inf_report = evaluate_outcome(inf_session, {"entity": {"name": "cup", "z_min_mm": 0, "z_max_mm": 100}})
+    assert not inf_report.ok
+
+    bad_session, _bad_api = _truth_session(
+        [{"entity_id": "cup-1", "name": "cup", "kind": "object", "center_m": ["x", 0.0, 0.05]}]
+    )
+    bad_report = evaluate_outcome(bad_session, {"entity": {"name": "cup", "center_mm": [100, 0, 50]}})
+    assert not bad_report.ok
+    assert any("center" in line for line in bad_report.failed)
+
+
+def test_entity_without_center_m_does_not_fall_back_to_position() -> None:
+    session, _api = _truth_session(
+        [
+            {
+                "entity_id": "origin-1",
+                "name": "origin",
+                "kind": "object",
+                "position_m": [0.10, 0.02, 0.0],
+            }
+        ]
+    )
+    exists = evaluate_outcome(session, {"entity": {"name": "origin", "exists": True}})
+    assert exists.ok, exists.failed
+
+    pose = evaluate_outcome(session, {"entity": {"name": "origin", "z_min_mm": 0, "z_max_mm": 50}})
+    assert not pose.ok
+    assert any("center_m" in line for line in pose.failed)
+
+
+def test_entity_listing_pages_and_reuses_snapshot() -> None:
+    entities = [
+        {"entity_id": f"id-{index}", "name": f"obj{index}", "kind": "object", "center_m": [0.0, 0.0, 0.05]}
+        for index in range(25)
+    ]
+    session, api = _truth_session(entities)
+    kind_only = evaluate_outcome(session, {"entity": {"kind": "object", "exists": True}})
+    assert kind_only.ok, kind_only.failed
+    assert api.list_offsets == [0, 20]
+
+    paged, paged_api = _truth_session(entities, filter_query=False)
+    found = evaluate_outcome(
+        paged,
+        {"entity": {"name": "obj21", "exists": True, "z_min_mm": 40, "z_max_mm": 60}},
+    )
+    assert found.ok, found.failed
+    assert 20 in paged_api.list_offsets
+    assert paged_api.got_snapshots == ["truth-snap"]
+
+    hidden = evaluate_outcome(paged, {"entity": {"name": "obj21", "exists": False}})
+    assert not hidden.ok
+    assert any("expected absent" in line for line in hidden.failed)
 
 
 def test_entity_check_fails_without_simulation_truth() -> None:
@@ -226,6 +344,12 @@ def test_checks_key_cannot_be_combined_with_other_spec_keys() -> None:
                 }
             ]
         )
+    with pytest.raises(ValueError, match="unknown field"):
+        load_checks({"checks": {"require_tokens": ["payload.clear"]}, "require_token": ["payload.clear"]})
+    with pytest.raises(ValueError, match="unknown field"):
+        load_checks([{"checks": {"require_tokens": ["payload.clear"]}, "bogus": 1}])
+    with pytest.raises(ValueError, match="cannot wrap a list"):
+        load_checks({"name": "pick", "checks": [{"require_tokens": ["payload.clear"]}]})
 
 
 def test_illegal_checks_raise() -> None:
@@ -239,6 +363,8 @@ def test_illegal_checks_raise() -> None:
         load_checks([])
     with pytest.raises(ValueError, match="both"):
         load_checks({"require_tokens": ["payload.held"], "forbid_tokens": ["payload.held"]})
+    with pytest.raises(ValueError, match="finite"):
+        load_checks({"entity": {"name": "cup", "center_mm": [float("nan"), 0, 0]}})
 
 
 def test_load_checks_yaml_and_json(tmp_path) -> None:
@@ -255,14 +381,15 @@ def test_load_checks_yaml_and_json(tmp_path) -> None:
 
 def test_cli_mock_pass_fail_and_usage(tmp_path, capsys) -> None:
     checks = tmp_path / "checks.yaml"
-    checks.write_text(
-        "sequence_ok: false\nforbid_tokens: [payload.held]\n",
-        encoding="utf-8",
-    )
+    checks.write_text("sequence_ok: false\n", encoding="utf-8")
     code = outcome_main(["--checks", str(checks), "--mock", "--json"])
     payload = json.loads(capsys.readouterr().out)
     assert code == 0
     assert payload["ok"] is True
+
+    unknown_forbid = tmp_path / "forbid.yaml"
+    unknown_forbid.write_text("forbid_tokens: [payload.held]\nsequence_ok: false\n", encoding="utf-8")
+    assert outcome_main(["--checks", str(unknown_forbid), "--mock"]) == 2
 
     hold = tmp_path / "hold.json"
     hold.write_text(json.dumps({"require_tokens": ["payload.held"]}), encoding="utf-8")
@@ -329,6 +456,37 @@ def test_production_outcome_modules_do_not_import_tests() -> None:
         text = path.read_text(encoding="utf-8")
         assert "import tests" not in text
         assert "from tests" not in text
+
+
+def test_packaged_list_truth_pages_and_rejects_bad_pagination() -> None:
+    from jiuwensymbiosis.testing.outcome_session import _block_entity, _list_truth
+
+    entities = [_block_entity(f"e{i}", (0.0, 0.0, 20.0), (40.0, 40.0, 40.0)) for i in range(25)]
+    first = _list_truth(entities, query="", kind="", limit=20, offset=0, snapshot_id="")
+    assert len(first["entities"]) == 20
+    assert first["next_offset"] == 20
+    assert first["total"] == 25
+    second = _list_truth(
+        entities,
+        query="",
+        kind="",
+        limit=20,
+        offset=first["next_offset"],
+        snapshot_id=first["snapshot_id"],
+    )
+    assert len(second["entities"]) == 5
+    assert second["next_offset"] is None
+    assert second["snapshot_id"] == first["snapshot_id"]
+    with pytest.raises(ValueError, match="invalid_pagination"):
+        _list_truth(entities, query="", kind="", limit=0, offset=0, snapshot_id="")
+    with pytest.raises(ValueError, match="invalid_pagination"):
+        _list_truth(entities, query="", kind="", limit=20, offset=-1, snapshot_id="")
+
+
+def test_packaged_mock_api_keeps_the_test_double_actions() -> None:
+    from jiuwensymbiosis.testing.outcome_session import _OutcomeMockApi
+
+    assert _implemented_names(_OutcomeMockApi) == _implemented_names(MockApi)
 
 
 def test_documented_outcome_commands_are_console_scripts() -> None:

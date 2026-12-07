@@ -27,7 +27,7 @@ from typing import Any, TextIO
 
 import yaml
 
-from jiuwensymbiosis.api.state import validate_tokens
+from jiuwensymbiosis.api.state import ruled_out_by, validate_tokens
 from jiuwensymbiosis.api.world_state import current_tokens
 
 EXIT_OK = 0
@@ -42,7 +42,10 @@ _MOCK_BLOCK_SIZE_MM = (40.0, 40.0, 40.0)
 
 _SPEC_KEYS = frozenset({"name", "require_tokens", "forbid_tokens", "sequence_ok", "entity", "checks"})
 _BODY_KEYS = frozenset({"require_tokens", "forbid_tokens", "sequence_ok", "entity"})
+_WRAPPER_KEYS = frozenset({"checks", "name"})
 _ENTITY_KEYS = frozenset({"name", "kind", "exists", "z_min_mm", "z_max_mm", "center_mm", "center", "tolerance_mm"})
+_ENTITY_PAGE = 20
+_ENTITY_PAGE_CAP = 64
 
 
 class _UsageError(Exception):
@@ -112,10 +115,11 @@ def load_checks(source: Any) -> list[dict[str, Any]]:
 
     YAML and JSON paths are both accepted (``.json`` is parsed as JSON; anything
     else as YAML, which also accepts JSON). Returns a list of canonical specs.
-    A single mapping becomes a one-element list. A document may wrap the spec
-    under a ``checks`` key, with an optional ``name``. ``checks`` combined with
-    ``require_tokens``, ``forbid_tokens``, ``sequence_ok``, or ``entity`` is a
-    ValueError: those fields must not be accepted and then ignored.
+    A single mapping becomes a one-element list.     A document may wrap the spec
+    under a ``checks`` key, with an optional ``name`` when the inner value is a
+    mapping. Extra keys next to ``checks`` are a ValueError, including typos
+    such as ``require_token``. ``name`` wrapping a list is also a ValueError;
+    put ``name`` on each spec instead.
 
     Raises:
         ValueError: the document is not a legal spec.
@@ -258,24 +262,32 @@ def _read_structured(path: Path) -> Any:
 
 
 def _peel_checks(item: Any, where: str) -> Any:
-    """Unwrap a pure ``checks`` wrapper. Reject one mixed with other spec keys.
+    """Unwrap a pure ``checks`` wrapper. Reject any extra key.
 
-    A document may be ``{"checks": <spec or list>, "name": ...}``. The same
-    shape inside a list is unwrapped here. ``checks`` next to
-    ``require_tokens`` / ``forbid_tokens`` / ``sequence_ok`` / ``entity`` used
-    to be stored and ignored; that is a ValueError.
+    A mapping wrapper may be ``{"checks": <spec>, "name": ...}``. The same
+    shape inside a list is unwrapped here. ``name`` is forwarded only when the
+    inner value is a mapping; a list wrapper must name each spec itself.
     """
     for _ in range(8):
         if not isinstance(item, Mapping) or "checks" not in item:
             return item
-        combined = sorted(_BODY_KEYS & set(item))
-        if combined:
-            prefix = "" if where == "checks" else f"{where}: "
-            listed = ", ".join(combined)
-            raise ValueError(f"{prefix}checks cannot be combined with {listed}")
+        prefix = "" if where == "checks" else f"{where}: "
+        extra = sorted(set(item) - _WRAPPER_KEYS)
+        if extra:
+            combined = []
+            for key in extra:
+                if key in _BODY_KEYS:
+                    combined.append(key)
+            if combined:
+                listed = ", ".join(combined)
+                raise ValueError(f"{prefix}checks cannot be combined with {listed}")
+            raise ValueError(f"{prefix}checks wrapper has unknown field(s) {extra}")
         inner = item.get("checks")
-        if isinstance(inner, Mapping) and "name" in item and "name" not in inner:
-            inner = {**inner, "name": item.get("name")}
+        wrapper_name = item.get("name")
+        if wrapper_name is not None and isinstance(inner, list):
+            raise ValueError(f"{prefix}checks name cannot wrap a list; put name on each spec")
+        if isinstance(inner, Mapping) and wrapper_name is not None and "name" not in inner:
+            inner = {**inner, "name": wrapper_name}
         item = inner
     raise ValueError(f"{where}: checks wrapper is nested too deeply")
 
@@ -399,9 +411,12 @@ def _center_mm(item: Mapping[str, Any], where: str) -> list[float] | None:
     if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence) or len(raw) != 3:
         raise ValueError(f"{where}.center_mm must be three numbers [x, y, z] in millimetres")
     try:
-        return [float(axis) for axis in raw]
+        values = [float(axis) for axis in raw]
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{where}.center_mm must be three numbers") from exc
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError(f"{where}.center_mm must be finite")
+    return values
 
 
 def _optional_float(raw: Any, where: str) -> float | None:
@@ -445,11 +460,14 @@ def _eval_tokens(session: Any, spec: Mapping[str, Any], prefix: str, passed: lis
             passed.append(f"{prefix}require token {token}")
         else:
             failed.append(f"{prefix}require token {token} missing; have {have}")
+    known_absent = ruled_out_by(tokens)
     for token in spec["forbid_tokens"]:
         if token in tokens:
             failed.append(f"{prefix}forbid token {token} is present")
-        else:
+        elif token in known_absent:
             passed.append(f"{prefix}forbid token {token} absent")
+        else:
+            failed.append(f"{prefix}forbid token {token} unknown; have {have}")
 
 
 def _eval_sequence(spec: Mapping[str, Any], run_result: Any, prefix: str, passed: list[str], failed: list[str]) -> None:
@@ -475,8 +493,9 @@ def _eval_entity(session: Any, entity: Mapping[str, Any], prefix: str, passed: l
         failed.append(f"{prefix}entity {label}: {reason}")
         return
     try:
-        listed = session.api.sim_list_entities(query=entity.get("name") or "", kind=entity.get("kind") or "")
-        matches = _match_entities(_entity_rows(listed), entity)
+        listed = _list_entity_pages(session.api, entity)
+        matches = _match_entities(listed.get("rows") or [], entity)
+        snapshot_id = listed.get("snapshot_id") or ""
     except Exception as exc:  # noqa: BLE001 - a truth backend error is a failed check, not a crash
         failed.append(f"{prefix}entity {label}: sim_list_entities failed: {type(exc).__name__}: {exc}")
         return
@@ -500,19 +519,22 @@ def _eval_entity(session: Any, entity: Mapping[str, Any], prefix: str, passed: l
         failed.append(f"{prefix}entity {label}: list result has no entity_id")
         return
     try:
-        state = session.api.sim_get_entity_state(entity_id)
+        state = session.api.sim_get_entity_state(entity_id, snapshot_id=snapshot_id)
     except Exception as exc:  # noqa: BLE001 - same boundary as the list call
         failed.append(f"{prefix}entity {label}: sim_get_entity_state failed: {type(exc).__name__}: {exc}")
         return
-    body = state.get("entity") if isinstance(state, Mapping) else None
-    if not isinstance(body, Mapping):
-        failed.append(f"{prefix}entity {label}: sim_get_entity_state returned no entity")
-        return
-    center = _read_center_mm(body)
-    if center is None:
-        failed.append(f"{prefix}entity {label}: entity has no center to check")
-        return
-    _compare_pose(label, center, entity, prefix, passed, failed)
+    try:
+        body = state.get("entity") if isinstance(state, Mapping) else None
+        if not isinstance(body, Mapping):
+            failed.append(f"{prefix}entity {label}: sim_get_entity_state returned no entity")
+            return
+        center = _read_center_mm(body)
+        if center is None:
+            failed.append(f"{prefix}entity {label}: entity has no center_m to check")
+            return
+        _compare_pose(label, center, entity, prefix, passed, failed)
+    except Exception as exc:  # noqa: BLE001 - bad truth data is a failed check, not usage
+        failed.append(f"{prefix}entity {label}: {type(exc).__name__}: {exc}")
 
 
 def _wants_pose(entity: Mapping[str, Any]) -> bool:
@@ -547,6 +569,37 @@ def _read_capabilities(obj: Any) -> tuple[set[str], str | None]:
     return found, None
 
 
+def _list_entity_pages(api: Any, entity: Mapping[str, Any]) -> dict[str, Any]:
+    """Walk ``sim_list_entities`` via ``next_offset`` and keep the list snapshot."""
+    query = entity.get("name") or ""
+    kind = entity.get("kind") or ""
+    snapshot_id = ""
+    offset = 0
+    rows: list[Mapping[str, Any]] = []
+    for _ in range(_ENTITY_PAGE_CAP):
+        listed = api.sim_list_entities(
+            query=query,
+            kind=kind,
+            limit=_ENTITY_PAGE,
+            offset=offset,
+            snapshot_id=snapshot_id,
+        )
+        rows.extend(_entity_rows(listed))
+        nxt = None
+        if isinstance(listed, Mapping):
+            if not snapshot_id:
+                raw = listed.get("snapshot_id")
+                if isinstance(raw, str) and raw:
+                    snapshot_id = raw
+            nxt = listed.get("next_offset")
+        if nxt is None:
+            return {"rows": rows, "snapshot_id": snapshot_id}
+        if type(nxt) is not int or nxt <= offset:
+            raise ValueError("sim_list_entities next_offset did not advance")
+        offset = nxt
+    raise ValueError("sim_list_entities pagination exceeded the page limit")
+
+
 def _entity_rows(payload: Any) -> list[Mapping[str, Any]]:
     if isinstance(payload, Mapping):
         rows = payload.get("entities") or []
@@ -575,19 +628,35 @@ def _match_entities(rows: Sequence[Mapping[str, Any]], entity: Mapping[str, Any]
 
 
 def _read_center_mm(body: Mapping[str, Any]) -> list[float] | None:
-    """Return the entity center in millimetres.
+    """Return the geometric center in millimetres.
 
-    Simulator truth stores metres (``center_m`` / ``position_m``). Check specs
-    speak millimetres, the same unit as arm poses. A bare ``center_mm`` on a
-    fake is used as-is.
+    Simulator truth stores metres in ``center_m``. Check specs speak millimetres.
+    A bare ``center_mm`` on a fake is used as-is. Authored ``position_m`` is not
+    a substitute: missing ``center_m`` means the pose cannot be judged.
     """
-    if _is_vec3(body.get("center_mm")):
-        return [float(axis) for axis in body["center_mm"]]
-    if _is_vec3(body.get("center_m")):
-        return [float(axis) * 1000.0 for axis in body["center_m"]]
-    if _is_vec3(body.get("position_m")):
-        return [float(axis) * 1000.0 for axis in body["position_m"]]
-    return None
+    raw = body.get("center_mm")
+    scale = 1.0
+    if raw is None:
+        raw = body.get("center_m")
+        scale = 1000.0
+    if raw is None:
+        return None
+    return _finite_vec3_mm(raw, scale)
+
+
+def _finite_vec3_mm(raw: Any, scale: float) -> list[float]:
+    if not _is_vec3(raw):
+        raise ValueError("center must be three finite numbers")
+    values: list[float] = []
+    for axis in raw:
+        try:
+            value = float(axis) * scale
+        except (TypeError, ValueError) as exc:
+            raise ValueError("center must be three finite numbers") from exc
+        if not math.isfinite(value):
+            raise ValueError("center is not finite")
+        values.append(value)
+    return values
 
 
 def _is_vec3(raw: Any) -> bool:
@@ -602,6 +671,14 @@ def _compare_pose(
     passed: list[str],
     failed: list[str],
 ) -> None:
+    for axis in center:
+        try:
+            if not math.isfinite(float(axis)):
+                failed.append(f"{prefix}entity {label}: center is not finite")
+                return
+        except (TypeError, ValueError):
+            failed.append(f"{prefix}entity {label}: center is not finite")
+            return
     z = float(center[2])
     z_min = entity["z_min_mm"]
     z_max = entity["z_max_mm"]
@@ -619,7 +696,7 @@ def _compare_pose(
         return
     distance = math.dist(center, expected)
     tolerance = float(entity["tolerance_mm"])
-    if distance > tolerance:
+    if not math.isfinite(distance) or distance > tolerance:
         failed.append(
             f"{prefix}entity {label}: center is {distance:.3f} mm from {list(expected)} (tolerance {tolerance} mm)"
         )

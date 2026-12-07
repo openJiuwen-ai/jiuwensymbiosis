@@ -125,8 +125,13 @@ entry = next(e for e in dist.entry_points if e.name == sys.argv[2])
 sys.argv = [entry.name, "--help"]
 entry.load()()
 """
-    for entry in ("jiuwensymbiosis-run", "jiuwensymbiosis-gui"):
-        assert "--config" in run([sys.executable, "-I", "-c", probe, str(installed), entry])
+    for entry, needle in (
+        ("jiuwensymbiosis-run", "--config"),
+        ("jiuwensymbiosis-gui", "--config"),
+        ("jiuwensymbiosis-outcome", "--checks"),
+        ("jiuwensymbiosis-eval", "--suite"),
+    ):
+        assert needle in run([sys.executable, "-I", "-c", probe, str(installed), entry])
     env["PYTHONPATH"] = str(installed)
     assert "--gui" in run([sys.executable, "-m", "jiuwensymbiosis.gui", "--help"])
 

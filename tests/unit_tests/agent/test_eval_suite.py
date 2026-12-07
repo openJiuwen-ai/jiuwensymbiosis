@@ -39,6 +39,48 @@ def test_setup_and_sequence_are_judged_on_the_mock() -> None:
     assert report.passed == 3 and report.failed == 0
 
 
+def test_fresh_mock_forbid_is_unknown() -> None:
+    report = run_suite(
+        [
+            {
+                "name": "forbid-held-on-fresh",
+                "checks": {"forbid_tokens": ["payload.held"], "sequence_ok": False},
+            }
+        ]
+    )
+    assert not report.ok
+    assert report.failed == 1
+    assert any("unknown" in line for line in report.cases[0]["failed"])
+
+
+def test_session_build_error_fails_that_case_only(monkeypatch) -> None:
+    real = eval_suite_mod.build_mock_session
+
+    def flaky(*, with_truth: bool = False):
+        if with_truth:
+            raise RuntimeError("scene exploded")
+        return real(with_truth=with_truth)
+
+    monkeypatch.setattr(eval_suite_mod, "build_mock_session", flaky)
+    report = run_suite(
+        [
+            {
+                "name": "block",
+                "checks": {"entity": {"name": "block", "exists": True}, "sequence_ok": False},
+            },
+            {
+                "name": "clear",
+                "setup": {"gripper": "clear"},
+                "checks": {"require_tokens": ["payload.clear"], "sequence_ok": False},
+            },
+        ]
+    )
+    assert not report.ok
+    assert report.passed == 1 and report.failed == 1
+    assert "scene exploded" in report.cases[0]["failed"][0]
+    assert report.cases[1]["ok"]
+
+
 def test_forbid_token_present_fails_the_case() -> None:
     report = run_suite(
         [

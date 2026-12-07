@@ -98,6 +98,47 @@ jiuwensymbiosis-outcome --checks checks.yaml --mock [--run-result run.json] [--j
 jiuwensymbiosis-eval --suite suite.yaml [--json]
 ```
 
-`jiuwensymbiosis-outcome` judges a declarative spec against an in-memory MockArm session: required and forbidden state tokens, optional `sequence_ok` (applied only when `--run-result` is given), and entity existence or pose when the spec contains an `entity` check. The mock truth scene is one object named `block` whose center is 20 mm above the table. A file may wrap the spec under a `checks` key (optional `name`). `checks` together with `require_tokens`, `forbid_tokens`, `sequence_ok`, or `entity` is a usage error: those fields are not silently dropped. Exit `0` when the spec holds, `2` when it does not, `1` on usage errors. If the packaged mock helper cannot be imported, that is also exit `1`.
+These two commands judge an **in-memory MockArm session**. They are not a live-robot path. `--mock` is required on `jiuwensymbiosis-outcome` and is implicit for every eval case. The session builder ships in `jiuwensymbiosis.testing.outcome_session`; if that helper cannot be imported, the process exits `1` with a readable error (no traceback).
 
-`jiuwensymbiosis-eval` runs a list of mock cases (`name`, `checks`, optional `setup.gripper` of `held` or `clear`, optional deterministic `sequence`) and prints pass/fail counts. It does not call a model. Same exit codes. A case that raises while it is judged is a failure of that case; the rest of the suite still runs, and the process exits `2`, not `1`. `--json` keeps the report on stdout and logs on stderr.
+### jiuwensymbiosis-outcome
+
+`--checks` is a YAML or JSON file (`.json` is parsed as JSON; anything else as YAML). The document may be one spec mapping, a non-empty list of specs, or a wrapper `{"checks": <spec or list>}`. A wrapper may include `name` only when the inner value is a mapping; `name` wrapping a list is a usage error — put `name` on each spec. Extra keys next to `checks` (including typos such as `require_token` or `sequence_okk`) are a usage error. `checks` together with `require_tokens`, `forbid_tokens`, `sequence_ok`, or `entity` is also a usage error: those fields are not accepted and then ignored.
+
+| Field | Meaning |
+|---|---|
+| `name` | Optional label prefixed on report lines. |
+| `require_tokens` | List of self-state tokens that must be known true (`payload.held`, `payload.clear`, `payload.stowed`, `body.home`). Missing or unknown is a failed check. |
+| `forbid_tokens` | Tokens that must be known absent. Presence fails. Unknown also fails: an empty observation is not evidence of absence. `payload.held` is known absent only when an excluding token such as `payload.clear` is observed. |
+| `sequence_ok` | Default `true`. Applied only when `--run-result` is given; without a run result the check is skipped. |
+| `entity` | One mapping or a list. Requires capability `simulation.truth`. |
+
+Entity fields:
+
+| Field | Meaning |
+|---|---|
+| `name` / `kind` | At least one is required. Listing paginates with `next_offset` (page size 20) and passes the list `snapshot_id` to `sim_get_entity_state`. |
+| `exists` | Default `true`. |
+| `z_min_mm` / `z_max_mm` | Inclusive height band of the geometric center, millimetres. |
+| `center_mm` (alias `center`) | Expected geometric center `[x, y, z]` in millimetres. Must be finite. |
+| `tolerance_mm` | Allowed distance from `center_mm`. Default `5` when a center is set. Must be positive. Requires `center_mm`. Pose constraints require `exists: true`. |
+
+Pose checks read `center_m` (metres) or a fake `center_mm`. Missing `center_m` fails the check; authored `position_m` is not used as a stand-in. NaN, Inf, or non-numeric truth centers fail the check (exit `2`); they are not usage errors. A malformed spec (unknown fields, illegal tokens, non-finite `center_mm` in the file) is usage and exits `1`.
+
+`--run-result` is a JSON object, at least `{ok: bool}`. A `run_sequence` return value is accepted. `--json` prints `OutcomeReport` `{ok, failed, passed}` on stdout (logs on stderr) even when the spec fails.
+
+The mock truth scene is one object named `block` whose geometric center is 20 mm above the table (40 mm cube).
+
+Exit codes: `0` the spec holds, `2` the judgment failed, `1` usage (bad spec, missing `--mock`, missing file, packaged mock unavailable). `--help` exits `0`.
+
+### jiuwensymbiosis-eval
+
+`--suite` is a YAML or JSON list of cases, or `{"cases": [...]}`. Each case:
+
+| Field | Meaning |
+|---|---|
+| `name` | Required, non-empty. |
+| `checks` | Same spec as `--checks` (required). |
+| `setup.gripper` | Optional `held` or `clear`. |
+| `sequence` | Optional action list run with `parse_sequence` / `run_sequence` (no model, recovery off). |
+
+`--json` prints `EvalReport` `{ok, passed, failed, cases}` where each case is `{name, ok, failed, passed}`. A case that raises while it is built, set up, run, or judged is a failure of that case; the rest of the suite still runs and the process exits `2`. Import failure of the packaged mock is still exit `1` for the whole command.
