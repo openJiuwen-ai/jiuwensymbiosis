@@ -23,7 +23,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import yaml
 
@@ -164,34 +164,36 @@ def build_mock_session(*, with_truth: bool = False) -> Any:
         ) from exc
 
 
-def outcome_main(argv: list[str] | None = None) -> int:
+def outcome_main(argv: list[str] | None = None, out: TextIO | None = None) -> int:
     """Console-script entry: ``jiuwensymbiosis-outcome``.
 
     Exit ``0`` when the spec holds, ``2`` when it does not, ``1`` on usage errors.
     ``--mock`` is required: this entry evaluates an in-memory arm, not a live robot.
     """
+    if out is None:
+        out = sys.stderr
     parser = _parser()
     try:
         args = parser.parse_args(argv)
     except _UsageError as exc:
-        sys.stderr.write(f"error: {exc}\n")
+        out.write(f"error: {exc}\n")
         return EXIT_USAGE
     if not args.mock:
-        sys.stderr.write("error: pass --mock to evaluate against an in-memory MockArm session\n")
+        out.write("error: pass --mock to evaluate against an in-memory MockArm session\n")
         return EXIT_USAGE
 
     from jiuwensymbiosis.cli import _machine_output
 
-    with _machine_output(args.json) as out:
+    with _machine_output(args.json) as report_out:
         try:
             specs = load_checks(args.checks)
             run_result = _load_run_result(args.run_result) if args.run_result else None
             session = build_mock_session(with_truth=_needs_truth(specs))
             report = evaluate_outcome(session, specs, run_result=run_result)
         except (MockSessionUnavailable, OSError, ValueError, yaml.YAMLError) as exc:
-            sys.stderr.write(f"error: {exc}\n")
+            out.write(f"error: {exc}\n")
             return EXIT_USAGE
-        _emit_report(report, as_json=args.json, out=out)
+        _emit_report(report, as_json=args.json, out=report_out)
         return EXIT_OK if report.ok else EXIT_FAILED
 
 

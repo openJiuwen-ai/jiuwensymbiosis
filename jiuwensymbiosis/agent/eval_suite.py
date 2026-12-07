@@ -15,7 +15,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import yaml
 
@@ -89,11 +89,13 @@ def run_suite(source: Any) -> EvalReport:
     return EvalReport(ok=failed == 0, passed=len(results) - failed, failed=failed, cases=results)
 
 
-def eval_main(argv: list[str] | None = None) -> int:
+def eval_main(argv: list[str] | None = None, out: TextIO | None = None) -> int:
     """Console-script entry: ``jiuwensymbiosis-eval``.
 
     Exit ``0`` when every case passes, ``2`` when any case fails, ``1`` on usage errors.
     """
+    if out is None:
+        out = sys.stderr
     parser = _Parser(
         prog="jiuwensymbiosis-eval",
         description="Run declarative outcome checks against deterministic mock sequences (no model).",
@@ -103,18 +105,18 @@ def eval_main(argv: list[str] | None = None) -> int:
     try:
         args = parser.parse_args(argv)
     except _UsageError as exc:
-        sys.stderr.write(f"error: {exc}\n")
+        out.write(f"error: {exc}\n")
         return EXIT_USAGE
 
     from jiuwensymbiosis.cli import _machine_output
 
-    with _machine_output(args.json) as out:
+    with _machine_output(args.json) as report_out:
         try:
             report = run_suite(args.suite)
         except (MockSessionUnavailable, OSError, ValueError, yaml.YAMLError) as exc:
-            sys.stderr.write(f"error: {exc}\n")
+            out.write(f"error: {exc}\n")
             return EXIT_USAGE
-        _emit(report, as_json=args.json, out=out)
+        _emit(report, as_json=args.json, out=report_out)
         return EXIT_OK if report.ok else EXIT_FAILED
 
 
