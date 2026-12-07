@@ -117,7 +117,7 @@ capabilities = frozenset(
 
 这些能力描述不同维度，适配器按实际支持情况组合。能力名称本身不保证某个任务可执行：任务还需要对应动作、满足前置条件，并提供必要的传感器和模型数据。
 
-`MockArmEnv` 和 `build_mock_model` 可用于无硬件、无真实 LLM 的逻辑验证。当前 `examples/run_task.py --mock` 的硬件替身仅针对 Piper 路径，并强制使用 `stepagent`；新适配器需提供自己的测试替身。没有 Cruzr 和 ROS 时，移动双臂的规划与回归用 `jiuwensymbiosis.env.build_mock_dual_arm_session`（`jiuwensymbiosis/env/mock_dual_arm.py`）。这是普通函数，不是带 `from_yaml` / `from_dict` 的 Builder。它返回内存会话，没有配置，默认未连接，需要 `connect()` 或 `with`。它不是 YAML 里的真机适配器。`tests/mocks/mock_dual_arm.py` 只再导出这个模块。
+`MockArmEnv` 和 `build_mock_model` 可用于无硬件、无真实 LLM 的逻辑验证。当前 `examples/run_task.py --mock` 的硬件替身仅针对 Piper 路径，并强制使用 `stepagent`；新适配器需提供自己的测试替身。没有 Cruzr 和 ROS 时，移动双臂的规划与回归用 `jiuwensymbiosis.env.build_mock_dual_arm_session`（`jiuwensymbiosis/env/mock_dual_arm.py`）。这是普通函数，不是带 `from_yaml` / `from_dict` 的 Builder。它返回内存会话，没有配置，默认未连接，需要 `connect()` 或 `with`。它不是 YAML 里的真机适配器。`MockDualArmSession` 不是 `RobotSession`。`describe()` 给 runner、world-state 和 introspection 用，不是 `build_robot_agent` 的输入。`tests/mocks/mock_dual_arm.py` 只再导出这个模块。
 
 ## 四、API 层：动作契约与 `@implements`
 

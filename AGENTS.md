@@ -142,7 +142,7 @@ Env Layer         BaseRobotEnv — the hardware contract (connect/disconnect/obs
 Hardware Layer    XxxDriver — adapter author's main work (serial/CAN/socket)
 ```
 
-`env/` remains the hardware contract (`BaseRobotEnv`, driver protocols). This repository also allows a hardware-free offline body to live there. The only one is `env/mock_dual_arm.py`. That module depends on the env base classes and on `api` (the action vocabulary and `BaseRobotApi`). The reverse dependency stops at this module: do not import `api` from any other `env` module, and do not import an adapter or `agent` from `env`. `build_mock_dual_arm_session` in `jiuwensymbiosis.env` is a plain function, not a Builder with `from_yaml` / `from_dict`. It returns an in-memory session with no config. The session is disconnected until `connect()` or `with`.
+`env/` remains the hardware contract (`BaseRobotEnv`, driver protocols). This repository also allows a hardware-free offline body to live there. The only one is `env/mock_dual_arm.py`. That module depends on the env base classes and on `api` (the action vocabulary and `BaseRobotApi`). The reverse dependency stops at this module: do not import `api` from any other `env` module, and do not import an adapter or `agent` from `env`. `build_mock_dual_arm_session` in `jiuwensymbiosis.env` is a plain function, not a Builder with `from_yaml` / `from_dict`. It returns an in-memory session with no config. The session is disconnected until `connect()` or `with`. `MockDualArmSession` is not `RobotSession`. `describe()` is for the runner, world-state, and introspection; it is not an input to `build_robot_agent`.
 
 ### Key Architectural Patterns
 

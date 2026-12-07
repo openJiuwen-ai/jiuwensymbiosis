@@ -9,6 +9,7 @@ The canonical implementation is ``jiuwensymbiosis/env/mock_dual_arm.py``.
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import pytest
@@ -59,6 +60,9 @@ def test_unknown_package_attribute_raises():
 def test_capabilities_match_the_feature_matrix():
     env = MockDualArmEnv([])
     assert env.capabilities == _COVERED
+    api = MockDualArmApi(env)
+    assert "vision.depth" in api.capabilities
+    assert "grasp.paddle" in api.capabilities
 
 
 def test_session_starts_disconnected_and_can_drive_after_connect():
@@ -67,7 +71,7 @@ def test_session_starts_disconnected_and_can_drive_after_connect():
     assert session.name == "mock_dual_arm"
     described = session.describe()
     assert described["name"] == "mock_dual_arm"
-    assert described["effective_capabilities"] == sorted(set(session.env.capabilities) & set(session.api.capabilities))
+    assert described["effective_capabilities"] == sorted(_COVERED)
     assert described["base_motion"] == {"supports_lateral": session.env.supports_lateral}
     session.connect()
     session.connect()
@@ -126,3 +130,39 @@ def test_implementation_does_not_import_an_adapter_package():
     text = Path(impl.__file__).read_text(encoding="utf-8")
     assert "jiuwensymbiosis.adapters" not in text
     assert "adapters" not in text
+
+
+def test_session_is_not_a_build_robot_agent_input():
+    """The default hybrid builder reads globals_provider and attach_trace_rail.
+
+    MockDualArmSession has neither. describe() must not claim builder compatibility.
+    """
+    session = build_mock_dual_arm_session()
+    assert not hasattr(session, "globals_provider")
+    assert not hasattr(session, "attach_trace_rail")
+    doc = session.describe.__doc__ or ""
+    assert "keys match the names" not in doc
+    assert "not an input to" in doc
+
+
+def test_env_package_import_boundary_except_mock_dual_arm():
+    """Only mock_dual_arm.py may import api/adapters/agent; other env modules may not."""
+    env_root = Path(env_pkg.__file__).resolve().parent
+    forbidden_prefixes = ("jiuwensymbiosis.api", "jiuwensymbiosis.adapters", "jiuwensymbiosis.agent")
+    offenders: list[str] = []
+    for path in sorted(env_root.rglob("*.py")):
+        if path.name == "mock_dual_arm.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                names = [node.module]
+            for name in names:
+                if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden_prefixes):
+                    offenders.append(f"{path.name}:{node.lineno}:{name}")
+    assert not offenders, "env modules besides mock_dual_arm.py import api/adapters/agent:\n" + "\n".join(
+        offenders
+    )

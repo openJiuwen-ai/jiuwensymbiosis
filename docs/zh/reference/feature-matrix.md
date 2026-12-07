@@ -20,7 +20,7 @@
 | 特性 | MockArm | Piper | SO-101 | Cruzr | 离线 Mock 双臂 |
 |---|---|---|---|---|---|
 | 定位 | 内存 4-DoF 仿真臂 | AgileX Piper 6-DoF CAN 机械臂 | LeRobot SO-101 5-DoF 欠驱动机械臂 | Cruzr 移动双臂（底盘 + 升降 + 腰部） | 内存移动双臂，无 Cruzr / ROS；供规划与回归，不是已验收真机 |
-| 会话入口 | `MockArmEnv` + Mock Api/Model | `build_piper_session` | `build_so101_session` | `build_cruzr_session` | `jiuwensymbiosis.env.build_mock_dual_arm_session`：普通函数，不是带 `from_yaml` / `from_dict` 的 Builder。返回内存会话，无配置，默认未连接，需 `connect()` 或 `with` |
+| 会话入口 | `MockArmEnv` + Mock Api/Model | `build_piper_session` | `build_so101_session` | `build_cruzr_session` | `jiuwensymbiosis.env.build_mock_dual_arm_session`：普通函数，不是带 `from_yaml` / `from_dict` 的 Builder。返回内存会话，无配置，默认未连接，需 `connect()` 或 `with`。不是 `RobotSession`；`describe()` 给 runner / world-state / introspection 用，不是 `build_robot_agent` 的输入 |
 | 笛卡尔运动 | ✅ 内存位姿 | ✅ `goto_xyzr`（工具尖端 XYZ/R，标定倾角） | ✅ XYZ + 最佳努力姿态 IK | — | — |
 | 关节运动 | — | ✅ 六关节 | ✅ 五个机械臂关节 | ✅ 双臂（named joint，弧度） | — |
 | 实时伺服 | ✅ 仿真 sink | ✅ `servo_to_tip`/`servo_to_flange`（fast path 伺服 op 驱动） | ✅ `servo_to_tip`/`servo_to_flange`（fast path 伺服 op 驱动） | — | — |

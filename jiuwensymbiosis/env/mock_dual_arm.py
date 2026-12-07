@@ -273,8 +273,10 @@ class MockDualArmApi(BaseRobotApi):
     so a plan compiled for cruzr means the same thing here.
     """
 
-    # Marker: the end-effector axis, which no action advertises (see CruzrApi).
-    capability = {"grasp.paddle"}
+    # Marker capabilities no action advertises (see CruzrApi / PiperApi).
+    #   grasp.paddle — two-plate clamp; no action names this end-effector axis.
+    #   vision.depth — the synthetic RGB-D camera returns aligned depth.
+    capability = {"grasp.paddle", "vision.depth"}
 
     def __init__(self, env: MockDualArmEnv) -> None:
         super().__init__(env)
@@ -396,11 +398,10 @@ class MockDualArmSession:
         self.disconnect()
 
     def describe(self) -> dict[str, Any]:
-        """JSON-able summary. ``effective_capabilities`` is env ∩ api.
+        """JSON-able summary for the runner, world-state, and introspection.
 
-        The keys match the names ``build_robot_agent`` reads (``name``,
-        ``effective_capabilities``, ``base_motion``) so a caller does not hit a
-        missing field. This does not implement the rest of ``RobotSession``.
+        ``effective_capabilities`` is env ∩ api. This is not a ``RobotSession``
+        contract and is not an input to ``build_robot_agent``.
         """
         env_caps = set(getattr(self.env, "effective_capabilities", None) or self.env.capabilities)
         api_caps = set(self.api.capabilities)

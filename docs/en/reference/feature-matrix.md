@@ -20,7 +20,7 @@ Support means that a code path and interface exist; it does not certify every ro
 | Feature | MockArm | Piper | SO-101 | Cruzr | Offline Mock dual-arm |
 |---|---|---|---|---|---|
 | Positioning | In-memory 4-DoF simulated arm | AgileX Piper 6-DoF CAN arm | LeRobot SO-101 underactuated 5-DoF arm | Cruzr mobile dual-arm (base + lift + waist) | In-memory mobile dual-arm, no Cruzr / ROS; for planning and regression, not an accepted real robot |
-| Session entry | `MockArmEnv` + Mock Api/Model | `build_piper_session` | `build_so101_session` | `build_cruzr_session` | `jiuwensymbiosis.env.build_mock_dual_arm_session`: a plain function, not a Builder (`from_yaml` / `from_dict`). Returns an in-memory session, no config, disconnected until `connect()` or `with` |
+| Session entry | `MockArmEnv` + Mock Api/Model | `build_piper_session` | `build_so101_session` | `build_cruzr_session` | `jiuwensymbiosis.env.build_mock_dual_arm_session`: a plain function, not a Builder (`from_yaml` / `from_dict`). Returns an in-memory session, no config, disconnected until `connect()` or `with`. Not a `RobotSession`; `describe()` is for runner / world-state / introspection, not `build_robot_agent` |
 | Cartesian motion | ✅ In-memory pose | ✅ `goto_xyzr` (tool-tip XYZ/R, calibrated tilt) | ✅ XYZ plus best-effort orientation IK | — | — |
 | Joint motion | — | ✅ Six joints | ✅ Five arm joints | ✅ Dual arms (named joint, radians) | — |
 | Real-time servo | ✅ Simulated sink | ✅ `servo_to_tip`/`servo_to_flange` (driven by fast-path servo ops) | ✅ `servo_to_tip`/`servo_to_flange` (driven by fast-path servo ops) | — | — |

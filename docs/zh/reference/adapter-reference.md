@@ -371,4 +371,4 @@ xyz_final, description = apply_xy_correction(
 
 Piper 的 30° 倾斜工具、历史嵌套 YAML 和临时 Z 校正都属于机型特例；新适配器只在硬件确有相同约束时复用。工具偏移修复的坐标契约、边界和升级影响见 [Piper 坐标与迁移说明](piper-coordinates.md)。Cruzr 的双臂 + 升降可达性（`Reachability` 覆写）、头/腰双路相机、ROS 2 驱动也属于机型特例，通用机制（`scene3d`/`approach`/`dual_arm` 共享实现）不要复制到别处。
 
-离线 Mock 双臂不在上表里。没有 Cruzr 和 ROS 时，规划和回归用 `jiuwensymbiosis.env.build_mock_dual_arm_session`。正式实现是 `jiuwensymbiosis/env/mock_dual_arm.py`，`tests/mocks/mock_dual_arm.py` 只再导出。这个名字是普通函数，不是 Builder。它返回内存会话，没有配置，默认未连接，需要 `connect()` 或 `with`。它不参加 YAML 适配器发现，也不是已经验收的真机。
+离线 Mock 双臂不在上表里。没有 Cruzr 和 ROS 时，规划和回归用 `jiuwensymbiosis.env.build_mock_dual_arm_session`。正式实现是 `jiuwensymbiosis/env/mock_dual_arm.py`，`tests/mocks/mock_dual_arm.py` 只再导出。这个名字是普通函数，不是 Builder。它返回内存会话，没有配置，默认未连接，需要 `connect()` 或 `with`。`MockDualArmSession` 不是 `RobotSession`。`describe()` 给 runner、world-state 和 introspection 用，不是 `build_robot_agent` 的输入。它不参加 YAML 适配器发现，也不是已经验收的真机。
