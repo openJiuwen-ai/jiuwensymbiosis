@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+import jiuwensymbiosis
 import jiuwensymbiosis.env as env_pkg
 from jiuwensymbiosis.env import (
     MockDualArmApi,
@@ -153,6 +154,16 @@ def test_session_is_not_a_build_robot_agent_input():
 
 _PACKAGE = "jiuwensymbiosis"
 _FORBIDDEN_ROOTS = frozenset({"api", "adapters", "agent"})
+# Package-root lazy exports such as BaseRobotApi and RobotSession resolve
+# through jiuwensymbiosis.__getattr__ to api/agent/... modules.
+_LAZY_MODULES = {
+    name: module_name
+    for name, (module_name, _attr) in jiuwensymbiosis._LAZY_ATTRIBUTES.items()
+}
+
+
+def _lazy_module(name: str) -> str | None:
+    return _LAZY_MODULES.get(name)
 
 
 def _is_blocked(module: str, *, allow_api: bool) -> bool:
@@ -198,6 +209,10 @@ def _resolve_import_from(node: ast.ImportFrom, *, module: str, is_package: bool)
                 found.extend(f"{_PACKAGE}.{root}" for root in sorted(_FORBIDDEN_ROOTS))
             continue
         found.append(f"{base}.{alias.name}")
+        if base == _PACKAGE:
+            real = _lazy_module(alias.name)
+            if real:
+                found.append(real)
     return found
 
 
@@ -270,6 +285,9 @@ class _EnvImportBoundary(ast.NodeVisitor):
         chain = _attribute_chain(node)
         if chain is not None and self._binds_package(chain[0]) and len(chain) >= 2:
             self._add(node.lineno, f"{_PACKAGE}.{chain[1]}")
+            real = _lazy_module(chain[1])
+            if real:
+                self._add(node.lineno, real)
         self.generic_visit(node)
 
 
@@ -290,9 +308,10 @@ def _env_module_name(path: Path, package_root: Path) -> tuple[str, bool]:
 def test_env_package_import_boundary_except_mock_dual_arm():
     """mock_dual_arm.py may import api. No env module may import adapters or agent.
 
-    Relative imports, ``from jiuwensymbiosis import <root>``, and attribute
-    access on ``import jiuwensymbiosis`` are all checked. Skipping the whole
-    mock_dual_arm file is not an exemption for adapters or agent.
+    Relative imports, ``from jiuwensymbiosis import <root>``, attribute
+    access on ``import jiuwensymbiosis``, and package-root lazy names
+    (``BaseRobotApi``, ``RobotSession``, ...) are all checked. Skipping the
+    whole mock_dual_arm file is not an exemption for adapters or agent.
     """
     env_root = Path(env_pkg.__file__).resolve().parent
     package_root = env_root.parents[1]
@@ -331,6 +350,26 @@ def test_env_package_import_boundary_except_mock_dual_arm():
             False,
             True,
         ),
+        ("from jiuwensymbiosis import BaseRobotApi\n", "jiuwensymbiosis.env.other", False, False),
+        ("from jiuwensymbiosis import RobotSession\n", "jiuwensymbiosis.env.other", False, False),
+        (
+            "import jiuwensymbiosis\nvalue = jiuwensymbiosis.RobotSession\n",
+            "jiuwensymbiosis.env.other",
+            False,
+            False,
+        ),
+        (
+            "import jiuwensymbiosis\nvalue = jiuwensymbiosis.BaseRobotApi\n",
+            "jiuwensymbiosis.env.other",
+            False,
+            False,
+        ),
+        (
+            "from jiuwensymbiosis import RobotSession\n",
+            "jiuwensymbiosis.env.mock_dual_arm",
+            False,
+            True,
+        ),
     ],
 )
 def test_env_import_boundary_rejects_bypasses(
@@ -354,6 +393,14 @@ def test_env_import_boundary_rejects_bypasses(
         ("from jiuwensymbiosis.env.base import BaseRobotEnv\n", "jiuwensymbiosis.env.mock", False, False),
         ("import jiuwensymbiosis.env.base\n", "jiuwensymbiosis.env.mock", False, False),
         ("import jiuwensymbiosis\nvalue = jiuwensymbiosis.env.base\n", "jiuwensymbiosis.env.mock", False, False),
+        ("from jiuwensymbiosis import BaseRobotApi\n", "jiuwensymbiosis.env.mock_dual_arm", False, True),
+        ("from jiuwensymbiosis import BaseRobotEnv\n", "jiuwensymbiosis.env.mock", False, False),
+        (
+            "import jiuwensymbiosis\nvalue = jiuwensymbiosis.BaseRobotEnv\n",
+            "jiuwensymbiosis.env.mock",
+            False,
+            False,
+        ),
     ],
 )
 def test_env_import_boundary_allows_env_and_the_api_exception(
