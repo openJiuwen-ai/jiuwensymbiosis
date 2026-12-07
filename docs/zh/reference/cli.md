@@ -92,19 +92,19 @@ jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # 实时世�
 ## 技能金丝雀（jiuwensymbiosis-canary）
 
 ```bash
-jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--allow-builtin] [--json]
+jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--special-ops op1,op2] [--allow-builtin] [--json]
 ```
 
 `jiuwensymbiosis-canary` 加载技能目录或 markdown 草稿，不调用模型。全部门禁通过退出码 `0`，任一未通过 `2`，用法错误（缺参数、路径不存在）`1`。目录、`SKILL.md` 或 `.md` 草稿里的无效 UTF-8 都是内容错误，不是用法错误：load 失败，退出码 `2`。
 
 门禁顺序：`load`、`contract_consistency`、`reparse`、`capability_gate`、`name_safe`。
 
-**加载与名称。** frontmatter 必须能解析，且 `name` 必须是字符串。目录（含 `SKILL.md` 路径，它选定的就是该目录）在 `name` 与目录名不一致时 load 失败。markdown 草稿用 frontmatter 的 `name` 作为技能名。名称还须匹配 `^[a-z][a-z0-9_]{0,62}$`。`visual_pick`、`visual_place`、`transport` 在包装目录之外默认保留，需 `--allow-builtin` 才能占用。
+**加载与名称。** frontmatter 必须能解析，且 `name` 必须是字符串。`requires`、`provides`、`invalidates`、`capabilities` 出现时必须是列表；`requires: payload.clear` 或 `capabilities: grasp.parallel` 这种标量会让 load 失败，而不会变成空契约。`invalidates_locations` 出现时必须是布尔值；字符串 `"false"` 不是布尔值。目录（含 `SKILL.md` 路径，它选定的就是该目录）会先做路径解析再比较名称，因此在技能目录内使用 `SKILL.md` 和 `.` 时用的是真实目录名。frontmatter 的 `name` 先 `strip()`，再与解析后的目录名比较。markdown 草稿用 strip 之后的 `name` 作为技能名。名称还须匹配 `^[a-z][a-z0-9_]{0,62}$`。`visual_pick`、`visual_place`、`transport` 在包装目录之外默认保留，需 `--allow-builtin` 才能占用。
 
-**契约。** 四个字段是 `requires`、`provides`、`invalidates`、`invalidates_locations`。有工作流时，canary 用与 `parse_sequence` 相同的效果做模拟，这四个字段必须一致。工作流是第一段能解析成 JSON 列表的 `json` 围栏，或 `sequence` 为列表的对象。某一围栏解析失败时，若后面还有围栏能给出该列表，则跳过坏围栏；若每段 JSON 围栏都解析失败，契约和重解析都失败。不是列表、也没有 `sequence` 列表的 JSON 不算工作流。没有工作流时，契约和重解析两门都通过，不做模拟。
+**契约。** 四个字段是 `requires`、`provides`、`invalidates`、`invalidates_locations`。有工作流且其中没有特殊动作时，canary 用与 `parse_sequence` 相同的效果做模拟，这四个字段必须一致。工作流是按顺序扫描到的第一段能解析成 JSON 列表的 `json` 围栏，或 `sequence` 为列表的对象。解析失败的围栏，以及不是列表、也没有 `sequence` 列表的 JSON，会在后面还有围栏能给出该工作流时被跳过。找不到工作流、且至少有一段 JSON 围栏解析失败时，契约和重解析都失败。找不到工作流、且没有围栏解析失败时，契约和重解析两门都通过，不做模拟。
 
-**重解析。** 同一序列从声明的前置条件再交给 `parse_sequence`。工作流里出现的每个 effector，载荷 token 还会以 `payload.*:effector` 的形式种进初始状态，与 `parse_sequence` 的查找方式一致。已知特殊动作（`track_detect`、`track_grasp`）不会被隐式授权，也不会被当成一份空契约通过。派生或重解析抛出的 `ValueError`、`TypeError`、`AttributeError`、`KeyError` 记为这两门失败，不打印 traceback。
+**重解析。** 同一序列从声明的前置条件再交给 `parse_sequence`。工作流里出现的每个 effector，载荷 token 还会以 `payload.*:effector` 的形式种进初始状态，与 `parse_sequence` 的查找方式一致。已知特殊动作（`track_detect`、`track_grasp`）默认不授权。不传 `--special-ops` 时，契约和重解析都失败，不会被当成一份空契约通过。工作流里的每个特殊动作都列在 `--special-ops` 中时，四个字段的契约比较被跳过，重解析只做 schema 检查。普通工作流即使带了 `--special-ops` 也仍然做契约比较。派生或重解析抛出的 `ValueError`、`TypeError`、`AttributeError`、`KeyError` 记为这两门失败，不打印 traceback。
 
-**能力。** 没有工作流时，门禁读 frontmatter 声明的 `capabilities`（满足任一即可）。声明为空表示通用；省略 `--capabilities` 则不做机器人过滤。有工作流时，门禁读该工作流里动作的能力，因此空的 frontmatter 列表不能让只具备 `vision.detection` 的机器人通过 `close_gripper`。
+**能力。** frontmatter 声明的 `capabilities` 是独立的 requires-any 门，有没有工作流都生效：机器人至少要具备其中一项。声明为空表示通用。工作流不会替换这组声明。工作流另外加一道 all-of 门，读的是它实际调用的动作能力：每一项都必须在机器人上，失败时列出缺的那些。空的 frontmatter 列表不能让只具备 `vision.detection` 的机器人通过 `close_gripper`。工作流和机器人只有部分交集时，也不能放过声明能力里缺项的技能。两道规则都要通过。省略 `--capabilities` 则不做机器人过滤。
 
 **`--json`。** stdout 是一个 JSON 对象：`{"ok": true|false, "checks": [{"name", "ok", "detail"}, ...]}`，顺序与上面的门禁一致。用法错误是 stderr 上的文本，不是这个对象。不加 `--json` 时，stdout 是 `PASS` 或 `FAIL`，再加每门一行。

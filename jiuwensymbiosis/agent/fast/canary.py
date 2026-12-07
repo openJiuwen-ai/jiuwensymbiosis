@@ -103,15 +103,17 @@ def run_canary(
     allow_builtin: bool = False,
     initial_tokens: Iterable[str] | None = None,
     allowed_ops: Mapping[str, Any] | Iterable[str] | None = None,
+    special_ops: Iterable[str] | None = None,
 ) -> CanaryResult:
     """Run the promotion gate on a skill directory or a markdown draft.
 
     Pass exactly one of ``skill_dir`` or ``markdown``. ``sequence`` overrides a
     fenced JSON list embedded in the markdown. ``capabilities`` is the robot's
     capability set; omit it (or pass an empty set) and the registry rule applies:
-    no robot filter. A skill with no workflow and empty ``capabilities`` is
-    universal. A workflow is gated on the capabilities of its actions, so an
-    empty frontmatter list does not hide ``close_gripper``.
+    no robot filter. Declared frontmatter capabilities are requires-any and stay
+    in force when a workflow is present. A workflow adds an all-of gate on the
+    capabilities of its actions, so an empty frontmatter list does not hide
+    ``close_gripper``.
 
     ``initial_tokens`` defaults to the skill's declared ``requires``. Payload
     tokens in that default are also seeded as ``payload.*:effector`` for each
@@ -121,15 +123,25 @@ def run_canary(
     ``allowed_ops`` keeps only those names. It is not merged onto the full
     action catalogue. Omit it to use the catalogue.
 
+    ``special_ops`` authorizes known special ops (``track_detect``,
+    ``track_grasp``) for this run. Omit it and a workflow that uses them fails
+    contract and reparse. When every special op in the workflow is authorized,
+    the four-field contract comparison is skipped and reparse schema-checks the
+    sequence through ``parse_sequence``.
+
     Checks do not raise for a failed gate. A missing or non-string frontmatter
-    ``name``, a directory name that does not match that ``name``, invalid UTF-8,
-    and ``ValueError`` / ``TypeError`` / ``AttributeError`` / ``KeyError`` while
-    simulating the sequence all fail a gate instead of escaping.
+    ``name``, a directory name that does not match that ``name`` after
+    ``strip()``, a non-list token or capability field, a non-bool
+    ``invalidates_locations``, invalid UTF-8, and ``ValueError`` /
+    ``TypeError`` / ``AttributeError`` / ``KeyError`` while simulating the
+    sequence all fail a gate instead of escaping. Relative ``SKILL.md`` and
+    ``.`` are resolved before the directory name is compared.
     """
     if (skill_dir is None) == (markdown is None):
         raise ValueError("pass exactly one of skill_dir or markdown")
 
     robot_caps = frozenset(str(cap) for cap in capabilities) if capabilities is not None else frozenset()
+    authorized_special_ops = frozenset(str(op) for op in special_ops) if special_ops else frozenset()
     ops = _ops_with_contracts(allowed_ops)
     loaded = _load(skill_dir, markdown)
     workflow, workflow_error = _resolve_sequence(loaded.text, sequence)
@@ -142,7 +154,9 @@ def run_canary(
             checks.append(_check(name, False, f"not run: {why}"))
         return CanaryResult(ok=False, checks=checks)
 
-    contract_checks, workflow_caps = _contract_and_reparse(loaded.spec, workflow, workflow_error, ops, initial_tokens)
+    contract_checks, workflow_caps = _contract_and_reparse(
+        loaded.spec, workflow, workflow_error, ops, initial_tokens, authorized_special_ops
+    )
     checks.extend(contract_checks)
     checks.append(_capability_gate(loaded.spec, robot_caps, workflow_caps))
     checks.append(_name_gate(loaded.spec.name, allow_builtin=allow_builtin or loaded.packaged))
@@ -173,6 +187,14 @@ def canary_main(argv: list[str] | None = None, out: TextIO | None = None) -> int
         action="store_true",
         help="Allow a skill outside the packaged catalogue to use visual_pick, visual_place, or transport.",
     )
+    parser.add_argument(
+        "--special-ops",
+        help=(
+            "Comma-separated special ops to authorize (track_detect, track_grasp). "
+            "Authorized ops skip the contract comparison and are schema-checked only. "
+            "Omit to leave them unauthorized."
+        ),
+    )
     parser.add_argument("--json", action="store_true", help="Emit CanaryResult as JSON.")
     try:
         args = parser.parse_args(argv)
@@ -196,6 +218,7 @@ def canary_main(argv: list[str] | None = None, out: TextIO | None = None) -> int
                 markdown=markdown,
                 capabilities=caps,
                 allow_builtin=args.allow_builtin,
+                special_ops=_split_capabilities(args.special_ops),
             )
         except _ContentError as exc:
             _emit(_blocked_report(str(exc)), as_json=args.json, out=report_out)
@@ -259,10 +282,23 @@ class _Loaded:
 
 def _load(skill_dir: Path | str | None, markdown: str | None) -> _Loaded:
     if skill_dir is not None:
-        return _load_dir(Path(skill_dir))
+        return _load_dir(_directory_for_load(skill_dir))
     if markdown is None:
         raise ValueError("pass exactly one of skill_dir or markdown")
     return _load_markdown(markdown)
+
+
+def _directory_for_load(skill_dir: Path | str) -> Path:
+    """Resolved skill directory, so ``.`` and ``SKILL.md`` keep a real name.
+
+    ``Path(".").name`` and ``Path("SKILL.md").parent.name`` are empty until the
+    path is resolved. Identity compares the stripped frontmatter name to this
+    directory's name.
+    """
+    path = Path(skill_dir)
+    if not path.is_dir() and path.name == "SKILL.md":
+        path = path.parent
+    return path.resolve()
 
 
 def _require_named_frontmatter(markdown: str) -> tuple[dict[str, Any] | None, str, str | None]:
@@ -327,13 +363,30 @@ def _load_markdown(markdown: str) -> _Loaded:
     return _Loaded(spec, markdown, False, f"loaded {spec.name} from markdown", None)
 
 
+def _reject_frontmatter_shape(meta: Mapping[str, Any]) -> None:
+    """Reject scalar token lists and a string ``invalidates_locations``.
+
+    ``requires: payload.clear`` and ``capabilities: grasp.parallel`` would
+    otherwise become an empty contract. ``invalidates_locations: "false"`` is a
+    non-empty string, and ``bool("false")`` is ``True``.
+    """
+    for key in ("requires", "provides", "invalidates"):
+        if key in meta and not isinstance(meta[key], list):
+            raise ValueError(f"frontmatter {key} must be a list")
+    if "capabilities" in meta and not isinstance(meta["capabilities"], list):
+        raise ValueError("frontmatter capabilities must be a list")
+    if "invalidates_locations" in meta and not isinstance(meta["invalidates_locations"], bool):
+        raise ValueError("frontmatter invalidates_locations must be a bool")
+
+
 def _spec_from_meta(meta: Mapping[str, Any], *, name: str, md_path: Path) -> SkillSpec:
+    _reject_frontmatter_shape(meta)
     caps = meta.get("capabilities") or []
     return SkillSpec(
         name=name,
         description=str(meta.get("description", "")),
         md_path=md_path,
-        capabilities=frozenset(str(cap) for cap in caps) if isinstance(caps, list) else frozenset(),
+        capabilities=frozenset(str(cap) for cap in caps),
         requires=_frontmatter_tokens(dict(meta), "requires", owner=name),
         provides=_frontmatter_tokens(dict(meta), "provides", owner=name),
         invalidates=_frontmatter_tokens(dict(meta), "invalidates", owner=name),
@@ -384,12 +437,13 @@ def _contract_and_reparse(
     workflow_error: str | None,
     ops: Mapping[str, Any],
     initial_tokens: Iterable[str] | None,
+    special_ops: frozenset[str],
 ) -> tuple[list[dict[str, Any]], frozenset[str] | None]:
     """Return contract/reparse checks and, when a workflow was simulated, its caps.
 
     ``None`` for the capability set means there was no workflow to derive from.
-    An empty set means the workflow's actions advertise no capability, so the
-    gate keeps the declared frontmatter set.
+    An empty set means the workflow's actions advertise no capability. Declared
+    capabilities stay a separate requires-any gate either way.
     """
     if not isinstance(workflow, list):
         if workflow is None and workflow_error is None:
@@ -403,9 +457,9 @@ def _contract_and_reparse(
             _check("reparse", False, detail),
         ], None
     try:
-        derived = _derive_contract(workflow, ops)
-        contract_ok, contract_detail = _compare_contract(spec, derived)
-        reparse_ok, reparse_detail = _reparse(spec, workflow, ops, initial_tokens)
+        derived = _derive_contract(workflow, ops, special_ops)
+        contract_ok, contract_detail = _compare_contract(spec, derived, special_ops)
+        reparse_ok, reparse_detail = _reparse(spec, workflow, ops, initial_tokens, special_ops)
     except ValueError as exc:
         # A bad effector (or any other simulation error) is a failed gate, not usage.
         return _simulation_failure(exc), None
@@ -426,10 +480,14 @@ def _simulation_failure(exc: BaseException) -> list[dict[str, Any]]:
     ]
 
 
-def _compare_contract(spec: SkillSpec, derived: _Derived) -> tuple[bool, str]:
+def _compare_contract(spec: SkillSpec, derived: _Derived, special_ops: frozenset[str]) -> tuple[bool, str]:
     if derived.special_ops:
         shown = ", ".join(derived.special_ops)
-        return False, f"special ops [{shown}] have no action contract and are not skipped"
+        unauthorized = [op for op in derived.special_ops if op not in special_ops]
+        if unauthorized:
+            return False, f"special ops [{shown}] have no action contract and are not skipped"
+        # Special ops have no action contract. Authorization means schema only.
+        return True, f"special ops [{shown}] authorized; contract skipped, schema only"
     declared = {
         "requires": set(spec.requires),
         "provides": set(spec.provides),
@@ -461,16 +519,16 @@ def _reparse(
     workflow: list[Any],
     ops: Mapping[str, Any],
     initial_tokens: Iterable[str] | None,
+    special_ops: frozenset[str],
 ) -> tuple[bool, str]:
     if initial_tokens is not None:
         initial = tuple(initial_tokens)
     else:
         initial = _scoped_initial(spec.requires, workflow)
     try:
-        # Special ops stay unauthorized unless a future caller passes them.
-        # Auto-authorizing whatever the workflow mentions would skip their
-        # schema and report a green reparse for track_detect / track_grasp.
-        parse_sequence(workflow, allowed_ops=ops, special_ops=frozenset(), initial_state=initial)
+        # Only the caller's special_ops are authorized. An empty set keeps
+        # track_detect / track_grasp failing schema instead of passing quietly.
+        parse_sequence(workflow, allowed_ops=ops, special_ops=special_ops, initial_state=initial)
     except SequenceError as exc:
         return False, str(exc)
     return True, f"parse_sequence passed from {sorted(initial) or ['—']}"
@@ -520,30 +578,48 @@ def _capability_gate(
     robot_caps: frozenset[str],
     workflow_caps: frozenset[str] | None,
 ) -> dict[str, Any]:
-    """Requires-any, same rule as the skill registry.
+    """Declared capabilities are requires-any. A workflow adds an all-of gate.
 
-    With no workflow, the declared frontmatter set is the gate and an empty
-    set fits every robot. With a workflow, the gate reads the capabilities of
-    the actions that workflow actually calls. An empty declared list then does
-    not admit ``close_gripper``. Actions that advertise no capability leave the
-    declared set in place.
+    The declared set is never replaced by the workflow. Empty declared
+    capabilities fit every robot. With a workflow, every action capability must
+    be on the robot (``workflow_caps <= robot_caps``); the detail lists what is
+    missing. An empty declared list does not admit ``close_gripper``. Both rules
+    must pass.
 
     An empty robot set does not filter, matching ``_filter_skills_md_by_capability``
     when no capabilities were supplied.
     """
-    skill_caps = workflow_caps if workflow_caps else spec.capabilities
-    if not skill_caps:
-        return _check("capability_gate", True, "skill capabilities empty; applies to any robot")
     if not robot_caps:
         return _check("capability_gate", True, "no robot capabilities supplied; registry does not filter")
-    if skill_caps.isdisjoint(robot_caps):
-        return _check(
-            "capability_gate",
-            False,
-            f"skill requires any of {sorted(skill_caps)}; robot has {sorted(robot_caps)}",
-        )
-    overlap = sorted(skill_caps & robot_caps)
-    return _check("capability_gate", True, f"overlap {overlap}")
+
+    problems: list[str] = []
+    declared = spec.capabilities
+    if declared and declared.isdisjoint(robot_caps):
+        problems.append(f"declared requires any of {sorted(declared)}; robot has {sorted(robot_caps)}")
+    if workflow_caps:
+        missing = sorted(workflow_caps - robot_caps)
+        if missing:
+            problems.append(
+                f"workflow requires all of {sorted(workflow_caps)}; missing {missing}; robot has {sorted(robot_caps)}"
+            )
+    if problems:
+        return _check("capability_gate", False, "; ".join(problems))
+
+    if not declared and not workflow_caps:
+        return _check("capability_gate", True, "skill capabilities empty; applies to any robot")
+    if workflow_caps is None:
+        return _check("capability_gate", True, f"overlap {sorted(declared & robot_caps)}")
+
+    parts: list[str] = []
+    if declared:
+        parts.append(f"declared overlap {sorted(declared & robot_caps)}")
+    else:
+        parts.append("declared capabilities empty")
+    if workflow_caps:
+        parts.append(f"workflow caps {sorted(workflow_caps)} all present")
+    else:
+        parts.append("workflow capabilities empty")
+    return _check("capability_gate", True, "; ".join(parts))
 
 
 def _name_gate(name: str, *, allow_builtin: bool) -> dict[str, Any]:
@@ -574,7 +650,7 @@ class _Derived:
     special_ops: tuple[str, ...] = ()
 
 
-def _derive_contract(raw: Sequence[Any], ops: Mapping[str, Any]) -> _Derived:
+def _derive_contract(raw: Sequence[Any], ops: Mapping[str, Any], special_ops: frozenset[str]) -> _Derived:
     """Simulate the sequence with the same effects ``parse_sequence`` applies.
 
     When the workflow parses, the steps are the ones ``parse_sequence`` returned
@@ -587,15 +663,17 @@ def _derive_contract(raw: Sequence[Any], ops: Mapping[str, Any]) -> _Derived:
     end state gained. Invalidates are tokens that were true at some point and are
     not true at the end. ``invalidates_locations`` is true if any step moves the body.
     """
-    parsed = _parsed_steps(raw, ops)
+    parsed = _parsed_steps(raw, ops, special_ops)
     pairs = _steps_as_pairs(parsed) if parsed is not None else _iter_ops(raw)
     return _accumulate(pairs, ops)
 
 
-def _parsed_steps(raw: Sequence[Any], ops: Mapping[str, Any]) -> list[ActionStep | LoopStep] | None:
+def _parsed_steps(
+    raw: Sequence[Any], ops: Mapping[str, Any], special_ops: frozenset[str]
+) -> list[ActionStep | LoopStep] | None:
     """Steps ``parse_sequence`` accepts with state checking left off, or ``None``."""
     try:
-        return parse_sequence(raw, allowed_ops=ops, special_ops=frozenset(), initial_state=None)
+        return parse_sequence(raw, allowed_ops=ops, special_ops=special_ops, initial_state=None)
     except SequenceError:
         return None
 

@@ -410,7 +410,8 @@ def test_loop_detect_cli_does_not_traceback(tmp_path, capsys) -> None:
     assert "error:" not in captured.err
 
 
-def test_loop_detect_capability_is_part_of_the_gate() -> None:
+def test_mixed_workflow_capability_is_all_of() -> None:
+    """locate_for_grasp plus close_gripper needs both capabilities, not either."""
     sequence = [
         {
             "loop": {
@@ -419,17 +420,27 @@ def test_loop_detect_capability_is_part_of_the_gate() -> None:
             }
         }
     ]
-    admitted = run_canary(
-        markdown=_markdown(capabilities=[], sequence=sequence),
-        capabilities=["vision.detection"],
-    )
-    assert admitted.ok
-    assert "vision.detection" in _checks(admitted)["capability_gate"]["detail"]
-    blocked = run_canary(
-        markdown=_markdown(capabilities=[], sequence=sequence),
-        capabilities=["motion.base"],
-    )
-    assert not _checks(blocked)["capability_gate"]["ok"]
+    markdown = _markdown(capabilities=[], sequence=sequence)
+    only_detection = run_canary(markdown=markdown, capabilities=["vision.detection"])
+    detection_gate = _checks(only_detection)["capability_gate"]
+    assert not only_detection.ok
+    assert not detection_gate["ok"]
+    assert "grasp.parallel" in detection_gate["detail"]
+    assert "missing" in detection_gate["detail"]
+
+    only_grasp = run_canary(markdown=markdown, capabilities=["grasp.parallel"])
+    grasp_gate = _checks(only_grasp)["capability_gate"]
+    assert not only_grasp.ok
+    assert not grasp_gate["ok"]
+    assert "vision.detection" in grasp_gate["detail"]
+    assert "missing" in grasp_gate["detail"]
+
+    neither = run_canary(markdown=markdown, capabilities=["motion.base"])
+    assert not _checks(neither)["capability_gate"]["ok"]
+
+    both = run_canary(markdown=markdown, capabilities=["vision.detection", "grasp.parallel"])
+    assert both.ok
+    assert "all present" in _checks(both)["capability_gate"]["detail"]
 
 
 def test_broken_json_fence_fails_both_sequence_gates() -> None:
@@ -449,3 +460,227 @@ def test_out_receives_usage_diagnostics(capsys) -> None:
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == ""
+
+
+def test_relative_skill_md_and_dot_match_directory_name(tmp_path, monkeypatch, capsys) -> None:
+    skill_dir = _write_skill(tmp_path, "grasp_block", _markdown(body="Prose only, no fence."))
+    monkeypatch.chdir(skill_dir)
+
+    assert canary_main(["SKILL.md"]) == 0
+    skill_out = capsys.readouterr().out
+    assert skill_out.startswith("PASS\n")
+    assert "[pass] load:" in skill_out
+    assert "does not match directory" not in skill_out
+
+    assert canary_main(["."]) == 0
+    dot_out = capsys.readouterr().out
+    assert dot_out.startswith("PASS\n")
+    assert "[pass] load:" in dot_out
+    assert "does not match directory" not in dot_out
+
+
+def test_directory_name_match_uses_stripped_frontmatter_name(tmp_path) -> None:
+    text = _markdown(body="Prose only, no fence.").replace("name: grasp_block", 'name: " grasp_block "')
+    skill_dir = _write_skill(tmp_path, "grasp_block", text)
+    result = run_canary(skill_dir)
+    assert _checks(result)["load"]["ok"]
+    assert result.ok
+
+
+@pytest.mark.parametrize(
+    ("field", "raw"),
+    [
+        ("requires", "payload.clear"),
+        ("provides", "payload.held"),
+        ("invalidates", "payload.clear"),
+        ("capabilities", "grasp.parallel"),
+    ],
+)
+def test_scalar_frontmatter_field_fails_load(field: str, raw: str) -> None:
+    text = f"---\nname: grasp_block\n{field}: {raw}\n---\n\nProse only.\n"
+    result = run_canary(markdown=text)
+    assert not result.ok
+    detail = _checks(result)["load"]["detail"]
+    assert detail == f"ValueError: frontmatter {field} must be a list"
+    assert "not run" in _checks(result)["contract_consistency"]["detail"]
+    assert "not run" in _checks(result)["capability_gate"]["detail"]
+
+
+def test_scalar_requires_fails_load_from_a_directory(tmp_path) -> None:
+    text = "---\nname: grasp_block\nrequires: payload.clear\n---\n\nProse only.\n"
+    skill_dir = _write_skill(tmp_path, "grasp_block", text)
+    result = run_canary(skill_dir)
+    assert _checks(result)["load"]["detail"] == "ValueError: frontmatter requires must be a list"
+    assert not result.ok
+
+
+@pytest.mark.parametrize("raw", ['"false"', '"true"'])
+def test_string_invalidates_locations_fails_load(raw: str) -> None:
+    text = f"---\nname: grasp_block\ninvalidates_locations: {raw}\n---\n\nProse only.\n"
+    result = run_canary(markdown=text)
+    assert not result.ok
+    assert _checks(result)["load"]["detail"] == "ValueError: frontmatter invalidates_locations must be a bool"
+    assert "not run" in _checks(result)["reparse"]["detail"]
+    assert "matches" not in _checks(result)["contract_consistency"]["detail"]
+
+
+def test_declared_capabilities_stay_a_gate_beside_the_workflow() -> None:
+    sequence = [{"op": "get_image"}, {"op": "close_gripper"}]
+    markdown = _markdown(capabilities=["motion.base"], sequence=sequence)
+
+    camera_only = run_canary(markdown=markdown, capabilities=["vision.camera"])
+    camera_gate = _checks(camera_only)["capability_gate"]
+    assert not camera_only.ok
+    assert not camera_gate["ok"]
+    assert "declared requires any of ['motion.base']" in camera_gate["detail"]
+    assert "vision.camera" in camera_gate["detail"]
+
+    workflow_caps_only = run_canary(markdown=markdown, capabilities=["vision.camera", "grasp.parallel"])
+    workflow_gate = _checks(workflow_caps_only)["capability_gate"]
+    assert not workflow_caps_only.ok
+    assert "declared requires any of ['motion.base']" in workflow_gate["detail"]
+    assert "missing" not in workflow_gate["detail"]
+
+    admitted = run_canary(
+        markdown=markdown,
+        capabilities=["motion.base", "vision.camera", "grasp.parallel"],
+    )
+    assert admitted.ok
+    assert "declared overlap ['motion.base']" in _checks(admitted)["capability_gate"]["detail"]
+    assert "all present" in _checks(admitted)["capability_gate"]["detail"]
+
+
+def test_authorized_special_op_skips_contract_and_checks_schema(tmp_path, capsys) -> None:
+    sequence = [{"op": "track_detect", "params": {"object_name": "box"}, "bind": "box"}]
+    markdown = _markdown(requires=[], provides=[], invalidates=[], sequence=sequence)
+
+    blocked = run_canary(markdown=markdown)
+    assert not _checks(blocked)["contract_consistency"]["ok"]
+    assert not _checks(blocked)["reparse"]["ok"]
+    assert "schema only" not in _checks(blocked)["contract_consistency"]["detail"]
+
+    allowed = run_canary(markdown=markdown, special_ops=["track_detect"])
+    assert allowed.ok
+    assert "contract skipped, schema only" in _checks(allowed)["contract_consistency"]["detail"]
+    assert _checks(allowed)["reparse"]["ok"]
+
+    other_op = run_canary(markdown=markdown, special_ops=["track_grasp"])
+    assert not _checks(other_op)["contract_consistency"]["ok"]
+    assert not _checks(other_op)["reparse"]["ok"]
+
+    bad_schema = [{"op": "track_detect", "params": {"object_name": "box"}}]
+    schema = run_canary(
+        markdown=_markdown(requires=[], provides=[], invalidates=[], sequence=bad_schema),
+        special_ops=["track_detect"],
+    )
+    assert _checks(schema)["contract_consistency"]["ok"]
+    assert "schema only" in _checks(schema)["contract_consistency"]["detail"]
+    assert not _checks(schema)["reparse"]["ok"]
+    assert "bind" in _checks(schema)["reparse"]["detail"]
+
+    ordinary = run_canary(
+        markdown=_markdown(provides=["payload.clear"], sequence=_CLOSE),
+        special_ops=["track_detect"],
+    )
+    assert not _checks(ordinary)["contract_consistency"]["ok"]
+    assert "provides" in _checks(ordinary)["contract_consistency"]["detail"]
+    assert "schema only" not in _checks(ordinary)["contract_consistency"]["detail"]
+
+    skill_dir = _write_skill(tmp_path, "grasp_block", markdown)
+    assert canary_main([str(skill_dir)]) == 2
+    assert "FAIL" in capsys.readouterr().out
+    assert canary_main([str(skill_dir), "--special-ops", "track_detect"]) == 0
+    assert capsys.readouterr().out.startswith("PASS\n")
+    assert canary_main([str(skill_dir), "--special-ops", "track_grasp"]) == 2
+
+
+def test_track_grasp_authorization_checks_its_schema() -> None:
+    good = [{"op": "track_grasp", "params": {"object_name": "box", "approach_mm": 40}, "bind": "box"}]
+    markdown = _markdown(requires=[], provides=[], invalidates=[], sequence=good)
+    assert not run_canary(markdown=markdown).ok
+    assert run_canary(markdown=markdown, special_ops=["track_grasp"]).ok
+
+    missing_approach = [{"op": "track_grasp", "params": {"object_name": "box"}, "bind": "box"}]
+    rejected = run_canary(
+        markdown=_markdown(requires=[], provides=[], invalidates=[], sequence=missing_approach),
+        special_ops=["track_grasp"],
+    )
+    assert _checks(rejected)["contract_consistency"]["ok"]
+    assert not _checks(rejected)["reparse"]["ok"]
+    assert "approach_mm" in _checks(rejected)["reparse"]["detail"]
+
+
+def test_invalidates_mismatch_fails_contract() -> None:
+    result = run_canary(markdown=_markdown(invalidates=[], sequence=_CLOSE))
+    checks = _checks(result)
+    assert not checks["contract_consistency"]["ok"]
+    assert "invalidates" in checks["contract_consistency"]["detail"]
+    assert checks["reparse"]["ok"]
+
+
+def test_invalidates_locations_mismatch_fails_contract() -> None:
+    hidden = run_canary(
+        markdown=_markdown(
+            requires=[],
+            provides=["body.home"],
+            invalidates=[],
+            invalidates_locations=False,
+            sequence=[{"op": "home"}],
+        )
+    )
+    assert not _checks(hidden)["contract_consistency"]["ok"]
+    assert "invalidates_locations" in _checks(hidden)["contract_consistency"]["detail"]
+
+    declared = run_canary(
+        markdown=_markdown(
+            requires=[],
+            provides=["body.home"],
+            invalidates=[],
+            invalidates_locations=True,
+            sequence=[{"op": "home"}],
+        )
+    )
+    assert declared.ok
+
+
+def test_loop_contract_must_match_the_body() -> None:
+    sequence = [
+        {
+            "loop": {
+                "detect": {"op": "locate_for_grasp", "params": {"object_name": "box"}},
+                "body": [{"op": "close_gripper"}],
+            }
+        }
+    ]
+    wrong = run_canary(markdown=_markdown(provides=["body.home"], sequence=sequence))
+    assert not _checks(wrong)["contract_consistency"]["ok"]
+    assert "provides" in _checks(wrong)["contract_consistency"]["detail"]
+
+    matched = run_canary(
+        markdown=_markdown(sequence=sequence),
+        capabilities=["vision.detection", "grasp.parallel"],
+    )
+    assert matched.ok
+
+
+def test_object_sequence_fence_is_a_workflow() -> None:
+    body = "```json\n" + json.dumps({"sequence": _CLOSE}) + "\n```\n"
+    result = run_canary(markdown=_markdown(body=body))
+    assert result.ok
+    assert "matches" in _checks(result)["contract_consistency"]["detail"]
+
+
+def test_broken_fence_is_skipped_when_a_later_fence_has_the_workflow() -> None:
+    body = "```json\n{not json\n```\n\n```json\n" + json.dumps(_CLOSE) + "\n```\n"
+    result = run_canary(markdown=_markdown(body=body))
+    assert result.ok
+    assert "matches" in _checks(result)["contract_consistency"]["detail"]
+
+
+def test_broken_fence_fails_when_no_workflow_list_follows() -> None:
+    body = '```json\n{not json\n```\n\n```json\n{"example": true}\n```\n'
+    result = run_canary(markdown=_markdown(body=body))
+    checks = _checks(result)
+    assert not checks["contract_consistency"]["ok"]
+    assert not checks["reparse"]["ok"]
+    assert "did not parse" in checks["contract_consistency"]["detail"]

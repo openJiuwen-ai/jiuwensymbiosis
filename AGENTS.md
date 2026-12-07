@@ -64,11 +64,18 @@ jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world
 
 # Skill canary — promotion gate, no model.
 # Exit 0 pass, 2 a gate failed, 1 usage. Invalid UTF-8 is a gate failure (2).
-jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--allow-builtin] [--json]
-#   Directory frontmatter `name` must be a string equal to the directory name.
+jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--special-ops op1,op2] [--allow-builtin] [--json]
+#   Directory frontmatter `name` is strip()-ed, then compared to the resolved directory name.
+#   Relative SKILL.md and `.` resolve before that comparison.
+#   requires / provides / invalidates / capabilities must be lists when present.
+#   invalidates_locations must be a bool when present ("false" is not a bool).
 #   Contract fields: requires / provides / invalidates / invalidates_locations.
-#   With no workflow, contract and reparse pass. A workflow is gated on the
-#   actions' capabilities, not on an empty frontmatter list.
+#   A broken JSON fence fails contract and reparse unless a later fence yields the workflow.
+#   Declared capabilities are an independent requires-any gate. A workflow adds an all-of
+#   gate on the actions' capabilities. Both must pass. An empty frontmatter list does not
+#   hide close_gripper.
+#   --special-ops authorizes track_detect / track_grasp. Those ops then skip the contract
+#   comparison and reparse schema-checks only. Without the flag they fail both gates.
 #   --json prints {"ok", "checks"} on stdout; usage errors go to stderr.
 
 # Run the existing workbench through the unified GUI launcher
