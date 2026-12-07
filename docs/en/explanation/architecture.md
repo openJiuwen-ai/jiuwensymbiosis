@@ -59,7 +59,7 @@ The diagram shows one task. A Session can run multiple tasks; devices disconnect
 
 `jiuwensymbiosis/env/base.py` defines the hardware access interface. Adapters implement connection, disconnection, and observation, and access devices through the `low_level` driver. Env explicitly declares hardware capabilities.
 
-`env/` remains that contract. This repository also allows one hardware-free offline body to live in the package: `env/mock_dual_arm.py` (`MockDualArmEnv`, `MockDualArmApi`, `MockDualArmSession`). That module depends on the env base classes and on `api` (the shared action vocabulary and `BaseRobotApi`). The reverse dependency stops there. Do not import `api` from any other `env` module, and do not import an adapter or `agent` from `env`.
+`env/` remains that contract. This repository also allows one hardware-free offline body to live in the package: `env/mock_dual_arm.py` (`MockDualArmEnv`, `MockDualArmApi`, `MockDualArmSession`). That module depends on the env base classes and on `api` (the shared action vocabulary and `BaseRobotApi`). The reverse dependency stops there: `mock_dual_arm.py` may import `api`, and no other `env` module may. No `env` module, including `mock_dual_arm.py`, may import an adapter or `agent`.
 
 For example, the current `MockArmEnv` declares:
 
@@ -117,7 +117,7 @@ The capability vocabulary is defined in `env/base.py`:
 
 These capabilities describe different dimensions and are combined according to actual support. A capability name alone does not guarantee that a task can run: the task also needs corresponding actions, satisfied preconditions, and the necessary sensor and model data.
 
-`MockArmEnv` and `build_mock_model` support logic checks without hardware or a real LLM. The hardware substitute in `examples/run_task.py --mock` currently supports only the Piper path and forces `stepagent`; new adapters need their own test doubles. Without Cruzr and ROS, mobile dual-arm planning and regression use `jiuwensymbiosis.env.build_mock_dual_arm_session` (`jiuwensymbiosis/env/mock_dual_arm.py`). That name is a plain function, not a Builder with `from_yaml` / `from_dict`. It returns an in-memory session with no config, disconnected until `connect()` or `with`. It is not a YAML real-robot adapter. `MockDualArmSession` is not `RobotSession`. `describe()` is for the runner, world-state, and introspection; it is not an input to `build_robot_agent`. `tests/mocks/mock_dual_arm.py` only re-exports the module.
+`MockArmEnv` and `build_mock_model` support logic checks without hardware or a real LLM. The hardware substitute in `examples/run_task.py --mock` currently supports only the Piper path and forces `stepagent`; new adapters need their own test doubles. Without Cruzr and ROS, mobile dual-arm planning and regression use `jiuwensymbiosis.env.build_mock_dual_arm_session` (`jiuwensymbiosis/env/mock_dual_arm.py`). That name is a plain function, not a Builder with `from_yaml` / `from_dict`. It returns an in-memory session with no config, disconnected until `connect()` or `with`. It is not a YAML real-robot adapter. `MockDualArmSession` is not `RobotSession`. `describe()` supplies `name`, `effective_capabilities`, and `base_motion` for the `build_robot_agent` system prompt, but `MockDualArmSession` is not a supported builder input (no `globals_provider` or `attach_trace_rail`). Wrap the env and api in `RobotSession` before an agent uses them. `tests/mocks/mock_dual_arm.py` only re-exports the module.
 
 ## 4. API layer: action contracts and `@implements`
 

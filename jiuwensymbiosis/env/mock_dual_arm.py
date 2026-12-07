@@ -398,10 +398,13 @@ class MockDualArmSession:
         self.disconnect()
 
     def describe(self) -> dict[str, Any]:
-        """JSON-able summary for the runner, world-state, and introspection.
+        """JSON-able summary. ``build_robot_agent`` reads three keys for its system prompt.
 
-        ``effective_capabilities`` is env ∩ api. This is not a ``RobotSession``
-        contract and is not an input to ``build_robot_agent``.
+        Those keys are ``name``, ``effective_capabilities``, and ``base_motion``.
+        ``effective_capabilities`` is env ∩ api. This session is not a ``RobotSession``.
+        ``MockDualArmSession`` is not a supported ``build_robot_agent`` input:
+        it has no ``globals_provider`` or ``attach_trace_rail``. Wrap this env
+        and api in ``RobotSession`` before an agent uses them.
         """
         env_caps = set(getattr(self.env, "effective_capabilities", None) or self.env.capabilities)
         api_caps = set(self.api.capabilities)
