@@ -36,7 +36,7 @@ from typing import Any
 from jiuwensymbiosis.agent.builder import _build_fast_agent, build_robot_agent
 from jiuwensymbiosis.agent.cancel import RunCancelled
 from jiuwensymbiosis.agent.config import RobotAgentConfig
-from jiuwensymbiosis.agent.fast.sequence import TRACK_DETECT, TRACK_GRASP, qualifiers_for
+from jiuwensymbiosis.agent.fast.sequence import qualifiers_for, special_ops_for_capabilities
 from jiuwensymbiosis.agent.session import RobotSession
 from jiuwensymbiosis.api.state import CONTAINMENT_RELATIONS
 
@@ -362,10 +362,16 @@ def _resolve_fast_special_ops(
 ) -> frozenset[str]:
     """Derive the authorized fast-path special ops from session capabilities.
 
+    Which op the capabilities allow comes from ``special_ops_for_capabilities``.
+    ``vision.eye_to_hand`` authorizes ``track_grasp`` only, and only with a grasp
+    capability. Without that marker, servo plus detection authorizes
+    ``track_detect``.
+
     ``ServoBinding`` needs ``api.get_pose`` plus at least one dispatch sink —
     ``api.servo_to_tip`` OR ``env.servo_to_flange`` (it falls back to the env
     verb). Requiring both would wrongly disable tracking for an adapter that
-    only implements the env sink.
+    only implements the env sink. Binding and the tracking switch are not
+    capabilities; this function applies them on top of the capability rule.
 
     ``enabled`` is the ``RobotAgentConfig.execution.fastagent.tracking.enabled`` switch: when
     False the runner-owned servo ops are withheld regardless of capabilities, so
@@ -373,18 +379,12 @@ def _resolve_fast_special_ops(
     """
     if not enabled:
         return frozenset()
-    has_grasp = bool(caps & {"grasp.parallel", "grasp.suction"})
     binding_available = callable(getattr(api, "get_pose", None)) and (
         callable(getattr(api, "servo_to_tip", None)) or callable(getattr(env, "servo_to_flange", None))
     )
-    if "vision.eye_to_hand" in caps:
-        if {"motion.servo", "vision.detection"} <= caps and has_grasp and binding_available:
-            return frozenset({TRACK_GRASP})
+    if not binding_available:
         return frozenset()
-    if {"motion.servo", "vision.detection"} <= caps and binding_available:
-        # Eye-in-hand adapters: relative tracking via track_detect.
-        return frozenset({TRACK_DETECT})
-    return frozenset()
+    return special_ops_for_capabilities(caps)
 
 
 def run_fast_task(

@@ -673,6 +673,59 @@ def test_special_op_passes_when_required_capabilities_are_present() -> None:
     assert "grasp.suction" in gate["detail"]
 
 
+def test_track_detect_fails_on_eye_to_hand_caps(tmp_path, capsys) -> None:
+    """so101-like caps satisfy servo+detection, but eye-to-hand withholds track_detect."""
+    sequence = [{"op": "track_detect", "params": {"object_name": "box"}, "bind": "box"}]
+    markdown = _markdown(requires=[], provides=[], invalidates=[], sequence=sequence)
+    so101 = ["motion.servo", "vision.detection", "vision.eye_to_hand", "grasp.parallel"]
+
+    result = run_canary(markdown=markdown, special_ops=["track_detect"], capabilities=so101)
+    checks = _checks(result)
+    assert not result.ok
+    assert checks["load"]["ok"]
+    assert checks["contract_consistency"]["ok"]
+    assert checks["reparse"]["ok"]
+    assert checks["name_safe"]["ok"]
+    gate = checks["capability_gate"]
+    assert not gate["ok"]
+    assert "track_detect" in gate["detail"]
+    assert "vision.eye_to_hand" in gate["detail"]
+    assert "track_grasp" in gate["detail"]
+
+    eye_to_hand_only = ["motion.servo", "vision.detection", "vision.eye_to_hand"]
+    withheld = run_canary(markdown=markdown, special_ops=["track_detect"], capabilities=eye_to_hand_only)
+    assert not withheld.ok
+    assert "vision.eye_to_hand" in _checks(withheld)["capability_gate"]["detail"]
+
+    admitted = run_canary(
+        markdown=markdown,
+        special_ops=["track_detect"],
+        capabilities=["motion.servo", "vision.detection"],
+    )
+    assert admitted.ok
+
+    grasp = [{"op": "track_grasp", "params": {"object_name": "box", "approach_mm": 40}, "bind": "box"}]
+    grasped = run_canary(
+        markdown=_markdown(requires=[], provides=[], invalidates=[], sequence=grasp),
+        special_ops=["track_grasp"],
+        capabilities=so101,
+    )
+    assert grasped.ok
+
+    skill_dir = _write_skill(tmp_path, "grasp_block", markdown)
+    code = canary_main(
+        [
+            str(skill_dir),
+            "--special-ops",
+            "track_detect",
+            "--capabilities",
+            "motion.servo,vision.detection,vision.eye_to_hand,grasp.parallel",
+        ]
+    )
+    assert code == 2
+    assert "FAIL" in capsys.readouterr().out
+
+
 def test_mixed_special_workflow_still_checks_ordinary_contract() -> None:
     sequence = [
         {"op": "track_detect", "params": {"object_name": "box"}, "bind": "box"},

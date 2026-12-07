@@ -74,7 +74,10 @@ jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--speci
 #   Declared capabilities are an independent requires-any gate. A workflow adds an all-of
 #   gate on the actions' capabilities. Both must pass. An empty frontmatter list does not
 #   hide close_gripper. track_detect adds motion.servo and vision.detection to that all-of
-#   gate; track_grasp also adds vision.eye_to_hand and requires grasp.parallel or grasp.suction.
+#   gate, and is unavailable when the robot has vision.eye_to_hand. Eye-to-hand bodies can
+#   only use track_grasp, which also adds vision.eye_to_hand and requires grasp.parallel or
+#   grasp.suction. The caps gate is necessary only: servo binding and the tracking switch
+#   cannot be inferred from capabilities.
 #   --special-ops authorizes track_detect / track_grasp. A workflow of only those ops skips
 #   the four-field contract comparison and reparse schema-checks only. Ordinary steps in a
 #   mixed workflow are still compared on requires / provides / invalidates /

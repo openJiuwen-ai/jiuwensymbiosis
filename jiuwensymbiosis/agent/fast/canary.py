@@ -30,8 +30,7 @@ from jiuwensymbiosis.agent.fast.registry import (
 )
 from jiuwensymbiosis.agent.fast.sequence import (
     KNOWN_SPECIAL_OPS,
-    TRACK_DETECT,
-    TRACK_GRASP,
+    SPECIAL_OP_CAPS,
     ActionStep,
     LoopStep,
     SequenceError,
@@ -62,16 +61,6 @@ _NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 _FENCE_RE = re.compile(r"```json\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 
 _CHECK_ORDER = ("load", "contract_consistency", "reparse", "capability_gate", "name_safe")
-
-# Same split as ``agent.run._resolve_fast_special_ops``: servo + detection for
-# both ops, eye-to-hand only for grasp, and grasp itself is any-of.
-_SPECIAL_OP_ALL_OF: dict[str, frozenset[str]] = {
-    TRACK_DETECT: frozenset({"motion.servo", "vision.detection"}),
-    TRACK_GRASP: frozenset({"motion.servo", "vision.detection", "vision.eye_to_hand"}),
-}
-_SPECIAL_OP_ANY_OF: dict[str, frozenset[str]] = {
-    TRACK_GRASP: frozenset({"grasp.parallel", "grasp.suction"}),
-}
 
 
 class _UsageError(Exception):
@@ -142,10 +131,14 @@ def run_canary(
     special op is authorized and the workflow has no ordinary step, the four-field
     contract comparison is skipped and reparse schema-checks the sequence through
     ``parse_sequence``. Ordinary steps in a mixed workflow are still compared.
-    Those ops also join the capability gate. ``track_detect`` contributes
-    ``motion.servo`` and ``vision.detection`` to the workflow all-of set.
-    ``track_grasp`` also contributes ``vision.eye_to_hand``, and requires either
-    ``grasp.parallel`` or ``grasp.suction``.
+    Those ops also join the capability gate, using ``SPECIAL_OP_CAPS`` (the same
+    rule as ``special_ops_for_capabilities``). ``track_detect`` contributes
+    ``motion.servo`` and ``vision.detection``, and is unavailable when the robot
+    has ``vision.eye_to_hand``. Eye-to-hand caps authorize ``track_grasp`` only.
+    ``track_grasp`` contributes ``motion.servo``, ``vision.detection``, and
+    ``vision.eye_to_hand``, and requires either ``grasp.parallel`` or
+    ``grasp.suction``. The caps check is necessary only: servo binding and the
+    tracking switch cannot be inferred from capabilities.
 
     Checks do not raise for a failed gate. A missing or non-string frontmatter
     ``name``, a directory name that does not match that ``name`` after
@@ -172,11 +165,11 @@ def run_canary(
             checks.append(_check(name, False, f"not run: {why}"))
         return CanaryResult(ok=False, checks=checks)
 
-    contract_checks, workflow_caps, workflow_any = _contract_and_reparse(
+    contract_checks, workflow_caps, workflow_any, workflow_none = _contract_and_reparse(
         loaded.spec, workflow, workflow_error, ops, initial_tokens, authorized_special_ops
     )
     checks.extend(contract_checks)
-    checks.append(_capability_gate(loaded.spec, robot_caps, workflow_caps, workflow_any))
+    checks.append(_capability_gate(loaded.spec, robot_caps, workflow_caps, workflow_any, workflow_none))
     checks.append(_name_gate(loaded.spec.name, allow_builtin=allow_builtin or loaded.packaged))
     return CanaryResult(ok=all(item["ok"] for item in checks), checks=checks)
 
@@ -468,14 +461,20 @@ def _contract_and_reparse(
     ops: Mapping[str, Any],
     initial_tokens: Iterable[str] | None,
     special_ops: frozenset[str],
-) -> tuple[list[dict[str, Any]], frozenset[str] | None, tuple[tuple[str, ...], ...]]:
-    """Return contract/reparse checks, workflow all-of caps, and special-op any-of groups.
+) -> tuple[
+    list[dict[str, Any]],
+    frozenset[str] | None,
+    tuple[tuple[str, ...], ...],
+    tuple[tuple[str, tuple[str, ...]], ...],
+]:
+    """Return contract/reparse checks plus the workflow's capability rule.
 
-    ``None`` for the capability set means there was no workflow to derive from.
-    An empty set means the workflow's actions advertise no capability. Declared
-    capabilities stay a separate requires-any gate either way. Special-op all-of
-    caps are already inside the capability set. The any-of groups are empty when
-    there is no workflow.
+    The last three values are all-of caps, any-of groups, and ``(op, excluded caps)``
+    pairs. ``None`` for the capability set means there was no workflow to derive
+    from. An empty set means the workflow's actions advertise no capability.
+    Declared capabilities stay a separate requires-any gate either way.
+    Special-op all-of caps are already inside the capability set. Any-of groups
+    and exclusions are empty when there is no workflow.
     """
     if not isinstance(workflow, list):
         if workflow is None and workflow_error is None:
@@ -486,6 +485,7 @@ def _contract_and_reparse(
                 ],
                 None,
                 (),
+                (),
             )
         detail = workflow_error or f"workflow must be a list, got {type(workflow).__name__}"
         return (
@@ -495,6 +495,7 @@ def _contract_and_reparse(
             ],
             None,
             (),
+            (),
         )
     try:
         derived = _derive_contract(workflow, ops, special_ops)
@@ -502,10 +503,10 @@ def _contract_and_reparse(
         reparse_ok, reparse_detail = _reparse(spec, workflow, ops, initial_tokens, special_ops)
     except ValueError as exc:
         # A bad effector (or any other simulation error) is a failed gate, not usage.
-        return _simulation_failure(exc), None, ()
+        return _simulation_failure(exc), None, (), ()
     except (AttributeError, TypeError, KeyError) as exc:
         # Same mapping for crashes parse_sequence would otherwise traceback.
-        return _simulation_failure(exc), None, ()
+        return _simulation_failure(exc), None, (), ()
     return (
         [
             _check("contract_consistency", contract_ok, contract_detail),
@@ -513,6 +514,7 @@ def _contract_and_reparse(
         ],
         frozenset(derived.capabilities),
         derived.any_of,
+        derived.none_of,
     )
 
 
@@ -625,6 +627,7 @@ def _capability_gate(
     robot_caps: frozenset[str],
     workflow_caps: frozenset[str] | None,
     workflow_any: tuple[tuple[str, ...], ...] = (),
+    workflow_none: tuple[tuple[str, tuple[str, ...]], ...] = (),
 ) -> dict[str, Any]:
     """Declared capabilities are requires-any. A workflow adds an all-of gate.
 
@@ -633,10 +636,15 @@ def _capability_gate(
     be on the robot (``workflow_caps <= robot_caps``); the detail lists what is
     missing. Special ops contribute their all-of set to ``workflow_caps``.
     ``workflow_any`` holds grasp groups: the robot needs one member of each.
+    ``workflow_none`` names caps a special op cannot run beside. ``track_detect``
+    excludes ``vision.eye_to_hand``; that mount authorizes ``track_grasp`` only.
+    The caps gate is necessary only. Servo binding and the tracking switch cannot
+    be inferred from capabilities.
     An empty declared list does not admit ``close_gripper``. Every rule must pass.
 
     An empty robot set does not filter, matching ``_filter_skills_md_by_capability``
-    when no capabilities were supplied.
+    when no capabilities were supplied. The eye-to-hand exclusion is part of that
+    filter and does not run when no robot capabilities were supplied.
     """
     if not robot_caps:
         return _check("capability_gate", True, "no robot capabilities supplied; registry does not filter")
@@ -655,6 +663,12 @@ def _capability_gate(
         needed = frozenset(group)
         if needed.isdisjoint(robot_caps):
             problems.append(f"workflow requires any of {sorted(needed)}; robot has {sorted(robot_caps)}")
+    for op, forbidden in workflow_none:
+        blocked = sorted(frozenset(forbidden) & robot_caps)
+        if blocked:
+            problems.append(
+                f"{op} excludes {blocked}; eye-to-hand caps authorize track_grasp only; robot has {sorted(robot_caps)}"
+            )
     if problems:
         return _check("capability_gate", False, "; ".join(problems))
 
@@ -704,6 +718,7 @@ class _Derived:
     invalidates_locations: bool
     capabilities: tuple[str, ...]
     any_of: tuple[tuple[str, ...], ...] = ()
+    none_of: tuple[tuple[str, tuple[str, ...]], ...] = ()
     special_ops: tuple[str, ...] = ()
     has_ordinary: bool = False
 
@@ -715,9 +730,10 @@ def _derive_contract(raw: Sequence[Any], ops: Mapping[str, Any], special_ops: fr
     (one pass of each loop, effector kept on the step). A sequence that fails
     that parse is still simulated from the raw ops so an illegal parameter can
     fail reparse without hiding a contract mismatch. Known special ops are
-    recorded and are not treated as an empty contract. Their all-of capabilities
-    join the workflow gate; grasp stays an any-of group. They do not contribute
-    the four contract fields.
+    recorded and are not treated as an empty contract. Their capability rule is
+    ``SPECIAL_OP_CAPS``: all-of caps join the workflow gate, grasp stays an
+    any-of group, and ``track_detect`` excludes ``vision.eye_to_hand``. They do
+    not contribute the four contract fields.
 
     Pre-conditions are tokens no earlier step established. Provides are tokens the
     end state gained. Invalidates are tokens that were true at some point and are
@@ -758,6 +774,7 @@ def _accumulate(pairs: Iterable[tuple[str, dict[str, Any]]], ops: Mapping[str, A
     seen_caps: set[str] = set()
     any_groups: list[frozenset[str]] = []
     seen_any: set[frozenset[str]] = set()
+    excluded: list[tuple[str, tuple[str, ...]]] = []
     specials: list[str] = []
     seen_specials: set[str] = set()
     has_ordinary = False
@@ -768,14 +785,16 @@ def _accumulate(pairs: Iterable[tuple[str, dict[str, Any]]], ops: Mapping[str, A
             if op in KNOWN_SPECIAL_OPS and op not in seen_specials:
                 seen_specials.add(op)
                 specials.append(op)
-                for cap in sorted(_SPECIAL_OP_ALL_OF.get(op, ())):
+                rule = SPECIAL_OP_CAPS[op]
+                for cap in sorted(rule.all_of):
                     if cap not in seen_caps:
                         seen_caps.add(cap)
                         capabilities.append(cap)
-                group = _SPECIAL_OP_ANY_OF.get(op)
-                if group is not None and group not in seen_any:
-                    seen_any.add(group)
-                    any_groups.append(group)
+                if rule.any_of and rule.any_of not in seen_any:
+                    seen_any.add(rule.any_of)
+                    any_groups.append(rule.any_of)
+                if rule.none_of:
+                    excluded.append((op, tuple(sorted(rule.none_of))))
             continue
         has_ordinary = True
         cap = meta.capability
@@ -808,6 +827,7 @@ def _accumulate(pairs: Iterable[tuple[str, dict[str, Any]]], ops: Mapping[str, A
         invalidates_locations=invalidates_locations,
         capabilities=tuple(capabilities),
         any_of=tuple(tuple(sorted(group)) for group in any_groups),
+        none_of=tuple(excluded),
         special_ops=tuple(specials),
         has_ordinary=has_ordinary,
     )
