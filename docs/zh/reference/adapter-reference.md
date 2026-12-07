@@ -54,13 +54,15 @@ jiuwensymbiosis/calibration/adapters/<name>.py
 | `grasp.paddle` | （经 `dual_arm_grasp` 实现） |
 | `vision.camera` | `get_image`、`pixel_to_base_xyz` |
 | `vision.detection` | `get_grasp_info_simple`、`locate_for_grasp`、`locate_for_place`、`analyze_scene`、`locate_target` |
+| `vision.eye_in_hand` | （标记能力，无公共动作。相机在腕/法兰上。`track_detect` 要求 `vision.eye_in_hand` 在 Env 与 Api 双侧声明，并同时具备 `motion.servo` 与 `vision.detection`） |
+| `vision.eye_to_hand` | （标记能力，无公共动作。相机固定在基座/世界坐标系。须在 Env 与 Api 双侧声明；`track_grasp` 使用该标记，并同时具备 `motion.servo` 与 `vision.detection`） |
 | `vision.search` | `search_target` |
 | `simulation.truth` | `sim_list_entities`、`sim_get_robot_state`、`sim_get_entity_state` |
 
 新增 RGB-D、导航、仿真契约不会自动为旧适配器提供实现，绑定前提见
 [目标定位与接近](robot-api.md#rgb-d-目标定位与接近)。
 
-Env 手动声明硬件能力；Api 的能力**反推自它实现的动作的 spec**（加上声明的 marker 能力类属性）；有效工具能力为二者交集。Env 可声明无对应动作的标记能力，Api 有而 Env 无的能力不会生成工具。
+Env 手动声明硬件能力；Api 的能力**反推自它实现的动作的 spec**（加上声明的 marker 能力类属性）；有效工具能力为二者交集。Env 可声明无对应动作的标记能力，Api 有而 Env 无的能力不会生成工具。`vision.eye_in_hand`、`vision.eye_to_hand` 和 `motion.servo` 没有对应动作，但不能只写在 Env 上：三者都要在 Env 与 Api 双侧声明。`track_detect` 需要双侧的 `vision.eye_in_hand`（以及 `motion.servo` 和 `vision.detection`）。运行授权读 env，规划器只在 api 也声明了同一标记时才保留蒸馏出的技能。
 
 `adapters/_common/capability_spec.py` 提供能力→动作、能力→Driver 成员映射（`CAPABILITY_ACTIONS`、`CAPABILITY_DRIVER_MEMBERS`），供验证器与生成器共用，与 `api/defaults.py`、`env/protocol.py` 保持一致。
 
@@ -355,6 +357,7 @@ xyz_final, description = apply_xy_correction(
 |---|---|
 | 未知能力（如 E-04） | Env 字符串不在词表 |
 | Api 能力不在 Env.capabilities 中（A-08） | 工具被能力交集过滤 |
+| Env 单侧的 `vision.eye_in_hand`、`vision.eye_to_hand` 或 `motion.servo`（A-09） | 这些标记必须在 Env 与 Api 双侧声明。只写在 Env 上不再视为不影响运行 |
 | 驱动缺少能力所需方法（如 D-14） | 声明的能力与 Driver Protocol 不一致 |
 
 ## 10. 内置适配器实现位置对照

@@ -61,6 +61,25 @@ class XxxApi(BaseRobotApi):
     # calibration constants), declare them here. The session builder passes them
     # via ``api_kwargs_from_cfg``.
 
+    # Marker capabilities: real things this body can do that no ACTION advertises, so the
+    # class attr is the only way to declare them (see BaseRobotApi.capabilities). Leaving one
+    # out is not cosmetic — the agent gates on ``api.capabilities & env.capabilities``, so an
+    # ability the hardware has and the api forgets to claim is silently switched off.
+    # Declare the SAME strings on ``XxxEnv.capabilities``. Runtime authorization reads the env;
+    # the planner filters on the intersection. Env-only does not keep a distilled skill.
+    #   motion.servo        — servo_to_tip streams non-blocking tip targets, which is what lets
+    #                         the fast path FOLLOW a target that keeps moving instead of aiming once.
+    #   vision.eye_in_hand  — the camera rides the wrist/flange, so a detection is in the camera
+    #                         or flange frame and tracking applies a relative correction. Not a
+    #                         desk-fixed camera (that marker is vision.eye_to_hand).
+    #                         ``track_detect`` needs this marker on BOTH env and api.
+    #   vision.eye_to_hand  — the camera is bolted to the desk, not the wrist, so a detection
+    #                         is already an ABSOLUTE base-frame point; tracking uses that
+    #                         directly instead of the eye-in-hand relative correction.
+    # Uncomment the one mount this body actually has, and the same set on the Env.
+    # capability = {"motion.servo", "vision.eye_in_hand"}
+    # capability = {"motion.servo", "vision.eye_to_hand"}
+
     # ================================================================ Motion
     # ``home`` comes from BaseRobotApi (delegates to env.home()). Override it only
     # if returning safely takes more than that — e.g. straightening a torso first.

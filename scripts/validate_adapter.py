@@ -19,8 +19,8 @@
 
 检查项:
     ERROR (必须修复)  — Config/Env/Api 结构不满足框架约定
-    WARN  (建议修复)  — 能力声明与动作实现不一致
-    INFO  (仅供参考)  — 标记能力 / 可选特性
+    WARN  (建议修复)  — 能力声明与动作实现不一致；跟踪标记只写在 env 上
+    INFO  (仅供参考)  — 其余标记能力 / 可选特性
 """
 
 from __future__ import annotations
@@ -135,6 +135,12 @@ _SEVERITY_WARN = "WARN"
 _SEVERITY_INFO = "INFO"
 
 CheckResult = tuple[str, str, str]  # (code, severity, message)
+
+# No action advertises these. Runtime authorization reads env.capabilities; the
+# planner keeps a distilled skill only when the api declares the same marker.
+# Env-only is therefore not harmless: track_detect needs vision.eye_in_hand on
+# both sides, and motion.servo is the streaming prerequisite of that op.
+_BILATERAL_MARKERS = frozenset({"vision.eye_in_hand", "vision.eye_to_hand", "motion.servo"})
 
 
 def run_checks(module_str: str) -> list[CheckResult]:
@@ -394,22 +400,15 @@ def run_checks(module_str: str) -> list[CheckResult]:
             results.append(("A-08", _SEVERITY_INFO, "[OK] Api 能力 ⊆ Env.capabilities"))
 
     # ====================================================================
-    # [A-09] Env 有无动作对应的标记能力 .............. INFO
+    # [A-09] Env 有无动作对应的标记能力 .............. INFO / WARN
     # ====================================================================
+    # Ordinary env-only markers stay informational. vision.eye_in_hand,
+    # vision.eye_to_hand, and motion.servo must be declared on both sides:
+    # env-only lets the runner authorize tracking and then drops the distilled skill.
     if env_cls is not None and api_cls is not None:
         env_caps = set(getattr(env_cls, "capabilities", frozenset()))
         api_caps = _compute_api_capabilities(api_cls)
-        marker_caps = env_caps - api_caps
-        if marker_caps:
-            results.append(
-                (
-                    "A-09",
-                    _SEVERITY_INFO,
-                    f"Env 声明了无对应动作的标记能力: {sorted(marker_caps)} (正常现象，不影响运行)",
-                )
-            )
-        else:
-            results.append(("A-09", _SEVERITY_INFO, "[OK] 无标记能力"))
+        results.extend(_check_env_only_markers(env_caps, api_caps))
 
     # ====================================================================
     # [A-10] 声明的能力都有对应动作实现 ............ WARN
@@ -693,6 +692,41 @@ def _missing_members(cls: type, caps: set[str], contract: dict[str, Any]) -> lis
 # ---------------------------------------------------------------------------
 # Check implementations
 # ---------------------------------------------------------------------------
+
+
+def _check_env_only_markers(env_caps: set[str], api_caps: set[str]) -> list[CheckResult]:
+    """A-09. Tracking markers that exist only on the env are a warning, not a note.
+
+    Other env-only markers still have no action of their own and do not change
+    what the runner authorizes, so they stay informational.
+    """
+    marker_caps = set(env_caps) - set(api_caps)
+    bilateral = sorted(marker_caps & _BILATERAL_MARKERS)
+    ordinary = sorted(marker_caps - _BILATERAL_MARKERS)
+    results: list[CheckResult] = []
+    if bilateral:
+        results.append(
+            (
+                "A-09",
+                _SEVERITY_WARN,
+                "Env 单侧声明了必须在 env 与 api 双侧声明的标记能力: "
+                f"{bilateral}。运行授权读 env，规划过滤读 api∩env；"
+                "只写在 env 上会放行 track_detect/track_grasp，蒸馏出的技能却被丢掉。"
+                "vision.eye_in_hand（track_detect 需要它）、vision.eye_to_hand、motion.servo "
+                "都要写进 Api.capability，并与 Env.capabilities 对齐。",
+            )
+        )
+    if ordinary:
+        results.append(
+            (
+                "A-09",
+                _SEVERITY_INFO,
+                f"Env 声明了无对应动作的标记能力: {ordinary} (正常现象，不影响运行)",
+            )
+        )
+    if not marker_caps:
+        results.append(("A-09", _SEVERITY_INFO, "[OK] 无标记能力"))
+    return results
 
 
 def _compute_api_capabilities(api_cls: type) -> set[str]:

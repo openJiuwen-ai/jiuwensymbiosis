@@ -54,13 +54,15 @@ The `ActionSpec` contract class is defined in `api/decorators.py`, while shared 
 | `grasp.paddle` | (implemented via `dual_arm_grasp`) |
 | `vision.camera` | `get_image`, `pixel_to_base_xyz` |
 | `vision.detection` | `get_grasp_info_simple`, `locate_for_grasp`, `locate_for_place`, `analyze_scene`, `locate_target` |
+| `vision.eye_in_hand` | (marker, no public action. Wrist/flange camera. `track_detect` requires `vision.eye_in_hand` on both Env and Api, plus `motion.servo` and `vision.detection`) |
+| `vision.eye_to_hand` | (marker, no public action. Camera fixed in the base/world frame. Declare it on both Env and Api; `track_grasp` uses this marker with `motion.servo` and `vision.detection`) |
 | `vision.search` | `search_target` |
 | `simulation.truth` | `sim_list_entities`, `sim_get_robot_state`, `sim_get_entity_state` |
 
 New RGB-D/goal/simulation contracts do not automatically bind existing adapters.
 See [target approach binding prerequisites](robot-api.md#rgb-d-target-location-and-approach).
 
-The Env manually declares hardware capabilities; the Api **derives** its own from the specs of the actions it implements (plus declared marker-capability class attributes); the effective tool set is their intersection. An Env may declare marker capabilities with no corresponding action; an Api capability absent from the Env never becomes a tool.
+The Env manually declares hardware capabilities; the Api **derives** its own from the specs of the actions it implements (plus declared marker-capability class attributes); the effective tool set is their intersection. An Env may declare marker capabilities with no corresponding action; an Api capability absent from the Env never becomes a tool. `vision.eye_in_hand`, `vision.eye_to_hand`, and `motion.servo` have no action of their own, but they are not env-only: declare each on both Env and Api. `track_detect` needs `vision.eye_in_hand` on both sides (together with `motion.servo` and `vision.detection`). Runtime authorization reads the env; the planner keeps a distilled skill only when the api declares the same markers.
 
 `adapters/_common/capability_spec.py` provides capability→action and capability→driver-member maps (`CAPABILITY_ACTIONS`, `CAPABILITY_DRIVER_MEMBERS`), shared by the validator and generator, mirroring `api/defaults.py` and `env/protocol.py`.
 
@@ -363,6 +365,7 @@ Common validation outcomes (the validator prints numbered Chinese messages; thes
 |---|---|
 | Unknown capability (for example E-04) | Env string not in the vocabulary |
 | Api capability missing from `Env.capabilities` (A-08) | Tool filtered by the capability intersection |
+| Env-only `vision.eye_in_hand`, `vision.eye_to_hand`, or `motion.servo` (A-09) | These markers must be declared on both Env and Api. Env-only is not treated as harmless |
 | Driver missing members required by a capability (for example D-14) | Declared capability disagrees with a Driver Protocol |
 
 ## 10. Built-in adapter implementation locations

@@ -36,11 +36,13 @@ class MockApi(BaseRobotApi):
     # flows on the same command-success semantics piper uses.
     trust_command_grasp = True
 
-    # Markers no action advertises. The planner filters on ``api.capabilities``,
-    # and a session's effective set is api ∩ env. MockArmEnv tracks with a
-    # wrist-relative track_detect, so leaving either marker off this side drops
-    # a skill distilled from a run this same body just completed.
-    capability = {"motion.servo", "vision.eye_in_hand"}
+    # Marker no action advertises. The planner filters on ``api.capabilities``,
+    # and a session's effective set is api ∩ env. The default mock camera is
+    # top-down and fixed, so this side does not declare vision.eye_in_hand and
+    # does not authorize track_detect. motion.servo stays: the env can stream,
+    # and the marker is what lets the planner see that. Wrist-camera tests use
+    # EyeInHandMockApi.
+    capability = {"motion.servo"}
 
     def __init__(self, env, *, detection_result: dict | None = None, pixel_result: dict | None = None) -> None:
         super().__init__(env)
@@ -131,3 +133,48 @@ class MockApi(BaseRobotApi):
     @implements(ANALYZE_SCENE)
     def analyze_scene(self, object_name: str | None = None) -> dict:
         return {"ok": True, "objects": []}
+
+
+class EyeInHandMockApi(MockApi):
+    """Wrist-camera test double for the track_detect gate. Not the default top-down mock.
+
+    Declare ``vision.eye_in_hand`` on this side as well as on
+    ``EyeInHandMockArmEnv``. ``get_grasp_info_simple`` reports a fixed scene
+    point minus the flange's XY travel since construction, so the coordinates
+    change when the wrist moves and ``track_detect``'s ``(latest - first)``
+    correction is not identically zero. The default ``MockApi`` detection stays
+    a constant base point.
+    """
+
+    # Same shape as the piper/so101 marker block: a class attr, because no
+    # action advertises this. motion.servo is repeated so this fixture still
+    # claims it if a caller reads the attr directly.
+    capability = {"motion.servo", "vision.eye_in_hand"}
+
+    def __init__(self, env, *, detection_result: dict | None = None, pixel_result: dict | None = None) -> None:
+        if "vision.eye_in_hand" not in set(getattr(env, "capabilities", ())):
+            raise TypeError(
+                "EyeInHandMockApi is the wrist-camera test double and requires an env that "
+                "declares vision.eye_in_hand (EyeInHandMockArmEnv)"
+            )
+        super().__init__(env, detection_result=detection_result, pixel_result=pixel_result)
+        flange = env.get_flange_pose()
+        self._flange_xy0 = (float(flange.x), float(flange.y))
+        raw = self._detection_result.get("position") or [230.0, 0.0, 50.0]
+        self._scene_xyz = (
+            float(raw[0]),
+            float(raw[1]) if len(raw) > 1 else 0.0,
+            float(raw[2]) if len(raw) > 2 else 0.0,
+        )
+
+    @implements(GET_GRASP_INFO_SIMPLE)
+    def get_grasp_info_simple(self, object_name: str) -> dict:
+        self._call_log.append(f"get_grasp_info_simple({object_name!r})")
+        flange = self.env.get_flange_pose()
+        ox, oy, oz = self._scene_xyz
+        dx = float(flange.x) - self._flange_xy0[0]
+        dy = float(flange.y) - self._flange_xy0[1]
+        result = dict(self._detection_result)
+        result["ok"] = True
+        result["position"] = [ox - dx, oy - dy, oz]
+        return result

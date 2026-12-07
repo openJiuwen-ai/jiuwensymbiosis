@@ -67,10 +67,11 @@ capabilities = frozenset(
         "grasp.parallel",
         "vision.camera",
         "vision.detection",
-        "vision.eye_in_hand",
     }
 )
 ```
+
+默认 mock 的相机是固定顶视，所以上面的集合不含 `vision.eye_in_hand`。腕部相机的 `track_detect` 测试用单独夹具，在 env 和 api 两侧声明该标记。
 
 `BaseRobotEnv` 提供运动、末端控制和图像读取等接口；部分接口有委托驱动的默认实现，`home()` 等接口由适配器实现。Driver 按硬件能力实现 `env/protocol.py` 中对应的协议，如 `CartesianDriver`、`JointDriver`、`BaseDriver`、`CameraDriver`；移动底盘不需要实现机械臂的笛卡尔运动接口。
 

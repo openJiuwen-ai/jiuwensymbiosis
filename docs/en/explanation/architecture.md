@@ -67,10 +67,11 @@ capabilities = frozenset(
         "grasp.parallel",
         "vision.camera",
         "vision.detection",
-        "vision.eye_in_hand",
     }
 )
 ```
+
+The default mock camera is fixed and top-down, so this set does not include `vision.eye_in_hand`. Wrist-camera `track_detect` tests use a separate fixture that declares the marker on both the env and the api.
 
 `BaseRobotEnv` exposes motion, end-effector control, and image acquisition interfaces. Some have default implementations that delegate to the driver; adapters implement interfaces such as `home()`. Drivers implement the protocols in `env/protocol.py` that match their hardware capabilities, such as `CartesianDriver`, `JointDriver`, `BaseDriver`, and `CameraDriver`. A mobile base does not need to implement an arm's Cartesian motion interface.
 

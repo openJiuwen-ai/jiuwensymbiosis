@@ -30,9 +30,11 @@ class MockArmEnv(BaseRobotEnv):
             "grasp.parallel",
             "vision.camera",
             "vision.detection",
-            # Wrist-relative tracking (servo_to_flange). Same marker track_detect
-            # publishes, so a skill distilled from this body still passes its gate.
-            "vision.eye_in_hand",
+            # Fixed top-down camera (see tests/mocks/mock_scene.py: "NOT eye-in-hand").
+            # Do not declare vision.eye_in_hand here: the default detection is a
+            # pose-independent base point, so track_detect's relative correction
+            # would be identically zero. Wrist-camera gate tests use
+            # EyeInHandMockArmEnv below.
         }
     )
     name = "mock_arm"
@@ -173,3 +175,16 @@ class MockArmEnv(BaseRobotEnv):
     def set_suction(self, on: bool) -> None:
         """Set the simulated suction state."""
         self._suction = bool(on)
+
+
+class EyeInHandMockArmEnv(MockArmEnv):
+    """Wrist-camera test body for the track_detect gate. Not the default top-down mock.
+
+    The default ``MockArmEnv`` keeps the fixed top-down camera and does not
+    declare ``vision.eye_in_hand``. This subclass only adds that marker so a
+    test can authorize ``track_detect``. It does not change the camera
+    geometry. Pair it with ``EyeInHandMockApi``, which reports a detection
+    that moves with the flange.
+    """
+
+    capabilities = frozenset(MockArmEnv.capabilities | {"vision.eye_in_hand"})

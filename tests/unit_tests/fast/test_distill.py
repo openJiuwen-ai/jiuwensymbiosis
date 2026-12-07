@@ -208,20 +208,21 @@ def test_distilled_special_ops_follow_piper_and_so101_capability_gates():
     assert _kept_names([grasp], eye_to_hand) == []
 
 
-def test_mock_arm_keeps_its_own_distilled_track_detect():
-    """A track_detect sequence this mock can run must survive filtering on its own api caps.
+def test_eye_in_hand_fixture_keeps_its_own_distilled_track_detect():
+    """A track_detect sequence on the wrist-camera fixture survives its own capability gate.
 
-    Caps come from MockArmEnv and MockApi, not a handwritten set that could drift
-    from the classes. The planner filters on ``api.capabilities``.
+    Caps come from EyeInHandMockArmEnv and EyeInHandMockApi, not a handwritten
+    set. The planner filters on ``api.capabilities``; both sides declare
+    ``vision.eye_in_hand``.
     """
     from jiuwensymbiosis.agent.fast.sequence import TRACK_DETECT, parse_sequence
     from jiuwensymbiosis.agent.run import _resolve_fast_special_ops
-    from jiuwensymbiosis.env.mock import MockArmEnv
+    from jiuwensymbiosis.env.mock import EyeInHandMockArmEnv
     from jiuwensymbiosis.tools.robot_control_tool import _build_action_index
-    from tests.mocks.mock_api import MockApi
+    from tests.mocks.mock_api import EyeInHandMockApi
 
-    env = MockArmEnv()
-    api = MockApi(env)
+    env = EyeInHandMockArmEnv()
+    api = EyeInHandMockApi(env)
     special = _resolve_fast_special_ops(env.capabilities, api, env)
     assert TRACK_DETECT in special
 
@@ -237,6 +238,57 @@ def test_mock_arm_keeps_its_own_distilled_track_detect():
     assert _kept_names([_skill_md(skill)], api_caps) == [skill.name]
     both = sorted(set(api.capabilities) & set(env.capabilities))
     assert _kept_names([_skill_md(skill)], both) == [skill.name]
+
+
+def test_default_mock_drops_distilled_track_detect():
+    """The default top-down mock has no eye_in_hand, so a distilled track_detect fails its gate."""
+    from jiuwensymbiosis.agent.fast.sequence import TRACK_DETECT
+    from jiuwensymbiosis.agent.run import _resolve_fast_special_ops
+    from jiuwensymbiosis.env.mock import MockArmEnv
+    from tests.mocks.mock_api import MockApi
+
+    env = MockArmEnv()
+    api = MockApi(env)
+    assert "vision.eye_in_hand" not in env.capabilities
+    assert "vision.eye_in_hand" not in api.capabilities
+    assert TRACK_DETECT not in _resolve_fast_special_ops(env.capabilities, api, env)
+
+    skill = distill_sequence(
+        "keep the cup in view",
+        [{"op": "track_detect", "params": {"object_name": "cup"}, "bind": "obj"}],
+    )
+    assert "vision.eye_in_hand" in skill.requires_capabilities
+    api_caps = sorted(api.capabilities)
+    assert _kept_names([_skill_md(skill)], api_caps) == []
+    both = sorted(set(api.capabilities) & set(env.capabilities))
+    assert _kept_names([_skill_md(skill)], both) == []
+
+
+def test_eye_in_hand_fixture_detection_moves_with_the_flange():
+    """track_detect's relative correction is pose0 + (latest - first); the fixture's delta is not 0."""
+    from jiuwensymbiosis.env.mock import EyeInHandMockArmEnv, MockArmEnv
+    from tests.mocks.mock_api import EyeInHandMockApi, MockApi
+
+    env = EyeInHandMockArmEnv()
+    api = EyeInHandMockApi(env)
+    pose0 = env.get_flange_pose()
+    first = api.get_grasp_info_simple("cup")["position"]
+    env.move(pose0.x + 40.0, pose0.y - 15.0, pose0.z)
+    latest = api.get_grasp_info_simple("cup")["position"]
+    dx = float(latest[0]) - float(first[0])
+    dy = float(latest[1]) - float(first[1])
+    assert (dx, dy) != (0.0, 0.0)
+    assert dx == pytest.approx(-40.0)
+    assert dy == pytest.approx(15.0)
+
+    # The default mock's canned detection does not move, which is why it must not
+    # carry the wrist-camera marker.
+    plain_env = MockArmEnv()
+    plain = MockApi(plain_env)
+    held = plain.get_grasp_info_simple("cup")["position"]
+    flange = plain_env.get_flange_pose()
+    plain_env.move(flange.x + 40.0, flange.y - 15.0, flange.z)
+    assert plain.get_grasp_info_simple("cup")["position"] == held
 
 
 def test_unknown_op_is_rejected():

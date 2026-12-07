@@ -174,9 +174,9 @@ class TestStrictCapabilities:
     def test_env_only_never_raises_even_strict(self):
         # env has a capability the api doesn't declare — that's a feature not
         # surfaced as a tool, not necessarily an error. strict must not fire.
-        # motion.servo and vision.eye_in_hand are claimed on both sides (no action
-        # advertises them, and the planner filters on the api). vision.depth is
-        # the env-only leftover.
+        # motion.servo is claimed on both sides (no action advertises it, and the
+        # planner filters on the api). The default mock is top-down, so it does
+        # not declare vision.eye_in_hand. vision.depth is the env-only leftover.
         class EnvOnlyDepth(MockArmEnv):
             capabilities = frozenset(set(MockArmEnv.capabilities) | {"vision.depth"})
 
