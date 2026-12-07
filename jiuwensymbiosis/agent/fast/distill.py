@@ -133,13 +133,11 @@ def distill_sequence(
     except SequenceError as exc:
         raise DistillError(str(exc)) from exc
 
-    requires, provides, invalidates, invalidates_locations, capabilities, scoped_requires = _derive_contract(
-        raw, ops
-    )
+    contract = _derive_contract(raw, ops)
     # Frontmatter publishes root tokens. The validator looks effector-scoped
     # payload tokens up, so the re-check has to see those scoped preconditions.
     try:
-        parse_sequence(raw, allowed_ops=ops, special_ops=authorized, initial_state=scoped_requires)
+        parse_sequence(raw, allowed_ops=ops, special_ops=authorized, initial_state=contract.scoped)
     except SequenceError as exc:
         raise DistillError(str(exc)) from exc
 
@@ -148,11 +146,11 @@ def distill_sequence(
         name=skill_name,
         description=description,
         sequence=raw,
-        requires=requires,
-        provides=provides,
-        invalidates=invalidates,
-        invalidates_locations=invalidates_locations,
-        capabilities=capabilities,
+        requires=contract.requires,
+        provides=contract.provides,
+        invalidates=contract.invalidates,
+        invalidates_locations=contract.invalidates_locations,
+        capabilities=contract.capabilities,
     )
 
 
@@ -446,10 +444,20 @@ def _branch_loop(
     return branched
 
 
-def _derive_contract(
-    raw: list[Any], ops: Mapping[str, Any]
-) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool, tuple[str, ...], tuple[str, ...]]:
-    """Return root requires, provides, invalidates, locations, capabilities, scoped requires.
+@dataclass(frozen=True)
+class _DerivedContract:
+    """Root contract plus the scoped requires used for the follow-up re-check."""
+
+    requires: tuple[str, ...]
+    provides: tuple[str, ...]
+    invalidates: tuple[str, ...]
+    invalidates_locations: bool
+    capabilities: tuple[str, ...]
+    scoped: tuple[str, ...]
+
+
+def _derive_contract(raw: list[Any], ops: Mapping[str, Any]) -> _DerivedContract:
+    """Derive frontmatter roots and the scoped initial state for re-check.
 
     ``provides`` is the roots held at the end of every branch, minus the roots
     the skill asks for up front. ``invalidates`` is the union of roots some
@@ -465,7 +473,14 @@ def _derive_contract(
     requires = validate_tokens(facts.requires, field="requires", owner="distilled")
     provides = validate_tokens(sorted(guaranteed - set(requires)), field="provides", owner="distilled")
     invalidates = validate_tokens(sorted(dropped), field="invalidates", owner="distilled")
-    return requires, provides, invalidates, facts.invalidates_locations, tuple(facts.capabilities), tuple(facts.scoped)
+    return _DerivedContract(
+        requires=requires,
+        provides=provides,
+        invalidates=invalidates,
+        invalidates_locations=facts.invalidates_locations,
+        capabilities=tuple(facts.capabilities),
+        scoped=tuple(facts.scoped),
+    )
 
 
 def _iter_ops(raw: Sequence[Any]) -> Iterable[tuple[str, dict[str, Any]]]:
