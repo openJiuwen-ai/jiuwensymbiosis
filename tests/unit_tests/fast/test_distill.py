@@ -80,7 +80,8 @@ def test_track_detect_contributes_special_op_capabilities():
         [{"op": "track_detect", "params": {"object_name": "cup"}, "bind": "obj"}],
     )
     assert skill.capabilities == ()
-    assert skill.requires_capabilities == ("motion.servo", "vision.detection")
+    assert skill.requires_capabilities == ("motion.servo", "vision.detection", "vision.eye_in_hand")
+    assert "capabilities" not in _frontmatter(skill)
 
 
 def test_track_grasp_contributes_special_op_capabilities():
@@ -88,9 +89,10 @@ def test_track_grasp_contributes_special_op_capabilities():
         "track and grasp the cup",
         [{"op": "track_grasp", "params": {"object_name": "cup", "approach_mm": 50}, "bind": "obj"}],
     )
-    assert skill.capabilities == ()
+    # Grasp is OR (parallel or suction), so it lives on requires-any ``capabilities``.
+    assert skill.capabilities == ("grasp.parallel", "grasp.suction")
     assert skill.requires_capabilities == ("motion.servo", "vision.detection", "vision.eye_to_hand")
-    # grasp.* stays out: the runtime gate is OR (parallel or suction).
+    assert _frontmatter(skill)["capabilities"] == ["grasp.parallel", "grasp.suction"]
 
 
 def test_track_grasp_keeps_action_capabilities():
@@ -101,13 +103,109 @@ def test_track_grasp_keeps_action_capabilities():
             {"op": "close_gripper"},
         ],
     )
-    assert skill.capabilities == ()
+    assert skill.capabilities == ("grasp.parallel", "grasp.suction")
     assert skill.requires_capabilities == (
         "motion.servo",
         "vision.detection",
         "vision.eye_to_hand",
         "grasp.parallel",
     )
+
+
+def test_special_op_capabilities_stay_inside_the_known_vocabulary():
+    from jiuwensymbiosis.agent.fast.sequence import (
+        KNOWN_SPECIAL_OPS,
+        SPECIAL_OP_CAPABILITIES,
+        TRACK_GRASP_ANY_CAPABILITIES,
+    )
+    from jiuwensymbiosis.env.base import KNOWN_CAPABILITIES
+
+    assert set(SPECIAL_OP_CAPABILITIES) == set(KNOWN_SPECIAL_OPS)
+    for caps in SPECIAL_OP_CAPABILITIES.values():
+        assert set(caps) <= KNOWN_CAPABILITIES
+    assert set(TRACK_GRASP_ANY_CAPABILITIES) <= KNOWN_CAPABILITIES
+    assert "vision.eye_in_hand" in SPECIAL_OP_CAPABILITIES["track_detect"]
+    assert "grasp.parallel" not in SPECIAL_OP_CAPABILITIES["track_grasp"]
+    assert "grasp.suction" not in SPECIAL_OP_CAPABILITIES["track_grasp"]
+
+
+def _skill_md(skill):
+    return {
+        "name": skill.name,
+        "capabilities": list(skill.capabilities),
+        "requires_capabilities": list(skill.requires_capabilities),
+        "markdown": skill.markdown(),
+    }
+
+
+def _kept_names(skills, caps):
+    from jiuwensymbiosis.agent.fast.planner import _filter_skills_md_by_capability
+
+    return [item["name"] for item in _filter_skills_md_by_capability(skills, caps)]
+
+
+def test_distilled_special_ops_follow_piper_and_so101_capability_gates():
+    """A piper-distilled track_detect must not survive on so101, and the reverse for track_grasp.
+
+    The sets are the live api capability lists (what the planner filters on), not a
+    hardware session. so101 has eye_to_hand and no eye_in_hand; piper is the opposite.
+    """
+    from jiuwensymbiosis.adapters.piper.api import PiperApi
+    from jiuwensymbiosis.adapters.piper.config import PiperConfig
+    from jiuwensymbiosis.adapters.piper.env import PiperEnv
+    from jiuwensymbiosis.adapters.so101.api import So101Api
+    from jiuwensymbiosis.adapters.so101.config import So101Config
+    from jiuwensymbiosis.adapters.so101.env import So101Env
+
+    piper_env = PiperEnv(PiperConfig())
+    piper = sorted(PiperApi(piper_env).capabilities)
+    so101_env = So101Env(
+        So101Config(
+            port="/dev/fake",
+            home_joints_deg=[0.0, 0.0, 0.0, 0.0, 0.0],
+            joint_limits={
+                "shoulder_pan": (-90.0, 90.0),
+                "shoulder_lift": (-90.0, 90.0),
+                "elbow_flex": (-90.0, 90.0),
+                "wrist_flex": (-90.0, 90.0),
+                "wrist_roll": (-180.0, 180.0),
+            },
+            safety_validated=True,
+            camera_serial="test-camera",
+        )
+    )
+    so101 = sorted(So101Api(so101_env).capabilities)
+
+    assert "vision.eye_in_hand" in piper_env.capabilities
+    assert "vision.eye_in_hand" in piper
+    assert "vision.eye_to_hand" not in piper
+    assert "vision.eye_in_hand" not in so101_env.capabilities
+    assert "vision.eye_in_hand" not in so101
+    assert "vision.eye_to_hand" in so101
+    assert "grasp.parallel" in so101
+
+    detect = _skill_md(
+        distill_sequence(
+            "keep the cup in view",
+            [{"op": "track_detect", "params": {"object_name": "cup"}, "bind": "obj"}],
+        )
+    )
+    grasp = _skill_md(
+        distill_sequence(
+            "track and grasp the cup",
+            [{"op": "track_grasp", "params": {"object_name": "cup", "approach_mm": 50}, "bind": "obj"}],
+        )
+    )
+
+    assert _kept_names([detect], piper) == [detect["name"]]
+    assert _kept_names([detect], so101) == []
+    assert _kept_names([grasp], so101) == [grasp["name"]]
+    assert _kept_names([grasp], piper) == []
+
+    # The grasp gate is OR: suction alone still admits track_grasp; neither grasp does not.
+    eye_to_hand = ["motion.servo", "vision.detection", "vision.eye_to_hand"]
+    assert _kept_names([grasp], [*eye_to_hand, "grasp.suction"]) == [grasp["name"]]
+    assert _kept_names([grasp], eye_to_hand) == []
 
 
 def test_unknown_op_is_rejected():

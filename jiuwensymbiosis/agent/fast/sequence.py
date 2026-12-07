@@ -57,14 +57,24 @@ TRACK_DETECT = "track_detect"
 TRACK_GRASP = "track_grasp"
 KNOWN_SPECIAL_OPS = frozenset({TRACK_DETECT, TRACK_GRASP})
 
-# Capabilities a distilled sequence must require when it uses these runner ops.
-# track_grasp also needs some grasp.* capability at run time, but that gate is
-# OR (grasp.parallel or grasp.suction), so it cannot go into
-# requires_capabilities, which is requires-all.
+# Capabilities a distilled sequence must list in ``requires_capabilities``
+# (requires-all) when it uses these runner ops.
+# track_detect is the wrist-camera op: the camera is on the wrist/flange, a
+# detection is in the camera or flange frame, and tracking applies a relative
+# correction. ``vision.eye_in_hand`` is that marker, so an eye-to-hand body
+# cannot keep the distilled skill. The runner still authorizes track_detect
+# for any non-eye-to-hand body that has servo + detection; it does not require
+# this marker.
+# track_grasp also needs a grasp capability, but that gate is OR
+# (``TRACK_GRASP_ANY_CAPABILITIES``). It is published on ``capabilities``
+# (requires-any), not here.
 SPECIAL_OP_CAPABILITIES: dict[str, tuple[str, ...]] = {
-    TRACK_DETECT: ("motion.servo", "vision.detection"),
+    TRACK_DETECT: ("motion.servo", "vision.detection", "vision.eye_in_hand"),
     TRACK_GRASP: ("motion.servo", "vision.detection", "vision.eye_to_hand"),
 }
+
+# Same OR set ``_resolve_fast_special_ops`` intersects with the session caps.
+TRACK_GRASP_ANY_CAPABILITIES: tuple[str, ...] = ("grasp.parallel", "grasp.suction")
 
 # Fields ``normalize_detection`` synthesises on top of whatever the action returned.
 # They are always addressable, so field checking must not reject them.

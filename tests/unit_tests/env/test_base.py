@@ -25,6 +25,7 @@ class TestKnownCapabilities:
             "vision.depth",
             "vision.detection",
             "vision.eye_to_hand",
+            "vision.eye_in_hand",
             "sorting.command",
             "speech.tts",
             # Mobility capabilities (P1, 2026-07-15)

@@ -25,7 +25,10 @@ checks them: a loop does not publish those effects outward.
 
 A distilled skill is one fixed sequence, so it publishes
 ``requires_capabilities`` (the robot needs every one). It leaves
-``capabilities`` empty. On a hand-written skill that field is requires-any.
+``capabilities`` empty, except when the sequence uses ``track_grasp``:
+that op also needs ``grasp.parallel`` or ``grasp.suction``, and the OR is
+published on ``capabilities`` (requires-any). On a hand-written skill that
+field is requires-any for whatever the author listed.
 """
 
 from __future__ import annotations
@@ -76,7 +79,9 @@ class DistilledSkill:
     invalidates: tuple[str, ...] = ()
     invalidates_locations: bool = False
     # Hand-written skills use ``capabilities`` as requires-any. A fixed sequence
-    # must not: any one capability would keep a skill that needs all of them.
+    # leaves it empty, except ``track_grasp``: that grasp gate is OR, so the
+    # skill publishes ``("grasp.parallel", "grasp.suction")`` here instead of
+    # putting either name into ``requires_capabilities``.
     capabilities: tuple[str, ...] = ()
     requires_capabilities: tuple[str, ...] = ()
 
@@ -170,7 +175,7 @@ def distill_sequence(
         provides=contract.provides,
         invalidates=contract.invalidates,
         invalidates_locations=contract.invalidates_locations,
-        capabilities=(),
+        capabilities=contract.capabilities,
         requires_capabilities=contract.requires_capabilities,
     )
 
@@ -335,6 +340,7 @@ class _Facts:
     seen_scoped: set[str] = field(default_factory=set)
     requires_capabilities: list[str] = field(default_factory=list)
     seen_caps: set[str] = field(default_factory=set)
+    uses_track_grasp: bool = False
     invalidates_locations: bool = False
 
     def note(self, meta: ToolMeta | None) -> None:
@@ -348,9 +354,11 @@ class _Facts:
             self.invalidates_locations = True
 
     def note_op(self, op: str, meta: ToolMeta | None) -> None:
-        from jiuwensymbiosis.agent.fast.sequence import SPECIAL_OP_CAPABILITIES
+        from jiuwensymbiosis.agent.fast.sequence import SPECIAL_OP_CAPABILITIES, TRACK_GRASP
 
         self.note(meta)
+        if op == TRACK_GRASP:
+            self.uses_track_grasp = True
         for cap in SPECIAL_OP_CAPABILITIES.get(op, ()):
             if cap and cap not in self.seen_caps:
                 self.seen_caps.add(cap)
@@ -559,6 +567,7 @@ class _DerivedContract:
     provides: tuple[str, ...]
     invalidates: tuple[str, ...]
     invalidates_locations: bool
+    capabilities: tuple[str, ...]
     requires_capabilities: tuple[str, ...]
     scoped_requires: tuple[str, ...]
 
@@ -572,6 +581,8 @@ def _derive_contract(raw: list[Any], ops: Mapping[str, Any]) -> _DerivedContract
     unconditional require already covers. ``scoped_requires`` is the re-check
     initial state.
     """
+    from jiuwensymbiosis.agent.fast.sequence import TRACK_GRASP_ANY_CAPABILITIES
+
     facts = _Facts()
     worlds, _aligned = _walk(raw, [_Held()], frozenset(), ops, facts, optional=False)
     finals = [{_root_token(token) for token in held.state} for held in worlds]
@@ -591,6 +602,7 @@ def _derive_contract(raw: list[Any], ops: Mapping[str, Any]) -> _DerivedContract
         provides=provides,
         invalidates=invalidates,
         invalidates_locations=facts.invalidates_locations,
+        capabilities=TRACK_GRASP_ANY_CAPABILITIES if facts.uses_track_grasp else (),
         requires_capabilities=tuple(facts.requires_capabilities),
         scoped_requires=tuple(facts.scoped),
     )

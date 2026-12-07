@@ -45,6 +45,7 @@ class XxxEnv(BaseRobotEnv):
             # "vision.depth",       # [选填] Depth stream
             # "vision.detection",   # [选填] Object detection (needs detector service)
             # "vision.eye_to_hand", # [选填] Camera fixed in base/world frame
+            # "vision.eye_in_hand", # [选填] Camera on the wrist/flange; relative tracking
             # "vision.search",      # [选填] Body can look around for a target
             # "planning.reachability",  # [选填] URDF-based reachability for planning
         }

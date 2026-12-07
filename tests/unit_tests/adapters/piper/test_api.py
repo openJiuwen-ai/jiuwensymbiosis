@@ -53,9 +53,11 @@ class TestPiperApiStructure:
                 # Marker capabilities the api claims explicitly, because no ACTION carries
                 # them and the agent gates on api ∩ env: an ability the hardware has and
                 # the api omits is switched off in silence. motion.servo is what allows
-                # the fast path to FOLLOW a moving target.
+                # the fast path to FOLLOW a moving target. eye_in_hand says the wrist
+                # camera's detection is a relative correction, not a desk-fixed point.
                 "motion.servo",
                 "vision.depth",
+                "vision.eye_in_hand",
             }
         )
 

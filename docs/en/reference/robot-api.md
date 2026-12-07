@@ -62,6 +62,7 @@ The action vocabulary is in `jiuwensymbiosis/api/actions.py`. Each action declar
 - `vision.depth`
 - `vision.detection`
 - `vision.eye_to_hand`
+- `vision.eye_in_hand`
 - `vision.search`
 - `planning.reachability`
 - `sorting.command`

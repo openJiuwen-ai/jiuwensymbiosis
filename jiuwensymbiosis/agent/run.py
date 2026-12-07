@@ -36,7 +36,12 @@ from typing import Any
 from jiuwensymbiosis.agent.builder import _build_fast_agent, build_robot_agent
 from jiuwensymbiosis.agent.cancel import RunCancelled
 from jiuwensymbiosis.agent.config import RobotAgentConfig
-from jiuwensymbiosis.agent.fast.sequence import TRACK_DETECT, TRACK_GRASP, qualifiers_for
+from jiuwensymbiosis.agent.fast.sequence import (
+    TRACK_DETECT,
+    TRACK_GRASP,
+    TRACK_GRASP_ANY_CAPABILITIES,
+    qualifiers_for,
+)
 from jiuwensymbiosis.agent.session import RobotSession
 from jiuwensymbiosis.api.state import CONTAINMENT_RELATIONS
 
@@ -373,7 +378,7 @@ def _resolve_fast_special_ops(
     """
     if not enabled:
         return frozenset()
-    has_grasp = bool(caps & {"grasp.parallel", "grasp.suction"})
+    has_grasp = bool(set(caps) & set(TRACK_GRASP_ANY_CAPABILITIES))
     binding_available = callable(getattr(api, "get_pose", None)) and (
         callable(getattr(api, "servo_to_tip", None)) or callable(getattr(env, "servo_to_flange", None))
     )

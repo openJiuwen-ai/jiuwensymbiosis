@@ -102,6 +102,6 @@ jiuwensymbiosis-distill - --query "<任务>"    # 同样的 JSON 从 stdin 读
 
 `--name` 是技能目录名，必须是小写标识符，不能是路径；省略时按 query 生成一个小写名字。`--write DIR` 会写入 `DIR/<name>/SKILL.md`，并把路径打到 stdout。目标已存在时保留原文件，除非带了 `--overwrite`。`SKILL.md` 如果是符号链接，直接拒绝。写盘不会把技能注册进规划库；要让下次规划看得到，得再调用 `register_skill_dir(DIR)`。不带 `--write` 时，stdout 就是 markdown。
 
-`--json` 往 stdout 打一个 JSON 对象，字段有 `name`、`description`、`requires`、`may_require`、`provides`、`invalidates`、`invalidates_locations`、`capabilities`（蒸馏结果里为空）、`requires_capabilities`（这条固定序列用到的全部能力）、`sequence`、`markdown`；带了 `--write` 时还有 `path`。手写技能的 `capabilities` 仍表示有其中任一即可；蒸馏不占用这个字段。
+`--json` 往 stdout 打一个 JSON 对象，字段有 `name`、`description`、`requires`、`may_require`、`provides`、`invalidates`、`invalidates_locations`、`capabilities`（未使用 `track_grasp` 时为空；使用时为 `grasp.parallel` 与 `grasp.suction`，有其中任一即可）、`requires_capabilities`（这条固定序列需要全部具备的能力）、`sequence`、`markdown`；带了 `--write` 时还有 `path`。手写技能的 `capabilities` 仍表示有其中任一即可。蒸馏只在序列使用了 `track_grasp` 时占用这个字段，用来表达夹持能力的 OR，不把它写进 `requires_capabilities`。
 
 退出码：`0` 已经生成技能，`1` query、序列或写盘失败，`2` 命令行解析失败。

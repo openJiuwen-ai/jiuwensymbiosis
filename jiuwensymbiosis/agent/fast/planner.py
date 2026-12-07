@@ -600,7 +600,8 @@ def _filter_skills_md_by_capability(
     for skill in skills_md:
         # Two independent skill-level gates. `capabilities` is requires-any: a robot
         # with none of them can't use the skill (e.g. `transport` needs a movable
-        # base or waist). `requires_capabilities` is requires-all, used by a distilled
+        # base or waist; a distilled `track_grasp` skill lists grasp.parallel or
+        # grasp.suction). `requires_capabilities` is requires-all, used by a distilled
         # fixed sequence that names every action. Empty on either field adds nothing,
         # so a hand-written skill that only sets `capabilities` keeps its old meaning.
         # Drop the whole skill so its prose can't leak actions either.
