@@ -128,12 +128,14 @@ JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT=600 .venv-sim4/bin/python -m jiuwensymbiosis.s
 ```
 
 - The value caps **each git command** (`init`, `remote add`, `sparse-checkout`, `fetch`, `checkout`,
-  `rev-parse` — six in total). It is not a deadline for the whole `--fetch`, so the worst case is about six times it.
+  `rev-parse` — six in total). It is not a deadline for the whole `--fetch`; the worst case for the git
+  phase is about six times it.
 - The value must be a positive number of seconds. `120s`, `2m`, `0`, negative values and non-finite values
   fail immediately with an error naming the variable; nothing is downloaded and no empty directory is left behind.
   `0` does **not** mean "no limit" — `subprocess` treats it as already expired.
-- The Microduck factory-policy downloads added by `--complete` go over HTTP with their own 120 s/socket timeout
-  and are **not** governed by this variable.
+- `--fetch microduck` and `--complete` for Microduck also download factory policies over HTTP, which has its
+  own 120 s/socket timeout and is **not** governed by this variable. `--complete` for Jumper only verifies
+  existing files and still involves only git.
 
 Refresh the workbench, select MuJoCo and the robot, choose RGB-only observation, configure a
 model and enable Agent control. The [Jumper](#jumper-control) and [Microduck](#microduck-control)

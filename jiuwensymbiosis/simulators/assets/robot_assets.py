@@ -99,25 +99,45 @@ def _asset_git_timeout() -> float:
     if raw is None:
         return DEFAULT_GIT_TIMEOUT
     try:
-        value = float(str(raw).strip())
-    except (TypeError, ValueError) as exc:
+        value = float(raw.strip())
+    except ValueError as exc:
         raise AssetError(f"{TIMEOUT_ENV} must be a number of seconds, got {raw!r}") from exc
     if not math.isfinite(value) or value <= 0:
         raise AssetError(f"{TIMEOUT_ENV} must be a positive number of seconds, got {raw!r}")
     return value
 
 
-def _run_git(args: list[str], executable: str, timeout: float, body: str, revision: str) -> None:
-    """Run one git command, mapping every subprocess failure onto ``AssetError``.
+def _run_git(args: list[str], executable: str, timeout: float, body: str, revision: str, *, label: str) -> None:
+    """Run one git command, mapping subprocess failures onto ``AssetError``.
 
-    ``TimeoutExpired``/``CalledProcessError`` both escape ``AssetError`` and
-    ``OSError``; without this the CLI prints a traceback for the very scenario
-    the timeout was added to handle. The message names the variable so an
-    operator can act on it, and keeps the command but not the temp path.
+    ``TimeoutExpired`` and ``CalledProcessError`` are not ``AssetError``; without
+    this wrapper the CLI would print a traceback for the very scenario the
+    timeout was added to handle. The message names the variable so an operator
+    can act on it, and keeps the command but not the temp path.
     """
-    label = f"git {args[2] if args[0] == '-C' else args[0]}"
     try:
         subprocess.run([executable, *args], check=True, stdout=sys.stderr, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise AssetError(
+            f"{label} timed out after {timeout:g}s for {body} ({revision[:12]}); "
+            f"raise {TIMEOUT_ENV} if the network is slow"
+        ) from exc
+    except subprocess.CalledProcessError as exc:
+        raise AssetError(f"{label} failed with exit {exc.returncode} for {body} ({revision[:12]})") from exc
+
+
+def _run_git_output(
+    args: list[str],
+    executable: str,
+    timeout: float,
+    body: str,
+    revision: str,
+    *,
+    label: str,
+) -> str:
+    """Run one git command and return its stdout, mapping failures onto ``AssetError``."""
+    try:
+        return subprocess.check_output([executable, *args], text=True, timeout=timeout).strip()
     except subprocess.TimeoutExpired as exc:
         raise AssetError(
             f"{label} timed out after {timeout:g}s for {body} ({revision[:12]}); "
@@ -156,29 +176,22 @@ def fetch_assets(body: str, destination: Path) -> None:
     )
     with tempfile.TemporaryDirectory(prefix=".robot-assets-", dir=destination.parent) as temporary:
         checkout = Path(temporary) / "checkout"
-        for args in (
-            ["init", str(checkout)],
-            ["-C", str(checkout), "remote", "add", "origin", url],
-            ["-C", str(checkout), "sparse-checkout", "set", "--no-cone", *patterns],
-            ["-C", str(checkout), "fetch", "--filter=blob:none", "--depth=1", "origin", revision],
-            ["-C", str(checkout), "checkout", "--detach", "FETCH_HEAD"],
+        for args, label in (
+            (["init", str(checkout)], "git init"),
+            (["-C", str(checkout), "remote", "add", "origin", url], "git remote add"),
+            (["-C", str(checkout), "sparse-checkout", "set", "--no-cone", *patterns], "git sparse-checkout"),
+            (["-C", str(checkout), "fetch", "--filter=blob:none", "--depth=1", "origin", revision], "git fetch"),
+            (["-C", str(checkout), "checkout", "--detach", "FETCH_HEAD"], "git checkout"),
         ):
-            _run_git(args, git_executable, git_timeout, body, revision)
-        try:
-            actual = subprocess.check_output(
-                [git_executable, "-C", str(checkout), "rev-parse", "HEAD"],
-                text=True,
-                timeout=git_timeout,
-            ).strip()
-        except subprocess.TimeoutExpired as exc:
-            raise AssetError(
-                f"git rev-parse timed out after {git_timeout:g}s for {body} ({revision[:12]}); "
-                f"raise {TIMEOUT_ENV} if the network is slow"
-            ) from exc
-        except subprocess.CalledProcessError as exc:
-            raise AssetError(
-                f"git rev-parse failed with exit {exc.returncode} for {body} ({revision[:12]})"
-            ) from exc
+            _run_git(args, git_executable, git_timeout, body, revision, label=label)
+        actual = _run_git_output(
+            ["-C", str(checkout), "rev-parse", "HEAD"],
+            git_executable,
+            git_timeout,
+            body,
+            revision,
+            label="git rev-parse",
+        )
         if actual != revision:
             raise AssetError("Unexpected upstream revision")
         if body == "microduck":

@@ -159,17 +159,23 @@ def test_fetch_override_timeout_is_applied(tmp_path, monkeypatch):
     monkeypatch.setattr(robot_assets.shutil, "which", lambda name: executable)
     monkeypatch.setattr(robot_assets, "JUMPER_MANIFEST", hashlib.sha256(bundle_bytes).hexdigest())
     monkeypatch.setattr(robot_assets, "jumper_export_files", lambda: [])
-    seen = []
+    seen_run = []
+    seen_check = []
 
     def run(command, **kwargs):
-        seen.append(kwargs.get("timeout"))
+        seen_run.append(kwargs.get("timeout"))
         _write_minimal_bundle(command, bundle_bytes)
 
+    def check_output(command, **kwargs):
+        seen_check.append(kwargs.get("timeout"))
+        return robot_assets.REVISIONS["jumper"][1] + "\n"
+
     monkeypatch.setattr(robot_assets.subprocess, "run", run)
-    monkeypatch.setattr(robot_assets.subprocess, "check_output", lambda command, **kwargs: "sha\n")
+    monkeypatch.setattr(robot_assets.subprocess, "check_output", check_output)
 
     robot_assets.fetch_assets("jumper", tmp_path / "robot")
-    assert set(seen) == {7.5}
+    assert set(seen_run) == {7.5}
+    assert set(seen_check) == {7.5}
     assert robot_assets._asset_git_timeout() == 7.5
 
 
@@ -197,6 +203,7 @@ def test_fetch_timeout_reaches_cli_json_contract(tmp_path, monkeypatch, capsys):
     from jiuwensymbiosis.simulators.assets import robot_assets
 
     executable = str(tmp_path / "bin" / "git")
+    monkeypatch.delenv(robot_assets.TIMEOUT_ENV, raising=False)
     monkeypatch.setattr(robot_assets.shutil, "which", lambda name: executable)
 
     def run(command, **kwargs):
@@ -206,6 +213,25 @@ def test_fetch_timeout_reaches_cli_json_contract(tmp_path, monkeypatch, capsys):
     assert cli.main(["register-robot", "jumper", "--fetch", "--source", str(tmp_path / "robot")]) == 1
     error = json.loads(capsys.readouterr().err)["error"]
     assert "timed out" in error and robot_assets.TIMEOUT_ENV in error
+
+
+def test_fetch_called_process_error_reaches_cli_json_contract(tmp_path, monkeypatch, capsys):
+    """CalledProcessError 同样必须收成 stderr JSON + 退出码 1。"""
+
+    from jiuwensymbiosis.simulators.assets import __main__ as cli
+    from jiuwensymbiosis.simulators.assets import robot_assets
+
+    executable = str(tmp_path / "bin" / "git")
+    monkeypatch.delenv(robot_assets.TIMEOUT_ENV, raising=False)
+    monkeypatch.setattr(robot_assets.shutil, "which", lambda name: executable)
+
+    def run(command, **kwargs):
+        raise subprocess.CalledProcessError(128, command)
+
+    monkeypatch.setattr(robot_assets.subprocess, "run", run)
+    assert cli.main(["register-robot", "jumper", "--fetch", "--source", str(tmp_path / "robot")]) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert "failed with exit 128" in error
 
 
 def test_fetch_uses_resolved_git_and_verifies_downloaded_bundle(tmp_path, monkeypatch):
