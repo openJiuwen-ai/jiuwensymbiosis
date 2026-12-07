@@ -421,6 +421,7 @@ def run_fast_task(
     # Imported lazily so the slow path never pulls in the realtime stack.
     from jiuwensymbiosis.agent.fast import (
         DEFAULT_REGISTRY,
+        RecallPolicy,
         parse_sequence,
         plan_task,
         run_sequence,
@@ -439,6 +440,7 @@ def run_fast_task(
         return {"ok": False, "reason": "no_model_spec", "query": query}
 
     tracking = config.execution.fastagent.tracking
+    recall_cfg = config.execution.fastagent.recall
     # planner_only: this index is BOTH the vocabulary the planner is shown and the
     # allow-list ``parse_sequence`` validates against, so narrowing it here is what
     # actually keeps a bring-up tool out of a plan (a prompt instruction would not).
@@ -496,6 +498,11 @@ def run_fast_task(
         # synchronous behaviour for CLI / tests. Kept in plan_kwargs so the initial
         # plan AND every re-plan are cancellable, not just the first one.
         "cancel_token": cancel_token,
+        "recall": RecallPolicy(
+            enabled=recall_cfg.enabled,
+            k=recall_cfg.k,
+            min_score=recall_cfg.min_score,
+        ),
     }
 
     world = WorldState.snapshot(session)
@@ -522,6 +529,7 @@ def run_fast_task(
 
         The interruption reason goes into the task text so the planner works around
         what went wrong instead of re-deriving the sequence that just stopped fitting.
+        Recall still scores the original ``query``. The note is not part of that text.
 
         The SCENE is re-perceived here, not reused. ``check_reachable`` answers "from where
         the body is standing NOW", and the commonest trigger for a re-plan is that the body
@@ -548,6 +556,7 @@ def run_fast_task(
             f"{query}\n\n（执行中断：{why}。请依据【当前状态】重新规划剩余动作。）",
             world_block=measured.as_prompt_block(),
             world_tokens=sorted(measured.tokens) or None,
+            recall_query=query,
             **fresh_kwargs,
         )
         logger.info("[fast] re-planned at %s-tier → %d steps", again.tier, len(again.sequence))

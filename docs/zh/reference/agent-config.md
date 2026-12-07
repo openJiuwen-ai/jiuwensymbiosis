@@ -37,6 +37,10 @@ agent:
       parallel_tool_calls: false
     fastagent:
       max_replans: 2
+      recall:
+        enabled: true
+        k: 8
+        min_score: 0.005
       tracking:
         enabled: true
         detect_hz: 5.0
@@ -119,6 +123,18 @@ agent:
 | `stepagent.system_prompt` | `null` | 覆盖逐步 agent 系统提示；null 使用内置提示；不传给 fast 编译器 |
 | `stepagent.parallel_tool_calls` | `false` | 逐步工具并行开关；当前与 tracing 不兼容，运动能力还受 builder 校验 |
 | `fastagent.max_replans` | `2` | 运行期间重规划次数上限，整数 ≥0；0 禁止重规划 |
+
+### 技能召回 `execution.fastagent.recall`
+
+词面分是各字段里最高的技能侧覆盖 `|Q ∩ F| / |F|`。字段包括 name、description（description 为空时用正文第一段）、requires、provides、capabilities。分母是该字段的 token 数，查询变长不会把每条技能按同一个比例压低。名称归一化后与查询完全相同加 100，名称出现在查询里加 50，查询出现在名称里加 40。`min_score` 是这个总分的下限，不是查询 token 的重合百分比。
+
+规划器只在能力门之后截断，并且只有 recall 开启、门后技能数大于 `k` 时才截断。门后技能数不超过 `k`，或 `enabled: false`，整库进入 Tier 1，包括低于下限的技能。`jiuwensymbiosis-skills --recall` 仍会打印短名单；`enabled: false` 只让规划器不再截断。带 `--config` 时，该命令使用这里的 `k`、`min_score`，并套用与规划器相同的能力门。不带 `--config` 时对整个注册库排名，不套能力门。
+
+| 字段 | 默认值 | 含义与约束 |
+|---|---|---|
+| `enabled` | `true` | `false` 时能力门后的技能整库进入 Tier 1。整数和字符串会被拒绝 |
+| `k` | `8` | 门后技能数大于 `k` 时短名单的上限。整数 ≥ 1。`k <= 0` 在加载时失败，不会被当成「永不使用技能」 |
+| `min_score` | `0.005` | 上面覆盖分的下限。大约相当于一个最长约 200 token 的字段里至少有一个共同 token。必须是有限数且 ≥ 0。名称加分也计入 |
 
 ### 跟踪执行 `execution.fastagent.tracking`
 

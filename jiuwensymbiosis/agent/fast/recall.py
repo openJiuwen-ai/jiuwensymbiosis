@@ -3,28 +3,44 @@
 
 """Lexical skill recall for Tier 1 planning.
 
-The ranker is deterministic token overlap over a skill's name, description,
-and the requires/provides (or a short intro when the description is empty).
-It does not call a model and it does not need a vector index.
+The ranker is a deterministic pure function. It does not call a model and it
+does not need a vector index. ``plan_task`` keeps a gated library whole when
+recall is disabled or the library is no larger than ``k``. It calls
+:func:`rank_skills` only when more skills survive the capability gate than ``k``.
 
-``plan_task`` keeps a small library whole. It calls :func:`select_skills` only
-when more skills survive the capability gate than ``recall_k``.
+Lexical score of one skill is the best field coverage
+
+    |Q ∩ F| / |F|
+
+over the skill's name, description (or the first body paragraph when the
+description is empty), requires, provides, and capabilities. ``|F|`` is that
+field's token count. The denominator is not ``|Q|``, so a longer query cannot
+push every skill under the floor by the same factor; extra query tokens can
+only keep or raise a field's coverage. The value stays in ``[0, 1]``.
+
+An exact normalised name adds 100, a name contained in the query adds 50, and
+a query contained in the name adds 40. Those bonuses sit above the lexical
+term, so a name hit always outranks token overlap.
+
+``DEFAULT_MIN_SCORE`` is a floor on this coverage (name bonuses count too).
+It is not a percentage of query tokens. The default 0.005 means the best
+field shares at least one token per ~200 field tokens — enough for a short
+Chinese paraphrase of a long description, and still empty when nothing overlaps.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from itertools import islice
 from typing import Any
 
-DEFAULT_RECALL_K = 8
-DEFAULT_MIN_SCORE = 0.05
-
-# Stable reason codes. Empty library, capability gate, and a recall miss are
-# different facts; Tier 2 still runs in all three cases.
-LIBRARY_EMPTY = "skill_library_empty"
-CAPABILITY_GATE_EMPTY = "no_skill_after_capability_gate"
-RECALL_EMPTY = "skill_recall_empty"
+from jiuwensymbiosis.agent.execution_config import (
+    DEFAULT_MIN_SCORE,
+    DEFAULT_RECALL_K,
+    check_recall_settings,
+)
 
 _EXACT_NAME = 100.0
 _NAME_IN_QUERY = 50.0
@@ -62,6 +78,31 @@ _STOP = frozenset(
 _ASCII_WORD = re.compile(r"[a-z0-9]+(?:[_-][a-z0-9]+)*")
 _CJK_RUN = re.compile(r"[\u4e00-\u9fff]+")
 _SEPARATORS = re.compile(r"[\s\-]+")
+
+Ranker = Callable[..., list[tuple[Mapping[str, Any], float]]]
+
+
+@dataclass(frozen=True)
+class RecallPolicy:
+    """How Tier 1 recall chooses a shortlist.
+
+    ``enabled`` false leaves the capability-gated library uncut. ``k`` is the
+    maximum shortlist size once the gated library is larger than ``k``.
+    ``min_score`` is the floor described on this module. ``ranker`` None selects
+    :func:`rank_skills`; a replacement must accept ``(query, skills, *, policy)``
+    and return ``(skill, score)`` pairs, highest first, already limited by
+    ``k`` and ``min_score``.
+    """
+
+    enabled: bool = True
+    k: int = DEFAULT_RECALL_K
+    min_score: float = DEFAULT_MIN_SCORE
+    ranker: Ranker | None = None
+
+    def __post_init__(self) -> None:
+        check_recall_settings(self.enabled, self.k, self.min_score)
+        if self.ranker is not None and not callable(self.ranker):
+            raise TypeError("recall.ranker must be callable or None")
 
 
 def _as_text(value: Any) -> str:
@@ -140,67 +181,54 @@ def _obvious_boost(query: str, name: str) -> float:
     return 0.0
 
 
-def _skill_fields(skill_md: Mapping[str, Any]) -> list[tuple[str, float]]:
-    """Weighted text the overlap score reads. Name outweighs the prose."""
+def _skill_texts(skill_md: Mapping[str, Any]) -> list[str]:
+    """Fields the coverage score reads. Description falls back to a short intro."""
     description = _as_text(skill_md.get("description"))
-    fields = [
-        (_as_text(skill_md.get("name")), 3.0),
-        (description, 2.0),
-        (_as_text(skill_md.get("requires")), 1.0),
-        (_as_text(skill_md.get("provides")), 1.0),
-        (_as_text(skill_md.get("capabilities")), 0.5),
+    texts = [
+        _as_text(skill_md.get("name")),
+        description,
+        _as_text(skill_md.get("requires")),
+        _as_text(skill_md.get("provides")),
+        _as_text(skill_md.get("capabilities")),
     ]
     if not description:
-        fields.append((_brief(_as_text(skill_md.get("markdown"))), 1.5))
-    return fields
+        texts.append(_brief(_as_text(skill_md.get("markdown"))))
+    return texts
 
 
-def score_skill(query: str, skill_md: Mapping[str, Any]) -> float:
-    """Deterministic similarity of ``query`` to one skill record.
-
-    An exact name match outranks a name substring, which outranks token
-    overlap. The overlap term stays in ``[0, 1]``, so it cannot pass a name hit.
-    """
-    query_tokens = _tokens(query)
-    if not query_tokens:
+def _coverage(query_tokens: set[str], field_tokens: set[str]) -> float:
+    """Skill-side coverage of one field. Empty fields do not vote."""
+    if not field_tokens:
         return 0.0
-    weighted = 0.0
-    weight_sum = 0.0
-    for text, weight in _skill_fields(skill_md):
-        tokens = _tokens(text)
-        if not tokens:
-            continue
-        weighted += weight * (len(query_tokens & tokens) / len(query_tokens))
-        weight_sum += weight
-    lexical = weighted / weight_sum if weight_sum else 0.0
+    return len(query_tokens & field_tokens) / len(field_tokens)
+
+
+def _score_skill(query: str, skill_md: Mapping[str, Any]) -> float:
+    """Best-field skill-side coverage, plus a name bonus when one applies."""
+    query_tokens = _tokens(query)
+    lexical = 0.0
+    if query_tokens:
+        for text in _skill_texts(skill_md):
+            lexical = max(lexical, _coverage(query_tokens, _tokens(text)))
     return _obvious_boost(query, _as_text(skill_md.get("name"))) + lexical
 
 
-def select_skills(
+def rank_skills(
     query: str,
-    skills_md: Sequence[Mapping[str, Any]],
+    skills: Sequence[Mapping[str, Any]],
     *,
-    k: int = DEFAULT_RECALL_K,
-    min_score: float = DEFAULT_MIN_SCORE,
-) -> list[Mapping[str, Any]]:
-    """Return at most ``k`` skills at or above ``min_score``, best first.
+    policy: RecallPolicy | None = None,
+) -> list[tuple[Mapping[str, Any], float]]:
+    """Return at most ``policy.k`` ``(skill, score)`` pairs at or above the floor.
 
-    Ties keep the input order. ``k <= 0`` returns an empty list. The returned
-    objects are the same records that were passed in.
+    Highest score first. Ties keep input order. The returned skills are the
+    same records that were passed in. ``policy.enabled`` is not consulted:
+    callers that want the uncut library should not call the ranker.
     """
-    if k <= 0:
-        return []
+    active = policy if policy is not None else RecallPolicy()
     ranked = sorted(
-        ((score_skill(query, skill), index, skill) for index, skill in enumerate(skills_md)),
+        ((_score_skill(query, skill), index, skill) for index, skill in enumerate(skills)),
         key=lambda item: (-item[0], item[1]),
     )
-    return [skill for score, _index, skill in ranked if score >= min_score][:k]
-
-
-def render_recall(rows: Sequence[Mapping[str, Any]]) -> str:
-    """Human-readable shortlist: name, score, description."""
-    lines = [f"# recalled skills ({len(rows)})", ""]
-    for row in rows:
-        score = float(row.get("score", 0.0))
-        lines.append(f"{row.get('name', '')}\t{score:.4f}\t{row.get('description', '')}")
-    return "\n".join(lines)
+    kept = [(skill, score) for score, _index, skill in ranked if score >= active.min_score]
+    return list(islice(kept, active.k))
