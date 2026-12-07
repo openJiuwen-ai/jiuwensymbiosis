@@ -184,3 +184,147 @@ def test_existing_user_skill_is_not_overwritten(tmp_path):
     with pytest.raises(DistillError, match="already exists"):
         write_skill(skill, tmp_path)
     write_skill(skill, tmp_path, overwrite=True)
+
+
+def _frontmatter(skill):
+    return yaml.safe_load(skill.markdown().split("---", 2)[1])
+
+
+def test_effector_require_is_rechecked_and_frontmatter_stays_root():
+    skill = distill_sequence("grip left", [{"op": "close_gripper", "params": {"effector": "left"}}])
+    assert skill.requires == ("payload.clear",)
+    assert skill.provides == ("payload.held",)
+    assert "payload.clear" in skill.invalidates
+    meta = _frontmatter(skill)
+    assert meta["requires"] == ["payload.clear"]
+    published = meta["requires"] + meta["provides"] + meta["invalidates"]
+    assert all(":" not in token for token in published)
+
+
+def test_same_effector_open_then_close_needs_nothing_up_front():
+    skill = distill_sequence(
+        "regrip left",
+        [
+            {"op": "open_gripper", "params": {"effector": "left"}},
+            {"op": "close_gripper", "params": {"effector": "left"}},
+        ],
+    )
+    assert skill.requires == ()
+    assert "payload.held" in skill.provides
+
+
+def test_two_effectors_share_one_root_require():
+    skill = distill_sequence(
+        "grip both",
+        [
+            {"op": "close_gripper", "params": {"effector": "left"}},
+            {"op": "close_gripper", "params": {"effector": "right"}},
+        ],
+    )
+    assert skill.requires == ("payload.clear",)
+    assert "payload.held" in skill.provides
+    assert all(":" not in token for token in skill.requires)
+
+
+def test_effector_close_feeds_a_later_unscoped_step():
+    skill = distill_sequence(
+        "lift left",
+        [
+            {"op": "close_gripper", "params": {"effector": "left"}},
+            {"op": "lift_to_clearance"},
+        ],
+    )
+    assert skill.requires == ("payload.clear",)
+    assert "payload.held" in skill.provides
+    assert "payload.stowed" in skill.provides
+
+
+def _loop(body, detect=None):
+    if detect is None:
+        detect = {"op": "get_grasp_info_simple", "params": {"object_name": "cup"}}
+    return [{"loop": {"detect": detect, "bind": "obj", "body": body}}]
+
+
+def test_loop_body_does_not_promise_what_zero_iterations_skip():
+    skill = distill_sequence("pick every cup", _loop([{"op": "close_gripper"}]))
+    assert skill.requires == ()
+    assert "payload.held" not in skill.provides
+    assert "payload.clear" in skill.invalidates
+
+
+def test_loop_body_drop_is_union_and_kept_token_is_intersection():
+    skill = distill_sequence(
+        "home unless the loop moves",
+        [{"op": "home"}, *_loop([{"op": "goto_xyzr", "params": {"x": 1, "y": 2, "z": 3}}])],
+    )
+    assert "body.home" not in skill.provides
+    assert "body.home" in skill.invalidates
+
+
+def test_loop_ending_detect_counts_on_every_path():
+    skill = distill_sequence(
+        "home each look",
+        _loop([{"op": "goto_xyzr", "params": {"x": 1, "y": 2, "z": 3}}], detect={"op": "home"}),
+    )
+    assert "body.home" in skill.provides
+    assert "body.home" not in skill.invalidates
+    assert skill.invalidates_locations is True
+
+
+def test_token_kept_on_every_loop_path_stays_provided():
+    skill = distill_sequence(
+        "home then maybe grip",
+        [{"op": "home"}, *_loop([{"op": "close_gripper"}])],
+    )
+    assert "body.home" in skill.provides
+    assert "payload.held" not in skill.provides
+
+
+def test_later_step_does_not_trust_loop_detect_for_its_precondition():
+    skill = distill_sequence(
+        "close after the loop opens",
+        _loop([{"op": "get_pose"}], detect={"op": "open_gripper"}) + [{"op": "close_gripper"}],
+    )
+    assert skill.requires == ("payload.clear",)
+    assert "payload.held" in skill.provides
+
+
+def test_step_after_a_loop_is_not_rejected():
+    skill = distill_sequence(
+        "lift after sweeping",
+        _loop([{"op": "close_gripper"}]) + [{"op": "lift_to_clearance"}],
+    )
+    assert "payload.held" in skill.requires
+    assert "payload.held" not in skill.provides
+    assert "payload.stowed" in skill.provides
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["../evil", "a/b", "/abs/path", "..", "foo/../../etc", "a\\b", "foo..bar", "./sneaky"],
+)
+def test_path_like_names_are_rejected(name):
+    with pytest.raises(DistillError, match="not a path"):
+        distill_sequence("pick the red cup", _PICK, name=name)
+
+
+def test_write_skill_rejects_path_like_names(tmp_path):
+    catalogue = tmp_path / "catalogue"
+    escaped = tmp_path / "escaped-skill"
+    names = ["../evil", "a/b", "..", "foo/../../etc", "a\\b", "foo..bar", "./sneaky", str(escaped)]
+    for name in names:
+        forged = DistilledSkill(name=name, description="x", sequence=[{"op": "home"}])
+        with pytest.raises(DistillError, match="not a path"):
+            write_skill(forged, catalogue)
+    assert list(tmp_path.rglob("SKILL.md")) == []
+    assert not escaped.exists()
+    assert not (tmp_path / "evil").exists()
+
+
+def test_safe_name_resolves_inside_the_catalogue(tmp_path):
+    skill = distill_sequence("pick the red cup", _PICK, name="distilled_safe_name")
+    md_path = write_skill(skill, tmp_path)
+    resolved = md_path.resolve()
+    assert resolved.is_relative_to(tmp_path.resolve())
+    assert resolved.parent.name == "distilled_safe_name"
+    assert resolved.name == "SKILL.md"

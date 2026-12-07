@@ -9,6 +9,16 @@ declares can be derived by simulating the sequence with ``api.state`` (the same
 effects ``parse_sequence`` uses). This module does that derivation and writes a
 SKILL.md. It never calls an LLM, and the fast-path success handler does not call
 it — writing is opt-in through ``write_skill`` or ``jiuwensymbiosis-distill``.
+
+Frontmatter tokens are roots (``payload.held``), never effector-qualified.
+The follow-up ``parse_sequence(initial_state=...)`` receives the scoped
+preconditions, because that is what the validator looks up.
+
+A finished loop ends on its detect step. The body in between may never run
+(the first detect can already report no target). ``provides`` keeps tokens
+held at the end of every such execution; ``invalidates`` keeps tokens any
+execution drops. Later steps are checked the way ``parse_sequence`` checks
+them: a loop does not publish those effects outward.
 """
 
 from __future__ import annotations
@@ -20,7 +30,7 @@ import logging
 import re
 import sys
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -92,8 +102,8 @@ def distill_sequence(
         sequence: a raw action sequence (``list[dict]``), already in the shape
             ``parse_sequence`` accepts. Empty / malformed / illegal sequences
             raise ``DistillError``.
-        name: optional skill directory name. Must be a lowercase identifier and
-            must not collide with the built-in skills.
+        name: optional skill directory name. A lowercase identifier, not a path
+            (no ``..``, separator, or absolute path), and not a built-in skill.
         allowed_ops: action index (``{name: bound_method}``) or a set of names.
             ``None`` uses the shared ``ACTIONS`` vocabulary, so distillation
             needs no robot.
@@ -123,11 +133,13 @@ def distill_sequence(
     except SequenceError as exc:
         raise DistillError(str(exc)) from exc
 
-    requires, provides, invalidates, invalidates_locations, capabilities = _derive_contract(raw, ops)
-    # The derived pre-conditions must be enough for the same validator that
-    # rejected unmet requires at plan time — otherwise the skill would not compile.
+    requires, provides, invalidates, invalidates_locations, capabilities, scoped_requires = _derive_contract(
+        raw, ops
+    )
+    # Frontmatter publishes root tokens. The validator looks effector-scoped
+    # payload tokens up, so the re-check has to see those scoped preconditions.
     try:
-        parse_sequence(raw, allowed_ops=ops, special_ops=authorized, initial_state=requires)
+        parse_sequence(raw, allowed_ops=ops, special_ops=authorized, initial_state=scoped_requires)
     except SequenceError as exc:
         raise DistillError(str(exc)) from exc
 
@@ -206,7 +218,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--query",
         help="Task the sequence solved. Optional when the JSON object already has 'query'.",
     )
-    parser.add_argument("--name", help="Skill directory name (lowercase identifier).")
+    parser.add_argument("--name", help="Skill directory name (lowercase identifier, not a path).")
     parser.add_argument(
         "--write",
         metavar="DIR",
@@ -238,7 +250,7 @@ def _run_cli(args: argparse.Namespace, out: TextIO) -> int:
         out.write("\n")
         return 0
     if written is not None:
-        print(written, file=out)
+        out.write(f"{written}\n")
         return 0
     out.write(skill.markdown())
     if not skill.markdown().endswith("\n"):
@@ -274,54 +286,194 @@ def _split_payload(data: Any) -> tuple[str | None, list[Any]]:
 # --------------------------------------------------------------------------- #
 # Contract derivation
 # --------------------------------------------------------------------------- #
-def _derive_contract(
-    raw: list[Any], ops: Mapping[str, Any]
-) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool, tuple[str, ...]]:
-    """Simulate the sequence; return requires/provides/invalidates/locations/capabilities."""
-    state: frozenset[str] = frozenset()
-    requires: list[str] = []
-    seen_requires: set[str] = set()
-    ever: set[str] = set()
-    invalidates_locations = False
-    capabilities: list[str] = []
-    seen_caps: set[str] = set()
+@dataclass(frozen=True)
+class _Held:
+    """One possible self-state, plus every root token that state has held."""
 
-    for op, params in _iter_ops(raw):
+    state: frozenset[str] = field(default_factory=frozenset)
+    ever: frozenset[str] = field(default_factory=frozenset)
+
+
+@dataclass
+class _Facts:
+    """Skill-level contract accumulated while the executions are simulated."""
+
+    requires: list[str] = field(default_factory=list)
+    seen_requires: set[str] = field(default_factory=set)
+    scoped: list[str] = field(default_factory=list)
+    seen_scoped: set[str] = field(default_factory=set)
+    capabilities: list[str] = field(default_factory=list)
+    seen_caps: set[str] = field(default_factory=set)
+    invalidates_locations: bool = False
+
+    def note(self, meta: ToolMeta | None) -> None:
+        if meta is None:
+            return
+        cap = meta.capability
+        if cap and cap not in self.seen_caps:
+            self.seen_caps.add(cap)
+            self.capabilities.append(cap)
+        if meta.invalidates_locations:
+            self.invalidates_locations = True
+
+    def record(self, token: str) -> None:
+        """Remember one unmet precondition: root for frontmatter, raw token for the re-check."""
+        root = _root_token(token)
+        if root not in self.seen_requires:
+            self.seen_requires.add(root)
+            self.requires.append(root)
+        if token not in self.seen_scoped:
+            self.seen_scoped.add(token)
+            self.scoped.append(token)
+
+
+def _next_state(state: frozenset[str], meta: ToolMeta, effector: Any) -> tuple[frozenset[str], tuple[str, ...]]:
+    unmet = missing_requirements(state, meta.requires, effector=effector)
+    assumed = frozenset(set(state) | set(unmet))
+    nxt = apply_effects(assumed, provides=meta.provides, invalidates=meta.invalidates, effector=effector)
+    return nxt, unmet
+
+
+def _apply_held(held: _Held, meta: ToolMeta, effector: Any) -> _Held:
+    nxt, unmet = _next_state(held.state, meta, effector)
+    assumed = frozenset(set(held.state) | set(unmet))
+    ever = set(held.ever)
+    ever.update(_root_token(token) for token in assumed)
+    ever.update(_root_token(token) for token in nxt)
+    return _Held(nxt, frozenset(ever))
+
+
+def _step_call(item: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    op = item.get("op")
+    if not isinstance(op, str) or not op:
+        return None
+    params = item.get("params")
+    return op, params if isinstance(params, dict) else {}
+
+
+def _loop_parts(item: Mapping[str, Any]) -> tuple[str | None, dict[str, Any], list[Any]]:
+    loop = item.get("loop")
+    if not isinstance(loop, dict):
+        return None, {}, []
+    detect = loop.get("detect")
+    if not isinstance(detect, dict):
+        detect = {}
+    op = detect.get("op")
+    params = detect.get("params")
+    body = loop.get("body")
+    detect_op = op if isinstance(op, str) and op else None
+    detect_params = params if isinstance(params, dict) else {}
+    steps = body if isinstance(body, list) else []
+    return detect_op, detect_params, steps
+
+
+def _walk(
+    raw: Sequence[Any],
+    worlds: list[_Held],
+    aligned: frozenset[str],
+    ops: Mapping[str, Any],
+    facts: _Facts,
+    *,
+    optional: bool,
+) -> tuple[list[_Held], frozenset[str]]:
+    """Advance ``worlds``. ``aligned`` matches ``parse_sequence`` and ignores loop effects.
+
+    ``optional`` is a loop body: it may not run, so unmet requires stay local to
+    that branch and are not published on the skill.
+    """
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        if "loop" in item:
+            worlds = _branch_loop(item, worlds, aligned, ops, facts, record_detect=not optional)
+            continue
+        step = _step_call(item)
+        if step is None:
+            continue
+        op, params = step
         meta = _meta_for(op, ops)
-        cap = meta.capability if meta is not None else None
-        if cap and cap not in seen_caps:
-            seen_caps.add(cap)
-            capabilities.append(cap)
-        if meta is not None and meta.invalidates_locations:
-            invalidates_locations = True
+        facts.note(meta)
         if meta is None:
             continue
-        unmet = missing_requirements(state, meta.requires, effector=params.get("effector"))
-        for token in unmet:
-            root = _root_token(token)
-            if root not in seen_requires:
-                seen_requires.add(root)
-                requires.append(root)
-            state = frozenset(state | {token})
-            ever.add(root)
-        ever.update(_root_token(t) for t in state)
-        state = apply_effects(
-            state, provides=meta.provides, invalidates=meta.invalidates, effector=params.get("effector")
-        )
-        ever.update(_root_token(t) for t in state)
+        effector = params.get("effector")
+        if not optional:
+            aligned, unmet = _next_state(aligned, meta, effector)
+            for token in unmet:
+                facts.record(token)
+        worlds = [_apply_held(world, meta, effector) for world in worlds]
+    return worlds, aligned
 
-    initial = frozenset(requires)
-    final_roots = frozenset(_root_token(t) for t in state)
-    provides = tuple(sorted(final_roots - initial))
-    invalidates = tuple(sorted(ever - final_roots))
-    req = validate_tokens(requires, field="requires", owner="distilled")
-    prov = validate_tokens(provides, field="provides", owner="distilled")
-    inv = validate_tokens(invalidates, field="invalidates", owner="distilled")
-    return req, prov, inv, invalidates_locations, tuple(capabilities)
+
+def _branch_loop(
+    item: Mapping[str, Any],
+    worlds: list[_Held],
+    aligned: frozenset[str],
+    ops: Mapping[str, Any],
+    facts: _Facts,
+    *,
+    record_detect: bool,
+) -> list[_Held]:
+    """Split each world into "body skipped" and "body ran once".
+
+    A successful loop always finishes on detect: zero targets means that one
+    detect, and a target means detect, the body, then the terminating detect.
+    The body is the optional part. Detect effects are not copied into
+    ``aligned``, because ``parse_sequence`` does not fold a loop into the
+    outer state either.
+    """
+    detect_op, detect_params, body = _loop_parts(item)
+    meta: ToolMeta | None = None
+    effector: Any = None
+    if detect_op is not None:
+        meta = _meta_for(detect_op, ops)
+        facts.note(meta)
+        effector = detect_params.get("effector")
+        if meta is not None:
+            if record_detect:
+                unmet = missing_requirements(aligned, meta.requires, effector=effector)
+                for token in unmet:
+                    facts.record(token)
+            worlds = [_apply_held(world, meta, effector) for world in worlds]
+    branched: list[_Held] = []
+    for world in worlds:
+        branched.append(world)
+        if not body:
+            continue
+        run, _ignored = _walk(body, [world], world.state, ops, facts, optional=True)
+        if meta is not None:
+            run = [_apply_held(held, meta, effector) for held in run]
+        branched.extend(run)
+    return branched
+
+
+def _derive_contract(
+    raw: list[Any], ops: Mapping[str, Any]
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool, tuple[str, ...], tuple[str, ...]]:
+    """Return root requires, provides, invalidates, locations, capabilities, scoped requires.
+
+    ``provides`` is the roots held at the end of every branch, minus the roots
+    the skill asks for up front. ``invalidates`` is the union of roots some
+    branch held and did not keep. ``scoped`` is the re-check initial state.
+    """
+    facts = _Facts()
+    worlds, _aligned = _walk(raw, [_Held()], frozenset(), ops, facts, optional=False)
+    finals = [{_root_token(token) for token in held.state} for held in worlds]
+    guaranteed = set.intersection(*finals) if finals else set()
+    dropped: set[str] = set()
+    for held, final in zip(worlds, finals, strict=True):
+        dropped.update(held.ever - final)
+    requires = validate_tokens(facts.requires, field="requires", owner="distilled")
+    provides = validate_tokens(sorted(guaranteed - set(requires)), field="provides", owner="distilled")
+    invalidates = validate_tokens(sorted(dropped), field="invalidates", owner="distilled")
+    return requires, provides, invalidates, facts.invalidates_locations, tuple(facts.capabilities), tuple(facts.scoped)
 
 
 def _iter_ops(raw: Sequence[Any]) -> Iterable[tuple[str, dict[str, Any]]]:
-    """Yield ``(op, params)`` for every action, walking one pass of each loop."""
+    """Yield ``(op, params)`` for every action named in the sequence, including loop bodies.
+
+    One structural walk, used to see which special ops appear. It is not an
+    execution trace: contract derivation handles loops separately.
+    """
     for item in raw:
         if not isinstance(item, dict):
             continue
@@ -330,9 +482,10 @@ def _iter_ops(raw: Sequence[Any]) -> Iterable[tuple[str, dict[str, Any]]]:
             if not isinstance(loop, dict):
                 continue
             detect = loop.get("detect") or {}
-            if isinstance(detect, dict) and isinstance(detect.get("op"), str):
+            detect_op = detect.get("op") if isinstance(detect, dict) else None
+            if isinstance(detect_op, str):
                 params = detect.get("params") if isinstance(detect.get("params"), dict) else {}
-                yield detect["op"], params
+                yield detect_op, params
             body = loop.get("body")
             if isinstance(body, list):
                 yield from _iter_ops(body)
@@ -398,9 +551,16 @@ def _meta_for(op: str, ops: Mapping[str, Any]) -> ToolMeta | None:
 # --------------------------------------------------------------------------- #
 # Names, paths, rendering
 # --------------------------------------------------------------------------- #
+def _is_path_name(name: str) -> bool:
+    """True when ``name`` contains ``..``, a separator, or is absolute."""
+    if "/" in name or "\\" in name or ".." in name:
+        return True
+    return Path(name).is_absolute()
+
+
 def _validated_name(name: str) -> str:
     candidate = name.strip()
-    if not _NAME_RE.match(candidate):
+    if _is_path_name(candidate) or not _NAME_RE.match(candidate):
         raise DistillError(
             f"skill name {name!r} must match {_NAME_RE.pattern} "
             f"(lowercase identifier, not a path)"
@@ -411,14 +571,16 @@ def _validated_name(name: str) -> str:
 
 
 def _protected_skill_dir(catalogue: Path, name: str) -> Path:
-    _validated_name(name)
+    safe = _validated_name(name)
     packaged = SKILLS_DIR.resolve()
-    skill_dir = (catalogue / name).resolve()
+    skill_dir = (catalogue / safe).resolve()
     if skill_dir.parent == packaged or packaged == skill_dir or packaged in skill_dir.parents:
         raise DistillError(f"refusing to write into the packaged skills directory ({packaged})")
-    if name in BUILTIN_SKILL_NAMES:
-        raise DistillError(f"refusing to overwrite built-in skill {name!r}")
-    return catalogue / name
+    if safe in BUILTIN_SKILL_NAMES:
+        raise DistillError(f"refusing to overwrite built-in skill {safe!r}")
+    if not skill_dir.is_relative_to(catalogue.resolve()):
+        raise DistillError(f"skill name {name!r} escapes the catalogue directory")
+    return catalogue / safe
 
 
 def _one_line(query: str) -> str:
@@ -445,6 +607,7 @@ def _yaml_scalar(value: str) -> str:
     # PyYAML may still append document-end markers; strip them so frontmatter stays one document.
     dumped = dumped.replace("...\n", "\n").removesuffix("...").strip()
     return dumped
+
 
 def _flow_list(items: Sequence[str]) -> str:
     return "[" + ", ".join(items) + "]"

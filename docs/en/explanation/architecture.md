@@ -241,7 +241,7 @@ This diagram expands `fastagent` planning in [stage B of the complete task lifec
 2. **Action composition (Tier 2, `compose_actions`)**: generates a sequence directly from available actions and their contracts. It takes over under three conditions: no skills are available; Tier 1 returns an explicit empty sequence; or Tier 1 still produces no valid sequence after correction retries.
 3. **Sequence validation (`parse_sequence`)**: both tiers use the validator. Validation failures are fed back to the model for correction; if Tier 2 still cannot produce a valid sequence, planning fails.
 
-Task parsing, planning retries, and runtime replanning may add model calls, so one compilation request does not mean one model call for the entire task. A successful Tier 2 sequence can be distilled into a new SKILL.md with `jiuwensymbiosis-distill` (or `agent.fast.distill`); the success path does not write files automatically.
+Task parsing, planning retries, and runtime replanning may add model calls, so one compilation request does not mean one model call for the entire task. A successful Tier 2 sequence can be distilled into a new SKILL.md with `jiuwensymbiosis-distill` (or `agent.fast.distill`); the success path does not write files automatically. Frontmatter carries root state tokens. The re-check still passes effector-scoped preconditions, which is what `parse_sequence` looks up. A loop can finish on its first detect, before the body runs, so `provides` lists only tokens every execution leaves true and `invalidates` lists tokens any execution drops. The skill name is a lowercase identifier; `..`, separators, and absolute paths are refused.
 
 <a id="runtime-replanning"></a>
 

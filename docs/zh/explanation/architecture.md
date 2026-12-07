@@ -240,7 +240,7 @@ Fast path 还要求显式提供 `RobotAgentConfig.model_spec`，用于 HTTP 任�
 2. **动作组合（Tier 2，`compose_actions`）**：直接根据可用动作及契约生成序列。在三个条件下接管：没有可用技能；Tier 1 返回显式空序列；Tier 1 在修正重试后仍未生成有效序列。
 3. **序列校验（`parse_sequence`）**：两级生成过程都使用校验器。校验失败会反馈给模型修正；Tier 2 仍无法得到有效序列时报告规划失败。
 
-任务解析、规划重试和运行时重规划可能带来额外模型调用，因此不能将编译阶段的一次请求理解为整个任务只调用一次模型。成功的 Tier 2 序列可通过 `jiuwensymbiosis-distill`（或 `agent.fast.distill`）蒸馏为新的 SKILL.md；成功路径不会自动写文件。
+任务解析、规划重试和运行时重规划可能带来额外模型调用，因此不能将编译阶段的一次请求理解为整个任务只调用一次模型。成功的 Tier 2 序列可通过 `jiuwensymbiosis-distill`（或 `agent.fast.distill`）蒸馏为新的 SKILL.md；成功路径不会自动写文件。写出的 frontmatter 使用根状态 token；复查时仍传入带效应器作用域的前置条件，与 `parse_sequence` 的查找一致。循环可以在第一次 detect 就结束、循环体一次都不跑，因此 `provides` 只列出每次执行都会留下的 token，`invalidates` 列出任一执行会丢掉的 token。技能名必须是小写标识符；含 `..`、路径分隔符或绝对路径的名字会被拒绝。
 
 <a id="runtime-replanning"></a>
 
