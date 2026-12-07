@@ -355,7 +355,7 @@ Do not add strings casually to dodge an unknown-capability error. A marker capab
 | `tests/unit_tests/env/` | Env, capability, and safety-property reference tests |
 | `tests/unit_tests/api/` | action vocabulary, `@implements`, and capability derivation |
 | `tests/unit_tests/agent/` | Session, Builder, Rails, and tool assembly |
-| `tests/mocks/` | API, dual-arm environment and session, detector, and scene doubles |
+| `tests/mocks/` | API, detector, and scene doubles. The dual-arm Env/Session is only a re-export; the canonical implementation is `jiuwensymbiosis/env/mock_dual_arm.py` |
 
 Common validation outcomes (the validator prints numbered Chinese messages; these are semantic summaries):
 
@@ -379,4 +379,4 @@ Common validation outcomes (the validator prints numbered Chinese messages; thes
 
 Piper's 30° tilted tool, historical nested YAML, and temporary Z correction are body-specific; a new adapter should reuse them only when the hardware genuinely has the same constraint. See [Piper Coordinates and Migration](piper-coordinates.md) for the tool-offset fix's coordinate contract, bounds, and upgrade impact. Cruzr's dual-arm + lift reachability (`Reachability` override), head/waist dual cameras, and ROS 2 driver are also body-specific — the generic mechanisms (`scene3d`/`approach`/`dual_arm` shared implementations) must not be copied elsewhere.
 
-The offline mock dual-arm is not in the table above. When Cruzr and ROS are absent, planning and regression use `build_mock_dual_arm_session` in `jiuwensymbiosis/env/mock_dual_arm.py`. It is not selected by YAML adapter discovery and it is not an accepted real robot.
+The offline mock dual-arm is not in the table above. When Cruzr and ROS are absent, planning and regression use `jiuwensymbiosis.env.build_mock_dual_arm_session`. The canonical implementation is `jiuwensymbiosis/env/mock_dual_arm.py`; `tests/mocks/mock_dual_arm.py` only re-exports it. The function is not a Builder. It returns an in-memory session with no config, disconnected until `connect()` or `with`. It is not selected by YAML adapter discovery and it is not an accepted real robot.

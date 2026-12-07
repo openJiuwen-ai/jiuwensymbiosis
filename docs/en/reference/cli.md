@@ -88,6 +88,8 @@ jiuwensymbiosis-skills  [--json]                                    # skill libr
 jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world state (connects!)
 ```
 
-These three are the machine-readable views a planner / coding agent reads (see [Architecture: two-tier planning](../explanation/architecture.md#two-tier-planning)): what an action is, what a skill's pre-conditions are, and where the current world stands. `--mock-dual-arm` reads no config and connects to no hardware; it builds the offline mock dual-arm and prints the action contracts that body implements.
+`jiuwensymbiosis-actions`, `jiuwensymbiosis-skills`, and `jiuwensymbiosis-state` are the machine-readable views a planner / coding agent reads (see [Architecture: two-tier planning](../explanation/architecture.md#two-tier-planning)): what an action is, what a skill's pre-conditions are, and where the current world stands.
+
+`--mock-dual-arm` is a controlled exception on `jiuwensymbiosis-actions` for this one offline dual-arm body. It cannot be combined with `--config` or `--vocabulary`; either combination exits 1. Use it to read that body's action contracts when no hardware is attached. The command builds an in-memory session and does not connect it. If another offline body of this kind is added, fold the choice into a generic body selector instead of adding another boolean flag.
 
 With `--json`, stdout contains only the JSON document; import/runtime logs and session-managed child process output go to stderr, so `jiuwensymbiosis-skills --json | jq` works. Without `--json`, third-party terminal logs may share stdout with the table; use `--json` when a program parses the output.

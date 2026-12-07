@@ -20,7 +20,7 @@ Support means that a code path and interface exist; it does not certify every ro
 | Feature | MockArm | Piper | SO-101 | Cruzr | Offline Mock dual-arm |
 |---|---|---|---|---|---|
 | Positioning | In-memory 4-DoF simulated arm | AgileX Piper 6-DoF CAN arm | LeRobot SO-101 underactuated 5-DoF arm | Cruzr mobile dual-arm (base + lift + waist) | In-memory mobile dual-arm, no Cruzr / ROS; for planning and regression, not an accepted real robot |
-| Session entry | `MockArmEnv` + Mock Api/Model | `build_piper_session` | `build_so101_session` | `build_cruzr_session` | `build_mock_dual_arm_session` |
+| Session entry | `MockArmEnv` + Mock Api/Model | `build_piper_session` | `build_so101_session` | `build_cruzr_session` | `jiuwensymbiosis.env.build_mock_dual_arm_session`: a plain function, not a Builder (`from_yaml` / `from_dict`). Returns an in-memory session, no config, disconnected until `connect()` or `with` |
 | Cartesian motion | ✅ In-memory pose | ✅ `goto_xyzr` (tool-tip XYZ/R, calibrated tilt) | ✅ XYZ plus best-effort orientation IK | — | — |
 | Joint motion | — | ✅ Six joints | ✅ Five arm joints | ✅ Dual arms (named joint, radians) | — |
 | Real-time servo | ✅ Simulated sink | ✅ `servo_to_tip`/`servo_to_flange` (driven by fast-path servo ops) | ✅ `servo_to_tip`/`servo_to_flange` (driven by fast-path servo ops) | — | — |
@@ -48,7 +48,7 @@ Visual capability activation differs:
 - Piper's class-level capability set includes vision. With no `camera_serial`, no camera is created; a visual task still requires camera hardware, calibration, and a detector.
 - SO-101 derives instance capabilities from `camera_serial`. With no configured camera it does not advertise vision, and a connected Driver can narrow capabilities further when it reports no camera. A configured camera that fails to start makes connection fail closed.
 - Cruzr declares waist + head cameras and depth and shares `detector.mode` and the HTTP client with the other official adapters.
-- The offline mock dual-arm covers `vision.depth` / `vision.detection` / `vision.search` with a synthetic forward RGB-D camera. It does not declare `vision.camera` and does not call an HTTP detector. It can run `motion.base` / `motion.lift` / `motion.waist` / `motion.goal` / `motion.dual_arm` / `grasp.paddle` for planning and regression when Cruzr and ROS are absent. The session entry is `build_mock_dual_arm_session`; `jiuwensymbiosis-actions --mock-dual-arm` lists its action contracts. This is not an accepted real-robot adapter, and the Cruzr column is unchanged.
+- The offline mock dual-arm covers `vision.depth` / `vision.detection` / `vision.search` with a synthetic forward RGB-D camera. It does not declare `vision.camera` and does not call an HTTP detector. It can run `motion.base` / `motion.lift` / `motion.waist` / `motion.goal` / `motion.dual_arm` / `grasp.paddle` for planning and regression when Cruzr and ROS are absent. Import the function from `jiuwensymbiosis.env`. `jiuwensymbiosis-actions --mock-dual-arm` lists its action contracts and cannot be combined with `--config` or `--vocabulary`. This is not an accepted real-robot adapter, and the Cruzr column is unchanged.
 
 Detector configuration defaults to `disabled` for all three adapters. `local` means
 an owned local subprocess (sidecar) managed by Session. `remote` means an externally

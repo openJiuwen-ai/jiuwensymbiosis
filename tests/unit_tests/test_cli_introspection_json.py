@@ -221,6 +221,27 @@ def test_machine_output_flushes_diagnostics_before_restoring_stdout():
     assert result.stderr == "buffered noise\n"
 
 
+def test_mock_dual_arm_actions_json_is_parseable():
+    result = _run_entry("actions_main", "--mock-dual-arm", "--json")
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert isinstance(payload, list) and payload
+    names = {item["name"] for item in payload}
+    assert {"dual_arm_grasp", "navigate_relative", "lift_to_clearance"} <= names
+    assert "activate_suction" not in names
+    assert "| INFO |" not in result.stdout
+
+
+def test_mock_dual_arm_refuses_vocabulary_and_config():
+    vocabulary = _run_entry("actions_main", "--mock-dual-arm", "--vocabulary")
+    assert vocabulary.returncode == 1
+    assert "--mock-dual-arm cannot be combined with --vocabulary" in vocabulary.stderr
+
+    config = _run_entry("actions_main", "--mock-dual-arm", "--config", "configs/cruzr/cruzr.yaml")
+    assert config.returncode == 1
+    assert "--mock-dual-arm does not take --config" in config.stderr
+
+
 def test_public_names_and_submodules_are_lazily_resolvable():
     result = _run_script(
         """

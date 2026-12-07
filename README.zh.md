@@ -91,7 +91,7 @@ python -m jiuwensymbiosis_gui --gui workbench
 | SO-101 | 内置真机适配器 | 5-DoF 运动、平行夹爪、眼在手外 RealSense 视觉 | Python 3.12 + `[so101]`；视觉另加 `[remote,camera]`（HTTP 检测 + RealSense），检测服务用 `[full]`/`[vision-server]` |
 | Cruzr | 内置真机适配器 | 移动双臂（底盘 + 升降 + 腰部）、夹板夹取、腰/头双路相机 | `[cruzr]`；视觉另加 `[full]`；运行时需 source ROS 工作区 |
 
-`MockArmEnv` 仍作为内置内存模拟 Env 提供，并用于 `--mock`（仅 Piper），但它不是硬件适配器。移动双臂的离线本体是 `build_mock_dual_arm_session`（`jiuwensymbiosis-actions --mock-dual-arm` 可列出动作契约），同样不是真机适配器，也不替代 Cruzr。
+`MockArmEnv` 仍作为内置内存模拟 Env 提供，并用于 `--mock`（仅 Piper），但它不是硬件适配器。移动双臂的离线本体是 `jiuwensymbiosis.env.build_mock_dual_arm_session`，这是一个返回未连接内存会话的普通函数（`jiuwensymbiosis-actions --mock-dual-arm` 可列出动作契约），同样不是真机适配器，也不替代 Cruzr。
 
 SCARA 和吸盘属于框架已支持的扩展契约，但仓库目前没有经过真机验收的对应内置适配器。准确的启用条件见[特性矩阵](docs/zh/reference/feature-matrix.md)。
 

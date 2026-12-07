@@ -3,8 +3,11 @@
 
 """Offline mobile dual-arm body for planning and regression without hardware.
 
-``build_mock_dual_arm_session`` constructs one. It is not a hardware adapter and
-is not selected by a YAML ``adapter:`` field, so it never stands in for Cruzr.
+``jiuwensymbiosis.env.build_mock_dual_arm_session`` constructs one. That entry is
+a plain function, not a Builder: it has no ``from_yaml`` or ``from_dict`` and
+takes no config. The session it returns is in memory and is not connected until
+``connect()`` or ``with``. It is not a hardware adapter and is not selected by a
+YAML ``adapter:`` field, so it never stands in for Cruzr.
 
 Nothing here imports an adapter. The body declares its capabilities and supplies
 the three genuinely body-specific pieces — a calibrated frame, a detector, and the
@@ -356,22 +359,71 @@ class MockDualArmApi(BaseRobotApi):
 
 
 class MockDualArmSession:
-    """Minimal session pairing the two, for the runner and the world-state snapshot."""
+    """In-memory session pairing the offline dual-arm env and api.
+
+    Construction does not connect. Call ``connect()``, or use the session as a
+    context manager: ``__enter__`` connects and ``__exit__`` disconnects. Both
+    ``connect`` and ``disconnect`` are idempotent. This is not ``RobotSession``.
+    """
 
     def __init__(self, boxes: list[WorldBox], **env_kwargs: Any) -> None:
+        self.name = "mock_dual_arm"
         self.env = MockDualArmEnv(boxes, **env_kwargs)
-        self.env.connect()
         self.api = MockDualArmApi(self.env)
+        self._connected = False
+
+    def connect(self) -> None:
+        """Mark the in-memory env connected. A second call does nothing."""
+        if self._connected:
+            return
+        self.env.connect()
+        self._connected = True
+
+    def disconnect(self) -> None:
+        """Mark the in-memory env disconnected. A second call does nothing."""
+        if not self._connected:
+            return
+        self.env.disconnect()
+        self._connected = False
+
+    def __enter__(self) -> MockDualArmSession:
+        """Connect and return this session."""
+        self.connect()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        """Disconnect. Does not swallow the exception that left the block."""
+        self.disconnect()
+
+    def describe(self) -> dict[str, Any]:
+        """JSON-able summary. ``effective_capabilities`` is env ∩ api.
+
+        The keys match the names ``build_robot_agent`` reads (``name``,
+        ``effective_capabilities``, ``base_motion``) so a caller does not hit a
+        missing field. This does not implement the rest of ``RobotSession``.
+        """
+        env_caps = set(getattr(self.env, "effective_capabilities", None) or self.env.capabilities)
+        api_caps = set(self.api.capabilities)
+        return {
+            "name": self.name,
+            "env": getattr(self.env, "name", type(self.env).__name__),
+            "env_capabilities": sorted(env_caps),
+            "api_capabilities": sorted(api_caps),
+            "effective_capabilities": sorted(env_caps & api_caps),
+            "base_motion": {"supports_lateral": getattr(self.env, "supports_lateral", None)},
+        }
 
 
 def build_mock_dual_arm_session(
     boxes: list[WorldBox] | None = None,
     **env_kwargs: Any,
 ) -> MockDualArmSession:
-    """Build the offline dual-arm body.
+    """Build an in-memory offline dual-arm session. Does not connect it.
 
-    ``boxes`` is the synthetic world in millimetres. Omit it for an empty scene;
-    the action contracts are still the full set this body implements. No ROS
-    connection and no hardware lock.
+    This is a plain function, not a Builder: there is no ``from_yaml`` or
+    ``from_dict``, and there is no config. ``boxes`` is the synthetic world in
+    millimetres. Omit it for an empty scene; the action contracts are still the
+    full set this body implements. Call ``connect()`` or use ``with`` before
+    treating the session as live. No ROS connection and no hardware lock.
     """
     return MockDualArmSession(list(boxes or ()), **env_kwargs)

@@ -20,7 +20,7 @@
 | 特性 | MockArm | Piper | SO-101 | Cruzr | 离线 Mock 双臂 |
 |---|---|---|---|---|---|
 | 定位 | 内存 4-DoF 仿真臂 | AgileX Piper 6-DoF CAN 机械臂 | LeRobot SO-101 5-DoF 欠驱动机械臂 | Cruzr 移动双臂（底盘 + 升降 + 腰部） | 内存移动双臂，无 Cruzr / ROS；供规划与回归，不是已验收真机 |
-| 会话入口 | `MockArmEnv` + Mock Api/Model | `build_piper_session` | `build_so101_session` | `build_cruzr_session` | `build_mock_dual_arm_session` |
+| 会话入口 | `MockArmEnv` + Mock Api/Model | `build_piper_session` | `build_so101_session` | `build_cruzr_session` | `jiuwensymbiosis.env.build_mock_dual_arm_session`：普通函数，不是带 `from_yaml` / `from_dict` 的 Builder。返回内存会话，无配置，默认未连接，需 `connect()` 或 `with` |
 | 笛卡尔运动 | ✅ 内存位姿 | ✅ `goto_xyzr`（工具尖端 XYZ/R，标定倾角） | ✅ XYZ + 最佳努力姿态 IK | — | — |
 | 关节运动 | — | ✅ 六关节 | ✅ 五个机械臂关节 | ✅ 双臂（named joint，弧度） | — |
 | 实时伺服 | ✅ 仿真 sink | ✅ `servo_to_tip`/`servo_to_flange`（fast path 伺服 op 驱动） | ✅ `servo_to_tip`/`servo_to_flange`（fast path 伺服 op 驱动） | — | — |
@@ -48,7 +48,7 @@
 - Piper Env 的类级能力包含视觉，`camera_serial` 未配置时不会创建相机；运行视觉任务仍必须提供相机、标定和检测服务。
 - SO-101 根据 `camera_serial` 生成实例能力；未配置相机时不会声明视觉能力，已连接 Driver 若报告相机不可用还会进一步收窄能力。配置了相机但启动失败时，连接按 fail-closed 处理。
 - Cruzr 声明腰部 + 头部双路相机与深度；与其他正式适配器共用 `detector.mode` 和 HTTP 客户端。
-- 离线 Mock 双臂用合成前视 RGB-D 覆盖 `vision.depth` / `vision.detection` / `vision.search`，不声明 `vision.camera`，也不接 HTTP 检测。它能跑 `motion.base` / `motion.lift` / `motion.waist` / `motion.goal` / `motion.dual_arm` / `grasp.paddle`，给没有 Cruzr 和 ROS 时的规划、回归用。会话入口是 `build_mock_dual_arm_session`，`jiuwensymbiosis-actions --mock-dual-arm` 列出动作契约。这不是已经验收过的真机适配器，Cruzr 列的含义不变。
+- 离线 Mock 双臂用合成前视 RGB-D 覆盖 `vision.depth` / `vision.detection` / `vision.search`，不声明 `vision.camera`，也不接 HTTP 检测。它能跑 `motion.base` / `motion.lift` / `motion.waist` / `motion.goal` / `motion.dual_arm` / `grasp.paddle`，给没有 Cruzr 和 ROS 时的规划、回归用。从 `jiuwensymbiosis.env` 导入该函数。`jiuwensymbiosis-actions --mock-dual-arm` 列出动作契约，不能和 `--config` 或 `--vocabulary` 一起用。这不是已经验收过的真机适配器，Cruzr 列的含义不变。
 
 三个适配器的检测配置缺省为 `disabled`。`local` 表示由 Session 管理的本地托管子进程
 （sidecar）；`remote` 表示外部管理的 HTTP 推理服务，包含独立运行在 `localhost` 的服务。

@@ -62,6 +62,12 @@ jiuwensymbiosis-actions --config configs/cruzr/cruzr.yaml [--json]  # that vocab
 jiuwensymbiosis-actions --mock-dual-arm [--json]                    # offline mock dual-arm contracts (no hardware)
 jiuwensymbiosis-skills  [--json]                                    # skill library + contracts
 jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world state (connects!)
+# `--mock-dual-arm` is a controlled exception for this one offline dual-arm body.
+# It cannot be combined with `--config` or `--vocabulary`. Use it to read that
+# body's action contracts when no hardware is attached; the command builds an
+# in-memory session and does not connect it. If another offline body of this
+# kind is added, fold the choice into a generic body selector. Do not add
+# another boolean flag.
 
 # Run the existing workbench through the unified GUI launcher
 jiuwensymbiosis-gui --list-guis
@@ -131,9 +137,12 @@ Safety Rails      SafetyRail / RecoveryRail / VisualFeedbackRail / SkillUseRail 
 Tool Layer        build_robot_tools(api) | RobotControlTool(api) | InProcessCodeTool
 Skill Layer       SKILL.md docs (visual_pick, visual_place, transport) — SkillUseRail (tool path) / plan_task (fast path)
 API Layer         ActionSpec vocabulary (api/actions.py) + mixins implementing it (@implements)
-Env Layer         BaseRobotEnv — the SINGLE hardware contract (connect/disconnect/observe)
+Env Layer         BaseRobotEnv — the hardware contract (connect/disconnect/observe).
+                  Also one hardware-free offline body: env/mock_dual_arm.py.
 Hardware Layer    XxxDriver — adapter author's main work (serial/CAN/socket)
 ```
+
+`env/` remains the hardware contract (`BaseRobotEnv`, driver protocols). This repository also allows a hardware-free offline body to live there. The only one is `env/mock_dual_arm.py`. That module depends on the env base classes and on `api` (the action vocabulary and `BaseRobotApi`). The reverse dependency stops at this module: do not import `api` from any other `env` module, and do not import an adapter or `agent` from `env`. `build_mock_dual_arm_session` in `jiuwensymbiosis.env` is a plain function, not a Builder with `from_yaml` / `from_dict`. It returns an in-memory session with no config. The session is disconnected until `connect()` or `with`.
 
 ### Key Architectural Patterns
 
@@ -358,7 +367,8 @@ templates/xxx_adapter/    # Adapter skeleton for new hardware
 tests/
   unit_tests/             # Core/domain tests; mirrors jiuwensymbiosis package structure
   gui/                    # Launcher and workbench GUI tests (requires .[gui] for page collection)
-  mocks/                  # API, dual-arm, detector and scene test doubles
+  mocks/                  # API, detector, and scene test doubles. Dual-arm Env/Session
+                          #   is only a re-export of jiuwensymbiosis/env/mock_dual_arm.py
   integration/            # Hardware/GPU-dependent tests
 scripts/validate_adapter.py  # Static compatibility checker for new adapters
 scripts/smoke_test_adapter.py # Runtime smoke test: drive each action with a stub driver

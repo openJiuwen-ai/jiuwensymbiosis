@@ -86,6 +86,8 @@ jiuwensymbiosis-skills  [--json]                                    # 技能库 
 jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # 实时世界状态（会连接硬件）
 ```
 
-这三者是规划器 / 编码智能体读取的机器可读视图（见[架构指南：两级自主规划](../explanation/architecture.md#two-tier-planning)）：一个动作是什么、一条技能有什么前置条件、当前世界都在哪个位置。`--mock-dual-arm` 不读配置、不连接硬件，只构造离线 Mock 双臂并打印它实现了的动作契约。
+`jiuwensymbiosis-actions`、`jiuwensymbiosis-skills`、`jiuwensymbiosis-state` 是规划器 / 编码智能体读取的机器可读视图（见[架构指南：两级自主规划](../explanation/architecture.md#two-tier-planning)）：一个动作是什么、一条技能有什么前置条件、当前世界都在哪个位置。
+
+`--mock-dual-arm` 是 `jiuwensymbiosis-actions` 上给这一个离线双臂本体的受控例外。它不能和 `--config` 或 `--vocabulary` 同时用，同时用时退出码为 1。适用场景是没有硬件时查看该本体的动作契约。这条命令构造内存会话，不调用 `connect()`。如果再增加同类离线本体，应收敛到通用的 body 选择，不要再加一个 boolean flag。
 
 带 `--json` 时 stdout 只有 JSON 文档，导入期、运行期日志以及会话托管子进程的输出都写到 stderr，因此 `jiuwensymbiosis-skills --json | jq` 可直接使用。不带 `--json` 时第三方终端日志可能与表格共用 stdout；需要被程序解析时请用 `--json`。

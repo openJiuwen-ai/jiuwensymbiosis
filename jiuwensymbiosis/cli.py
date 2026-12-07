@@ -339,7 +339,10 @@ def actions_main() -> int:
             introspect.emit(specs, introspect.render_vocabulary(specs), as_json=args.json, stream=out)
             return 0
         if not args.config:
-            logger.error("--config is required (or pass --vocabulary for the body-independent action list)")
+            logger.error(
+                "--config is required (or pass --vocabulary for the body-independent action list, "
+                "or --mock-dual-arm for the offline dual-arm contracts)"
+            )
             return 1
         try:
             session = introspect.build_session(args.config)
