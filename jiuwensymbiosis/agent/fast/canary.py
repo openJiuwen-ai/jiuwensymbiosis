@@ -92,7 +92,10 @@ def run_canary(
     no robot filter, and a skill with empty ``capabilities`` is universal.
 
     ``initial_tokens`` defaults to the skill's declared ``requires``, which is
-    what "re-parse the same task" means. Checks do not raise for a failed gate.
+    what "re-parse the same task" means. Checks do not raise for a failed gate:
+    a directory whose frontmatter does not parse, or has no ``name``, fails load
+    the same way a markdown draft does, and a ``ValueError`` while simulating the
+    sequence fails the contract and reparse checks.
     """
     if (skill_dir is None) == (markdown is None):
         raise ValueError("pass exactly one of skill_dir or markdown")
@@ -139,12 +142,12 @@ def canary_main(argv: list[str] | None = None) -> int:
     try:
         args = parser.parse_args(argv)
     except _UsageError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        sys.stderr.write(f"error: {exc}\n")
         return EXIT_USAGE
 
     path = Path(args.skill)
     if not path.exists():
-        print(f"error: not found: {path}", file=sys.stderr)
+        sys.stderr.write(f"error: not found: {path}\n")
         return EXIT_USAGE
 
     from jiuwensymbiosis.cli import _machine_output
@@ -159,8 +162,8 @@ def canary_main(argv: list[str] | None = None) -> int:
                 capabilities=caps,
                 allow_builtin=args.allow_builtin,
             )
-        except (OSError, ValueError, UnicodeError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(f"error: {exc}\n")
             return EXIT_USAGE
         _emit(result, as_json=args.json, out=out)
         return EXIT_OK if result.ok else EXIT_FAILED
@@ -171,10 +174,10 @@ def _emit(result: CanaryResult, *, as_json: bool, out: TextIO) -> None:
         json.dump(result.as_dict(), out, ensure_ascii=False, indent=2)
         out.write("\n")
         return
-    print("PASS" if result.ok else "FAIL", file=out)
+    out.write("PASS\n" if result.ok else "FAIL\n")
     for item in result.checks:
         mark = "pass" if item["ok"] else "FAIL"
-        print(f"  [{mark}] {item['name']}: {item['detail']}", file=out)
+        out.write(f"  [{mark}] {item['name']}: {item['detail']}\n")
 
 
 def _split_capabilities(raw: str | None) -> frozenset[str] | None:
@@ -205,8 +208,27 @@ class _Loaded:
 def _load(skill_dir: Path | str | None, markdown: str | None) -> _Loaded:
     if skill_dir is not None:
         return _load_dir(Path(skill_dir))
-    assert markdown is not None
+    if markdown is None:
+        raise ValueError("pass exactly one of skill_dir or markdown")
     return _load_markdown(markdown)
+
+
+def _require_named_frontmatter(markdown: str) -> tuple[dict[str, Any] | None, str, str | None]:
+    """Return ``(meta, name, error)``.
+
+    ``_parse_frontmatter`` is best-effort and returns ``{}`` when the fences or
+    YAML are broken. Both loaders require a name, so that empty dict is a load
+    failure instead of an empty contract.
+    """
+    try:
+        meta = _parse_frontmatter(markdown)
+    except Exception as exc:  # frontmatter parse is best-effort; this is a backstop
+        return None, "", f"{type(exc).__name__}: {exc}"
+    raw_name = meta.get("name")
+    name = str(raw_name).strip() if raw_name is not None else ""
+    if not name:
+        return None, "", "frontmatter name is missing"
+    return meta, name, None
 
 
 def _load_dir(path: Path) -> _Loaded:
@@ -221,18 +243,16 @@ def _load_dir(path: Path) -> _Loaded:
         text = spec.markdown()
     except OSError as exc:
         return _Loaded(None, "", packaged, "", f"OSError: {exc}")
+    meta, name, error = _require_named_frontmatter(text)
+    if error is not None or meta is None or not name:
+        return _Loaded(None, text, packaged, "", error or "frontmatter name is missing")
     return _Loaded(spec, text, packaged, f"loaded {spec.name}", None)
 
 
 def _load_markdown(markdown: str) -> _Loaded:
-    try:
-        meta = _parse_frontmatter(markdown)
-    except Exception as exc:  # frontmatter parse is best-effort; this is a backstop
-        return _Loaded(None, markdown, False, "", f"{type(exc).__name__}: {exc}")
-    raw_name = meta.get("name")
-    name = str(raw_name).strip() if raw_name is not None else ""
-    if not name:
-        return _Loaded(None, markdown, False, "", "frontmatter name is missing")
+    meta, name, error = _require_named_frontmatter(markdown)
+    if error is not None or meta is None:
+        return _Loaded(None, markdown, False, "", error or "frontmatter name is missing")
     try:
         spec = _spec_from_meta(meta, name=name, md_path=Path("<memory>"))
     except (OSError, ValueError) as exc:
@@ -308,10 +328,19 @@ def _contract_and_reparse(
             _check("contract_consistency", True, "no workflow sequence; contract not simulated"),
             _check("reparse", True, "no workflow sequence; reparse not applied"),
         ]
-    assert isinstance(workflow, list)
-    derived = _derive_contract(workflow, ops)
-    contract_ok, contract_detail = _compare_contract(spec, derived)
-    reparse_ok, reparse_detail = _reparse(spec, workflow, ops, initial_tokens)
+    if not isinstance(workflow, list):
+        raise TypeError(f"workflow must be a list, got {type(workflow).__name__}")
+    try:
+        derived = _derive_contract(workflow, ops)
+        contract_ok, contract_detail = _compare_contract(spec, derived)
+        reparse_ok, reparse_detail = _reparse(spec, workflow, ops, initial_tokens)
+    except ValueError as exc:
+        # A bad effector (or any other simulation error) is a failed gate, not usage.
+        detail = f"{type(exc).__name__}: {exc}"
+        return [
+            _check("contract_consistency", False, detail),
+            _check("reparse", False, detail),
+        ]
     return [
         _check("contract_consistency", contract_ok, contract_detail),
         _check("reparse", reparse_ok, reparse_detail),
@@ -331,12 +360,15 @@ def _compare_contract(spec: SkillSpec, derived: _Derived) -> tuple[bool, str]:
         "invalidates": set(derived.invalidates),
         "invalidates_locations": derived.invalidates_locations,
     }
-    mismatches = [
-        f"{key} {sorted(declared[key]) if isinstance(declared[key], set) else declared[key]}"
-        f" != {sorted(simulated[key]) if isinstance(simulated[key], set) else simulated[key]}"
-        for key in ("requires", "provides", "invalidates", "invalidates_locations")
-        if declared[key] != simulated[key]
-    ]
+    mismatches: list[str] = []
+    for key in ("requires", "provides", "invalidates", "invalidates_locations"):
+        declared_value = declared.get(key)
+        simulated_value = simulated.get(key)
+        if declared_value == simulated_value:
+            continue
+        declared_shown = sorted(declared_value) if isinstance(declared_value, set) else declared_value
+        simulated_shown = sorted(simulated_value) if isinstance(simulated_value, set) else simulated_value
+        mismatches.append(f"{key} {declared_shown} != {simulated_shown}")
     if mismatches:
         return False, "contract does not match the simulated sequence: " + "; ".join(mismatches)
     return True, "contract matches the simulated sequence"

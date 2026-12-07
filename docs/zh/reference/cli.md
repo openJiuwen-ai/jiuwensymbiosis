@@ -95,4 +95,4 @@ jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # 实时世�
 jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--allow-builtin] [--json]
 ```
 
-`jiuwensymbiosis-canary` 加载技能目录或 `SKILL.md`，不调用模型，依次检查：文件能被加载、若有 JSON 工作流序列则其 requires/provides/invalidates 与声明一致、`parse_sequence` 能从声明的前置条件重解析该序列、技能能力与机器人能力相交（技能能力为空表示通用；省略 `--capabilities` 则不做能力过滤）、名称合法。内置名 `visual_pick`、`visual_place`、`transport` 在包装目录之外默认保留，需 `--allow-builtin` 才能占用。全部门禁通过退出码 `0`，任一未通过 `2`，用法错误 `1`。`--json` 时报告在 stdout。
+`jiuwensymbiosis-canary` 加载技能目录或 `SKILL.md`，不调用模型，依次检查：文件能被加载、若有 JSON 工作流序列则其 requires/provides/invalidates 与声明一致、`parse_sequence` 能从声明的前置条件重解析该序列、技能能力与机器人能力相交（技能能力为空表示通用；省略 `--capabilities` 则不做能力过滤）、名称合法。技能目录和 markdown 草稿用同一套 frontmatter 判据：必须能解析且含 `name`，否则加载失败，不会把坏 frontmatter 当成空契约放行。序列派生或重解析抛出的 `ValueError`（例如 `effector` 为空或不是字符串）记为契约不一致和重解析失败。内置名 `visual_pick`、`visual_place`、`transport` 在包装目录之外默认保留，需 `--allow-builtin` 才能占用。全部门禁通过退出码 `0`，任一未通过 `2`，用法错误 `1`。`--json` 时报告在 stdout。
