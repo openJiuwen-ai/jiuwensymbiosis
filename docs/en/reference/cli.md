@@ -90,3 +90,14 @@ jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world
 These three are the machine-readable views a planner / coding agent reads (see [Architecture: two-tier planning](../explanation/architecture.md#two-tier-planning)): what an action is, what a skill's pre-conditions are, and where the current world stands.
 
 With `--json`, stdout contains only the JSON document; import/runtime logs and session-managed child process output go to stderr, so `jiuwensymbiosis-skills --json | jq` works. Without `--json`, third-party terminal logs may share stdout with the table; use `--json` when a program parses the output.
+
+## Outcome checks (jiuwensymbiosis-outcome / jiuwensymbiosis-eval)
+
+```bash
+jiuwensymbiosis-outcome --checks checks.yaml --mock [--run-result run.json] [--json]
+jiuwensymbiosis-eval --suite suite.yaml [--json]
+```
+
+`jiuwensymbiosis-outcome` judges a declarative spec against an in-memory MockArm session: required and forbidden state tokens, optional `sequence_ok` (applied only when `--run-result` is given), and entity existence or pose when the spec contains an `entity` check. The mock truth scene is one object named `block` whose center is 20 mm above the table. Exit `0` when the spec holds, `2` when it does not, `1` on usage errors.
+
+`jiuwensymbiosis-eval` runs a list of mock cases (`name`, `checks`, optional `setup.gripper` of `held` or `clear`, optional deterministic `sequence`) and prints pass/fail counts. It does not call a model. Same exit codes. `--json` keeps the report on stdout and logs on stderr.

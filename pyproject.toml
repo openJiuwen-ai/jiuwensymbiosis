@@ -210,6 +210,9 @@ jiuwensymbiosis-calibrate-eye-to-hand = "scripts.calibrate.eye_to_hand_calib:mai
 jiuwensymbiosis-actions = "jiuwensymbiosis.cli:actions_main"
 jiuwensymbiosis-skills = "jiuwensymbiosis.cli:skills_main"
 jiuwensymbiosis-state = "jiuwensymbiosis.cli:state_main"
+# Task success is not "the sequence returned ok".
+jiuwensymbiosis-outcome = "jiuwensymbiosis.agent.outcome:outcome_main"
+jiuwensymbiosis-eval = "jiuwensymbiosis.agent.eval_suite:eval_main"
 
 [tool.setuptools]
 license-files = ["LICENSE", "Open_Source_Software_Notice.txt"]

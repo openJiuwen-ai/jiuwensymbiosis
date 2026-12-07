@@ -88,3 +88,14 @@ jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # 实时世�
 这三者是规划器 / 编码智能体读取的机器可读视图（见[架构指南：两级自主规划](../explanation/architecture.md#two-tier-planning)）：一个动作是什么、一条技能有什么前置条件、当前世界都在哪个位置。
 
 带 `--json` 时 stdout 只有 JSON 文档，导入期、运行期日志以及会话托管子进程的输出都写到 stderr，因此 `jiuwensymbiosis-skills --json | jq` 可直接使用。不带 `--json` 时第三方终端日志可能与表格共用 stdout；需要被程序解析时请用 `--json`。
+
+## 任务成功判定（jiuwensymbiosis-outcome / jiuwensymbiosis-eval）
+
+```bash
+jiuwensymbiosis-outcome --checks checks.yaml --mock [--run-result run.json] [--json]
+jiuwensymbiosis-eval --suite suite.yaml [--json]
+```
+
+`jiuwensymbiosis-outcome` 用一份声明式规格判断内存中的 MockArm 会话：必须出现和不得出现的状态 token、可选的 `sequence_ok`（只有带了 `--run-result` 才检查），以及规格里写了 `entity` 时的实体是否存在、位姿是否接近。mock 真值场景里只有一个名为 `block` 的物体，几何中心在桌面上方 20 mm。规格成立退出码 `0`，判定失败 `2`，用法错误 `1`。
+
+`jiuwensymbiosis-eval` 跑一组 mock 用例（`name`、`checks`、可选 `setup.gripper` 为 `held` 或 `clear`、可选确定性 `sequence`），打印通过/失败计数。不调用模型。退出码约定相同。`--json` 时报告在 stdout，日志在 stderr。
