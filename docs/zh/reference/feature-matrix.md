@@ -30,7 +30,7 @@
 | 双臂协同 | — | — | — | ✅ `dual_arm_grasp`/`dual_arm_place`（`motion.dual_arm`） |
 | 平行夹爪 | ✅ 仿真状态 | ✅ 两态开合，宽度/力由配置控制 | ✅ 百分比两态，带保守接触判断 | — |
 | 夹板夹取 | — | — | — | ✅ `grasp.paddle`（双夹板各夹一面，接触力确认） |
-| 吸盘 | ✅ `MockSuctionEnv`（与夹爪 Mock 分开） | — | — | — |
+| 吸盘 | ✅ `MockSuctionEnv`（仅测试；与夹爪 Mock 本体互斥） | — | — | — |
 | RGB | ✅ 合成图像 | ◐ 腕部 RealSense | ◐ 桌面 RealSense D405 | ✅ 腰部 + 头部双路 |
 | 深度 | ◐ 测试场景可生成，但不声明 `vision.depth` | ◐ 相机启用时 | ◐ 相机启用时 | ✅ 腰部 RGBD |
 | 开放词汇检测 | ✅ 测试/仿真路径 | ◐ 相机 + 检测服务 | ◐ 相机 + 检测服务 | ◐ 相机 + 检测服务 |
@@ -61,9 +61,9 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 
 ## 3. 框架 Capability 矩阵
 
-能力轴**正交、可自由组合**：运动（cartesian/joint/servo/base/base_servo/lift/waist/goal/dual_arm）、传感（camera/depth/detection/search/eye_to_hand）、末端（parallel/suction/paddle）、规划（reachability）各是各的。
+能力轴在运动 / 传感 / 规划上**正交、可自由组合**。末端轴（`grasp.parallel` / `grasp.suction` / paddle）作为框架能力彼此正交，但单个 Env 本体不能同时声明 `grasp.parallel` 与 `grasp.suction`（`set_end_effector` 用 if/elif 分发）。下表 Mock 列覆盖两个互斥测试本体：`MockArmEnv`（夹爪）与 `MockSuctionEnv`（吸盘）。
 
-| Capability | 框架接口 | 动作（`ActionSpec`） | MockArm | Piper | SO-101 | Cruzr |
+| Capability | 框架接口 | 动作（`ActionSpec`） | MockArm[^mock-bodies] | Piper | SO-101 | Cruzr |
 |---|---|---|---|---|---|---|
 | `motion.cartesian` | `CartesianDriver` | `goto_xyzr`、`goto_pose`、`move_direction`、`get_pose`、`get_home_pose` | ✅ | ✅ | ✅ | — |
 | `motion.joint` | `JointDriver`/`NamedJointDriver` | `move_joint`、`move_named_joint`、`get_joint_positions` | — | ✅ | ✅ | ✅ |
@@ -93,7 +93,10 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 
 能力列的 ✅ 表示提供该能力下的动作，不表示实现动作列中的全部动作。Piper 的笛卡尔动作包括 `goto_xyzr`、`move_direction`、`get_pose` 和 `get_home_pose`，其中 `goto_xyzr` 使用标定倾角；完整姿态动作 `goto_pose` 当前由 SO-101 实现。
 
-`grasp.suction` 已有完整框架契约。内置 `MockSuctionEnv` 声明该能力，规划器可以调用 `activate_suction` / `deactivate_suction`；夹爪 `MockArmEnv` 仍只声明 `grasp.parallel`。Piper / SO-101 / Cruzr 没有内置吸盘真机适配器。Tutorial 中的 SCARA + 吸盘是教学实现，不应视为经过真机验收的内置硬件支持。
+`grasp.suction` 已有完整框架契约。`MockSuctionEnv`（仅测试）在其五项能力中声明该能力，与 `MockSuctionApi` 配对后规划器可以调用 `activate_suction` / `deactivate_suction`。在 `grasp.*` 中，夹爪 `MockArmEnv` 只声明 `grasp.parallel`。Piper / SO-101 / Cruzr 没有内置吸盘真机适配器。Tutorial 中的 SCARA + 吸盘是教学实现，不应视为经过真机验收的内置硬件支持。
+
+
+[^mock-bodies]: MockArm 列汇总两个互斥的内存本体：`MockArmEnv`（`grasp.parallel`）与 `MockSuctionEnv`（`grasp.suction`）。同一个 Env 不能同时声明两者。
 
 ## 4. 执行与工具策略矩阵
 
