@@ -153,20 +153,65 @@ def test_session_is_not_a_build_robot_agent_input():
 
 
 _PACKAGE = "jiuwensymbiosis"
+_ENV_PACKAGE = f"{_PACKAGE}.env"
+_MOCK_DUAL_ARM_MODULE = f"{_ENV_PACKAGE}.mock_dual_arm"
 _FORBIDDEN_ROOTS = frozenset({"api", "adapters", "agent"})
 # Package-root lazy exports such as BaseRobotApi and RobotSession resolve
-# through jiuwensymbiosis.__getattr__ to api/agent/... modules.
-_LAZY_MODULES = {
-    name: module_name
-    for name, (module_name, _attr) in jiuwensymbiosis._LAZY_ATTRIBUTES.items()
-}
+# through jiuwensymbiosis.__getattr__ to api/agent/... modules. Env-package
+# lazy exports such as MockDualArmSession resolve through env.__getattr__ to
+# env.mock_dual_arm, and that module imports api.
+
+
+def _read_lazy_modules(package: object) -> dict[str, str]:
+    """Map package-root lazy names to modules. Skip rows that are not ``(module, attr)``."""
+    raw = getattr(package, "_LAZY_ATTRIBUTES", None)
+    if not isinstance(raw, dict):
+        return {}
+    modules: dict[str, str] = {}
+    for name, spec in raw.items():
+        if not isinstance(name, str) or not isinstance(spec, tuple) or len(spec) < 2:
+            continue
+        module_name = spec[0]
+        if not isinstance(module_name, str) or not module_name:
+            continue
+        modules[name] = module_name
+    return modules
+
+
+def _read_dual_arm_modules(env_module: object) -> dict[str, str]:
+    """Map ``env`` lazy dual-arm names to the module that actually loads them."""
+    raw = getattr(env_module, "_DUAL_ARM_EXPORTS", None)
+    if isinstance(raw, (str, bytes)) or not isinstance(raw, (set, frozenset, list, tuple)):
+        return {}
+    return {name: _MOCK_DUAL_ARM_MODULE for name in raw if isinstance(name, str) and name}
+
+
+_LAZY_MODULES = _read_lazy_modules(jiuwensymbiosis)
+_DUAL_ARM_MODULES = _read_dual_arm_modules(env_pkg)
 
 
 def _lazy_module(name: str) -> str | None:
     return _LAZY_MODULES.get(name)
 
 
-def _is_blocked(module: str, *, allow_api: bool) -> bool:
+def _resolved_lazy_module(base: str, name: str) -> str | None:
+    if base == _PACKAGE:
+        return _lazy_module(name)
+    if base == _ENV_PACKAGE:
+        return _DUAL_ARM_MODULES.get(name)
+    return None
+
+
+def _is_blocked(module: str, *, allow_api: bool, importer: str = "") -> bool:
+    """Whether this import crosses the env boundary.
+
+    ``api``, ``adapters``, and ``agent`` are forbidden. ``api`` is allowed only
+    when ``allow_api`` is set (``mock_dual_arm.py``). Importing
+    ``env.mock_dual_arm`` pulls ``api`` in, so it counts as that import. The env
+    package itself is the lazy loader and may name that module.
+    """
+    if module == _MOCK_DUAL_ARM_MODULE or module.startswith(f"{_MOCK_DUAL_ARM_MODULE}."):
+        return not (allow_api or importer == _ENV_PACKAGE)
     parts = module.split(".")
     if len(parts) < 2 or parts[0] != _PACKAGE or parts[1] not in _FORBIDDEN_ROOTS:
         return False
@@ -185,7 +230,9 @@ def _resolve_import_from(node: ast.ImportFrom, *, module: str, is_package: bool)
 
     ``node.level`` climbs from the current package. Imported names are joined
     onto that base, so ``from jiuwensymbiosis import api`` is ``jiuwensymbiosis.api``.
-    A star import from the package root counts as every forbidden root.
+    A star import from the package root counts as every forbidden root. A star
+    import from the env package counts as ``env.mock_dual_arm``. Named lazy
+    exports are recorded as the modules they actually load.
     """
     if node.level == 0:
         base_parts = node.module.split(".") if node.module else []
@@ -207,12 +254,13 @@ def _resolve_import_from(node: ast.ImportFrom, *, module: str, is_package: bool)
         if alias.name == "*":
             if base == _PACKAGE:
                 found.extend(f"{_PACKAGE}.{root}" for root in sorted(_FORBIDDEN_ROOTS))
+            elif base == _ENV_PACKAGE:
+                found.append(_MOCK_DUAL_ARM_MODULE)
             continue
         found.append(f"{base}.{alias.name}")
-        if base == _PACKAGE:
-            real = _lazy_module(alias.name)
-            if real:
-                found.append(real)
+        real = _resolved_lazy_module(base, alias.name)
+        if real:
+            found.append(real)
     return found
 
 
@@ -241,7 +289,7 @@ class _EnvImportBoundary(ast.NodeVisitor):
         self.hits: list[tuple[int, str]] = []
 
     def _add(self, lineno: int, module: str) -> None:
-        if not _is_blocked(module, allow_api=self._allow_api):
+        if not _is_blocked(module, allow_api=self._allow_api, importer=self._module):
             return
         key = (lineno, module)
         if key in self._seen:
@@ -309,9 +357,12 @@ def test_env_package_import_boundary_except_mock_dual_arm():
     """mock_dual_arm.py may import api. No env module may import adapters or agent.
 
     Relative imports, ``from jiuwensymbiosis import <root>``, attribute
-    access on ``import jiuwensymbiosis``, and package-root lazy names
-    (``BaseRobotApi``, ``RobotSession``, ...) are all checked. Skipping the
-    whole mock_dual_arm file is not an exemption for adapters or agent.
+    access on ``import jiuwensymbiosis``, package-root lazy names
+    (``BaseRobotApi``, ``RobotSession``, ...), and env-package lazy dual-arm
+    names (``MockDualArmApi``, ``MockDualArmSession``, ...) are all checked.
+    The env package loader may import ``env.mock_dual_arm`` to re-export those
+    names. Skipping the whole mock_dual_arm file is not an exemption for
+    adapters or agent.
     """
     env_root = Path(env_pkg.__file__).resolve().parent
     package_root = env_root.parents[1]
@@ -328,47 +379,214 @@ def test_env_package_import_boundary_except_mock_dual_arm():
     )
 
 
+def test_lazy_name_tables_match_the_packages():
+    """The guard follows the package tables. A bad row must not break collection."""
+    raw = getattr(jiuwensymbiosis, "_LAZY_ATTRIBUTES", None)
+    assert isinstance(raw, dict) and raw
+    for name, spec in raw.items():
+        assert isinstance(name, str)
+        assert isinstance(spec, tuple) and len(spec) == 2
+        module_name, attr = spec
+        assert isinstance(module_name, str) and module_name.startswith(f"{_PACKAGE}.")
+        assert isinstance(attr, str) and attr
+        assert _LAZY_MODULES[name] == module_name
+    assert _LAZY_MODULES["RobotSession"] == "jiuwensymbiosis.agent.session"
+    assert _LAZY_MODULES["BaseRobotApi"] == "jiuwensymbiosis.api.base"
+    assert _LAZY_MODULES["BaseRobotEnv"] == "jiuwensymbiosis.env.base"
+
+    exports = getattr(env_pkg, "_DUAL_ARM_EXPORTS", None)
+    assert isinstance(exports, frozenset)
+    assert exports == {
+        "MockDualArmApi",
+        "MockDualArmEnv",
+        "MockDualArmSession",
+        "WorldBox",
+        "build_mock_dual_arm_session",
+    }
+    assert _DUAL_ARM_MODULES == dict.fromkeys(exports, _MOCK_DUAL_ARM_MODULE)
+
+
+def test_lazy_module_reader_skips_a_bad_row():
+    class _Package:
+        _LAZY_ATTRIBUTES = {
+            "Ok": ("jiuwensymbiosis.api.base", "Ok"),
+            "Bad": "not-a-pair",
+            1: ("jiuwensymbiosis.api", "x"),
+        }
+
+    assert _read_lazy_modules(_Package) == {"Ok": "jiuwensymbiosis.api.base"}
+
+    class _Env:
+        _DUAL_ARM_EXPORTS = frozenset({"MockDualArmApi", ""})
+
+    assert _read_dual_arm_modules(_Env) == {"MockDualArmApi": _MOCK_DUAL_ARM_MODULE}
+
+    class _Empty:
+        pass
+
+    assert _read_lazy_modules(_Empty) == {}
+    assert _read_dual_arm_modules(_Empty) == {}
+
+
 @pytest.mark.parametrize(
-    ("source", "module", "is_package", "allow_api"),
+    ("source", "module", "is_package", "allow_api", "expected"),
     [
-        ("from ..api import defaults\n", "jiuwensymbiosis.env.other", False, False),
-        ("from ..api import defaults\n", "jiuwensymbiosis.env", True, False),
+        ("from ..api import defaults\n", "jiuwensymbiosis.env.other", False, False, "jiuwensymbiosis.api"),
+        ("from ..api import defaults\n", "jiuwensymbiosis.env", True, False, "jiuwensymbiosis.api"),
         (
             "def load():\n    import jiuwensymbiosis\n    return jiuwensymbiosis.api\n",
             "jiuwensymbiosis.env.other",
             False,
             False,
+            "jiuwensymbiosis.api",
         ),
-        ("from jiuwensymbiosis import api\n", "jiuwensymbiosis.env.other", False, False),
-        ("import jiuwensymbiosis\nvalue = jiuwensymbiosis.adapters.piper\n", "jiuwensymbiosis.env.other", False, False),
-        ("import jiuwensymbiosis as js\nvalue = js.agent.builder\n", "jiuwensymbiosis.env.mock_dual_arm", False, True),
-        ("from ..adapters.piper import session\n", "jiuwensymbiosis.env.mock_dual_arm", False, True),
-        ("from jiuwensymbiosis import *\n", "jiuwensymbiosis.env.mock_dual_arm", False, True),
+        ("from jiuwensymbiosis import api\n", "jiuwensymbiosis.env.other", False, False, "jiuwensymbiosis.api"),
+        (
+            "import jiuwensymbiosis\nvalue = jiuwensymbiosis.adapters.piper\n",
+            "jiuwensymbiosis.env.other",
+            False,
+            False,
+            "jiuwensymbiosis.adapters",
+        ),
+        (
+            "import jiuwensymbiosis as js\nvalue = js.agent.builder\n",
+            "jiuwensymbiosis.env.mock_dual_arm",
+            False,
+            True,
+            "jiuwensymbiosis.agent",
+        ),
+        (
+            "from ..adapters.piper import session\n",
+            "jiuwensymbiosis.env.mock_dual_arm",
+            False,
+            True,
+            "jiuwensymbiosis.adapters.piper",
+        ),
+        (
+            "from jiuwensymbiosis import *\n",
+            "jiuwensymbiosis.env.mock_dual_arm",
+            False,
+            True,
+            "jiuwensymbiosis.agent",
+        ),
         (
             "import jiuwensymbiosis.api\nvalue = jiuwensymbiosis.agent\n",
             "jiuwensymbiosis.env.mock_dual_arm",
             False,
             True,
+            "jiuwensymbiosis.agent",
         ),
-        ("from jiuwensymbiosis import BaseRobotApi\n", "jiuwensymbiosis.env.other", False, False),
-        ("from jiuwensymbiosis import RobotSession\n", "jiuwensymbiosis.env.other", False, False),
+        (
+            "from jiuwensymbiosis import BaseRobotApi\n",
+            "jiuwensymbiosis.env.other",
+            False,
+            False,
+            "jiuwensymbiosis.api.base",
+        ),
+        (
+            "from jiuwensymbiosis import RobotSession\n",
+            "jiuwensymbiosis.env.other",
+            False,
+            False,
+            "jiuwensymbiosis.agent.session",
+        ),
         (
             "import jiuwensymbiosis\nvalue = jiuwensymbiosis.RobotSession\n",
             "jiuwensymbiosis.env.other",
             False,
             False,
+            "jiuwensymbiosis.agent.session",
         ),
         (
             "import jiuwensymbiosis\nvalue = jiuwensymbiosis.BaseRobotApi\n",
             "jiuwensymbiosis.env.other",
             False,
             False,
+            "jiuwensymbiosis.api.base",
         ),
         (
             "from jiuwensymbiosis import RobotSession\n",
             "jiuwensymbiosis.env.mock_dual_arm",
             False,
             True,
+            "jiuwensymbiosis.agent.session",
+        ),
+        (
+            "from . import MockDualArmSession\n",
+            "jiuwensymbiosis.env.mock",
+            False,
+            False,
+            "jiuwensymbiosis.env.mock_dual_arm",
+        ),
+        (
+            "from jiuwensymbiosis.env import MockDualArmApi\n",
+            "jiuwensymbiosis.env.mock",
+            False,
+            False,
+            "jiuwensymbiosis.env.mock_dual_arm",
+        ),
+        (
+            "from jiuwensymbiosis.env import MockDualArmEnv\n",
+            "jiuwensymbiosis.env.mock",
+            False,
+            False,
+            "jiuwensymbiosis.env.mock_dual_arm",
+        ),
+        (
+            "from jiuwensymbiosis.env import WorldBox\n",
+            "jiuwensymbiosis.env.mock",
+            False,
+            False,
+            "jiuwensymbiosis.env.mock_dual_arm",
+        ),
+        (
+            "from . import build_mock_dual_arm_session\n",
+            "jiuwensymbiosis.env.mock",
+            False,
+            False,
+            "jiuwensymbiosis.env.mock_dual_arm",
+        ),
+        (
+            "from .. import BaseRobotApi\n",
+            "jiuwensymbiosis.env.other",
+            False,
+            False,
+            "jiuwensymbiosis.api.base",
+        ),
+        (
+            "import jiuwensymbiosis as js\nvalue = js.RobotSession\n",
+            "jiuwensymbiosis.env.other",
+            False,
+            False,
+            "jiuwensymbiosis.agent.session",
+        ),
+        (
+            "from jiuwensymbiosis import RobotSession as Session\n",
+            "jiuwensymbiosis.env.other",
+            False,
+            False,
+            "jiuwensymbiosis.agent.session",
+        ),
+        (
+            "from jiuwensymbiosis.env import *\n",
+            "jiuwensymbiosis.env.mock",
+            False,
+            False,
+            "jiuwensymbiosis.env.mock_dual_arm",
+        ),
+        (
+            "from . import *\n",
+            "jiuwensymbiosis.env.mock",
+            False,
+            False,
+            "jiuwensymbiosis.env.mock_dual_arm",
+        ),
+        (
+            "from jiuwensymbiosis.env.mock_dual_arm import MockDualArmApi\n",
+            "jiuwensymbiosis.env.mock",
+            False,
+            False,
+            "jiuwensymbiosis.env.mock_dual_arm",
         ),
     ],
 )
@@ -377,9 +595,11 @@ def test_env_import_boundary_rejects_bypasses(
     module: str,
     is_package: bool,
     allow_api: bool,
+    expected: str,
 ) -> None:
     hits = _boundary_hits(ast.parse(source), module=module, is_package=is_package, allow_api=allow_api)
-    assert hits, source
+    imported = {name for _, name in hits}
+    assert expected in imported, (source, hits)
 
 
 @pytest.mark.parametrize(
@@ -401,6 +621,15 @@ def test_env_import_boundary_rejects_bypasses(
             False,
             False,
         ),
+        ("from . import MockDualArmSession\n", "jiuwensymbiosis.env.mock_dual_arm", False, True),
+        ("from jiuwensymbiosis.env import MockDualArmApi\n", "jiuwensymbiosis.env.mock_dual_arm", False, True),
+        ("from .. import BaseRobotEnv\n", "jiuwensymbiosis.env.other", False, False),
+        ("from jiuwensymbiosis.env import BaseRobotEnv\n", "jiuwensymbiosis.env.mock", False, False),
+        ("from . import MockArmEnv\n", "jiuwensymbiosis.env.mock", False, False),
+        ("from jiuwensymbiosis import BaseRobotEnv as Env\n", "jiuwensymbiosis.env.mock", False, False),
+        ("from jiuwensymbiosis.env.mock_dual_arm import MockDualArmApi\n", "jiuwensymbiosis.env", True, False),
+        ("from jiuwensymbiosis.env import *\n", "jiuwensymbiosis.env.mock_dual_arm", False, True),
+        ("from . import *\n", "jiuwensymbiosis.env", True, False),
     ],
 )
 def test_env_import_boundary_allows_env_and_the_api_exception(
