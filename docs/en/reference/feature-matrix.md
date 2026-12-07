@@ -90,7 +90,7 @@ Capability axes are **orthogonal and freely combinable**: motion (cartesian/join
 | `planning.reachability` | `Reachability` (derived) | — (planning-time judge) | — | — | — | ✅ |
 | `sorting.command` | Vocabulary and adapter extension point | — (no built-in generic tool) | — | — | — | — |
 | `speech.tts` | Vocabulary marker; voice front end provides TTS separately | — (no built-in robot action) | — | — | — | — |
-| `simulation.truth` | Explicit simulator snapshot contracts | `sim_list_entities`, `sim_get_robot_state`, `sim_get_entity_state` | — | — | — | — |
+| `simulation.truth` | Explicit simulator snapshot contracts | `sim_list_entities`, `sim_get_robot_state`, `sim_get_entity_state` | ◐ | — | — | — |
 
 The new target and navigation actions are contracts/shared algorithms awaiting production
 bindings; the existing body marks do not claim support for them. See
@@ -99,6 +99,8 @@ bindings; the existing body marks do not claim support for them. See
 A ✅ capability entry means the body provides actions under that capability, not every action in the action column. Piper's Cartesian actions are `goto_xyzr`, `move_direction`, `get_pose`, and `get_home_pose`; `goto_xyzr` uses the calibrated tilt. SO-101 currently implements the full-pose action `goto_pose`.
 
 The framework fully defines `grasp.suction`, but this repository has no built-in real suction adapter. The Tutorial's SCARA-with-suction implementation is educational and is not hardware-accepted built-in support.
+
+A Mock arm with a `MockScene` attached declares `simulation.truth`: paged entity listing by name or kind, and robot pose plus entity pose and size compared under one `snapshot_id`. At most 16 snapshots are kept, each for 60 seconds, and `reset` drops them immediately. Piper, SO-101, and Cruzr do not provide this capability.
 
 ## 4. Execution and tool strategy matrix
 

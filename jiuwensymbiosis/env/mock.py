@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
+from jiuwensymbiosis.env.mock_truth import MockSceneTruth
 
 
 class MockArmEnv(BaseRobotEnv):
@@ -58,6 +59,13 @@ class MockArmEnv(BaseRobotEnv):
         self._image_hw = image_hw
         self._move_log: list[dict] = []
         self._scene = scene
+        # simulation.truth only exists when a scene is actually attached.
+        # The class-level set stays gripper/vision only, so a bare mock arm
+        # does not advertise ground truth.
+        self._truth: MockSceneTruth | None = None
+        if scene is not None:
+            self._truth = MockSceneTruth(self, scene)
+            self.capabilities = frozenset(type(self).capabilities | {"simulation.truth"})
 
     # ------------------------------------------------ formal hardware contract
     # z_min_safe / workspace_bounds are plain instance attributes set in
@@ -73,10 +81,22 @@ class MockArmEnv(BaseRobotEnv):
         self._connected = False
 
     def reset(self) -> None:
-        """Reset pose back to home, release suction, clear move log."""
+        """Reset pose back to home, release suction, clear move log.
+
+        An attached scene drops its truth snapshots immediately. A later
+        query with an old ``snapshot_id`` fails instead of mixing generations.
+        """
         self._pose = dict(self._home)
         self._suction = False
         self._move_log.clear()
+        if self._truth is not None:
+            self._truth.invalidate()
+
+    def query_truth(self, operation: str, params: dict | None = None) -> dict:
+        """Read simulator ground truth. Requires a scene attached at init."""
+        if self._truth is None:
+            raise RuntimeError(f"{self.name}: simulation.truth requires an attached MockScene")
+        return self._truth.query(operation, params)
 
     # ----------------------------------------------------------------- query
     def get_observation(self) -> RobotObservation:

@@ -18,6 +18,9 @@ from jiuwensymbiosis.api.actions import (
     HOME,
     OPEN_GRIPPER,
     PIXEL_TO_BASE_XYZ,
+    SIM_GET_ENTITY_STATE,
+    SIM_GET_ROBOT_STATE,
+    SIM_LIST_ENTITIES,
     implements,
 )
 from jiuwensymbiosis.api.base import BaseRobotApi
@@ -125,3 +128,35 @@ class MockApi(BaseRobotApi):
     @implements(ANALYZE_SCENE)
     def analyze_scene(self, object_name: str | None = None) -> dict:
         return {"ok": True, "objects": []}
+
+
+class MockSceneTruthApi(MockApi):
+    """MockApi plus the simulation.truth vocabulary.
+
+    Tools are still gated by the env. A MockArm without a scene does not
+    declare ``simulation.truth``, so the planner does not see these actions
+    until a MockScene is attached.
+    """
+
+    @implements(SIM_LIST_ENTITIES)
+    def sim_list_entities(
+        self, query: str = "", kind: str = "", limit: int = 20, offset: int = 0, snapshot_id: str = ""
+    ) -> dict:
+        self._call_log.append("sim_list_entities")
+        return self.env.query_truth(
+            "list_entities",
+            {"query": query, "kind": kind, "limit": limit, "offset": offset, "snapshot_id": snapshot_id},
+        )
+
+    @implements(SIM_GET_ROBOT_STATE)
+    def sim_get_robot_state(self, snapshot_id: str = "") -> dict:
+        self._call_log.append("sim_get_robot_state")
+        return self.env.query_truth("robot_state", {"snapshot_id": snapshot_id})
+
+    @implements(SIM_GET_ENTITY_STATE)
+    def sim_get_entity_state(self, entity_id: str, frame: str = "world", snapshot_id: str = "") -> dict:
+        self._call_log.append("sim_get_entity_state")
+        return self.env.query_truth(
+            "entity_state",
+            {"entity_id": entity_id, "frame": frame, "snapshot_id": snapshot_id},
+        )
