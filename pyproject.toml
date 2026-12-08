@@ -212,6 +212,8 @@ jiuwensymbiosis-skills = "jiuwensymbiosis.cli:skills_main"
 jiuwensymbiosis-state = "jiuwensymbiosis.cli:state_main"
 # Distill a validated sequence into SKILL.md. Separate from the introspection views.
 jiuwensymbiosis-distill = "jiuwensymbiosis.cli:distill_main"
+# Deterministic skill promotion gate: load, contract, reparse, capabilities, name.
+jiuwensymbiosis-canary = "jiuwensymbiosis.agent.fast.canary:canary_main"
 
 [tool.setuptools]
 license-files = ["LICENSE", "Open_Source_Software_Notice.txt"]

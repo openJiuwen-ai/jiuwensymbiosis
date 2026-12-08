@@ -82,6 +82,9 @@ def _dict_literal(pairs: list[tuple[str, str]]) -> str:
 # provide or use ``BaseRobotApi.flange_to_tip`` (the default rotates the offset
 # along the flange's local +Z; override it only when the tool axis or Euler
 # convention differs).
+# ``open_access`` / ``close_access`` are not here. Their default fails closed
+# (``reason="no mechanism"``); a body that declares ``manipulation.access``
+# writes the mechanism itself. Same omission as ``ACTIONS_WITH_GENERIC_DEFAULT``.
 _GENERIC_FORWARDERS: dict[str, tuple[str, str, str]] = {
     "get_home_pose": ("", "", "dict"),
     "move_direction": ("direction: str, distance_mm: float", "direction, distance_mm", "dict"),

@@ -16,8 +16,8 @@ the tool's arguments/result through ``dict``, attribute and string shapes keeps
 this working for loops that deliver plain dicts.
 
 Notes:
-- Only triggers for tools whose tags include "motion" or "grasp", to avoid
-  reacting to vision/diagnostic exceptions.
+- Only triggers for tools whose tags include "motion", "grasp", or
+  "manipulation", to avoid reacting to vision/diagnostic exceptions.
 - Recovery actions themselves are NOT railed (they wrap the env directly,
   not the api), so a recovery failure is logged but does not crash the
   rail.
@@ -156,7 +156,7 @@ def recover_session(
 
 
 class RecoveryRail(AgentRail):
-    """Attempt to return the robot to a safe state when a motion/grasp tool errors."""
+    """Attempt to return the robot to a safe state when a motion/grasp/manipulation tool errors."""
 
     def __init__(
         self,
@@ -170,7 +170,7 @@ class RecoveryRail(AgentRail):
         super().__init__()
         self.session = session
         self.also_release_grip = also_release_grip
-        self.watch_tags = frozenset(watch_tags) if watch_tags else frozenset({"motion", "grasp"})
+        self.watch_tags = frozenset(watch_tags) if watch_tags else frozenset({"motion", "grasp", "manipulation"})
         self.trace_sink = trace_sink
 
     async def on_tool_exception(self, ctx: Any) -> None:
@@ -299,8 +299,8 @@ class RecoveryRail(AgentRail):
 
         When ``RobotControlTool`` is used, ``tool_name`` is ``"robot_control"``
         and the actual action lives in ``tool_args["action"]``.  We unwrap this
-        so that motion / grasp actions dispatched through the single entry point
-        still trigger recovery.
+        so that motion / grasp / manipulation actions dispatched through the single
+        entry point still trigger recovery.
         """
         effective_name = self._effective_tool_name(tool_name, tool_args=tool_args)
         api = getattr(self.session, "api", None)

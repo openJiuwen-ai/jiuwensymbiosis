@@ -73,6 +73,10 @@ KNOWN_CAPABILITIES: frozenset[str] = frozenset(
         "motion.dual_arm",
         "motion.tool_pose",  # named tool frames, coupled group planning in metres/wxyz
         "planning.reachability",  # URDF-based reachability / workspace prior for planning
+        # Open or close a barrier (door, drawer, lid) so a later grasp can reach
+        # through it. Not a grasp and not base motion. Bodies that do not implement
+        # the actions keep the sequence validator's existing fallback.
+        "manipulation.access",
     }
 )
 

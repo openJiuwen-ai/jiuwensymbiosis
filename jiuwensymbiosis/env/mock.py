@@ -31,8 +31,10 @@ class MockArmEnv(BaseRobotEnv):
             "vision.camera",
             "vision.detection",
             # Fixed top-down camera (see tests/mocks/mock_scene.py: "NOT eye-in-hand").
-            # Do not declare vision.eye_in_hand here. Wrist-camera gate tests use
-            # EyeInHandMockArmEnv below.
+            # Do not declare vision.eye_in_hand here. Wrist-camera fixtures use
+            # EyeInHandMockArmEnv below. The runner does not need that marker:
+            # servo plus detection authorizes track_detect unless eye_to_hand is set.
+            "manipulation.access",
         }
     )
     name = "mock_arm"
@@ -61,6 +63,8 @@ class MockArmEnv(BaseRobotEnv):
         self._image_hw = image_hw
         self._move_log: list[dict] = []
         self._scene = scene
+        # Test latch only. Empty until open_access; home and reset clear it.
+        self._access_open: dict[str, bool] = {}
 
     # ------------------------------------------------ formal hardware contract
     # z_min_safe / workspace_bounds are plain instance attributes set in
@@ -76,9 +80,10 @@ class MockArmEnv(BaseRobotEnv):
         self._connected = False
 
     def reset(self) -> None:
-        """Reset pose back to home, release suction, clear move log."""
+        """Reset pose back to home, release suction, clear the access latch and move log."""
         self._pose = dict(self._home)
         self._suction = False
+        self._access_open.clear()
         self._move_log.clear()
 
     # ----------------------------------------------------------------- query
@@ -139,9 +144,10 @@ class MockArmEnv(BaseRobotEnv):
         self.move(x, y, z, r)
 
     def home(self) -> None:
-        """Return to the home pose."""
+        """Return to the home pose and clear the test access latch."""
         self._pose = dict(self._home)
         self._move_log.append(dict(self._pose))
+        self._access_open.clear()
 
     def get_flange_pose(self) -> Any:
         """Return the current pose as a flange-frame attr object (tip == flange)."""
@@ -174,15 +180,22 @@ class MockArmEnv(BaseRobotEnv):
         """Set the simulated suction state."""
         self._suction = bool(on)
 
+    @property
+    def access_open(self) -> dict[str, bool]:
+        """Barrier latch for tests. Empty on construction; cleared by ``home`` and ``reset``."""
+        return self._access_open
+
 
 class EyeInHandMockArmEnv(MockArmEnv):
-    """Wrist-camera test body for the track_detect gate. Not the default top-down mock.
+    """Wrist-camera test body. Not the default top-down mock.
 
     The default ``MockArmEnv`` keeps the fixed top-down camera and does not
-    declare ``vision.eye_in_hand``. This subclass only adds that marker so a
-    test can authorize ``track_detect``. It does not change the camera
-    geometry. Pair it with ``EyeInHandMockApi``, which reports the object as a
-    base-frame point. Moving the flange alone does not move that point.
+    declare ``vision.eye_in_hand``. This subclass only adds that marker. It
+    does not change the camera geometry. Pair it with ``EyeInHandMockApi``,
+    which reports the object as a base-frame point. Moving the flange alone
+    does not move that point. Distilled skills list the marker; the runner
+    authorizes ``track_detect`` from servo plus detection when
+    ``vision.eye_to_hand`` is absent.
     """
 
     capabilities = frozenset(MockArmEnv.capabilities | {"vision.eye_in_hand"})

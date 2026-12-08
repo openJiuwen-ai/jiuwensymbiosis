@@ -104,6 +104,7 @@ The capability vocabulary is defined in `env/base.py`:
 | `grasp.suction` | Suction control |
 | `grasp.parallel` | Parallel-gripper control |
 | `grasp.paddle` | Clamping with two flat paddles |
+| `manipulation.access` | Open or close a barrier (door, drawer, lid). Declaring it declares a real mechanism. The generic default fails closed and opens nothing; the body must override it |
 | `vision.camera` | Image acquisition |
 | `vision.depth` | Depth acquisition |
 | `vision.detection` | Target detection |
@@ -150,7 +151,7 @@ The `home` contract has no capability requirement (`capability=None`). `BaseRobo
 | `produces_location` | The result supplies a location that later steps can use |
 | `consumes_location` | The action implicitly reads a cached location; explicit `<bind>.field` references are checked separately |
 | `invalidates_locations` | The action invalidates earlier locations, such as base motion that changes the measurement frame relationship |
-| `opens_access` / `closes_access` | Effects that open or close access; validation exists, but current built-in actions do not declare these effects |
+| `opens_access` / `closes_access` | Open or close access. Built-in `open_access` / `close_access` (capability `manipulation.access`) declare these effects. When the body offers that action, a target behind a door, drawer, or lid is opened before it is grasped. Bodies that do not implement the actions keep the existing fallback |
 
 Shared result types live in `contracts.py` for use by API, perception, and motion modules. `api/` may call `perception/` and `motion/`; neither imports the API layer in return.
 
@@ -188,7 +189,7 @@ For example, if the hardware does not declare `grasp.parallel`, the individual-t
 
 `planning.reachability` is derived: the API provides `check_reachable`, while Env provides `urdf_path` and `arm_chains`. `kinematics/` supports model computations including URDF parsing, forward kinematics (FK), inverse kinematics (IK), and related geometry checks. Conclusions depend on the model, joint state, and algorithm assumptions; they do not mean motion has already completed safely.
 
-`WorldState` can annotate recorded locations with `reachable`, omitting it when reachability cannot be determined. The planner also uses spatial relations `on` / `under` / `in` / `beside` / `near` to relate a target to a reference object. These relations describe locations; they do not imply that the robot has actions for opening doors or clearing obstacles.
+`WorldState` can annotate recorded locations with `reachable`, omitting it when reachability cannot be determined. The planner also uses spatial relations `on` / `under` / `in` / `beside` / `near` to relate a target to a reference object. These relations describe locations; they do not imply that the body declared `manipulation.access`.
 
 <a id="tool-strategies"></a>
 
@@ -240,8 +241,8 @@ This diagram expands `fastagent` planning in [stage B of the complete task lifec
 
 ![Two-tier planning: execute a validated skill composition, or fall back to action composition under defined conditions](../../images/architecture-planning.en.svg)
 
-1. **Skill composition (Tier 1, `compile_sequence`)**: selects capability-filtered skills and expands them into a flat action sequence. If the first generated sequence passes validation, this compilation stage needs only one LLM request.
-2. **Action composition (Tier 2, `compose_actions`)**: generates a sequence directly from available actions and their contracts. It takes over under three conditions: no skills are available; Tier 1 returns an explicit empty sequence; or Tier 1 still produces no valid sequence after correction retries.
+1. **Skill composition (Tier 1, `compile_sequence`)**: selects capability-filtered skills and expands them into a flat action sequence. Recall runs only after that gate. `execution.fastagent.recall.enabled: false`, or a gated library no larger than `recall.k` (default 8), passes the gated library through whole, including skills under the floor. A larger library is cut to a lexical shortlist. The score is the best field coverage `|Q ∩ F| / |F|` (skill side, not a percentage of the query); the default floor `min_score` is 0.005. If the first generated sequence passes validation, this compilation stage needs only one LLM request.
+2. **Action composition (Tier 2, `compose_actions`)**: generates a sequence directly from available actions and their contracts. It takes over when the library is empty, the capability gate removes every skill, recall keeps nothing, Tier 1 returns an explicit empty sequence, or Tier 1 still produces no valid sequence after correction retries. The first three reasons stay distinct, so a non-empty library is not reported as empty.
 3. **Sequence validation (`parse_sequence`)**: both tiers use the validator. Validation failures are fed back to the model for correction; if Tier 2 still cannot produce a valid sequence, planning fails.
 
 Task parsing, planning retries, and runtime replanning may add model calls, so one compilation request does not mean one model call for the entire task. A successful Tier 2 sequence can be distilled into a new SKILL.md with `jiuwensymbiosis-distill` (or `agent.fast.distill`); the success path does not write files automatically. The sequence is `plan_task`'s `PlanResult.sequence`, or the `sequence` field returned by `run_fast_task`. Frontmatter carries root state tokens. The re-check still passes effector-scoped preconditions, which is what `parse_sequence` looks up. A loop ends on its first detect (the body never runs), on a later detect, or when `max_iters` or the runner hard cap stops after the body without another detect. `provides` lists only tokens every one of those endings leaves true, and `invalidates` lists tokens any ending drops. A body precondition the detect does not establish is `may_require`, not `requires`: zero iterations can still succeed without it. A distilled skill lists `requires_capabilities` (the robot needs all of them). On a hand-written skill, `capabilities` means any one is enough. When the sequence uses `track_grasp`, distillation sets `capabilities` to `grasp.parallel` and `grasp.suction` (either grasp capability is enough) and does not put that OR into `requires_capabilities`. The skill name is a lowercase identifier; `..`, separators, absolute paths, and a `SKILL.md` symlink are refused. `--write` does not register the directory; call `register_skill_dir` before the next plan.
@@ -252,7 +253,7 @@ Task parsing, planning retries, and runtime replanning may add model calls, so o
 
 Before each step, the executor checks whether observable state contradicts action requirements and whether implicitly consumed location caches are invalid. It reads lightweight `current_tokens` and execution memory, rather than re-perceiving the entire scene at every step.
 
-A new `WorldState.snapshot` is created when replanning is triggered, subject to `max_replans`. Unreported states are unknown and do not establish a conflict. In the current implementation, a replanning error or empty sequence leaves the original plan in place. This is a plan-correction mechanism, not a replacement for action safety checks.
+A new `WorldState.snapshot` is created when replanning is triggered, subject to `max_replans`. The model query includes the interruption note. Recall scores only the original task, so appending that note does not by itself change the shortlist. Unreported states are unknown and do not establish a conflict. In the current implementation, a replanning error or empty sequence leaves the original plan in place. This is a plan-correction mechanism, not a replacement for action safety checks.
 
 <a id="realtime-servo"></a>
 

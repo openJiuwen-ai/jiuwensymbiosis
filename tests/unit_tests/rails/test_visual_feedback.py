@@ -25,9 +25,12 @@ class TestShouldTrigger:
         [
             ("goto_xyzr", None, None, True),
             ("close_gripper", None, None, True),
+            ("open_access", None, None, True),
+            ("close_access", None, None, True),
             ("get_pose", {}, None, False),
             ("custom_tool", None, {"custom_tool"}, True),
             ("robot_control", {"action": "goto_xyzr", "params": {}}, None, True),
+            ("robot_control", {"action": "open_access", "params": {"object_name": "drawer"}}, None, True),
             # openjiuwen delivers ToolCall.arguments as a JSON string, not a dict;
             # the action must still unwrap or robot_control never grabs a frame.
             (
@@ -43,9 +46,12 @@ class TestShouldTrigger:
         ids=[
             "motion",
             "grasp",
+            "open-access",
+            "close-access",
             "other",
             "watch-tool",
             "robot-control",
+            "robot-control-open-access",
             "robot-control-json-string",
             "robot-control-json-string-other-action",
             "robot-control-malformed-json",

@@ -36,6 +36,8 @@ TOOL_LABELS: dict[str, str] = {
     "pixel_to_base_xyz": "计算物体坐标",
     "open_gripper": "张开夹爪",
     "close_gripper": "闭合夹爪抓取",
+    "open_access": "打开屏障",
+    "close_access": "关闭屏障",
     "suction_on": "开启吸盘",
     "suction_off": "关闭吸盘",
 }
@@ -48,6 +50,8 @@ FRAME_AFTER_TOOLS: frozenset[str] = frozenset(
         "goto_pose",
         "open_gripper",
         "close_gripper",
+        "open_access",
+        "close_access",
         "suction_on",
         "suction_off",
     }

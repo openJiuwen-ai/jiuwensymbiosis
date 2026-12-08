@@ -202,6 +202,65 @@ def render_vocabulary(specs: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def recall_view(
+    query: str,
+    *,
+    policy: Any,
+    skills: list[dict[str, Any]] | None = None,
+    api_capabilities: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Rank skills for ``jiuwensymbiosis-skills --recall``.
+
+    ``skills`` None reads the default registry. ``api_capabilities`` None skips
+    the capability gate, which is the default CLI. A sequence, including an empty
+    one, uses the same gate as the planner: an empty capability set leaves the
+    library unchanged. This view always applies ``policy.k`` and
+    ``policy.min_score``. It does not pass a small library through whole, and it
+    does not read ``policy.enabled`` (that switch only stops the planner from cutting).
+    """
+    from jiuwensymbiosis.agent.fast.planner import _filter_skills_md_by_capability
+    from jiuwensymbiosis.agent.fast.recall import rank_skills
+    from jiuwensymbiosis.agent.fast.registry import DEFAULT_REGISTRY
+
+    library = DEFAULT_REGISTRY.skills_markdown() if skills is None else list(skills)
+    if api_capabilities is not None:
+        library = _filter_skills_md_by_capability(library, api_capabilities)
+    return [
+        {
+            "name": skill.get("name", ""),
+            "score": round(float(score), 4),
+            "description": skill.get("description", ""),
+        }
+        for skill, score in rank_skills(query, library, policy=policy)
+    ]
+
+
+def render_skill_recall(rows: list[dict[str, Any]]) -> str:
+    """Tab-separated name, score, and description. ``score`` is required."""
+    lines = [f"# recalled skills ({len(rows)})", ""]
+    for row in rows:
+        lines.append(f"{row['name']}\t{row['score']}\t{row['description']}")
+    return "\n".join(lines)
+
+
+def recall_context(config_path: str) -> tuple[Any, list[str]]:
+    """Load recall settings and the body's capabilities from a robot YAML.
+
+    ``RobotAgentConfig`` is parsed before the session is built, so an illegal
+    recall value fails at load and does not construct hardware.
+    """
+    from jiuwensymbiosis.agent.config import RobotAgentConfig
+    from jiuwensymbiosis.agent.fast.recall import RecallPolicy
+
+    raw = load_config(config_path)
+    agent = raw.get("agent") if isinstance(raw, dict) else None
+    cfg = RobotAgentConfig.from_dict(agent if isinstance(agent, dict) else {})
+    settings = cfg.execution.fastagent.recall
+    policy = RecallPolicy(enabled=settings.enabled, k=settings.k, min_score=settings.min_score)
+    session = build_session(config_path)
+    return policy, sorted(session.api.capabilities)
+
+
 def render_skills(skills: list[dict[str, Any]]) -> str:
     """Human-readable skill table."""
     lines = [f"# Skill Library ({len(skills)})", ""]

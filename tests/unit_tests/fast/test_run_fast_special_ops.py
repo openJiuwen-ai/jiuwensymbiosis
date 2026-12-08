@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from jiuwensymbiosis.agent.fast.sequence import special_ops_for_capabilities
 from jiuwensymbiosis.agent.run import _resolve_fast_special_ops
 
 
@@ -36,7 +37,7 @@ def _env(
 
 
 # ---------------------------------------------------------------- eye-in-hand
-_EYE_IN_HAND_CAPS = frozenset({"motion.servo", "vision.detection", "vision.eye_in_hand"})
+_EYE_IN_HAND_CAPS = frozenset({"motion.servo", "vision.detection"})
 
 
 def test_eye_in_hand_only_api_sink_enables_track_detect():
@@ -61,12 +62,19 @@ def test_eye_in_hand_no_sink_disables_tracking():
     assert _resolve_fast_special_ops(env.capabilities, api, env) == frozenset()
 
 
-def test_servo_and_detection_without_mount_marker_disables_tracking():
-    # vision.eye_in_hand is required; servo + detection alone do not authorize track_detect.
+def test_servo_and_detection_without_mount_marker_enables_track_detect():
+    """Servo plus detection, and no eye-to-hand marker, authorizes track_detect.
+
+    The landed runner gate does not require ``vision.eye_in_hand``. This used to
+    assert the opposite, from the distill branch's old gate.
+    """
     caps = frozenset({"motion.servo", "vision.detection"})
     api = _api(has_servo_to_tip=True)
     env = _env(caps=caps, has_servo_to_flange=True)
-    assert _resolve_fast_special_ops(caps, api, env) == frozenset()
+    assert "vision.eye_in_hand" not in caps
+    assert "vision.eye_in_hand" not in _EYE_IN_HAND_CAPS
+    assert _resolve_fast_special_ops(caps, api, env) == frozenset({"track_detect"})
+    assert special_ops_for_capabilities(caps) == frozenset({"track_detect"})
 
 
 def test_eye_in_hand_missing_get_pose_disables_tracking():
@@ -126,3 +134,14 @@ def test_enabled_switch_is_the_default():
     assert _resolve_fast_special_ops(env.capabilities, api, env) == _resolve_fast_special_ops(
         env.capabilities, api, env, enabled=True
     )
+
+
+def test_capability_rule_withholds_track_detect_on_eye_to_hand():
+    """Caps alone: binding and the tracking switch are not part of this rule."""
+    eye_in_hand = frozenset({"motion.servo", "vision.detection"})
+    assert special_ops_for_capabilities(eye_in_hand) == frozenset({"track_detect"})
+    so101 = frozenset({"motion.servo", "vision.detection", "vision.eye_to_hand", "grasp.parallel"})
+    assert special_ops_for_capabilities(so101) == frozenset({"track_grasp"})
+    assert special_ops_for_capabilities(so101 | {"grasp.suction"}) == frozenset({"track_grasp"})
+    no_grasp = frozenset({"motion.servo", "vision.detection", "vision.eye_to_hand"})
+    assert special_ops_for_capabilities(no_grasp) == frozenset()

@@ -36,12 +36,7 @@ from typing import Any
 from jiuwensymbiosis.agent.builder import _build_fast_agent, build_robot_agent
 from jiuwensymbiosis.agent.cancel import RunCancelled
 from jiuwensymbiosis.agent.config import RobotAgentConfig
-from jiuwensymbiosis.agent.fast.sequence import (
-    TRACK_DETECT,
-    TRACK_GRASP,
-    TRACK_GRASP_ANY_CAPABILITIES,
-    qualifiers_for,
-)
+from jiuwensymbiosis.agent.fast.sequence import qualifiers_for, special_ops_for_capabilities
 from jiuwensymbiosis.agent.session import RobotSession
 from jiuwensymbiosis.api.state import CONTAINMENT_RELATIONS
 
@@ -367,10 +362,16 @@ def _resolve_fast_special_ops(
 ) -> frozenset[str]:
     """Derive the authorized fast-path special ops from session capabilities.
 
+    Which op the capabilities allow comes from ``special_ops_for_capabilities``.
+    ``vision.eye_to_hand`` authorizes ``track_grasp`` only, and only with a grasp
+    capability. Without that marker, servo plus detection authorizes
+    ``track_detect``.
+
     ``ServoBinding`` needs ``api.get_pose`` plus at least one dispatch sink —
     ``api.servo_to_tip`` OR ``env.servo_to_flange`` (it falls back to the env
     verb). Requiring both would wrongly disable tracking for an adapter that
-    only implements the env sink.
+    only implements the env sink. Binding and the tracking switch are not
+    capabilities; this function applies them on top of the capability rule.
 
     ``enabled`` is the ``RobotAgentConfig.execution.fastagent.tracking.enabled`` switch: when
     False the runner-owned servo ops are withheld regardless of capabilities, so
@@ -378,18 +379,12 @@ def _resolve_fast_special_ops(
     """
     if not enabled:
         return frozenset()
-    has_grasp = bool(set(caps) & set(TRACK_GRASP_ANY_CAPABILITIES))
     binding_available = callable(getattr(api, "get_pose", None)) and (
         callable(getattr(api, "servo_to_tip", None)) or callable(getattr(env, "servo_to_flange", None))
     )
-    if "vision.eye_to_hand" in caps:
-        if {"motion.servo", "vision.detection"} <= caps and has_grasp and binding_available:
-            return frozenset({TRACK_GRASP})
+    if not binding_available:
         return frozenset()
-    # Wrist camera: the distilled skill lists this same marker.
-    if "vision.eye_in_hand" in caps and {"motion.servo", "vision.detection"} <= caps and binding_available:
-        return frozenset({TRACK_DETECT})
-    return frozenset()
+    return special_ops_for_capabilities(caps)
 
 
 def run_fast_task(
@@ -426,6 +421,7 @@ def run_fast_task(
     # Imported lazily so the slow path never pulls in the realtime stack.
     from jiuwensymbiosis.agent.fast import (
         DEFAULT_REGISTRY,
+        RecallPolicy,
         parse_sequence,
         plan_task,
         run_sequence,
@@ -444,6 +440,7 @@ def run_fast_task(
         return {"ok": False, "reason": "no_model_spec", "query": query}
 
     tracking = config.execution.fastagent.tracking
+    recall_cfg = config.execution.fastagent.recall
     # planner_only: this index is BOTH the vocabulary the planner is shown and the
     # allow-list ``parse_sequence`` validates against, so narrowing it here is what
     # actually keeps a bring-up tool out of a plan (a prompt instruction would not).
@@ -501,6 +498,11 @@ def run_fast_task(
         # synchronous behaviour for CLI / tests. Kept in plan_kwargs so the initial
         # plan AND every re-plan are cancellable, not just the first one.
         "cancel_token": cancel_token,
+        "recall": RecallPolicy(
+            enabled=recall_cfg.enabled,
+            k=recall_cfg.k,
+            min_score=recall_cfg.min_score,
+        ),
     }
 
     world = WorldState.snapshot(session)
@@ -527,6 +529,7 @@ def run_fast_task(
 
         The interruption reason goes into the task text so the planner works around
         what went wrong instead of re-deriving the sequence that just stopped fitting.
+        Recall still scores the original ``query``. The note is not part of that text.
 
         The SCENE is re-perceived here, not reused. ``check_reachable`` answers "from where
         the body is standing NOW", and the commonest trigger for a re-plan is that the body
@@ -553,6 +556,7 @@ def run_fast_task(
             f"{query}\n\n（执行中断：{why}。请依据【当前状态】重新规划剩余动作。）",
             world_block=measured.as_prompt_block(),
             world_tokens=sorted(measured.tokens) or None,
+            recall_query=query,
             **fresh_kwargs,
         )
         logger.info("[fast] re-planned at %s-tier → %d steps", again.tier, len(again.sequence))

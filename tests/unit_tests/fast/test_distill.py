@@ -240,8 +240,12 @@ def test_eye_in_hand_fixture_keeps_its_own_distilled_track_detect():
     assert _kept_names([_skill_md(skill)], both) == [skill.name]
 
 
-def test_default_mock_drops_distilled_track_detect():
-    """The default top-down mock has no eye_in_hand, so a distilled track_detect fails its gate."""
+def test_default_mock_authorizes_track_detect_but_drops_the_distilled_skill():
+    """Servo plus detection authorizes the runner op; the distilled skill still needs the marker.
+
+    The landed runner gate does not require ``vision.eye_in_hand``. Distillation
+    still publishes that capability, so the default top-down mock drops the skill.
+    """
     from jiuwensymbiosis.agent.fast.sequence import TRACK_DETECT
     from jiuwensymbiosis.agent.run import _resolve_fast_special_ops
     from jiuwensymbiosis.env.mock import MockArmEnv
@@ -251,7 +255,7 @@ def test_default_mock_drops_distilled_track_detect():
     api = MockApi(env)
     assert "vision.eye_in_hand" not in env.capabilities
     assert "vision.eye_in_hand" not in api.capabilities
-    assert TRACK_DETECT not in _resolve_fast_special_ops(env.capabilities, api, env)
+    assert TRACK_DETECT in _resolve_fast_special_ops(env.capabilities, api, env)
 
     skill = distill_sequence(
         "keep the cup in view",
