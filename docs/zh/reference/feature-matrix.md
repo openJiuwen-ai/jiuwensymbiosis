@@ -103,7 +103,7 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 
 只有场景暴露 `objects` 时，Mock 臂才声明 `simulation.truth`。调用方可以按名称或种类分页查询物体，
 并在同一 `snapshot_id` 下把固定臂基座（authored root，原点、yaw 为 0，基座与世界重合）与实体的
-作者原点（`position_m` 在桌面平面，`position_reference` 为 `authored_origin`）以及几何中心
+authored origin（`position_m` 在桌面平面，`position_reference` 为 `authored_origin`）以及几何中心
 （`center_m`）对照。`frame="base"` 会绕该基座旋转四元数，并重算包围盒和尺寸。快照最多保留 16 份、
 60 秒内有效，`reset` 后立即失效。这三条动作就是上面脚注里的、仅测试使用的 `MockSceneTruthApi`。
 Piper、SO-101、Cruzr 不提供该能力。
