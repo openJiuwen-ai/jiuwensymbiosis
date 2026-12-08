@@ -398,6 +398,35 @@ def close_gripper(api: Any, force_n: float | None = None) -> dict:
     return {"ok": True, "state": "closed"}
 
 
+def _checked_access_name(object_name: Any) -> str | dict:
+    """A usable barrier name, or a failure result. Non-strings are not coerced."""
+    if not isinstance(object_name, str):
+        return {"ok": False, "object_name": "", "state": "closed", "reason": "bad object_name"}
+    name = object_name.strip()
+    if not name:
+        return {"ok": False, "object_name": "", "state": "closed", "reason": "missing object_name"}
+    return name
+
+
+def _fail_closed_access(api: Any, object_name: str) -> dict:
+    """No mechanism is driven. A body that declares the capability overrides this."""
+    del api
+    named = _checked_access_name(object_name)
+    if isinstance(named, dict):
+        return named
+    return {"ok": False, "object_name": named, "state": "closed", "reason": "no mechanism"}
+
+
+def open_access(api: Any, object_name: str) -> dict:
+    """Fail closed. Declaring ``manipulation.access`` means the body overrides this."""
+    return _fail_closed_access(api, object_name)
+
+
+def close_access(api: Any, object_name: str) -> dict:
+    """Fail closed. Declaring ``manipulation.access`` means the body overrides this."""
+    return _fail_closed_access(api, object_name)
+
+
 # =============================================================================
 # Camera
 # =============================================================================

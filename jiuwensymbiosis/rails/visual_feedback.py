@@ -2,7 +2,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
 """VisualFeedbackRail — inject a camera frame back into the agent context after
-each motion / grasp tool call, as a generic openjiuwen rail.
+each motion / grasp / manipulation tool call, as a generic openjiuwen rail.
 
 Two-phase injection (fixes message-ordering bug where injecting in
 ``after_tool_call`` produced ``assistant(tool_calls) → user(image) →
@@ -38,7 +38,7 @@ from jiuwensymbiosis.rails.tool_args import coerce_tool_args
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_TRIGGER_TAGS = frozenset({"motion", "grasp"})
+_DEFAULT_TRIGGER_TAGS = frozenset({"motion", "grasp", "manipulation"})
 _PENDING_KEY = "visual_feedback_pending"
 _INJECTED_KEY = "visual_feedback_injected"
 
@@ -85,7 +85,7 @@ class VisualFeedbackRail(AgentRail):
         session: The ``RobotSession`` (must expose ``.env``).
         watch_tools: Tool *names* that always trigger frame capture, regardless of tags.
         trigger_tags: ``ActionSpec`` tags that trigger capture
-            (default: motion + grasp).
+            (default: motion + grasp + manipulation).
         directive_text: Short instruction appended next to the image.
         max_frames_per_invoke: Cap to avoid context blow-up on long episodes.
             Counts both staged and flushed frames so the two-phase path can't
@@ -203,8 +203,8 @@ class VisualFeedbackRail(AgentRail):
 
         When ``RobotControlTool`` is used, the tool name is ``"robot_control"``
         and the actual action lives in ``tool_args["action"]``.  We unwrap this
-        so that motion / grasp actions dispatched through the single entry point
-        still trigger visual feedback. ``tool_args`` arrives as a JSON string at
+        so that motion / grasp / manipulation actions dispatched through the single
+        entry point still trigger visual feedback. ``tool_args`` arrives as a JSON string at
         callback time, so it goes through the shared coercion first.
         """
         effective_name = tool_name

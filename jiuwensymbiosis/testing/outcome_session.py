@@ -4,9 +4,9 @@
 """In-memory arm session for the outcome CLI and the mock eval suite.
 
 This module ships with the package. It does not import ``tests``. The action
-set matches the gripper and motion methods an outcome sequence actually calls,
-so an installed ``jiuwensymbiosis-outcome --mock`` / ``jiuwensymbiosis-eval``
-can build a session when the tests tree is absent.
+set matches the gripper, motion, and access methods on the test double, so an
+installed ``jiuwensymbiosis-outcome --mock`` / ``jiuwensymbiosis-eval`` can
+build a session when the tests tree is absent.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import numpy as np
 
 from jiuwensymbiosis.api.actions import (
     ANALYZE_SCENE,
+    CLOSE_ACCESS,
     CLOSE_GRIPPER,
     GET_GRASP_INFO_SIMPLE,
     GET_HOME_POSE,
@@ -25,6 +26,7 @@ from jiuwensymbiosis.api.actions import (
     GET_POSE,
     GOTO_XYZR,
     HOME,
+    OPEN_ACCESS,
     OPEN_GRIPPER,
     PIXEL_TO_BASE_XYZ,
     SIM_GET_ENTITY_STATE,
@@ -35,6 +37,16 @@ from jiuwensymbiosis.api.base import BaseRobotApi
 from jiuwensymbiosis.env.mock import MockArmEnv
 
 _LIST_FIELDS = ("entity_id", "name", "kind", "category", "dynamic", "collision")
+
+
+def _access_name(object_name: Any) -> str | dict[str, Any]:
+    """A barrier name, or a failure result. Non-strings are not coerced."""
+    if not isinstance(object_name, str):
+        return {"ok": False, "object_name": "", "state": "closed", "reason": "bad object_name"}
+    name = object_name.strip()
+    if not name:
+        return {"ok": False, "object_name": "", "state": "closed", "reason": "missing object_name"}
+    return name
 
 
 class _MockTruthEnv(MockArmEnv):
@@ -185,6 +197,26 @@ class _OutcomeMockApi(BaseRobotApi):
         self._call_log.append(f"open_gripper({width_mm})")
         self.env.set_suction(False)
         return {"ok": True, "state": "open"}
+
+    @implements(OPEN_ACCESS)
+    def open_access(self, object_name: str) -> dict[str, Any]:
+        self._call_log.append(f"open_access({object_name!r})")
+        named = _access_name(object_name)
+        if isinstance(named, dict):
+            return named
+        self.env.access_open[named] = True
+        return {"ok": True, "object_name": named, "state": "open"}
+
+    @implements(CLOSE_ACCESS)
+    def close_access(self, object_name: str) -> dict[str, Any]:
+        self._call_log.append(f"close_access({object_name!r})")
+        named = _access_name(object_name)
+        if isinstance(named, dict):
+            return named
+        if self.env.access_open.get(named) is not True:
+            return {"ok": False, "object_name": named, "state": "closed", "reason": "not open"}
+        self.env.access_open[named] = False
+        return {"ok": True, "object_name": named, "state": "closed"}
 
     @implements(GET_GRASP_INFO_SIMPLE)
     def get_grasp_info_simple(self, object_name: str) -> dict[str, Any]:
