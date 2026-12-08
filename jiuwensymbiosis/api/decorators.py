@@ -137,6 +137,8 @@ class ActionSpec:
         unknown = set(self.required_params) - set(self.params or ())
         if self.params is not None and unknown:
             raise ValueError(f"action {self.name!r}: required_params {sorted(unknown)} are not in params")
+        if self.opens_access and self.closes_access:
+            raise ValueError(f"action {self.name!r}: opens_access and closes_access are mutually exclusive")
 
     def result_schema(self) -> dict[str, Any]:
         """JSON Schema for ``result``; ``{}`` when the shape is unknown.

@@ -56,8 +56,9 @@ class TestParallelToolCalls:
         [
             ({"motion.cartesian"}, "parallel_tool_calls=True is not allowed"),
             ({"grasp.parallel"}, "grasp"),
+            ({"manipulation.access"}, "manipulation.access"),
         ],
-        ids=["motion", "grasp"],
+        ids=["motion", "grasp", "access"],
     )
     def test_true_with_robot_caps_raises(self, mock_session, tmp_path, monkeypatch, caps, match):
         from jiuwensymbiosis.agent.builder import build_robot_agent
@@ -83,6 +84,7 @@ class TestParallelToolCalls:
             "motion.servo",
             "grasp.paddle",
             "grasp.suction",
+            "manipulation.access",
         ],
     )
     def test_every_motion_or_grasp_cap_blocks_parallel(self, mock_session, tmp_path, monkeypatch, cap):

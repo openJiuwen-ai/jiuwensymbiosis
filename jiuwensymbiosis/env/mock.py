@@ -30,6 +30,7 @@ class MockArmEnv(BaseRobotEnv):
             "grasp.parallel",
             "vision.camera",
             "vision.detection",
+            "manipulation.access",
         }
     )
     name = "mock_arm"
@@ -58,6 +59,8 @@ class MockArmEnv(BaseRobotEnv):
         self._image_hw = image_hw
         self._move_log: list[dict] = []
         self._scene = scene
+        # Test latch only. Empty until open_access; home and reset clear it.
+        self._access_open: dict[str, bool] = {}
 
     # ------------------------------------------------ formal hardware contract
     # z_min_safe / workspace_bounds are plain instance attributes set in
@@ -73,9 +76,10 @@ class MockArmEnv(BaseRobotEnv):
         self._connected = False
 
     def reset(self) -> None:
-        """Reset pose back to home, release suction, clear move log."""
+        """Reset pose back to home, release suction, clear the access latch and move log."""
         self._pose = dict(self._home)
         self._suction = False
+        self._access_open.clear()
         self._move_log.clear()
 
     # ----------------------------------------------------------------- query
@@ -136,9 +140,10 @@ class MockArmEnv(BaseRobotEnv):
         self.move(x, y, z, r)
 
     def home(self) -> None:
-        """Return to the home pose."""
+        """Return to the home pose and clear the test access latch."""
         self._pose = dict(self._home)
         self._move_log.append(dict(self._pose))
+        self._access_open.clear()
 
     def get_flange_pose(self) -> Any:
         """Return the current pose as a flange-frame attr object (tip == flange)."""
@@ -170,3 +175,8 @@ class MockArmEnv(BaseRobotEnv):
     def set_suction(self, on: bool) -> None:
         """Set the simulated suction state."""
         self._suction = bool(on)
+
+    @property
+    def access_open(self) -> dict[str, bool]:
+        """Barrier latch for tests. Empty on construction; cleared by ``home`` and ``reset``."""
+        return self._access_open
