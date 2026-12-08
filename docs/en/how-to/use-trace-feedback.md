@@ -180,7 +180,7 @@ Each cluster produces one proposal, with the template chosen by failure pattern:
 
 **Global post-process**: whenever a `RecoveryRail/recover` event appears among any cluster's examples, append "suggest adding to '## Failure handling': after an action fails, re-run `get_observation` to confirm the end effector is empty and the pose is right before continuing".
 
-`target_skill` is always `<unresolved>` in the first version — traces do not record the active skill name, and a tool_name→skill mapping is unreliable (`goto_xyzr` is shared by many skills); a wrong match is worse than a blank. The skill is decided during human review.
+`target_skill` stays `<unresolved>` unless you pass `--match-skills` to `scripts/analyze_traces.py`. Traces have no current-skill field, and guessing from `tool_name` is unreliable (`goto_xyzr` is shared by several skills). The switch reads skill-load text already stored in `output_summary`: the last segment of `skill_directory`, or a frontmatter `name` when that key is absent. It fills the skill only when one name was loaded before the failure. Several names, or none, stay `<unresolved>` and the candidates are listed on the proposal. The switch is off by default and never edits SKILL.md.
 
 ### 3.7 Report shape
 
@@ -319,7 +319,7 @@ print(render_patch_proposals(proposals))
 - Does **not** hard-code a repair strategy inside DiagnosisRail — it only enriches the evidence the LLM can see.
 - Does **not** write back to production SKILL.md automatically — offline only writes reports.
 - Does **not** read env/config for semantic bucketing (z floor / workspace bounds / joint limits) — the first offline version only does order-of-magnitude buckets decidable from within the trace.
-- Does **not** parse SKILL.md frontmatter — `target_skill` stays `<unresolved>`; skill matching is left for later.
+- Does **not** open SKILL.md on disk and does **not** write it back. `target_skill` stays `<unresolved>` unless `--match-skills` is passed (off by default). That switch only reads `skill_directory` or a frontmatter `name` already present in the trace; a unique load sets the skill, otherwise the proposal stays `<unresolved>` and lists the candidates.
 - Does **not** bring in an LLM/VLM — the first offline version is purely deterministic.
 - Does **not** add a dependency — YAML parsing and Markdown string building both use the stdlib.
 
@@ -333,6 +333,7 @@ print(render_patch_proposals(proposals))
 | `jiuwensymbiosis/trace_feedback/analysis.py` | Offline load/extract/signature/cluster |
 | `jiuwensymbiosis/trace_feedback/report.py` | Offline json/markdown rendering |
 | `jiuwensymbiosis/trace_feedback/patches.py` | Offline SkillPatchProposal |
+| `jiuwensymbiosis/trace_feedback/skill_match.py` | Optional: fill target_skill from skill-load text already in the trace |
 | `scripts/analyze_traces.py` | Offline CLI |
 | [Tracing reference](../reference/tracing.md) | Collection-layer (TraceRail) manual |
 | [Trace Feedback Loop design](../../../design/trace-feedback-loop.md) | Design rationale |

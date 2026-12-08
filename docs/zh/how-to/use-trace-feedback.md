@@ -178,7 +178,7 @@ python scripts/analyze_traces.py --trace path/to/one_trace.json --out /tmp/out
 
 **全局 post-process**：任何 cluster 的 examples 里出现 `RecoveryRail/recover` 事件，都追加「建议在『## 失败处理』补『动作失败后重新 `get_observation` 确认末端空载与位姿再继续』」。
 
-`target_skill` 第一版恒为 `<unresolved>`——trace 不记录激活的 skill 名，且 tool_name→skill 映射不可靠（`goto_xyzr` 多 skill 共用），错配比留空更有害。人审时定 skill。
+`target_skill` 默认仍是 `<unresolved>`。trace 里没有单独的当前技能字段，也不能凭工具名去猜（`goto_xyzr` 好几个技能都会用，猜错比留空更糟）。只有给 `scripts/analyze_traces.py` 加上 `--match-skills` 时，才读取各步 `output_summary` 里已经写下的技能加载记录：优先用 `skill_directory` 的最后一段，没有再看正文里的 frontmatter `name`。同一次失败前面只有一个技能才写入；有多个，或者根本没有记录，就保持 `<unresolved>`，并把候选写在建议里。这个开关默认关闭，也不会改 SKILL.md。
 
 ### 3.7 报告长什么样
 
@@ -317,7 +317,7 @@ print(render_patch_proposals(proposals))
 - **不**在 DiagnosisRail 内硬编码修复策略——它只增强 LLM 可见证据。
 - **不**自动写回生产 SKILL.md——离线只写 reports。
 - **不**读 env/config 做语义分桶（z floor / workspace bounds / joint limits）——离线第一版只做 trace 内可定的数量级桶。
-- **不**解析 SKILL.md frontmatter——`target_skill` 恒 `<unresolved>`，skill 匹配留后续。
+- **不**打开磁盘上的 SKILL.md，也**不**写回。`target_skill` 默认是 `<unresolved>`。`--match-skills`（默认关闭）只读 trace 里已有的 `skill_directory` 或 frontmatter `name`；证据唯一才填上技能名，否则保持 `<unresolved>` 并列出候选。
 - **不**引 LLM/VLM——离线第一版纯确定性。
 - **不**引新依赖——yaml 解析 / markdown 拼字符串都用 stdlib。
 
@@ -331,6 +331,7 @@ print(render_patch_proposals(proposals))
 | `jiuwensymbiosis/trace_feedback/analysis.py` | 离线 load/extract/signature/cluster |
 | `jiuwensymbiosis/trace_feedback/report.py` | 离线 json/markdown 渲染 |
 | `jiuwensymbiosis/trace_feedback/patches.py` | 离线 SkillPatchProposal |
+| `jiuwensymbiosis/trace_feedback/skill_match.py` | 可选：用 trace 里的技能加载记录填写 target_skill |
 | `scripts/analyze_traces.py` | 离线 CLI |
 | [执行轨迹参考](../reference/tracing.md) | 采集层（TraceRail）手册 |
 | [Trace Feedback Loop 设计](../../../design/trace-feedback-loop.md) | 设计原理 |
