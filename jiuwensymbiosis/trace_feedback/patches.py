@@ -5,8 +5,9 @@
 
 ``design/trace-feedback-loop.md``: turn ``FailureCluster``s into
 human-review SKILL.md patch proposals. First pass is deterministic — no LLM,
-no SKILL.md parsing. ``target_skill`` is always ``"<unresolved>"``; skill
-matching is deferred to a later phase.
+no SKILL.md parsing. ``target_skill`` starts as ``UNRESOLVED_TARGET``. Optional
+skill matching (``skill_match.apply_skill_matches``, CLI ``--match-skills``)
+is the only writer that may replace it; this module does not.
 
 Two non-obvious invariants:
 
@@ -29,10 +30,12 @@ from typing import Literal
 
 from jiuwensymbiosis.trace_feedback.analysis import FailureCluster, FailureEvidence, FailureSignature
 
+UNRESOLVED_TARGET = "<unresolved>"
+UNRESOLVED_TARGET_RISK = "target_skill 未自动确定，需人审确认目标 SKILL.md。"
 _VISION_TOOLS = frozenset({"analyze_scene", "get_grasp_info_simple", "pixel_to_base_xyz"})
 _RISKS = (
     "建议基于聚类证据，未在真实硬件验证。",
-    "target_skill 未自动确定，需人审确认目标 SKILL.md。",
+    UNRESOLVED_TARGET_RISK,
 )
 _VALIDATION = ("人审修改后，用 `pytest -m integration` 或 `--mock` demo 复现原失败场景，确认不再触发。",)
 
@@ -59,7 +62,7 @@ def _proposal_for(c: FailureCluster) -> SkillPatchProposal:
     main = _append_recovery_advice(main, c.examples)
     pattern_desc = _pattern_description(c.signature)
     return SkillPatchProposal(
-        target_skill="<unresolved>",
+        target_skill=UNRESOLVED_TARGET,
         summary=f"{c.count} 次 {pattern_desc}，建议人审定 skill 后改 SKILL.md。",
         evidence_signatures=[c.signature],
         examples=list(c.examples[:2]),

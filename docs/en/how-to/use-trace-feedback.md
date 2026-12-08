@@ -138,6 +138,7 @@ Output lands in the `--out` directory (default `reports/trace_feedback/latest`).
 | `--out <DIR>` | `reports/trace_feedback/latest` | Output directory |
 | `--min-cluster-size <N>` | `3` | Minimum cluster size; anything smaller is not reported |
 | `--context-steps <N>` | `2` | Context steps kept around a failed step (evidence `before/after_context`) |
+| `--match-skills` | off | Fill `target_skill` from successful `skill_tool` load records; only when every failure in the cluster agrees on one unique skill, otherwise keep `<unresolved>` |
 
 ### 3.4 Exit codes
 
@@ -180,7 +181,9 @@ Each cluster produces one proposal, with the template chosen by failure pattern:
 
 **Global post-process**: whenever a `RecoveryRail/recover` event appears among any cluster's examples, append "suggest adding to '## Failure handling': after an action fails, re-run `get_observation` to confirm the end effector is empty and the pose is right before continuing".
 
-`target_skill` stays `<unresolved>` unless you pass `--match-skills` to `scripts/analyze_traces.py`. Traces have no current-skill field, and guessing from `tool_name` is unreliable (`goto_xyzr` is shared by several skills). The switch reads skill-load text already stored in `output_summary`: the last segment of `skill_directory`, or a frontmatter `name` when that key is absent. It fills the skill only when one name was loaded before the failure. Several names, or none, stay `<unresolved>` and the candidates are listed on the proposal. The switch is off by default and never edits SKILL.md.
+`target_skill` stays `<unresolved>` unless you pass `--match-skills` to `scripts/analyze_traces.py`. Traces have no current-skill field, and guessing from `tool_name` is unreliable (`goto_xyzr` is shared by several skills). The switch reads load records already stored on **successful** `skill_tool` steps: the last segment of structured `data.skill_directory` (JSON-decoded, including Windows / `\uXXXX` paths), or a frontmatter `name:` inside a `---` block (optional quotes allowed) when that key is absent. `name:` / `skill_directory` in any other tool's output is not a load. It fills the skill only when **every** failure in the cluster (not just the at-most-three report examples) agrees on one unique skill. Missing evidence on some samples, different skills across samples, or several skills loaded before one failure all stay `<unresolved>`, with risk text that matches the reason — a single candidate is not described as "more than one skill". The switch is off by default and never edits SKILL.md.
+
+`FailureSignature.skill_hint` stays empty: clustering remains skill-blind. `--match-skills` writes only `SkillPatchProposal.target_skill`, so `failure_clusters.json` and `skill_patch_proposals.md` are not the same field.
 
 ### 3.7 Report shape
 
@@ -294,6 +297,7 @@ from jiuwensymbiosis.trace_feedback import (
     extract_failure_evidence,
     cluster_failures,
     propose_skill_patches,
+    apply_skill_matches,
 )
 from jiuwensymbiosis.trace_feedback.report import (
     render_failure_report,
@@ -305,7 +309,8 @@ paths = sorted(Path("~/.jiuwensymbiosis/piper_workspace/traces").expanduser().gl
 corpus = load_trace_corpus(paths)                       # load (bad JSON is skipped, never raised)
 evidence = extract_failure_evidence(corpus, context_steps=2)  # extract failed steps
 clusters = cluster_failures(evidence, min_size=2)       # cluster
-proposals = propose_skill_patches(clusters)             # generate suggestions
+proposals = propose_skill_patches(clusters)             # generate suggestions (target still <unresolved>)
+proposals = apply_skill_matches(proposals, clusters, corpus, evidence)  # optional: fill target_skill
 
 print(render_failure_report(clusters, corpus=corpus))
 print(render_patch_proposals(proposals))
@@ -319,7 +324,7 @@ print(render_patch_proposals(proposals))
 - Does **not** hard-code a repair strategy inside DiagnosisRail — it only enriches the evidence the LLM can see.
 - Does **not** write back to production SKILL.md automatically — offline only writes reports.
 - Does **not** read env/config for semantic bucketing (z floor / workspace bounds / joint limits) — the first offline version only does order-of-magnitude buckets decidable from within the trace.
-- Does **not** open SKILL.md on disk and does **not** write it back. `target_skill` stays `<unresolved>` unless `--match-skills` is passed (off by default). That switch only reads `skill_directory` or a frontmatter `name` already present in the trace; a unique load sets the skill, otherwise the proposal stays `<unresolved>` and lists the candidates.
+- Does **not** open SKILL.md on disk and does **not** write it back. `target_skill` stays `<unresolved>` unless `--match-skills` is passed (off by default). That switch only reads `skill_directory` or a `---` frontmatter `name` on a successful `skill_tool` step; it fills the skill only when every failure in the cluster agrees on one unique name, otherwise the proposal stays `<unresolved>` and lists candidates by reason. It does not write `skill_hint`.
 - Does **not** bring in an LLM/VLM — the first offline version is purely deterministic.
 - Does **not** add a dependency — YAML parsing and Markdown string building both use the stdlib.
 

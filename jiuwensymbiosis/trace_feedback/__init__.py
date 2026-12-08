@@ -20,6 +20,7 @@ from jiuwensymbiosis.trace_feedback.analysis import (
     load_trace_corpus,
 )
 from jiuwensymbiosis.trace_feedback.patches import SkillPatchProposal, propose_skill_patches
+from jiuwensymbiosis.trace_feedback.skill_match import apply_skill_matches
 
 __all__ = [
     "TraceRecord",
@@ -33,4 +34,5 @@ __all__ = [
     "build_failure_signature",
     "cluster_failures",
     "propose_skill_patches",
+    "apply_skill_matches",
 ]

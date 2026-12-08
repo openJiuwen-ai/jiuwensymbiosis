@@ -13,6 +13,7 @@ from jiuwensymbiosis.trace_feedback import (
     extract_failure_evidence,
     load_trace_corpus,
 )
+from jiuwensymbiosis.trace_feedback.analysis import is_failed_entry
 from tests.unit_tests.trace_feedback.conftest import (
     make_entry,
     make_trace,
@@ -79,6 +80,12 @@ class TestExtractEvidence:
         p = write_trace(make_trace([make_entry(1, success=True, error="weird")]))
         evs = extract_failure_evidence(load_trace_corpus([p]))
         assert len(evs) == 1
+
+    def test_blank_error_counts_as_failed(self, write_trace):
+        p = write_trace(make_trace([make_entry(1, success=True, error="   ")]))
+        evs = extract_failure_evidence(load_trace_corpus([p]))
+        assert len(evs) == 1
+        assert is_failed_entry({"success": True, "error": "   "})
 
     def test_missing_success_defaults_true_not_failed(self, write_trace):
         # A stale/hand-written trace without `success` must not be misread as failed.
@@ -187,6 +194,7 @@ class TestBuildSignature:
         assert dict(sig.param_bucket)["object_name"] == "long/sha=46222d86"
 
     def test_skill_hint_none_first_pass(self):
+        # Optional --match-skills writes SkillPatchProposal.target_skill, not skill_hint.
         ev = _failed_evidence()
         assert build_failure_signature(ev).skill_hint is None
 

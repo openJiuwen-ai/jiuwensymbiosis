@@ -22,9 +22,9 @@
   - ``failure_report.md`` — 人读的失败报告
   - ``skill_patch_proposals.md`` — 人审用 SKILL.md 补丁建议
 
-``--match-skills`` 默认关闭。打开后，才根据 trace 里已有的技能加载记录
-填写建议的 target_skill；证据不唯一或没有记录时仍是 ``<unresolved>``。
-不修改 SKILL.md。
+``--match-skills`` 默认关闭。打开后，才根据成功 ``skill_tool`` 步骤里已有的
+技能加载记录填写建议的 target_skill；该 cluster 全部失败都同意同一个唯一
+技能才写入，否则仍是 ``<unresolved>``。不修改 SKILL.md，也不写 ``skill_hint``。
 
 退出码:
 
@@ -72,7 +72,8 @@ def run(
     Returns a process exit code (0 success, 1 no valid traces). Pure I/O at the
     edges (read JSON, write reports); analysis is delegated to ``trace_feedback``.
     ``match_skills`` defaults off. When set, skill names are taken only from
-    load evidence already stored in the trace.
+    successful ``skill_tool`` load evidence already stored in the trace, using
+    the full evidence list rather than report-capped cluster examples.
     """
     if not trace_paths:
         logger.error("未提供任何 trace 路径")
@@ -87,7 +88,7 @@ def run(
     if match_skills:
         from jiuwensymbiosis.trace_feedback.skill_match import apply_skill_matches
 
-        proposals = apply_skill_matches(proposals, clusters, corpus)
+        proposals = apply_skill_matches(proposals, clusters, corpus, evidence)
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
