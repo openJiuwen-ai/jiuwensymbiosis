@@ -37,6 +37,10 @@ agent:
       parallel_tool_calls: false
     fastagent:
       max_replans: 2
+      recall:
+        enabled: true
+        k: 8
+        min_score: 0.005
       tracking:
         enabled: true
         detect_hz: 5.0
@@ -119,6 +123,18 @@ Unknown fields, invalid types and out-of-range values are rejected. Disabled mod
 | `stepagent.system_prompt` | `null` | Override the stepagent system prompt; null uses the built-in prompt; not passed to the fast compiler |
 | `stepagent.parallel_tool_calls` | `false` | Parallel stepagent tool calls; incompatible with tracing and subject to builder motion-capability checks |
 | `fastagent.max_replans` | `2` | Maximum runtime replans, integer ≥0; zero disables replanning |
+
+### Skill recall `execution.fastagent.recall`
+
+Lexical score is the best field coverage `|Q ∩ F| / |F|` over name, description (or the first body paragraph when the description is empty), requires, provides, and capabilities. `|F|` is that field's token count, so a longer query does not dilute every skill by the same factor. An exact normalised name adds 100, a name contained in the query adds 50, and a query contained in the name adds 40. `min_score` is a floor on that total. It is not a percentage of the query tokens.
+
+The planner cuts only after the capability gate, and only when recall is enabled and the gated library is larger than `k`. A smaller library, and `enabled: false`, pass the gated library through whole, including skills under the floor. `jiuwensymbiosis-skills --recall` always prints a shortlist; `enabled: false` does not turn that command off. With `--config`, the command uses this block's `k` and `min_score` and the same capability gate. Without `--config` it ranks the whole registry.
+
+| Field | Default | Meaning and constraints |
+|---|---|---|
+| `enabled` | `true` | `false` leaves the capability-gated library uncut. Integer and string values are rejected |
+| `k` | `8` | Shortlist cap once the gated library is larger than `k`. Integer ≥ 1. `k <= 0` fails at load; it does not mean "never use skills" |
+| `min_score` | `0.005` | Floor on the coverage above. About one shared token on a field of up to ~200 tokens. Finite and ≥ 0. Name bonuses count toward it |
 
 ### Tracking execution `execution.fastagent.tracking`
 

@@ -106,6 +106,7 @@ capabilities = frozenset(
 | `grasp.suction` | 吸盘控制 |
 | `grasp.parallel` | 平行夹爪控制 |
 | `grasp.paddle` | 双夹板夹持 |
+| `manipulation.access` | 打开或关闭屏障（门、抽屉、盖）。声明该能力即声明本体有真实开合机构。泛型默认 fail-closed，不会打开任何东西，必须由本体覆盖 |
 | `vision.camera` | 图像读取 |
 | `vision.depth` | 深度读取 |
 | `vision.detection` | 目标检测 |
@@ -151,7 +152,7 @@ class CruzrApi(BaseRobotApi):
 | `produces_location` | 结果提供后续步骤可使用的位置 |
 | `consumes_location` | 动作隐式读取已有位置缓存；显式 `<bind>.field` 引用另行检查 |
 | `invalidates_locations` | 动作使先前位置失效，例如改变测量坐标关系的底盘运动 |
-| `opens_access` / `closes_access` | 描述打开或关闭通路的效果；校验机制已存在，当前内置动作尚未声明这些效果 |
+| `opens_access` / `closes_access` | 打开或关闭通路。内置 `open_access` / `close_access`（能力 `manipulation.access`）声明这两个效果。本体提供该动作时，门、抽屉或盖子后的目标要先打开再抓。没有实现这两条动作的本体仍走原来的回退 |
 
 共享结果类型位于 `contracts.py`，供 API、感知和运动模块共同使用。`api/` 可以调用 `perception/` 和 `motion/`；后两者不反向导入 API 层。
 
@@ -189,7 +190,7 @@ class CruzrApi(BaseRobotApi):
 
 `planning.reachability` 是派生能力：API 侧提供 `check_reachable`，Env 侧提供 `urdf_path` 和 `arm_chains`。模型计算由 `kinematics/` 支持，包括 URDF 解析、正运动学（FK）、逆运动学（IK）及相关几何检查。计算结论受模型、关节状态和算法假设约束，不等同于运动已经安全完成。
 
-`WorldState` 可为已记录位置添加 `reachable` 判断；无法判断时省略该字段。规划器也使用空间关系 `on` / `under` / `in` / `beside` / `near`，将目标与参照物关联。这些关系描述目标位置关系，本身不意味着机器人已经具备开门、移开障碍等动作。
+`WorldState` 可为已记录位置添加 `reachable` 判断；无法判断时省略该字段。规划器也使用空间关系 `on` / `under` / `in` / `beside` / `near`，将目标与参照物关联。这些关系描述目标位置关系，本身不意味着本体声明了 `manipulation.access`。
 
 <a id="tool-strategies"></a>
 
@@ -240,8 +241,8 @@ Fast path 还要求显式提供 `RobotAgentConfig.model_spec`，用于 HTTP 任�
 
 ![两级规划：技能组合通过校验后执行，否则按条件转入动作组合](../../images/architecture-planning.zh.svg)
 
-1. **技能组合（Tier 1，`compile_sequence`）**：对能力过滤后的技能，选择并展开为平坦动作序列。首次生成即通过校验时，这个编译阶段只需一次 LLM 请求。
-2. **动作组合（Tier 2，`compose_actions`）**：直接根据可用动作及契约生成序列。在三个条件下接管：没有可用技能；Tier 1 返回显式空序列；Tier 1 在修正重试后仍未生成有效序列。
+1. **技能组合（Tier 1，`compile_sequence`）**：对能力过滤后的技能，选择并展开为平坦动作序列。召回发生在能力门之后。`execution.fastagent.recall.enabled: false`，或门后技能数不超过 `recall.k`（默认 8）时，门后的技能整库进入这一步，包括低于下限的技能。超过上限时按任务做词面召回，只把短名单交给模型。分数是字段上最高的技能侧覆盖 `|Q ∩ F| / |F|`，不是查询 token 的重合百分比；默认下限 `min_score` 为 0.005。首次生成即通过校验时，这个编译阶段只需一次 LLM 请求。
+2. **动作组合（Tier 2，`compose_actions`）**：直接根据可用动作及契约生成序列。在这些情况下接管：技能库是空的、能力门把技能全部滤掉、召回没有命中、Tier 1 返回显式空序列，或 Tier 1 在修正重试后仍未生成有效序列。前三种 reason 彼此不同，都不会把非空技能库说成空库。
 3. **序列校验（`parse_sequence`）**：两级生成过程都使用校验器。校验失败会反馈给模型修正；Tier 2 仍无法得到有效序列时报告规划失败。
 
 任务解析、规划重试和运行时重规划可能带来额外模型调用，因此不能将编译阶段的一次请求理解为整个任务只调用一次模型。自动把成功序列保存成新 SKILL.md 尚未实现。
@@ -252,7 +253,7 @@ Fast path 还要求显式提供 `RobotAgentConfig.model_spec`，用于 HTTP 任�
 
 执行器在步骤前检查可观测状态是否与动作要求冲突，以及隐式读取的位置缓存是否已失效。它读取轻量的 `current_tokens` 和执行记忆，不会在每步重新感知整个场景。
 
-触发重新规划时才生成新的 `WorldState.snapshot`，并受 `max_replans` 限制。未报告的状态视为未知，不据此判定冲突。当前实现中，重规划抛错或返回空序列时保留原计划；因此这是一种计划修正机制，不能替代动作安全检查。
+触发重新规划时才生成新的 `WorldState.snapshot`，并受 `max_replans` 限制。交给模型的任务文本会带上执行中断说明；召回只对原始任务打分，因此仅仅拼上这段说明不会改变短名单。未报告的状态视为未知，不据此判定冲突。当前实现中，重规划抛错或返回空序列时保留原计划；因此这是一种计划修正机制，不能替代动作安全检查。
 
 <a id="realtime-servo"></a>
 

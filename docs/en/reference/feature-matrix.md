@@ -31,6 +31,7 @@ Support means that a code path and interface exist; it does not certify every ro
 | Parallel gripper | ✅ Simulated state | ✅ Two-state operation with configured width/effort | ✅ Two-state percentage control with conservative contact detection | — | — |
 | Paddle grasp | — | — | — | ✅ `grasp.paddle` (two plates clamp a face each; force-confirmed) | ✅ `grasp.paddle` (in-memory decision, no measured contact force) |
 | Suction | — | — | — | — | — |
+| Barrier open/close | ✅ Mock latch only (not hardware) | — | — | — | — |
 | RGB | ✅ Synthetic image | ◐ Wrist RealSense | ◐ Desktop RealSense D405 | ✅ Waist + head, dual cameras | ✅ Synthetic image |
 | Depth | ◐ Test scenes can provide it, but `vision.depth` is not advertised | ◐ With camera enabled | ◐ With camera enabled | ✅ Waist RGBD | ✅ Declares `vision.depth`; ray-cast |
 | Open-vocabulary detection | ✅ Test/simulation path | ◐ Camera plus detector service | ◐ Camera plus detector service | ◐ Camera plus detector service | ✅ Name match on the synthetic scene; no detector service |
@@ -66,7 +67,7 @@ found no target.
 
 ## 3. Framework Capability matrix
 
-Capability axes are **orthogonal and freely combinable**: motion (cartesian/joint/servo/base/base_servo/lift/waist/goal/dual_arm), sensing (camera/depth/detection/search/eye_to_hand), end effector (parallel/suction/paddle), and planning (reachability) each stand alone.
+Capability axes are **orthogonal and freely combinable**: motion (cartesian/joint/servo/base/base_servo/lift/waist/goal/dual_arm), sensing (camera/depth/detection/search/eye_to_hand), end effector (parallel/suction/paddle), access (manipulation.access), and planning (reachability) each stand alone.
 
 | Capability | Framework interface | Actions (`ActionSpec`) | MockArm | Piper | SO-101 | Cruzr | Offline Mock dual-arm |
 |---|---|---|---|---|---|---|---|
@@ -83,6 +84,7 @@ Capability axes are **orthogonal and freely combinable**: motion (cartesian/join
 | `grasp.parallel` | `GripperDriver` | `open_gripper`, `close_gripper` | ✅ | ✅ | ✅ | — | — |
 | `grasp.paddle` | Body `dual_arm_grasp` | — (implemented via `dual_arm_grasp`) | — | — | — | ✅ | ✅ |
 | `grasp.suction` | `SuctionDriver` | `activate_suction`, `deactivate_suction` | — | — | — | — | — |
+| `manipulation.access` | No driver. Generic default fails closed (`reason="no mechanism"`); a real body must override. The mock latch is test-only | `open_access`, `close_access` | ✅ | — | — | — | — |
 | `vision.camera` | `grab_rgb`/`grab_calibrated_frame` | `get_image`, `pixel_to_base_xyz` | ✅ | ◐ | ◐ | ✅ | — |
 | `vision.depth` | `grab_calibrated_frame` | — (no standalone action) | — | ◐ | ◐ | ✅ | ✅ |
 | `vision.detection` | Calibrated `CameraFrame` + detector hook + `perception/scene3d` | `get_grasp_info_simple`, `locate_for_grasp`, `locate_for_place`, `analyze_scene`, `locate_target` | ✅ | ◐ | ◐ | ◐ | ✅ |
@@ -110,10 +112,10 @@ The framework fully defines `grasp.suction`, but this repository has no built-in
 | Individual tool mode | ✅ | Optional | Set `execution.stepagent.mode="tool"` in stepagent; each `@implements` method becomes one tool |
 | Code mode | ✅ | Optional | Set `execution.stepagent.mode="code"` in stepagent; provides `InProcessCodeTool` |
 | Hybrid mode | ✅ | `execution.stepagent.mode="hybrid"` | Stepagent provides individual and code tools together |
-| Fastagent skill planning | ◐ | `modules.skills.enabled=True` | The planner reads the skill library directly without `SkillUseRail`; disabling skills selects action composition |
+| Fastagent skill planning | ◐ | `modules.skills.enabled=True` | The planner reads the skill library directly without `SkillUseRail`. After the capability gate, a library larger than `execution.fastagent.recall.k` (default 8) is cut to a length-independent lexical shortlist before Tier 1. A smaller library is passed through whole. `recall.enabled: false` disables the cut. Disabling skills selects action composition |
 | Stepagent skill workflows | ◐ | `modules.skills.enabled=False` | Enabling skills adds `SkillUseRail` and `RobotControlTool` in the single-robot builder |
 | Custom tools/Rails | ✅ | None | Inject through `extra_tools` and `extra_rails` |
-| Parallel tool calls | ◐ | `execution.stepagent.parallel_tool_calls=False` | Only for audited non-motion tools; motion/grasp rejects it, and it cannot run with Trace |
+| Parallel tool calls | ◐ | `execution.stepagent.parallel_tool_calls=False` | Only for audited non-actuation tools; motion, grasp, or manipulation rejects it, and it cannot run with Trace |
 | No-hardware/no-model dry run | ✅ | With `--mock` | `MockArmEnv` + `MockModelClient` (factory `build_mock_model`, Piper only); no CAN, camera, or model endpoint |
 
 `fastagent` requires an explicit `model_spec` for planning. Its executor always registers `robot_control`; disabling `modules.skills.enabled` selects action composition. Use `stepagent` when supplying only `model`.
@@ -167,6 +169,7 @@ Built-in skills include `visual_pick`, `visual_place`, and `transport`. See the 
 | Voice front end | ◐ | Remote uses `.[remote,voice-io]`; ASR defaults to disabled, TTS to null; local FunASR/ChatTTS are explicit options |
 | Hand-eye calibration | ◐ | `pip install -e ".[calib,piper]"` or `.[calib,so101]` |
 | Actions/skills/state introspection | ✅ | `jiuwensymbiosis-actions` / `-skills` / `-state`; `--mock-dual-arm` lists the offline dual-arm contracts |
+| Skill canary | ✅ | `jiuwensymbiosis-canary` |
 | Trace replay | ✅ | `jiuwensymbiosis-replay` |
 | Core tests | ✅ | `pip install -e ".[dev]"`; `make test-core` |
 | GUI tests | ◐ | `pip install -e ".[dev,gui]"`; `make test-gui` |
