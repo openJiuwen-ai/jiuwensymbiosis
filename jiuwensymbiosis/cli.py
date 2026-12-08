@@ -284,6 +284,7 @@ def replay_main(argv: list[str] | None = None) -> int:
 #   jiuwensymbiosis-actions --config <yaml> [--json]
 #   jiuwensymbiosis-actions --vocabulary [--json]     (no config: the shared vocabulary)
 #   jiuwensymbiosis-skills  [--json]
+#   jiuwensymbiosis-skills  --recall TASK [--recall-k N] [--config YAML] [--json]
 #   jiuwensymbiosis-state   --config <yaml> [--json]
 # ---------------------------------------------------------------------------
 def _introspect_parser(prog: str, description: str, *, needs_config: bool) -> argparse.ArgumentParser:
@@ -375,12 +376,52 @@ def actions_main() -> int:
 
 def skills_main() -> int:
     """Console-script entry: print the skill library's planning view."""
-    args = _introspect_parser(
+    parser = _introspect_parser(
         "jiuwensymbiosis-skills", "Print the registered skills and their planning contracts.", needs_config=False
-    ).parse_args()
+    )
+    parser.add_argument(
+        "--config",
+        help="With --recall, use this robot YAML's execution.fastagent.recall settings and the "
+        "planner's capability gate. Ignored without --recall.",
+    )
+    parser.add_argument(
+        "--recall",
+        metavar="TASK",
+        help="Rank registered skills against this task and print the shortlist with scores. No model call.",
+    )
+    parser.add_argument(
+        "--recall-k",
+        type=int,
+        default=None,
+        help="Maximum skills to print with --recall. Defaults to execution.fastagent.recall.k.",
+    )
+    args = parser.parse_args()
+    if args.recall_k is not None and args.recall_k < 1:
+        parser.error("--recall-k must be an integer >= 1")
     with _machine_output(args.json) as out:
         from jiuwensymbiosis import introspect
 
+        if args.recall is not None:
+            from jiuwensymbiosis.agent.fast.recall import RecallPolicy
+
+            try:
+                if args.config:
+                    policy, caps = introspect.recall_context(args.config)
+                else:
+                    policy, caps = RecallPolicy(), None
+                if args.recall_k is not None:
+                    policy = RecallPolicy(
+                        enabled=policy.enabled,
+                        k=args.recall_k,
+                        min_score=policy.min_score,
+                        ranker=policy.ranker,
+                    )
+            except Exception as exc:  # noqa: BLE001 - a bad config is a user error, not a crash
+                logger.error("could not load recall settings from %s: %s", args.config, exc)
+                return 1
+            payload = introspect.recall_view(args.recall, policy=policy, api_capabilities=caps)
+            introspect.emit(payload, introspect.render_skill_recall(payload), as_json=args.json, stream=out)
+            return 0
         skills = introspect.skill_contracts()
         introspect.emit(skills, introspect.render_skills(skills), as_json=args.json, stream=out)
         return 0

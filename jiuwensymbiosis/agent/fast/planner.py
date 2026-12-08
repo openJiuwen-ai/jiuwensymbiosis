@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled, cancellable_call
+from jiuwensymbiosis.agent.fast.recall import RecallPolicy, rank_skills
 from jiuwensymbiosis.agent.fast.sequence import SequenceError, parse_sequence, qualifiers_for
 from jiuwensymbiosis.contracts import SPATIAL_RELATIONS
 
@@ -979,6 +980,13 @@ def compile_sequence(
 # --------------------------------------------------------------------------- #
 # The two-tier loop: try the skill library first, derive from actions if it can't.
 # --------------------------------------------------------------------------- #
+# Why Tier 1 was not offered a library. Kept next to PlanResult, not in recall:
+# an empty library is a planning outcome, not a ranker vocabulary.
+LIBRARY_EMPTY = "skill_library_empty"
+CAPABILITY_GATE_EMPTY = "no_skill_after_capability_gate"
+RECALL_EMPTY = "skill_recall_empty"
+
+
 @dataclass(frozen=True)
 class PlanResult:
     """A compiled sequence plus how it was arrived at.
@@ -987,14 +995,56 @@ class PlanResult:
     it did not and the sequence was derived from the action contracts. ``reason``
     records why Tier 1 was declined — it is what a distiller needs to know that this
     sequence is a candidate new skill. ``skills`` are the candidates Tier 1 was given,
-    not a claim about which it used: selection happens inside the compile call, so
-    the only honest provenance is what passed the capability gate.
+    not a claim about which it used. That list is the capability-gated library when
+    recall is disabled or the gated library is no larger than ``k``, and the lexical
+    shortlist otherwise.
     """
 
     sequence: list[dict[str, Any]]
     tier: str
     skills: tuple[str, ...] = ()
     reason: str = ""
+
+
+@dataclass(frozen=True)
+class _SkillOffer:
+    """Skills actually handed to Tier 1, or the reason there are none."""
+
+    skills: list[dict[str, Any]]
+    reason: str
+
+
+def _offer_skills(
+    recall_text: str,
+    skills_md: Sequence[dict[str, Any]],
+    usable_md: Sequence[dict[str, Any]],
+    *,
+    policy: RecallPolicy,
+) -> _SkillOffer:
+    """Apply the small-library bypass, then lexical recall.
+
+    ``policy.enabled`` false, or ``len(usable_md) <= policy.k``, keeps every skill
+    that passed the capability gate, including ones below ``min_score``. That is
+    what makes a three-skill library behave as it did before recall existed.
+    """
+    if not skills_md:
+        return _SkillOffer([], LIBRARY_EMPTY)
+    if not usable_md:
+        return _SkillOffer([], CAPABILITY_GATE_EMPTY)
+    if not policy.enabled or len(usable_md) <= policy.k:
+        return _SkillOffer(list(usable_md), "")
+    ranker = policy.ranker or rank_skills
+    chosen = [dict(skill) for skill, _score in ranker(recall_text, usable_md, policy=policy)]
+    if not chosen:
+        logger.info("[plan] recall kept nothing from %d skills", len(usable_md))
+        return _SkillOffer([], RECALL_EMPTY)
+    logger.info(
+        "[plan] recall kept %d of %d skills: %s",
+        len(chosen),
+        len(usable_md),
+        [skill.get("name") for skill in chosen],
+    )
+    return _SkillOffer(chosen, "")
 
 
 def plan_task(
@@ -1020,18 +1070,31 @@ def plan_task(
     blocked_access: Mapping[str, str] | None = None,
     thinking_mode: str | None = "disabled",
     cancel_token: CancelToken | None = None,
+    recall: RecallPolicy | None = None,
+    recall_query: str | None = None,
 ) -> PlanResult:
     """Plan a task with the skill library first, falling back to the action contracts.
 
     Tier 1 (``compile_sequence``) picks skills and expands them in **one** inference,
     so the common path is a single LLM round trip — the second tier costs nothing
-    until it is actually needed. Tier 2 (``compose_actions``) then derives a sequence
-    from the action contracts alone, and takes over on exactly three **decidable**
-    conditions — never on the model's own say-so mid-compile:
+    until it is actually needed. The model is shown ``query``. Recall scores
+    ``recall_query`` when that argument is given, and ``query`` otherwise. A replan
+    should pass the original task as ``recall_query``: the interrupt note stays in
+    ``query`` for the model and is not part of the text that chooses the shortlist.
 
-    1. no skill survives the capability gate;
+    After the capability gate, ``recall`` (default :class:`RecallPolicy`) decides
+    the offer. ``enabled`` false, or a gated library no larger than ``k``, is passed
+    through whole, including skills under ``min_score``. A larger library is cut by
+    :func:`rank_skills` (or ``recall.ranker``). Tier 2 (``compose_actions``) then
+    derives a sequence from the action contracts alone. It takes over on decidable
+    conditions only — never on the model's own say-so mid-compile:
+
+    1. there is nothing to offer Tier 1: the library is empty
+       (``skill_library_empty``), the capability gate removed every skill
+       (``no_skill_after_capability_gate``), or recall kept nothing
+       (``skill_recall_empty``);
     2. Tier 1 answers with an explicit empty sequence (it was told to, when nothing
-       in the library fits);
+       in the offered skills fits);
     3. Tier 1 exhausts its correction retries — which includes the case where the
        chosen skills' pre-conditions cannot hold from ``world_tokens``, since
        ``parse_sequence`` rejects the expansion and feeds that back.
@@ -1042,6 +1105,7 @@ def plan_task(
     Raises:
         RuntimeError: if Tier 2 also fails to produce a valid sequence.
     """
+    policy = RecallPolicy() if recall is None else recall
     common = {
         "allowed_ops": allowed_ops,
         "special_ops": special_ops,
@@ -1062,14 +1126,20 @@ def plan_task(
         "cancel_token": cancel_token,
     }
     usable_md = _filter_skills_md_by_capability(skills_md, api_capabilities)
+    offered = _offer_skills(
+        query if recall_query is None else recall_query,
+        skills_md,
+        usable_md,
+        policy=policy,
+    )
 
-    reason = "skill_library_empty"
-    if usable_md:
-        names = tuple(s["name"] for s in usable_md)
+    reason = offered.reason
+    if offered.skills:
+        names = tuple(str(skill["name"]) for skill in offered.skills)
         try:
             raw = compile_sequence(
                 query,
-                skills_md=usable_md,
+                skills_md=offered.skills,
                 action_vocab=sorted(action_index),
                 action_sigs=action_sigs,
                 action_index=action_index,

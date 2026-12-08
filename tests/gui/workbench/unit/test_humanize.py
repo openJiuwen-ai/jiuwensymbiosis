@@ -47,7 +47,15 @@ def test_narration_is_a_sentence():
 def test_frame_after_tools_contains_motion_and_grasp():
     assert "goto_xyzr" in humanize.FRAME_AFTER_TOOLS
     assert "close_gripper" in humanize.FRAME_AFTER_TOOLS
+    assert "open_access" in humanize.FRAME_AFTER_TOOLS
+    assert "close_access" in humanize.FRAME_AFTER_TOOLS
     assert "get_pose" not in humanize.FRAME_AFTER_TOOLS
+
+
+def test_access_actions_use_short_labels():
+    assert humanize.friendly_label("open_access") == "打开屏障"
+    assert humanize.friendly_label("close_access") == "关闭屏障"
+    assert humanize.friendly_label("robot_control", {"action": "open_access", "params": {}}) == "打开屏障"
 
 
 def test_unwrap_parses_json_string_tool_args():
