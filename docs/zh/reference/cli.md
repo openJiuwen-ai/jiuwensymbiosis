@@ -41,9 +41,12 @@ piper-pick-demo --config PATH [--query TEXT | --voice ...] [--mock]
 
 ```bash
 jiuwensymbiosis-replay TRACE_JSON [--open] [--text]
+jiuwensymbiosis-replay TRACE_JSON --compare OTHER.json [--json]
 ```
 
 默认生成自包含 HTML 回放并打印路径；`--open` 生成后自动用默认浏览器打开；`--text` 输出终端时间线。
+
+`--compare OTHER.json` 不生成回放，按工具名对齐两条 trace，标出只在一边出现的步骤，以及两边都有但成功与否、错误或参数不同的步骤。两条一致退出 0，有差异退出 2，文件读不了或格式不对退出 1。加上 `--json` 时把机器可读结果打到标准输出。单条回放成功仍是 0。命令行参数写错时 argparse 也会以 2 退出，那时打印的是用法说明，不是对比报告。
 
 ## jiuwensymbiosis-gui
 

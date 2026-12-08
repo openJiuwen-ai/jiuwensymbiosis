@@ -41,10 +41,13 @@ Back-compat alias pointing at the same generic `run_task.py` (`jiuwensymbiosis-r
 
 ```bash
 jiuwensymbiosis-replay TRACE_JSON [--open] [--text]
+jiuwensymbiosis-replay TRACE_JSON --compare OTHER.json [--json]
 ```
 
 Renders a self-contained HTML replay by default and prints its path; `--open` additionally launches the HTML in the
 default browser; `--text` outputs a terminal timeline.
+
+`--compare OTHER.json` does not render a replay. It aligns the two traces by tool name and marks steps that appear on only one side, plus paired steps whose success, error, or parameters differ. Exit 0 when they agree, 2 when they differ, and 1 when a file cannot be read or is not a trace. `--json` writes the machine-readable report to stdout. A single-trace replay still exits 0 on success. A malformed flag still makes argparse exit 2; that prints usage text, not a diff report.
 
 ## jiuwensymbiosis-gui
 
