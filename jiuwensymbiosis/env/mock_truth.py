@@ -58,12 +58,16 @@ class MockSceneTruth:
         self._snapshots.clear()
 
     def advance(self, dt: float = _MOCK_DT_S) -> None:
-        """Count one mock physics step. Queries reuse the current counter.
+        """Count one command. ``sim_time`` accumulates this ``dt``.
 
-        ``sim_time`` is ``step * dt``. Default mock dt is 1 second per motion.
+        The default is 1 second per step. Queries do not advance. Each
+        ``move``, ``home``, and ``servo_to_flange`` call is one command,
+        including every tick of a real-time servo loop.
         """
+        if isinstance(dt, bool) or not isinstance(dt, (int, float)) or not math.isfinite(dt) or dt <= 0:
+            raise ValueError("dt_must_be_positive_finite")
         self._step += 1
-        self._sim_time = self._step * dt
+        self._sim_time += dt
 
     def query(self, operation: str, params: dict | None = None) -> dict:
         params = params or {}

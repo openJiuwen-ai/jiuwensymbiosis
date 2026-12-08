@@ -113,7 +113,11 @@ at the origin, yaw 0, so base coincides with world) with an entity's authored or
 (`position_m` on the table plane, `position_reference` is `authored_origin`) and geometric
 center (`center_m`). `frame="base"` rotates the quaternion and recomputes bounds and size
 about that root. At most 16 snapshots are kept, each for 60 seconds, and `reset` drops them
-immediately. The three actions are the tests-only `MockSceneTruthApi` noted above; Piper,
+immediately. The mock has no integrator: each `move`, `home`, and `servo_to_flange` call counts
+as one step, and `sim_time` accumulates that step's `dt` (default 1 second). Queries do not
+advance the clock, and `reset` zeroes it. A real-time servo loop calls `servo_to_flange` on
+every tick, so `step` / `sim_time` count commands, not wall-clock time. The three actions are
+the tests-only `MockSceneTruthApi` noted above; Piper,
 SO-101, and Cruzr do not provide this capability.
 
 ## 4. Execution and tool strategy matrix

@@ -105,7 +105,10 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 并在同一 `snapshot_id` 下把固定臂基座（authored root，原点、yaw 为 0，基座与世界重合）与实体的
 authored origin（`position_m` 在桌面平面，`position_reference` 为 `authored_origin`）以及几何中心
 （`center_m`）对照。`frame="base"` 会绕该基座旋转四元数，并重算包围盒和尺寸。快照最多保留 16 份、
-60 秒内有效，`reset` 后立即失效。这三条动作就是上面脚注里的、仅测试使用的 `MockSceneTruthApi`。
+60 秒内有效，`reset` 后立即失效。Mock 没有积分器：`move`、`home`、`servo_to_flange` 每次调用记一步，
+`sim_time` 累加该步的 `dt`（默认 1 秒）；查询不推进，`reset` 清零。实时伺服循环每个 tick 都会调用
+`servo_to_flange`，所以这里的 `step` / `sim_time` 计的是命令次数，不是墙钟时间。
+这三条动作就是上面脚注里的、仅测试使用的 `MockSceneTruthApi`。
 Piper、SO-101、Cruzr 不提供该能力。
 
 ## 4. 执行与工具策略矩阵

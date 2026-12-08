@@ -150,6 +150,51 @@ class TestThreeQueries:
         assert again["step"] == after_servo["step"]
         assert again["sim_time"] == pytest.approx(after_servo["sim_time"])
 
+    def test_advance_accumulates_dt_and_rejects_bad_dt(self):
+        env, api = _armed()
+        env._truth.advance()
+        env._truth.advance(0.5)
+        state = api.sim_get_robot_state()
+        assert state["step"] == 2
+        assert state["sim_time"] == pytest.approx(1.5)
+        with pytest.raises(ValueError):
+            env._truth.advance(0)
+        with pytest.raises(ValueError):
+            env._truth.advance(-1)
+        with pytest.raises(ValueError):
+            env._truth.advance(float("nan"))
+        held = api.sim_get_robot_state()
+        assert held["step"] == 2
+        assert held["sim_time"] == pytest.approx(1.5)
+
+    def test_home_counts_one_command(self):
+        env, api = _armed()
+        before = api.sim_get_robot_state()
+        env.home()
+        after = api.sim_get_robot_state()
+        assert after["step"] == before["step"] + 1
+        assert after["sim_time"] == pytest.approx(before["sim_time"] + 1.0)
+
+    def test_reset_zeroes_step_and_sim_time(self):
+        env, api = _armed()
+        env.move(100.0, 0.0, 250.0, 0.0)
+        env.reset()
+        fresh = api.sim_get_robot_state()
+        assert fresh["step"] == 0
+        assert fresh["sim_time"] == pytest.approx(0.0)
+
+    def test_each_servo_tick_counts_one_command(self):
+        env, api = _armed()
+        before = api.sim_get_robot_state()
+        env.servo_to_flange({"x": 110.0, "y": 0.0, "z": 250.0, "r": 0.0})
+        mid = api.sim_get_robot_state()
+        assert mid["step"] == before["step"] + 1
+        assert mid["sim_time"] == pytest.approx(before["sim_time"] + 1.0)
+        env.servo_to_flange({"x": 120.0, "y": 0.0, "z": 250.0, "r": 0.0})
+        after = api.sim_get_robot_state()
+        assert after["step"] == mid["step"] + 1
+        assert after["sim_time"] == pytest.approx(mid["sim_time"] + 1.0)
+
     def test_duplicate_names_and_unknown_kind(self):
         _env, api = _armed()
         page = api.sim_list_entities(query="red cup", limit=10)
