@@ -134,15 +134,21 @@ JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT=600 .venv-sim4/bin/python -m jiuwensymbiosis.s
   fail immediately with an error naming the variable; nothing is downloaded and no empty directory is left behind.
   `0` does **not** mean "no limit" — `subprocess` treats it as already expired.
 - **Policy completion goes over HTTP and is not governed by this variable.** Two paths download missing
-  policy files, each with its own 120 s per-connection timeout (`urlopen`), independent of the git budget above:
-  - `--complete <robot>`: Jumper and Microduck behave identically — missing export files are fetched over HTTP,
-    and only when every target file already exists does it degrade to pure verification. It runs **no git
-    command at all**.
+  policy files, each passing its own 120 s value to `urlopen`, independent of the git budget above. That
+  value is a **socket timeout for each individual socket operation**, not a deadline for one connection or
+  one file, so a slow download that keeps making progress can exceed 120 s in total:
+  - `register-robot <robot> --complete`: Jumper and Microduck behave identically — missing targets are
+    fetched over HTTP, and only when every target file already exists does it degrade to pure verification.
+    It runs **no git command at all**. For Jumper the targets are the export files; for Microduck they are
+    the factory policies under `policies/` (weights and manifest) plus the Arena reference bundles.
   - `--fetch microduck`: completing the factory policies is part of the fetch, so this fetch also downloads.
+    Its git phase is still the same six commands and is still bounded by about six times the variable;
+    what the six-times bound does not cover is the total wall-clock time of the fetch, which adds the
+    policy HTTP downloads on top.
 
   By contrast, `--fetch jumper` runs only the six git commands above and issues no HTTP download of its own.
   The "about six times" worst case therefore describes the git phase only — it does not cover `--complete`
-  or `--fetch microduck`.
+  or the policy download that `--fetch microduck` performs.
 
 Refresh the workbench, select MuJoCo and the robot, choose RGB-only observation, configure a
 model and enable Agent control. The [Jumper](#jumper-control) and [Microduck](#microduck-control)

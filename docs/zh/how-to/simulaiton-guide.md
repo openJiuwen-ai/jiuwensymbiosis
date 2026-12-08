@@ -127,14 +127,18 @@ JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT=600 .venv-sim4/bin/python -m jiuwensymbiosis.s
   `rev-parse` 共 6 条），不是整个 `--fetch` 的总预算；这 6 条全部超时才是约 6 倍该值。
 - 取值须为正数秒数；写成 `120s`、`2m`、`0`、负数或非有限值时命令立即失败并报出变量名，
   不会开始下载，也不会留下空目录。`0` **不表示**不限时——`subprocess` 会把它当作已到期。
-- **策略补全走 HTTP，不受该变量控制。** 以下两条路径会下载缺失的策略文件，每条连接用自己的
-  120 秒超时（`urlopen`），与上面的 git 预算互不相干：
-  - `--complete <robot>`：`jumper` 与 `microduck` 行为一致，为缺失的导出文件发起 HTTP 下载；
-    只有目标文件**都已存在**时才退化为纯校验。它**一条 git 命令都不跑**。
+- **策略补全走 HTTP，不受该变量控制。** 以下两条路径会下载缺失的策略文件，各自给 `urlopen` 传自己的
+  120 秒，与上面的 git 预算互不相干。该值是**单次 socket 操作的超时**，不是单条连接或单个文件的
+  总时限——只要数据持续流动，慢速下载的总耗时可超过 120 秒：
+  - `register-robot <robot> --complete`：`jumper` 与 `microduck` 行为一致，为缺失的目标发起 HTTP 下载；
+    只有目标文件**都已存在**时才退化为纯校验。它**一条 git 命令都不跑**。`jumper` 下载的是导出文件，
+    `microduck` 下载的是 `policies/` 下的出厂策略（权重与清单）以及 Arena 参考包。
   - `--fetch microduck`：下载完成后会自动补全出厂策略，所以这一条 fetch 也会联网下载。
+    它的 git 阶段仍是同样的 6 条命令、仍受约 6 倍该值约束；6 倍上界覆盖不到的是整个 fetch 的总耗时，
+    那部分还要再加上策略的 HTTP 下载。
 
   反之，`--fetch jumper` 只跑上面那 6 条 git 命令，自身不发起任何 HTTP 下载。
-  所以“约 6 倍该值”只对 git 阶段成立，对 `--complete` 与 `--fetch microduck` 不成立。
+  所以“约 6 倍该值”只对 git 阶段成立，对 `--complete` 以及 `--fetch microduck` 的策略下载不成立。
 
 | 来源 | 固定版本 | 校验与许可 |
 |---|---|---|

@@ -108,7 +108,7 @@ def _asset_git_timeout() -> float:
 
 
 def _git_failure(
-    cause: subprocess.SubprocessError,
+    cause: subprocess.SubprocessError | OSError,
     label: str,
     timeout: float,
     body: str,
@@ -118,11 +118,10 @@ def _git_failure(
 
     Both helpers below build their message here so the two paths cannot drift.
     The reward is not "unhandled becomes handled": the CLI already catches
-    ``SubprocessError``. It is that the raw message quotes the temp checkout and
-    omits the variable, so a stuck fetch reads as "network hung" without saying
-    what to change.
+    ``SubprocessError`` and ``OSError``. It is that the raw message quotes the
+    temp checkout and omits the variable, so a stuck fetch reads as "network
+    hung" without saying what to change.
     """
-    context = f"{label} for {body} ({revision[:12]})"
     if isinstance(cause, subprocess.TimeoutExpired):
         return AssetError(
             f"{label} timed out after {timeout:g}s for {body} ({revision[:12]}); "
@@ -130,14 +129,45 @@ def _git_failure(
         )
     if isinstance(cause, subprocess.CalledProcessError):
         return AssetError(f"{label} failed with exit {cause.returncode} for {body} ({revision[:12]})")
-    return AssetError(f"{context} failed: {cause}")
+    if isinstance(cause, OSError):
+        # git can vanish or become unexecutable between ``shutil.which`` and the
+        # spawn. Name the file and the operation; the bare OS text does not say
+        # which command of the six broke.
+        detail = cause.strerror or type(cause).__name__
+        return AssetError(f"{label} could not be run for {body} ({revision[:12]}): {detail}")
+    # Any other SubprocessError. Kept for safety even though the two helpers
+    # narrow their ``except`` clauses; see the type of ``cause`` above.
+    return AssetError(f"{label} failed for {body} ({revision[:12]})")
+
+
+def _git_spawn_options() -> dict[str, object]:
+    """Detach git from our process group so forked helpers are not reparented to us.
+
+    ``subprocess.run(timeout=...)`` only kills the direct child. ``git fetch``
+    forks ``git-remote-https`` / ``index-pack``, and on POSIX those survive the
+    direct child's death. Running each command in its own session keeps that
+    collateral sub-tree out of our own group. The helpers are still orphaned
+    rather than reaped -- ``subprocess.run`` does not expose the child pid on the
+    timeout path -- so this narrows the blast radius instead of eliminating it.
+    """
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
 
 
 def _run_git(args: list[str], executable: str, timeout: float, body: str, revision: str, *, label: str) -> None:
     """Run one git command, streaming its output and mapping failures onto ``AssetError``."""
     try:
-        subprocess.run([executable, *args], check=True, stdout=sys.stderr, timeout=timeout)
-    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
+        subprocess.run(  # noqa: S603 - fixed argv, executable resolved via shutil.which
+            [executable, *args],
+            check=True,
+            stdout=sys.stderr,
+            timeout=timeout,
+            **_git_spawn_options(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise _git_failure(exc, label, timeout, body, revision) from exc
+    except (subprocess.SubprocessError, OSError) as exc:
         raise _git_failure(exc, label, timeout, body, revision) from exc
 
 
@@ -152,9 +182,44 @@ def _run_git_output(
 ) -> str:
     """Run one git command and return its stdout, mapping failures the same way."""
     try:
-        return subprocess.check_output([executable, *args], text=True, timeout=timeout).strip()
-    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
+        return subprocess.check_output(  # noqa: S603 - fixed argv, resolved executable
+            [executable, *args],
+            text=True,
+            timeout=timeout,
+            **_git_spawn_options(),
+        ).strip()
+    except subprocess.TimeoutExpired as exc:
         raise _git_failure(exc, label, timeout, body, revision) from exc
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise _git_failure(exc, label, timeout, body, revision) from exc
+
+
+def _publish_checkout(checkout: Path, destination: Path) -> None:
+    """Move the finished checkout onto the placeholder directory.
+
+    ``destination`` was created empty by ``fetch_assets`` to reserve the name. POSIX
+    ``rename`` replaces an empty directory, so it succeeds as-is. Windows raises
+    ``FileExistsError``/``WinError 183`` even for an empty target, so the placeholder
+    is removed only on that failure and the rename retried once. Doing the ``rmdir``
+    unconditionally would reopen the window the placeholder exists to close: on POSIX
+    a concurrent writer's empty directory would be silently replaced.
+    """
+    try:
+        checkout.rename(destination)
+        return
+    except OSError:
+        if os.name != "nt":
+            raise
+    # Windows only. The placeholder must still be the empty directory we created;
+    # if anything was written into it, refuse rather than delete someone's files.
+    try:
+        destination.rmdir()
+    except OSError as exc:
+        raise AssetError(f"Cannot publish assets to a non-empty destination: {destination}") from exc
+    try:
+        checkout.rename(destination)
+    except OSError as exc:
+        raise AssetError(f"Cannot move downloaded assets into place: {destination}") from exc
 
 
 def fetch_assets(body: str, destination: Path) -> None:
@@ -217,13 +282,10 @@ def fetch_assets(body: str, destination: Path) -> None:
                 verify_digest(path, entry["sha256"])
             for _, _, relative, digest in jumper_export_files():
                 verify_digest(checkout / relative, digest)
-        # mkdir reserves the name, protecting a destination created during the download.
+        # mkdir reserves the name, protecting against a destination created while
+        # the download was in flight.
         destination.mkdir()
-        # POSIX lets rename() replace an empty directory, Windows raises WinError 183
-        # instead, which made --fetch fail on every Windows host. Drop the placeholder
-        # right before the move; rename still refuses to clobber a real destination.
-        destination.rmdir()
-        checkout.rename(destination)
+        _publish_checkout(checkout, destination)
 
 
 def register_robot(body: str, source: Path, home: Path | None = None) -> dict[str, str]:
