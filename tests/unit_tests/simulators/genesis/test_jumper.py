@@ -261,6 +261,26 @@ def test_fetch_rev_parse_timeout_reaches_cli_json_contract(tmp_path, monkeypatch
     error = json.loads(capsys.readouterr().err)["error"]
     assert "git rev-parse timed out" in error
     assert robot_assets.TIMEOUT_ENV in error
+    # 子串断言钉不住完整文案：逐项断言，避免前缀被改短仍能通过。
+    assert "git rev-parse timed out after 120s" in error
+    assert str(tmp_path / "robot") not in error
+
+
+def test_fetch_rev_parse_timeout_keeps_asset_error_as_cause(tmp_path, monkeypatch):
+    """要让调用方能顺着 __cause__ 拿到原始 TimeoutExpired，而不是只剩一段文案。"""
+
+    from jiuwensymbiosis.simulators.assets import robot_assets
+
+    _stub_git_phase(tmp_path, monkeypatch)
+    trigger = subprocess.TimeoutExpired(["git", "rev-parse"], 120)
+
+    def check_output(command, **kwargs):
+        raise trigger
+
+    monkeypatch.setattr(robot_assets.subprocess, "check_output", check_output)
+    with pytest.raises(robot_assets.AssetError) as excinfo:
+        robot_assets.fetch_assets("jumper", tmp_path / "robot")
+    assert excinfo.value.__cause__ is trigger
 
 
 def test_fetch_rev_parse_exit_reaches_cli_json_contract(tmp_path, monkeypatch, capsys):
