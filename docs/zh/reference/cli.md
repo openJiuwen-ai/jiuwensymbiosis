@@ -82,9 +82,12 @@ jiuwensymbiosis-calibrate-hand-eye --replay STATION_ARCHIVE [--config RUNTIME_YA
 jiuwensymbiosis-actions --vocabulary [--json]                       # 共享动作词表（无机器人）
 jiuwensymbiosis-actions --config configs/cruzr/cruzr.yaml [--json]  # 门控到一个本体的动作词表
 jiuwensymbiosis-skills  [--json]                                    # 技能库 + 契约
+jiuwensymbiosis-skills  --recall "任务描述" [--recall-k N] [--config YAML] [--json]  # 按任务词面召回技能，打印名字和分数
 jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # 实时世界状态（会连接硬件）
 ```
 
-这三者是规划器 / 编码智能体读取的机器可读视图（见[架构指南：两级自主规划](../explanation/architecture.md#two-tier-planning)）：一个动作是什么、一条技能有什么前置条件、当前世界都在哪个位置。
+这三者是规划器 / 编码智能体读取的机器可读视图（见[架构指南：两级自主规划](../explanation/architecture.md#two-tier-planning)）：一个动作是什么、一条技能有什么前置条件、当前世界都在哪个位置。`--recall` 不调用模型，按任务文本给已注册技能打词面分，并打印选中的名字和分数。文本是表头 `# recalled skills (n)` 下面的制表符分隔 `name`、`score`、`description`。`--json` 打印由这三个字段组成的 JSON 数组。成功时退出码为 0，打出 0 条时也是 0。
+
+不带 `--config` 时，`--recall` 用默认下限和 `k`（`execution.fastagent.recall`，默认 `k` 为 8、`min_score` 为 0.005）给整个注册库排名，不套能力门，并且总会按 `k` 截断，小库不会整库透传。`--recall-k` 覆盖 `k`，必须是 ≥ 1 的整数，更小的值退出码为 2。带 `--config` 时，采用该文件里的 `recall.k` 和 `recall.min_score`（`--recall-k` 仍可覆盖 `k`），并套用与规划器相同的能力门。`recall.enabled: false` 只让规划器不再截断；`--recall` 仍会打印。只带 `--config`、不带 `--recall` 时，这份配置被忽略。规划器看到的是能力门之后的库，并且在 recall 关闭或门后技能数不超过 `k` 时不截断。
 
 带 `--json` 时 stdout 只有 JSON 文档，导入期、运行期日志以及会话托管子进程的输出都写到 stderr，因此 `jiuwensymbiosis-skills --json | jq` 可直接使用。不带 `--json` 时第三方终端日志可能与表格共用 stdout；需要被程序解析时请用 `--json`。

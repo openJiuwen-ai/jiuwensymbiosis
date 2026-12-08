@@ -104,7 +104,7 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 | 独立工具模式 | ✅ | 可选 | stepagent 下设置 `execution.stepagent.mode="tool"`，每个 `@implements` 方法成为一个工具 |
 | 代码模式 | ✅ | 可选 | stepagent 下设置 `execution.stepagent.mode="code"`，提供 `InProcessCodeTool` |
 | Hybrid 模式 | ✅ | `execution.stepagent.mode="hybrid"` | stepagent 同时提供独立工具和代码工具 |
-| fastagent 技能规划 | ◐ | `modules.skills.enabled=True` | 规划器直接读取技能库，不挂载 `SkillUseRail`；关闭后直接组合动作 |
+| fastagent 技能规划 | ◐ | `modules.skills.enabled=True` | 规划器直接读取技能库，不挂载 `SkillUseRail`。能力门之后，技能数大于 `execution.fastagent.recall.k`（默认 8）时先按长度无关的词面分召回再交给 Tier 1；不超过 `k` 时整库进入。`recall.enabled: false` 关闭截断。关闭技能后直接组合动作 |
 | stepagent 技能工作流 | ◐ | `modules.skills.enabled=False` | 单机器人 builder 开启技能后添加 `SkillUseRail` 和 `RobotControlTool` |
 | 自定义工具/Rail | ✅ | 无 | 通过 `extra_tools`、`extra_rails` 注入 |
 | 并行工具调用 | ◐ | `execution.stepagent.parallel_tool_calls=False` | 仅适合审计后的非运动工具；运动/抓取会拒绝，且不能与 Trace 同开 |

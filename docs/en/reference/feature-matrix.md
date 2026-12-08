@@ -109,7 +109,7 @@ The framework fully defines `grasp.suction`, but this repository has no built-in
 | Individual tool mode | ✅ | Optional | Set `execution.stepagent.mode="tool"` in stepagent; each `@implements` method becomes one tool |
 | Code mode | ✅ | Optional | Set `execution.stepagent.mode="code"` in stepagent; provides `InProcessCodeTool` |
 | Hybrid mode | ✅ | `execution.stepagent.mode="hybrid"` | Stepagent provides individual and code tools together |
-| Fastagent skill planning | ◐ | `modules.skills.enabled=True` | The planner reads the skill library directly without `SkillUseRail`; disabling skills selects action composition |
+| Fastagent skill planning | ◐ | `modules.skills.enabled=True` | The planner reads the skill library directly without `SkillUseRail`. After the capability gate, a library larger than `execution.fastagent.recall.k` (default 8) is cut to a length-independent lexical shortlist before Tier 1. A smaller library is passed through whole. `recall.enabled: false` disables the cut. Disabling skills selects action composition |
 | Stepagent skill workflows | ◐ | `modules.skills.enabled=False` | Enabling skills adds `SkillUseRail` and `RobotControlTool` in the single-robot builder |
 | Custom tools/Rails | ✅ | None | Inject through `extra_tools` and `extra_rails` |
 | Parallel tool calls | ◐ | `execution.stepagent.parallel_tool_calls=False` | Only for audited non-motion tools; motion/grasp rejects it, and it cannot run with Trace |
