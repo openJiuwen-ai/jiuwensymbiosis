@@ -10,12 +10,13 @@ group repeated failures into ``FailureCluster``.
 
 Two non-obvious invariants:
 
-- **Failure detection uses a defensive default**: ``entry.get("success", True)
-  is False or bool(entry.get("error"))``. Missing ``success`` defaults to True
-  so a stale/hand-written trace without the field is not misread as all-failed.
-  ``success`` is normally a trustworthy backfilled field (``trace.py`` after
-  ``on_tool_exception``), but the offline tool eats historical and hand-written
-  fixtures, so it cannot assume the field is present.
+- **Failure detection uses a defensive default** (``trace_io.is_failed_entry``):
+  ``entry.get("success", True) is False or bool(entry.get("error"))``. Missing
+  ``success`` defaults to True so a stale/hand-written trace without the field
+  is not misread as all-failed. ``success`` is normally a trustworthy
+  backfilled field (``trace.py`` after ``on_tool_exception``), but the offline
+  tool eats historical and hand-written fixtures, so it cannot assume the field
+  is present. ``--compare`` uses the same predicate.
 - **``FailureSignature`` is the only frozen dataclass**: it is a cluster key and
   must hash. Other records stay mutable and keep their ``list``/``set`` fields
   as-is (matching the design doc) — no tuple/frozenset contortions elsewhere.
@@ -30,9 +31,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from jiuwensymbiosis.trace_io import is_failed_entry, read_trace_json
 from jiuwensymbiosis.utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+# Failure rule lives in trace_io so --compare and this corpus loader cannot drift.
+_is_failed = is_failed_entry
 
 _NUM_RE = re.compile(r"[-+]?\d+\.?\d*")
 
@@ -116,7 +121,7 @@ def load_trace_corpus(paths: list[Path], *, frames_root: Path | None = None) -> 
     for p in paths:
         p = Path(p)
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
+            data = read_trace_json(p)
         except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             logger.warning("trace_feedback: skipping unreadable trace %s: %s", p, exc)
             continue
@@ -152,11 +157,6 @@ def extract_failure_evidence(
             after = [e for e in entries[i + 1: i + 1 + context_steps] if isinstance(e, dict)]  # fmt: skip
             out.append(_to_evidence(rec, entry, cid, before, after))
     return out
-
-
-def _is_failed(entry: dict) -> bool:
-    # Missing success defaults to True — do not misread a stale/hand-written trace.
-    return entry.get("success", True) is False or bool(entry.get("error"))
 
 
 def _to_evidence(

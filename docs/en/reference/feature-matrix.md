@@ -132,6 +132,7 @@ Built-in skills include `visual_pick`, `visual_place`, and `transport`. See the 
 | DiagnosisRail | ◐ | Off | Stepagent only; `modules.diagnosis.enabled=True` and tracing must also be enabled |
 | WARNING+ logs in Trace | ◐ | With Trace | `modules.tracing.capture_loggers` defaults to `jiuwensymbiosis` |
 | Trace HTML/text replay | ✅ | On demand | `jiuwensymbiosis-replay <trace.json>`; default output is self-contained HTML |
+| Trace compare | ✅ | On demand | `jiuwensymbiosis-replay A.json --compare B.json [--json]` |
 | Offline Trace Feedback | ✅ | On demand | `scripts/analyze_traces.py` clusters failures and produces human-review proposals |
 | Central logging | ✅ | INFO + `./logs` | Console plus rotating file; `logging.dir=None` is console-only |
 

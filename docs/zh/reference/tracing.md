@@ -153,5 +153,7 @@ class TraceRail(AgentRail):
 | [jiuwensymbiosis/agent/session.py](../../../jiuwensymbiosis/agent/session.py) | `disconnect` 调 `close()` |
 | [jiuwensymbiosis/rails/safety.py](../../../jiuwensymbiosis/rails/safety.py) / [recovery.py](../../../jiuwensymbiosis/rails/recovery.py) / [visual_feedback.py](../../../jiuwensymbiosis/rails/visual_feedback.py) | 接收 `trace_sink`，推送 Rail 事件 |
 | [jiuwensymbiosis/utils/logging.py](../../../jiuwensymbiosis/utils/logging.py) | `TraceLogHandler`（见[日志指南](../how-to/configure-logging.md)） |
-| [jiuwensymbiosis/cli.py](../../../jiuwensymbiosis/cli.py) | `replay` / `replay_html` / `replay_main`（默认 HTML + 打印可点击路径；`--text` 纯文本） |
+| [jiuwensymbiosis/cli.py](../../../jiuwensymbiosis/cli.py) | `replay` / `replay_html` / `replay_main`（默认 HTML + 打印可点击路径；`--text` 纯文本；`--compare` 对比两条） |
+| [jiuwensymbiosis/trace_diff.py](../../../jiuwensymbiosis/trace_diff.py) | `--compare` 用的两条 trace 对齐（不导入 agent / openjiuwen） |
+| [jiuwensymbiosis/trace_io.py](../../../jiuwensymbiosis/trace_io.py) | 共享的 UTF-8 JSON 读取和失败步判定 |
 | [tests/unit_tests/rails/test_trace.py](../../../tests/unit_tests/rails/test_trace.py) | 单元测试 |

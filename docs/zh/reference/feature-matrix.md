@@ -127,6 +127,7 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 | DiagnosisRail | ◐ | 关 | 仅 stepagent；`modules.diagnosis.enabled=True` 且必须同时开启 Trace |
 | WARNING+ 日志入 Trace | ◐ | 随 Trace | `modules.tracing.capture_loggers` 默认 `jiuwensymbiosis` |
 | Trace HTML/文本回放 | ✅ | 按需 | `jiuwensymbiosis-replay <trace.json>`，默认生成自包含 HTML |
+| Trace 对比 | ✅ | 按需 | `jiuwensymbiosis-replay A.json --compare B.json [--json]` |
 | 离线 Trace Feedback | ✅ | 按需 | `scripts/analyze_traces.py` 聚类失败并生成需人工审核的建议 |
 | 中央日志 | ✅ | INFO + `./logs` | 控制台和轮转文件；`logging.dir=None` 时仅控制台 |
 

@@ -70,14 +70,19 @@ def _load_trace(trace_path: str) -> tuple[dict, Path] | None:
     Shared by the text and HTML replay paths so both surface the same
     "missing / invalid" diagnostics. Errors are logged via the module logger.
     """
+    from jiuwensymbiosis.trace_io import read_trace_json
+
     path = Path(trace_path)
     if not path.is_file():
         logger.error("trace not found: %s", path)
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
+        data = read_trace_json(path)
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
         logger.error("invalid trace JSON: %s", exc)
+        return None
+    if not isinstance(data, dict):
+        logger.error("invalid trace JSON: top level must be an object")
         return None
     return data, path
 
@@ -207,26 +212,27 @@ def replay_html(trace_path: str, *, out=sys.stdout, open_browser: bool = False) 
     return 0
 
 
-def _compare_traces_cli(left: str, right: str, *, as_json: bool) -> int:
-    """Compare two traces. See ``jiuwensymbiosis.agent.trace_diff`` for exit codes.
+def _compare_traces_cli(left: str, right: str, *, as_json: bool, out: TextIO | None = None) -> int:
+    """Compare two traces. See ``jiuwensymbiosis.trace_diff`` for exit codes.
 
-    Importing the agent package can write to stdout, so the import stays inside
-    a redirect. The report itself is printed after stdout is restored. A
-    single-trace replay does not call this function.
+    CLI owns stdout: ``--json`` goes through ``_machine_output`` (fd-level when
+    stdout is the real process stream). The compare library does not import
+    ``jiuwensymbiosis.agent``. A single-trace replay does not call this function.
     """
-    with contextlib.redirect_stdout(sys.stderr):
-        from jiuwensymbiosis.agent.trace_diff import TraceDiffError, compare_traces, render_text
+    with _machine_output(as_json) as stream:
+        target = out if out is not None else stream
+        from jiuwensymbiosis.trace_diff import TraceDiffError, compare_traces, render_text
 
         try:
             report = compare_traces(left, right)
         except TraceDiffError as exc:
             logger.error("%s", exc)
             return 1
-    if as_json:
-        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
-    else:
-        print(render_text(report), end="")
-    return 0 if report.identical else 2
+        if as_json:
+            print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2, allow_nan=False), file=target)
+        else:
+            print(render_text(report), end="", file=target)
+        return 0 if report.identical else 2
 
 
 def replay_main(argv: list[str] | None = None) -> int:
@@ -238,8 +244,9 @@ def replay_main(argv: list[str] | None = None) -> int:
 
     A single trace still exits 0 on success and 1 when the file is missing or
     invalid. ``--compare OTHER.json`` exits 0 when the traces agree, 2 when
-    they differ, and 1 when a file cannot be read. argparse still uses status
-    2 for a bad flag; that overlap is documented on ``trace_diff``.
+    they differ, and 1 when a file cannot be read or is not a trace. argparse
+    still uses status 2 for a bad flag, including ``--compare`` combined with
+    ``--text`` or ``--open``; that overlap is documented on ``trace_diff``.
     """
     parser = argparse.ArgumentParser(
         prog="jiuwensymbiosis-replay",
@@ -259,15 +266,17 @@ def replay_main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--compare",
         metavar="OTHER.json",
-        help="Compare trace_path with another trace and do not render a replay.",
+        help="Compare trace_path with another trace. Cannot be combined with --text or --open.",
     )
     parser.add_argument(
         "--json",
         action="store_true",
-        help="With --compare, write the machine-readable report to stdout.",
+        help="With --compare, write the machine-readable report to stdout. Invalid without --compare.",
     )
     args = parser.parse_args(argv)
     if args.compare:
+        if args.text or args.open:
+            parser.error("--compare cannot be combined with --text or --open")
         return _compare_traces_cli(args.trace_path, args.compare, as_json=args.json)
     if args.json:
         logger.error("--json is only valid together with --compare")

@@ -300,7 +300,7 @@ Rails 由配置和适用能力决定是否启用，各自在不同事件上工�
 
 任务结束时写 JSON 到 `<workspace>/traces/{run_token}.json`；可选帧保存到 `traces/frames/{run_token}/step_NNN.jpg`。`fastagent` 通过显式生命周期事件完成记录与收尾，Session 断开时还会尝试补充收尾。
 
-`jiuwensymbiosis-replay <trace.json>` 默认生成自包含 HTML 回放，`--text` 输出文本时间线。这是执行证据回放，不会重新驱动机器人执行动作。
+`jiuwensymbiosis-replay <trace.json>` 默认生成自包含 HTML 回放，`--text` 输出文本时间线，`--compare OTHER.json` 对比两条已记录的 trace。这是执行证据回放，不会重新驱动机器人执行动作。
 
 字段、配置与序列化规则见[执行轨迹参考](../reference/tracing.md)，样例位于 `examples/sample_trace/`。
 

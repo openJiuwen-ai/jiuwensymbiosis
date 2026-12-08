@@ -301,7 +301,7 @@ Depending on configuration, traces record action names, parameters, result summa
 
 At task completion, JSON is written to `<workspace>/traces/{run_token}.json`; optional frames go to `traces/frames/{run_token}/step_NNN.jpg`. `fastagent` uses explicit lifecycle events for recording and finalization; Session also attempts finalization on disconnect.
 
-`jiuwensymbiosis-replay <trace.json>` generates a self-contained HTML replay by default; `--text` prints a text timeline. It replays execution evidence and does not command the robot to execute the actions again.
+`jiuwensymbiosis-replay <trace.json>` generates a self-contained HTML replay by default; `--text` prints a text timeline. `--compare OTHER.json` aligns two recorded traces. It replays execution evidence and does not command the robot to execute the actions again.
 
 See the [execution trace reference](../reference/tracing.md) for fields, configuration, and serialization rules. Samples are in `examples/sample_trace/`.
 

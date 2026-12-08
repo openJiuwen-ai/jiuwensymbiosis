@@ -17,7 +17,7 @@ see the [Tracing reference](../reference/tracing.md); for the implementation mec
 |------|------|
 | **Structured record** | Per turn: `tool_name` / `input_params` / output summary / `success`/`error` / `duration_s` / `observation` snapshot / Rail events / key logs |
 | **Persistence** | One JSON per invoke written to `<workspace>/traces/`, vision frames to `frames/{run_token}/` |
-| **Replayable** | `jiuwensymbiosis-replay <trace.json>` writes an HTML replay by default. Add `--open` to open it in a browser or `--text` for a terminal timeline |
+| **Replayable** | `jiuwensymbiosis-replay <trace.json>` writes an HTML replay by default. Add `--open` to open it in a browser or `--text` for a terminal timeline. `--compare OTHER.json` aligns two traces |
 | **Zero intrusion** | Changes no `@implements`, no env, and no existing behavior of any other rail |
 | **Off by default** | `modules.tracing.enabled=False`; zero overhead when off, breaking no existing deployment |
 | **Bounded overhead** | `max_entries` / `max_frames` truncate; frame persistence is capped per frame budget |
@@ -129,6 +129,7 @@ events, warnings, and frames.
 ```bash
 jiuwensymbiosis-replay <trace.json>                  # default: generate HTML + print a clickable path (no browser auto-open)
 jiuwensymbiosis-replay <trace.json> --text           # fall back to a plain-text timeline (frames shown as paths only)
+jiuwensymbiosis-replay A.json --compare B.json       # align two traces; add --json for the machine-readable report
 ```
 
 Default behavior: write a **self-contained HTML** (`{run_token}.html`) in the **same directory** as the trace JSON, with
@@ -138,6 +139,8 @@ the directory is not writable it falls back to the system temp directory.
 Add `--open` to launch the generated HTML in your default browser automatically.
 
 `--text` falls back to the original plain-text timeline, printing frames as paths only.
+
+`--compare OTHER.json` does not replay. It reports whether `query`, `robot_name`, `success`, `error`, and `input_params` agree; see the [CLI reference](../reference/cli.md).
 
 Example text-timeline output:
 
