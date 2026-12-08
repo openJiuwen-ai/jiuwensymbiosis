@@ -90,6 +90,8 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 
 新增目标感知/接近和导航动作目前提供契约及共享算法，生产绑定后续接入；现有本体标记
 不代表已支持这些新动作，详见 [RGB-D 绑定前提](robot-api.md#rgb-d-目标定位与接近)。
+离线 Mock 双臂（`tests/mocks/mock_dual_arm`）可以在内存场景里执行 `navigate_to_pose` 和
+`navigate_to_entity`。这不是验收过的真机导航，Cruzr 列的含义也不变。
 
 能力列的 ✅ 表示提供该能力下的动作，不表示实现动作列中的全部动作。Piper 的笛卡尔动作包括 `goto_xyzr`、`move_direction`、`get_pose` 和 `get_home_pose`，其中 `goto_xyzr` 使用标定倾角；完整姿态动作 `goto_pose` 当前由 SO-101 实现。
 

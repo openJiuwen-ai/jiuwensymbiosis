@@ -95,6 +95,9 @@ Capability axes are **orthogonal and freely combinable**: motion (cartesian/join
 The new target and navigation actions are contracts/shared algorithms awaiting production
 bindings; the existing body marks do not claim support for them. See
 [RGB-D binding requirements](robot-api.md#rgb-d-target-location-and-approach).
+The offline mock dual-arm (`tests/mocks/mock_dual_arm`) can run `navigate_to_pose` and
+`navigate_to_entity` on an in-memory scene. That is not accepted real-robot navigation,
+and it does not change the Cruzr column.
 
 A ✅ capability entry means the body provides actions under that capability, not every action in the action column. Piper's Cartesian actions are `goto_xyzr`, `move_direction`, `get_pose`, and `get_home_pose`; `goto_xyzr` uses the calibrated tilt. SO-101 currently implements the full-pose action `goto_pose`.
 

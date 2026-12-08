@@ -37,6 +37,8 @@ from jiuwensymbiosis.api.actions import (
     LOCATE_FOR_GRASP,
     LOCATE_FOR_PLACE,
     NAVIGATE_RELATIVE,
+    NAVIGATE_TO_ENTITY,
+    NAVIGATE_TO_POSE,
     ROTATE_BASE,
     SEARCH_TARGET,
     SET_LIFT_POSE,
@@ -44,6 +46,7 @@ from jiuwensymbiosis.api.actions import (
     implements,
 )
 from jiuwensymbiosis.api.base import BaseRobotApi
+from jiuwensymbiosis.contracts import NavigationResult
 from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
 from jiuwensymbiosis.perception.frame import CameraFrame
 from jiuwensymbiosis.utils.geometry import make_transform
@@ -307,6 +310,18 @@ class MockDualArmApi(BaseRobotApi):
     @implements(NAVIGATE_RELATIVE)
     def navigate_relative(self, dx_m: float, dy_m: float = 0.0, dyaw_rad: float = 0.0) -> dict:
         return defaults.navigate_relative(self, dx_m, dy_m, dyaw_rad)
+
+    @implements(NAVIGATE_TO_POSE)
+    def navigate_to_pose(self, x_m: float, y_m: float, yaw_rad: float) -> NavigationResult:
+        from jiuwensymbiosis.motion.mock_goal_nav import navigate_to_pose
+
+        return navigate_to_pose(self.env, x_m, y_m, yaw_rad)
+
+    @implements(NAVIGATE_TO_ENTITY)
+    def navigate_to_entity(self, entity_id: str, stand_off_m: float = 0.4) -> NavigationResult:
+        from jiuwensymbiosis.motion.mock_goal_nav import navigate_to_entity
+
+        return navigate_to_entity(self.env, entity_id, stand_off_m)
 
     @implements(ROTATE_BASE)
     def rotate_base(self, dyaw_rad: float) -> dict:
