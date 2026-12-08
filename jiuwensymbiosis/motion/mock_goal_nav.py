@@ -31,12 +31,13 @@ YAW_TOLERANCE_RAD = 0.05
 GRID_RESOLUTION_M = 0.05
 _SEGMENT_STEP_M = 0.02
 _SOURCE = "mock_scene"
-_NEIGHBOURS = tuple(
-    (di, dj)
-    for di in (-1, 0, 1)
-    for dj in (-1, 0, 1)
-    if not (di == 0 and dj == 0)
-)
+_NEIGHBOURS = []
+for _di in (-1, 0, 1):
+    for _dj in (-1, 0, 1):
+        if _di == 0 and _dj == 0:
+            continue
+        _NEIGHBOURS.append((_di, _dj))
+_NEIGHBOURS = tuple(_NEIGHBOURS)
 
 
 def disk_blocked(x_m: float, y_m: float, obstacles: list[tuple[float, float, float, float]], radius_m: float) -> bool:
@@ -518,7 +519,14 @@ def _blocked(
     goal_yaw: float,
 ) -> dict[str, Any]:
     logger.debug("mock goal nav stopped before moving: %s", reason)
-    return _finish(env, ok=False, reached=False, settled=False, reason=reason, plan=_empty_plan(radius_m, goal=(goal_x, goal_y, goal_yaw)))
+    return _finish(
+        env,
+        ok=False,
+        reached=False,
+        settled=False,
+        reason=reason,
+        plan=_empty_plan(radius_m, goal=(goal_x, goal_y, goal_yaw)),
+    )
 
 
 def _interrupted(
