@@ -107,23 +107,38 @@ def _asset_git_timeout() -> float:
     return value
 
 
-def _run_git(args: list[str], executable: str, timeout: float, body: str, revision: str, *, label: str) -> None:
-    """Run one git command, mapping subprocess failures onto ``AssetError``.
+def _git_failure(
+    cause: subprocess.SubprocessError,
+    label: str,
+    timeout: float,
+    body: str,
+    revision: str,
+) -> AssetError:
+    """Translate one failed git command into an operator-facing ``AssetError``.
 
-    ``TimeoutExpired`` and ``CalledProcessError`` are not ``AssetError``; without
-    this wrapper the CLI would print a traceback for the very scenario the
-    timeout was added to handle. The message names the variable so an operator
-    can act on it, and keeps the command but not the temp path.
+    Both helpers below build their message here so the two paths cannot drift.
+    The reward is not "unhandled becomes handled": the CLI already catches
+    ``SubprocessError``. It is that the raw message quotes the temp checkout and
+    omits the variable, so a stuck fetch reads as "network hung" without saying
+    what to change.
     """
-    try:
-        subprocess.run([executable, *args], check=True, stdout=sys.stderr, timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
-        raise AssetError(
+    context = f"{label} for {body} ({revision[:12]})"
+    if isinstance(cause, subprocess.TimeoutExpired):
+        return AssetError(
             f"{label} timed out after {timeout:g}s for {body} ({revision[:12]}); "
             f"raise {TIMEOUT_ENV} if the network is slow"
-        ) from exc
-    except subprocess.CalledProcessError as exc:
-        raise AssetError(f"{label} failed with exit {exc.returncode} for {body} ({revision[:12]})") from exc
+        )
+    if isinstance(cause, subprocess.CalledProcessError):
+        return AssetError(f"{label} failed with exit {cause.returncode} for {body} ({revision[:12]})")
+    return AssetError(f"{context} failed: {cause}")
+
+
+def _run_git(args: list[str], executable: str, timeout: float, body: str, revision: str, *, label: str) -> None:
+    """Run one git command, streaming its output and mapping failures onto ``AssetError``."""
+    try:
+        subprocess.run([executable, *args], check=True, stdout=sys.stderr, timeout=timeout)
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
+        raise _git_failure(exc, label, timeout, body, revision) from exc
 
 
 def _run_git_output(
@@ -135,16 +150,11 @@ def _run_git_output(
     *,
     label: str,
 ) -> str:
-    """Run one git command and return its stdout, mapping failures onto ``AssetError``."""
+    """Run one git command and return its stdout, mapping failures the same way."""
     try:
         return subprocess.check_output([executable, *args], text=True, timeout=timeout).strip()
-    except subprocess.TimeoutExpired as exc:
-        raise AssetError(
-            f"{label} timed out after {timeout:g}s for {body} ({revision[:12]}); "
-            f"raise {TIMEOUT_ENV} if the network is slow"
-        ) from exc
-    except subprocess.CalledProcessError as exc:
-        raise AssetError(f"{label} failed with exit {exc.returncode} for {body} ({revision[:12]})") from exc
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
+        raise _git_failure(exc, label, timeout, body, revision) from exc
 
 
 def fetch_assets(body: str, destination: Path) -> None:
@@ -157,8 +167,9 @@ def fetch_assets(body: str, destination: Path) -> None:
     git_executable = shutil.which("git")
     if git_executable is None:
         raise AssetError("Git executable is required to fetch robot assets")
-    # 在创建任何目录之前校验配置：非法值不应留下空的 destination.parent，
-    # 与 test_fetch_requires_git_before_creating_directories 的约定保持一致。
+    # Validate the override before creating any directory: a bad value must not
+    # leave an empty destination.parent behind, which is what
+    # test_fetch_rejects_invalid_git_timeout_before_creating_directories pins.
     git_timeout = _asset_git_timeout()
     url, revision = REVISIONS[body]
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -208,6 +219,10 @@ def fetch_assets(body: str, destination: Path) -> None:
                 verify_digest(checkout / relative, digest)
         # mkdir reserves the name, protecting a destination created during the download.
         destination.mkdir()
+        # POSIX lets rename() replace an empty directory, Windows raises WinError 183
+        # instead, which made --fetch fail on every Windows host. Drop the placeholder
+        # right before the move; rename still refuses to clobber a real destination.
+        destination.rmdir()
         checkout.rename(destination)
 
 

@@ -234,6 +234,63 @@ def test_fetch_called_process_error_reaches_cli_json_contract(tmp_path, monkeypa
     assert "failed with exit 128" in error
 
 
+def _stub_git_phase(tmp_path, monkeypatch):
+    """让 5 条 run 全部通过，把失败留给 rev-parse，以便单独验证 check_output 分支。"""
+    from jiuwensymbiosis.simulators.assets import robot_assets
+
+    executable = str(tmp_path / "bin" / "git")
+    monkeypatch.delenv(robot_assets.TIMEOUT_ENV, raising=False)
+    monkeypatch.setattr(robot_assets.shutil, "which", lambda name: executable)
+    monkeypatch.setattr(robot_assets.subprocess, "run", lambda command, **kwargs: None)
+    return robot_assets
+
+
+def test_fetch_rev_parse_timeout_reaches_cli_json_contract(tmp_path, monkeypatch, capsys):
+    """rev-parse 超时同样要收成带变量名的 stderr JSON，且标签指向该子命令。"""
+
+    from jiuwensymbiosis.simulators.assets import __main__ as cli
+
+    robot_assets = _stub_git_phase(tmp_path, monkeypatch)
+
+    def check_output(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, kwargs.get("timeout"))
+
+    monkeypatch.setattr(robot_assets.subprocess, "check_output", check_output)
+    assert cli.main(["register-robot", "jumper", "--fetch", "--source", str(tmp_path / "robot")]) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert "git rev-parse timed out" in error
+    assert robot_assets.TIMEOUT_ENV in error
+
+
+def test_fetch_rev_parse_exit_reaches_cli_json_contract(tmp_path, monkeypatch, capsys):
+    """rev-parse 非零退出要报出标签与退出码，不能退化成裸 traceback。"""
+
+    from jiuwensymbiosis.simulators.assets import __main__ as cli
+
+    robot_assets = _stub_git_phase(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        robot_assets.subprocess,
+        "check_output",
+        lambda command, **kwargs: (_ for _ in ()).throw(subprocess.CalledProcessError(1, command)),
+    )
+    assert cli.main(["register-robot", "jumper", "--fetch", "--source", str(tmp_path / "robot")]) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert "git rev-parse failed with exit 1" in error
+
+
+def test_asset_git_timeout_accepts_plain_and_fractional_seconds(monkeypatch):
+    """正整数与带小数秒都要接受；空白要 trim 掉而不是当成非法值。"""
+
+    from jiuwensymbiosis.simulators.assets import robot_assets
+
+    monkeypatch.setenv(robot_assets.TIMEOUT_ENV, "  7.5  ")
+    assert robot_assets._asset_git_timeout() == 7.5
+    monkeypatch.setenv(robot_assets.TIMEOUT_ENV, "600")
+    assert robot_assets._asset_git_timeout() == 600.0
+    monkeypatch.delenv(robot_assets.TIMEOUT_ENV, raising=False)
+    assert robot_assets._asset_git_timeout() == 120.0
+
+
 def test_fetch_uses_resolved_git_and_verifies_downloaded_bundle(tmp_path, monkeypatch):
     from jiuwensymbiosis.simulators.assets import robot_assets
 
