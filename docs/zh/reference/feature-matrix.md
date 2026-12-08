@@ -163,6 +163,7 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 | 语音前端 | ◐ | 远程使用 `.[remote,voice-io]`；ASR 默认 disabled，TTS 默认 null；本地 FunASR/ChatTTS 显式可选 |
 | 手眼标定 | ◐ | `pip install -e ".[calib,piper]"` 或 `.[calib,so101]` |
 | 动作/技能/状态自省 | ✅ | `jiuwensymbiosis-actions` / `-skills` / `-state` |
+| 技能金丝雀校验 | ✅ | `jiuwensymbiosis-canary` |
 | Trace 回放 | ✅ | `jiuwensymbiosis-replay` |
 | 核心测试 | ✅ | `pip install -e ".[dev]"`；`make test-core` |
 | GUI 测试 | ◐ | `pip install -e ".[dev,gui]"`；`make test-gui` |
