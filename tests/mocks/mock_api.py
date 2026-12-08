@@ -9,6 +9,7 @@ from typing import Any
 
 from jiuwensymbiosis.api.actions import (
     ANALYZE_SCENE,
+    CLOSE_ACCESS,
     CLOSE_GRIPPER,
     GET_GRASP_INFO_SIMPLE,
     GET_HOME_POSE,
@@ -16,6 +17,7 @@ from jiuwensymbiosis.api.actions import (
     GET_POSE,
     GOTO_XYZR,
     HOME,
+    OPEN_ACCESS,
     OPEN_GRIPPER,
     PIXEL_TO_BASE_XYZ,
     SIM_GET_ENTITY_STATE,
@@ -25,6 +27,16 @@ from jiuwensymbiosis.api.actions import (
 )
 from jiuwensymbiosis.api.base import BaseRobotApi
 from jiuwensymbiosis.env.mock import MockArmEnv
+
+
+def _access_name(object_name: Any) -> str | dict:
+    """A barrier name, or a failure result. Non-strings are not coerced."""
+    if not isinstance(object_name, str):
+        return {"ok": False, "object_name": "", "state": "closed", "reason": "bad object_name"}
+    name = object_name.strip()
+    if not name:
+        return {"ok": False, "object_name": "", "state": "closed", "reason": "missing object_name"}
+    return name
 
 
 class MockApi(BaseRobotApi):
@@ -109,6 +121,31 @@ class MockApi(BaseRobotApi):
         self._call_log.append("open_gripper")
         self.env.set_suction(False)
         return {"ok": True, "state": "open"}
+
+    @property
+    def access_open(self) -> dict[str, bool]:
+        """The env's test latch. Cleared when the env homes or resets."""
+        return self.env.access_open
+
+    @implements(OPEN_ACCESS)
+    def open_access(self, object_name: str) -> dict:
+        self._call_log.append(f"open_access({object_name!r})")
+        named = _access_name(object_name)
+        if isinstance(named, dict):
+            return named
+        self.env.access_open[named] = True
+        return {"ok": True, "object_name": named, "state": "open"}
+
+    @implements(CLOSE_ACCESS)
+    def close_access(self, object_name: str) -> dict:
+        self._call_log.append(f"close_access({object_name!r})")
+        named = _access_name(object_name)
+        if isinstance(named, dict):
+            return named
+        if self.env.access_open.get(named) is not True:
+            return {"ok": False, "object_name": named, "state": "closed", "reason": "not open"}
+        self.env.access_open[named] = False
+        return {"ok": True, "object_name": named, "state": "closed"}
 
     # -- vision --
     @implements(GET_GRASP_INFO_SIMPLE)

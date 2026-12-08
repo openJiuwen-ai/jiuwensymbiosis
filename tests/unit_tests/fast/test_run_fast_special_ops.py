@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from jiuwensymbiosis.agent.fast.sequence import special_ops_for_capabilities
 from jiuwensymbiosis.agent.run import _resolve_fast_special_ops
 
 
@@ -118,3 +119,14 @@ def test_enabled_switch_is_the_default():
     assert _resolve_fast_special_ops(env.capabilities, api, env) == _resolve_fast_special_ops(
         env.capabilities, api, env, enabled=True
     )
+
+
+def test_capability_rule_withholds_track_detect_on_eye_to_hand():
+    """Caps alone: binding and the tracking switch are not part of this rule."""
+    eye_in_hand = frozenset({"motion.servo", "vision.detection"})
+    assert special_ops_for_capabilities(eye_in_hand) == frozenset({"track_detect"})
+    so101 = frozenset({"motion.servo", "vision.detection", "vision.eye_to_hand", "grasp.parallel"})
+    assert special_ops_for_capabilities(so101) == frozenset({"track_grasp"})
+    assert special_ops_for_capabilities(so101 | {"grasp.suction"}) == frozenset({"track_grasp"})
+    no_grasp = frozenset({"motion.servo", "vision.detection", "vision.eye_to_hand"})
+    assert special_ops_for_capabilities(no_grasp) == frozenset()

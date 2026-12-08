@@ -35,6 +35,7 @@ class MockArmEnv(BaseRobotEnv):
             "grasp.parallel",
             "vision.camera",
             "vision.detection",
+            "manipulation.access",
         }
     )
     name = "mock_arm"
@@ -71,6 +72,8 @@ class MockArmEnv(BaseRobotEnv):
         if scene is not None and getattr(scene, "objects", None) is not None:
             self._truth = MockSceneTruth(scene)
             self.capabilities = frozenset(type(self).capabilities | {"simulation.truth"})
+        # Test latch only. Empty until open_access; home and reset clear it.
+        self._access_open: dict[str, bool] = {}
 
     # ------------------------------------------------ formal hardware contract
     # z_min_safe / workspace_bounds are plain instance attributes set in
@@ -86,13 +89,14 @@ class MockArmEnv(BaseRobotEnv):
         self._connected = False
 
     def reset(self) -> None:
-        """Reset pose back to home, release suction, clear move log.
+        """Reset pose back to home, release suction, clear the access latch and move log.
 
         An attached scene drops its truth snapshots immediately. A later
         query with an old ``snapshot_id`` fails instead of mixing generations.
         """
         self._pose = dict(self._home)
         self._suction = False
+        self._access_open.clear()
         self._move_log.clear()
         if self._truth is not None:
             self._truth.invalidate()
@@ -161,9 +165,10 @@ class MockArmEnv(BaseRobotEnv):
         self.move(x, y, z, r)
 
     def home(self) -> None:
-        """Return to the home pose."""
+        """Return to the home pose and clear the test access latch."""
         self._pose = dict(self._home)
         self._move_log.append(dict(self._pose))
+        self._access_open.clear()
 
     def get_flange_pose(self) -> Any:
         """Return the current pose as a flange-frame attr object (tip == flange)."""
@@ -195,3 +200,8 @@ class MockArmEnv(BaseRobotEnv):
     def set_suction(self, on: bool) -> None:
         """Set the simulated suction state."""
         self._suction = bool(on)
+
+    @property
+    def access_open(self) -> dict[str, bool]:
+        """Barrier latch for tests. Empty on construction; cleared by ``home`` and ``reset``."""
+        return self._access_open

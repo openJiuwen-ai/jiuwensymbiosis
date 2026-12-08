@@ -55,7 +55,59 @@ from jiuwensymbiosis.api.state import (
 # Compound real-time ops implemented by the runner (not raw @implements actions).
 TRACK_DETECT = "track_detect"
 TRACK_GRASP = "track_grasp"
-KNOWN_SPECIAL_OPS = frozenset({TRACK_DETECT, TRACK_GRASP})
+
+
+@dataclass(frozen=True)
+class SpecialOpCaps:
+    """Capability rule for one runner-owned special op.
+
+    ``all_of`` must all be present. A non-empty ``any_of`` needs one member.
+    ``none_of`` must be absent. This is a necessary condition only: a live servo
+    binding (``get_pose`` plus ``servo_to_tip`` or ``servo_to_flange``) and the
+    tracking switch are not capabilities. The runner applies those afterwards.
+    """
+
+    all_of: frozenset[str]
+    any_of: frozenset[str]
+    none_of: frozenset[str]
+
+
+# Eye-to-hand bodies never run track_detect. track_grasp is the only special op
+# on that mount, and only together with a grasp capability.
+SPECIAL_OP_CAPS: dict[str, SpecialOpCaps] = {
+    TRACK_DETECT: SpecialOpCaps(
+        all_of=frozenset({"motion.servo", "vision.detection"}),
+        any_of=frozenset(),
+        none_of=frozenset({"vision.eye_to_hand"}),
+    ),
+    TRACK_GRASP: SpecialOpCaps(
+        all_of=frozenset({"motion.servo", "vision.detection", "vision.eye_to_hand"}),
+        any_of=frozenset({"grasp.parallel", "grasp.suction"}),
+        none_of=frozenset(),
+    ),
+}
+KNOWN_SPECIAL_OPS = frozenset(SPECIAL_OP_CAPS)
+
+
+def special_ops_for_capabilities(caps: Iterable[str]) -> frozenset[str]:
+    """Special ops whose capability rule ``caps`` satisfies.
+
+    Necessary, not sufficient. Callers that also need a servo binding or the
+    tracking switch must apply those after this filter. An eye-to-hand set
+    yields ``track_grasp`` or nothing, never ``track_detect``.
+    """
+    present = frozenset(str(cap) for cap in caps)
+    allowed: set[str] = set()
+    for op, rule in SPECIAL_OP_CAPS.items():
+        if not rule.all_of <= present:
+            continue
+        if rule.any_of and rule.any_of.isdisjoint(present):
+            continue
+        if rule.none_of & present:
+            continue
+        allowed.add(op)
+    return frozenset(allowed)
+
 
 # Fields ``normalize_detection`` synthesises on top of whatever the action returned.
 # They are always addressable, so field checking must not reject them.
@@ -467,7 +519,10 @@ def _parse_loop(
     """
     if not isinstance(loop, dict):
         raise SequenceError(f"step {step_i}: 'loop' must be an object")
-    detect = loop.get("detect") or {}
+    detect = loop.get("detect")
+    if not isinstance(detect, dict):
+        kind = type(detect).__name__
+        raise SequenceError(f"step {step_i}: loop.detect must be an object, got {kind}")
     detect_op = detect.get("op")
     if not isinstance(detect_op, str) or (detect_op not in special_ops and detect_op not in allowed_ops):
         raise SequenceError(f"step {step_i}: loop.detect.op invalid/unknown: {detect_op!r}")

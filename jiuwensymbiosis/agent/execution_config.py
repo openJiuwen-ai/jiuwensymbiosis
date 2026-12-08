@@ -192,3 +192,28 @@ class TrackingConfig:
             raise ValueError(
                 f"TrackingConfig.mask_tracking must be a MaskTrackingConfig, got {type(self.mask_tracking).__name__}."
             )
+
+
+# Lexical skill-recall defaults. They live with the other serializable fast
+# settings so loading a YAML file does not import the planner. The score itself
+# is documented on ``jiuwensymbiosis.agent.fast.recall``.
+DEFAULT_RECALL_K = 8
+DEFAULT_MIN_SCORE = 0.005
+
+
+def check_recall_settings(enabled: bool, k: int, min_score: float) -> None:
+    """Reject settings that are not a real switch, a positive cap, or a finite floor.
+
+    ``k <= 0`` is invalid. It must not be treated as "never use skills"; turn
+    recall off with ``enabled=False`` instead.
+    """
+    if not isinstance(enabled, bool):
+        raise TypeError(f"recall.enabled must be bool, got {enabled!r}")
+    if isinstance(k, bool) or not isinstance(k, int):
+        raise TypeError(f"recall.k must be an int >= 1, got {k!r}")
+    if k < 1:
+        raise ValueError(f"recall.k must be an int >= 1, got {k!r}")
+    if isinstance(min_score, bool) or not isinstance(min_score, (int, float)):
+        raise TypeError(f"recall.min_score must be a finite number >= 0, got {min_score!r}")
+    if not math.isfinite(float(min_score)) or float(min_score) < 0:
+        raise ValueError(f"recall.min_score must be a finite number >= 0, got {min_score!r}")

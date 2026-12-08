@@ -41,7 +41,7 @@ home() -> None
 
 The `capabilities` property is **derived from the specs of the actions a body implements** (each `@implements` contributes its `ActionSpec`'s capability), plus any declared marker-capability class attribute (`motion.servo`, `planning.reachability` — which have no corresponding action). **Implementing an action automatically grants its capability**, and never advertises a capability the body has not got.
 
-The action vocabulary is in `jiuwensymbiosis/api/actions.py`. Each action declares its description, capability gate, parameter names, result shape, `requires`/`provides`/`invalidates`, `opens_access`/`closes_access`, `produces_location`/`consumes_location`/`invalidates_locations`, and `planner_visible`. Generic implementations (one line of delegation to an Env verb) live in `api/defaults.py`, which an adapter takes as needed.
+The action vocabulary is in `jiuwensymbiosis/api/actions.py`. Each action declares its description, capability gate, parameter names, result shape, `requires`/`provides`/`invalidates`, `opens_access`/`closes_access`, `produces_location`/`consumes_location`/`invalidates_locations`, and `planner_visible`. Generic implementations (one line of delegation to an Env verb) live in `api/defaults.py`, which an adapter takes as needed. `open_access` and `close_access` are not in that set: their default fails closed (`reason="no mechanism"`) and a body that declares `manipulation.access` must override it.
 
 ## Known capabilities
 
@@ -67,6 +67,7 @@ The action vocabulary is in `jiuwensymbiosis/api/actions.py`. Each action declar
 - `sorting.command`
 - `speech.tts`
 - `simulation.truth`
+- `manipulation.access` — open or close a barrier (door, drawer, or lid). Declaring it declares a real mechanism; the generic default fails closed (`reason="no mechanism"`) and must be overridden.
 
 The source of truth is `jiuwensymbiosis.env.base.KNOWN_CAPABILITIES`.
 

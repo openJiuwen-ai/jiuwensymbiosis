@@ -41,7 +41,7 @@ home() -> None
 
 `capabilities` 属性**反推自本体实现的动作的 spec**（每个 `@implements` 贡献自己 `ActionSpec` 的能力），再加上声明的 marker 能力类属性（如 `motion.servo`、`planning.reachability`——它们没有对应动作，只能靠属性声明）。**实现哪个动作就自动具备哪个能力**，不会广告本体没有的能力。
 
-动作词表在 `jiuwensymbiosis/api/actions.py`。每条动作声明：描述、能力门、参数名、结果形状、`requires`/`provides`/`invalidates`、`opens_access`/`closes_access`、`produces_location`/`consumes_location`/`invalidates_locations`、`planner_visible`。通用实现（转发 Env 动词就能完成）在 `api/defaults.py`，适配器按需取用。
+动作词表在 `jiuwensymbiosis/api/actions.py`。每条动作声明：描述、能力门、参数名、结果形状、`requires`/`provides`/`invalidates`、`opens_access`/`closes_access`、`produces_location`/`consumes_location`/`invalidates_locations`、`planner_visible`。通用实现（转发 Env 动词就能完成）在 `api/defaults.py`，适配器按需取用。`open_access` 和 `close_access` 不在此列：默认 fail-closed（`reason="no mechanism"`），声明 `manipulation.access` 的本体必须覆盖。
 
 ## 已知 Capability
 
@@ -67,6 +67,7 @@ home() -> None
 - `sorting.command`
 - `speech.tts`
 - `simulation.truth`
+- `manipulation.access` — 打开或关闭屏障（门、抽屉、盖）。声明该能力即声明本体有真实开合机构；泛型默认 fail-closed（`reason="no mechanism"`），必须覆盖。
 
 实际词表以 `jiuwensymbiosis.env.base.KNOWN_CAPABILITIES` 为准。
 
