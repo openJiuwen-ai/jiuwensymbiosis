@@ -59,12 +59,21 @@ _GRASP_REACH_MM = 700.0
 
 @dataclass
 class WorldBox:
-    """One axis-aligned box in the world frame (mm)."""
+    """One axis-aligned box in the world frame (mm).
+
+    ``entity_id`` is the stable identifier ``navigate_to_entity`` accepts. It
+    defaults to ``name`` and is not a case-insensitive alias of the display name.
+    """
 
     name: str
     center_mm: tuple[float, float, float]
     size_mm: tuple[float, float, float]
     color: tuple[int, int, int] = (200, 200, 195)
+    entity_id: str = ""
+
+    def __post_init__(self) -> None:
+        ident = str(self.entity_id).strip()
+        self.entity_id = ident or self.name
 
     def bounds_mm(self) -> tuple[np.ndarray, np.ndarray]:
         c = np.asarray(self.center_mm, dtype=np.float64)
@@ -87,6 +96,8 @@ class MockDualArmEnv(BaseRobotEnv):
 
     Positions are millimetres throughout; only the base-motion verbs speak metres,
     which is the framework's convention (detections mm, base moves m).
+    ``footprint_radius_m`` is a mock-scene field (default 0.55 m, same as
+    ``TargetApproachTuning.body_radius_m``), not a ``BaseRobotEnv`` contract.
     """
 
     capabilities = frozenset(
@@ -114,8 +125,17 @@ class MockDualArmEnv(BaseRobotEnv):
         focal_px: float = 200.0,
         camera_height_mm: float = 800.0,
         camera_pitch_rad: float = 0.5,
+        footprint_radius_m: float = 0.55,
     ) -> None:
+        if (
+            isinstance(footprint_radius_m, bool)
+            or not isinstance(footprint_radius_m, (int, float))
+            or not math.isfinite(footprint_radius_m)
+            or float(footprint_radius_m) <= 0.0
+        ):
+            raise ValueError("footprint_radius_m must be finite and > 0")
         self.boxes = list(boxes)
+        self.footprint_radius_m = float(footprint_radius_m)
         self.base_xy_mm = np.zeros(2, dtype=np.float64)
         self.base_yaw_rad = 0.0
         self.holding_payload = False
@@ -313,15 +333,15 @@ class MockDualArmApi(BaseRobotApi):
 
     @implements(NAVIGATE_TO_POSE)
     def navigate_to_pose(self, x_m: float, y_m: float, yaw_rad: float) -> NavigationResult:
-        from jiuwensymbiosis.motion.mock_goal_nav import navigate_to_pose
+        from tests.mocks.mock_goal_nav import navigate_to_pose
 
-        return navigate_to_pose(self.env, x_m, y_m, yaw_rad)
+        return navigate_to_pose(self.env, x_m, y_m, yaw_rad, footprint_radius_m=self.env.footprint_radius_m)
 
     @implements(NAVIGATE_TO_ENTITY)
     def navigate_to_entity(self, entity_id: str, stand_off_m: float = 0.4) -> NavigationResult:
-        from jiuwensymbiosis.motion.mock_goal_nav import navigate_to_entity
+        from tests.mocks.mock_goal_nav import navigate_to_entity
 
-        return navigate_to_entity(self.env, entity_id, stand_off_m)
+        return navigate_to_entity(self.env, entity_id, stand_off_m, footprint_radius_m=self.env.footprint_radius_m)
 
     @implements(ROTATE_BASE)
     def rotate_base(self, dyaw_rad: float) -> dict:

@@ -131,11 +131,35 @@ can still yield `insufficient_target_clearance`. Preserve that refusal.
 `simulation.truth` gates `sim_list_entities`, `sim_get_robot_state`, and `sim_get_entity_state`;
 these return explicit `simulation_ground_truth` snapshots and are not marker capabilities
 or sensor substitutes. `navigate_to_pose` and `navigate_to_entity` are additional
-`motion.goal` contracts. This layer provides shared contracts/algorithms; production
-Genesis bindings follow separately. The detector factory forwards `required_backend`,
+`motion.goal` contracts; their binding is in [Goal navigation](#goal-navigation). The
+detector factory forwards `required_backend`,
 but backend equality is enforced only when the caller supplies it. GroundingDINO accepts
 decoded `text_labels` or string `labels` aligned with boxes; missing/numeric/misaligned
 labels are service failures, not empty detections or request-caption predictions.
+
+## Goal navigation
+
+`navigate_to_pose(x_m, y_m, yaw_rad)` and `navigate_to_entity(entity_id, stand_off_m=0.4)`
+are `motion.goal` contracts. `contracts.NavigationResult` treats **goal completion and
+measured stopping as separate facts**: `ok` requires `goal_reached` **and** `settled`.
+A production adapter does not inherit these actions from `motion.goal` alone.
+
+### Binding contract
+
+| Binding | Contract |
+|---|---|
+| Obstacle map | A supported-floor / whole-body occupancy source the planner actually uses. Not a `BaseRobotEnv` member. Genesis uses its navigation map; the offline mock uses `MockDualArmEnv.boxes` XY AABBs (`tests/mocks/mock_goal_nav`). Height is ignored on the mock (XY only). |
+| Footprint | Explicit radius, finite and `> 0`. Not `getattr(env, "footprint_radius_m")` on `BaseRobotEnv`. Mock: `MockDualArmEnv.footprint_radius_m`, default **0.55 m** (same as `TargetApproachTuning.body_radius_m` on this body). |
+| `entity_id` | A stable scene-query identifier. Genesis: `sim_list_entities`. Mock: `WorldBox.entity_id` (defaults to `name`); it is not a case-folded display name. |
+| `stand_off_m` | Clearance from object XY bounds to the footprint, **0.1–2.0 m** (Genesis). `0` is invalid; it does not mean “touch the object”. |
+| Base execution | Follow the route with blocking `navigate_relative`, in chunks that respect experimental base limits (Genesis **0.6 m** segments, never a single step `> 1.0 m`). Goal / path length cap **20 m**, at most **64** waypoints. |
+| Stopping | After a successful blocking command the body is expected to be stationary: `settled=True`, `stop_confirmation="measured"`. A command failure / timeout leaves `settled=False`, `stop_confirmation="unknown"`. Missing the waypoint after a successful command is a **stationary miss** (`settled=True`, `ok=False`), not “still moving”. |
+| Result | `source` names the evidence. Genesis: `simulation_ground_truth`. Mock: `mock_scene` — **not** ground truth and **not** a real-robot stop measurement. Mock `stop_confirmation="measured"` means the in-memory pose was applied and the body is already stopped. |
+| Plan | `waypoints`, `goal`, `footprint_radius_m`, position/yaw tolerances; mock also records `max_step_m`. |
+
+Production Genesis bindings live under `simulators/genesis/navigation.py` and
+`navigation_execution.py`. The offline mock lives under `tests/mocks/` and must not
+ship as a `jiuwensymbiosis.motion` module.
 
 ## `@implements(SPEC)`
 

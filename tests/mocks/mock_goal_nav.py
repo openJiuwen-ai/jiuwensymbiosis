@@ -1,18 +1,15 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Goal navigation for the in-memory dual-arm mock.
+"""Offline dual-arm mock goal navigation. Not a production ``motion/`` algorithm.
 
-World boxes are axis-aligned obstacles in the mock scene, expressed in
-millimetres on the body and metres at this boundary. The robot is a disk of
-``footprint_radius_m`` (default 0.35 m). A start or goal the disk cannot occupy
-fails before any motion. A free route is then executed by the body's existing
-``navigate_relative``, which itself does not look at obstacles.
-
-Arrival is the pose read back from the mock. ``settled=True`` with
-``stop_confirmation="measured"`` means that readback landed on the goal and no
-step failed. It is not a real-robot stop measurement, and ``source`` is
-``mock_scene`` rather than ``simulation_ground_truth``.
+The planner takes an explicit obstacle list, footprint radius and step length. The
+wrappers below read those from ``MockDualArmEnv`` (``boxes``, ``footprint_radius_m``);
+they are not ``BaseRobotEnv`` members. Obstacles are axis-aligned XY boxes: height is
+ignored. Arrival is the in-memory pose. ``source`` is ``mock_scene``. A successful
+``navigate_relative`` has already stopped the mock body, so ``settled`` is independent
+of ``goal_reached``. ``stop_confirmation="measured"`` here means that stationary
+readback, not a real-robot or Genesis wheel-odometry stop measurement.
 """
 
 from __future__ import annotations
@@ -25,12 +22,21 @@ from jiuwensymbiosis.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
-DEFAULT_FOOTPRINT_RADIUS_M = 0.35
+# Same default as ``TargetApproachTuning.body_radius_m`` on this mock body.
+DEFAULT_FOOTPRINT_RADIUS_M = 0.55
 POSITION_TOLERANCE_M = 0.05
 YAW_TOLERANCE_RAD = 0.05
 GRID_RESOLUTION_M = 0.05
 _SEGMENT_STEP_M = 0.02
 _SOURCE = "mock_scene"
+MAX_GOAL_DISTANCE_M = 20.0
+MAX_PATH_LENGTH_M = 20.0
+MAX_WAYPOINTS = 64
+EXECUTION_STEP_M = 0.6
+MIN_STAND_OFF_M = 0.1
+MAX_STAND_OFF_M = 2.0
+MAX_GRID_CELLS = 250_000
+MAX_SEGMENT_SAMPLES = 2048
 _NEIGHBOURS = []
 for _di in (-1, 0, 1):
     for _dj in (-1, 0, 1):
@@ -65,7 +71,11 @@ def segment_clear(
 ) -> bool:
     """True when every sample of the disk along the segment stays out of obstacles."""
     length = math.hypot(goal[0] - start[0], goal[1] - start[1])
+    if length > MAX_PATH_LENGTH_M + 1e-9:
+        return False
     steps = max(1, int(math.ceil(length / _SEGMENT_STEP_M)))
+    if steps > MAX_SEGMENT_SAMPLES:
+        return False
     for index in range(steps + 1):
         scale = index / steps
         x_m = start[0] + (goal[0] - start[0]) * scale
@@ -89,24 +99,32 @@ def navigate_to_pose(
     x_m: float,
     y_m: float,
     yaw_rad: float,
+    *,
+    footprint_radius_m: float | None = None,
 ) -> dict[str, Any]:
     """Plan around mock boxes and follow the route with ``navigate_relative``."""
-    radius_m = _radius(env)
     try:
+        radius_m = _footprint(env, footprint_radius_m)
         goal_x = _finite_number(x_m, "x_m")
         goal_y = _finite_number(y_m, "y_m")
         goal_yaw = _finite_number(yaw_rad, "yaw_rad")
-        _finite_number(radius_m, "footprint_radius_m")
     except ValueError as exc:
         logger.debug("mock goal nav rejected the request: %s", exc)
-        return _finish(env, ok=False, reached=False, settled=False, reason="invalid_goal", plan=_empty_plan(radius_m))
-    if radius_m < 0.0:
-        return _finish(env, ok=False, reached=False, settled=False, reason="invalid_goal", plan=_empty_plan(radius_m))
+        return _finish(
+            env,
+            ok=False,
+            reached=False,
+            settled=False,
+            reason="invalid_goal",
+            plan=_empty_plan(DEFAULT_FOOTPRINT_RADIUS_M),
+        )
 
     obstacles = obstacles_from_boxes(list(getattr(env, "boxes", [])))
     start_x, start_y, _start_yaw = _read_pose(env)
     start = (start_x, start_y)
     goal = (goal_x, goal_y)
+    if math.hypot(goal_x - start_x, goal_y - start_y) > MAX_GOAL_DISTANCE_M:
+        return _blocked(env, "goal_too_far", radius_m, goal_x, goal_y, goal_yaw)
     if disk_blocked(start_x, start_y, obstacles, radius_m):
         return _blocked(env, "start_blocked", radius_m, goal_x, goal_y, goal_yaw)
     if disk_blocked(goal_x, goal_y, obstacles, radius_m):
@@ -115,24 +133,49 @@ def navigate_to_pose(
     waypoints = plan_xy_route(start, goal, obstacles, radius_m)
     if waypoints is None:
         return _blocked(env, "no_path", radius_m, goal_x, goal_y, goal_yaw)
+    length = _route_length(start, waypoints)
+    if length > MAX_PATH_LENGTH_M:
+        return _blocked(env, "path_too_long", radius_m, goal_x, goal_y, goal_yaw)
+    waypoints = _split_steps(start, waypoints, EXECUTION_STEP_M)
+    if len(waypoints) > MAX_WAYPOINTS:
+        return _blocked(env, "path_too_complex", radius_m, goal_x, goal_y, goal_yaw)
 
-    plan = _empty_plan(radius_m, waypoints=waypoints, goal=(goal_x, goal_y, goal_yaw))
+    plan = _empty_plan(radius_m, waypoints=waypoints, goal=(goal_x, goal_y, goal_yaw), path_length_m=length)
     for waypoint in waypoints:
         if not _drive_toward(env, waypoint):
-            return _interrupted(env, "navigate_relative_failed", plan, goal_x, goal_y, goal_yaw)
+            return _interrupted(env, "navigate_relative_failed", plan, goal_x, goal_y, goal_yaw, settled=False)
         pose_x, pose_y, _pose_yaw = _read_pose(env)
         if math.hypot(pose_x - waypoint[0], pose_y - waypoint[1]) > POSITION_TOLERANCE_M:
-            return _interrupted(env, "waypoint_error", plan, goal_x, goal_y, goal_yaw)
+            return _interrupted(env, "waypoint_error", plan, goal_x, goal_y, goal_yaw, settled=True)
 
     _pose_x, _pose_y, pose_yaw = _read_pose(env)
     if not _drive_toward(env, None, dyaw_rad=_wrap(goal_yaw - pose_yaw)):
-        return _interrupted(env, "navigate_relative_failed", plan, goal_x, goal_y, goal_yaw)
+        return _interrupted(env, "navigate_relative_failed", plan, goal_x, goal_y, goal_yaw, settled=False)
     return _scored(env, plan, goal_x, goal_y, goal_yaw)
 
 
-def navigate_to_entity(env: Any, entity_id: str, stand_off_m: float = 0.4) -> dict[str, Any]:
-    """Stop outside one named box, facing its centre. Does not grasp or retry."""
-    radius_m = _radius(env)
+def navigate_to_entity(
+    env: Any, entity_id: str, stand_off_m: float = 0.4, *, footprint_radius_m: float | None = None
+) -> dict[str, Any]:
+    """Stop outside one registered box, facing its centre. Does not grasp or retry.
+
+    ``entity_id`` is ``WorldBox.entity_id`` (defaults to ``name``). It is not a
+    case-folded display name and not a Genesis ``sim_list_entities`` id.
+    ``stand_off_m`` is clearance from the box XY bounds to the footprint, in
+    ``[0.1, 2]`` metres; ``0`` is invalid, not "touch the object".
+    """
+    try:
+        radius_m = _footprint(env, footprint_radius_m)
+    except ValueError as exc:
+        logger.debug("mock goal nav rejected the request: %s", exc)
+        return _finish(
+            env,
+            ok=False,
+            reached=False,
+            settled=False,
+            reason="invalid_goal",
+            plan=_empty_plan(DEFAULT_FOOTPRINT_RADIUS_M),
+        )
     if not isinstance(entity_id, str) or not entity_id.strip():
         return _finish(env, ok=False, reached=False, settled=False, reason="unknown_entity", plan=_empty_plan(radius_m))
     try:
@@ -141,13 +184,13 @@ def navigate_to_entity(env: Any, entity_id: str, stand_off_m: float = 0.4) -> di
         return _finish(
             env, ok=False, reached=False, settled=False, reason="invalid_stand_off", plan=_empty_plan(radius_m)
         )
-    if stand_off < 0.0:
+    if not MIN_STAND_OFF_M <= stand_off <= MAX_STAND_OFF_M:
         return _finish(
             env, ok=False, reached=False, settled=False, reason="invalid_stand_off", plan=_empty_plan(radius_m)
         )
 
     boxes = list(getattr(env, "boxes", []))
-    chosen = _box_named(boxes, entity_id)
+    chosen = _box_for_entity(boxes, entity_id)
     if chosen is None:
         return _finish(env, ok=False, reached=False, settled=False, reason="unknown_entity", plan=_empty_plan(radius_m))
 
@@ -165,16 +208,19 @@ def navigate_to_entity(env: Any, entity_id: str, stand_off_m: float = 0.4) -> di
         if route is None:
             continue
         length = _route_length((start_x, start_y), route)
+        if length > MAX_PATH_LENGTH_M:
+            continue
         if best is None or length < best[0]:
             best = (length, candidate)
     if best is None:
         return _finish(env, ok=False, reached=False, settled=False, reason="no_stand_off", plan=_empty_plan(radius_m))
 
     goal_x, goal_y, goal_yaw = best[1]
-    result = navigate_to_pose(env, goal_x, goal_y, goal_yaw)
+    result = navigate_to_pose(env, goal_x, goal_y, goal_yaw, footprint_radius_m=radius_m)
     plan = result.get("plan")
     if isinstance(plan, dict):
-        result["plan"] = {**plan, "entity_id": chosen.name, "stand_off_m": stand_off}
+        ident = str(getattr(chosen, "entity_id", "") or chosen.name)
+        result["plan"] = {**plan, "entity_id": ident, "stand_off_m": stand_off}
     return result
 
 
@@ -205,12 +251,17 @@ def plan_xy_route(
     return _shortcut(points, obstacles, radius_m)
 
 
-def _radius(env: Any) -> float:
-    value = getattr(env, "footprint_radius_m", DEFAULT_FOOTPRINT_RADIUS_M)
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return DEFAULT_FOOTPRINT_RADIUS_M
+def _footprint(env: Any, footprint_radius_m: float | None = None) -> float:
+    if footprint_radius_m is not None:
+        raw = footprint_radius_m
+    elif hasattr(env, "footprint_radius_m"):
+        raw = env.footprint_radius_m
+    else:
+        raw = DEFAULT_FOOTPRINT_RADIUS_M
+    value = _finite_number(raw, "footprint_radius_m")
+    if value <= 0.0:
+        raise ValueError("footprint_radius_m must be > 0")
+    return value
 
 
 def _finite_number(value: Any, label: str) -> float:
@@ -233,10 +284,11 @@ def _wrap(angle: float) -> float:
     return math.atan2(math.sin(angle), math.cos(angle))
 
 
-def _box_named(boxes: list[Any], entity_id: str) -> Any | None:
-    key = entity_id.strip().casefold()
+def _box_for_entity(boxes: list[Any], entity_id: str) -> Any | None:
+    key = entity_id.strip()
     for box in boxes:
-        if str(getattr(box, "name", "")).casefold() == key:
+        ident = str(getattr(box, "entity_id", "") or "").strip()
+        if ident == key:
             return box
     return None
 
@@ -278,6 +330,32 @@ def _route_length(start: tuple[float, float], waypoints: list[tuple[float, float
     return length
 
 
+def _split_steps(
+    start: tuple[float, float],
+    waypoints: list[tuple[float, float]],
+    max_step_m: float,
+) -> list[tuple[float, float]]:
+    """Split a geometric path into legs that fit experimental base step limits."""
+    split: list[tuple[float, float]] = []
+    previous = start
+    for waypoint in waypoints:
+        distance = math.hypot(waypoint[0] - previous[0], waypoint[1] - previous[1])
+        if distance <= 1e-9:
+            previous = waypoint
+            continue
+        count = max(1, int(math.ceil(distance / max_step_m)))
+        for index in range(1, count + 1):
+            scale = index / count
+            split.append(
+                (
+                    previous[0] + (waypoint[0] - previous[0]) * scale,
+                    previous[1] + (waypoint[1] - previous[1]) * scale,
+                )
+            )
+        previous = waypoint
+    return split
+
+
 def _build_grid(
     start: tuple[float, float],
     goal: tuple[float, float],
@@ -297,7 +375,7 @@ def _build_grid(
     resolution = GRID_RESOLUTION_M
     columns = int(math.ceil(width / resolution)) + 1
     rows = int(math.ceil(height / resolution)) + 1
-    if columns * rows > 250_000:
+    if columns * rows > MAX_GRID_CELLS:
         logger.debug("mock goal nav grid is too large (%s x %s)", columns, rows)
         return None
     free: dict[tuple[int, int], tuple[float, float]] = {}
@@ -356,7 +434,7 @@ def _expand(
 ):
     point = _node_point(node, start, goal, free)
     if node[0] == "s":
-        yield from _links_from_point(point, goal, obstacles, radius_m, free, max_distance=GRID_RESOLUTION_M * 3.0)
+        yield from _links_from_point(point, goal, obstacles, radius_m, free)
         return
     column, row = int(node[1]), int(node[2])
     for d_column, d_row in _NEIGHBOURS:
@@ -376,19 +454,10 @@ def _links_from_point(
     obstacles: list[tuple[float, float, float, float]],
     radius_m: float,
     free: dict[tuple[int, int], tuple[float, float]],
-    *,
-    max_distance: float,
 ):
-    linked = False
-    for key, cell in free.items():
-        distance = math.hypot(cell[0] - point[0], cell[1] - point[1])
-        if distance > max_distance:
-            continue
-        if segment_clear(point, cell, obstacles, radius_m):
-            linked = True
-            yield ("c", key[0], key[1]), distance
-    if linked:
-        return
+    """Connect start to every visible free cell (and the goal). Nearby-only linking is incomplete."""
+    if segment_clear(point, goal, obstacles, radius_m):
+        yield ("t",), math.hypot(goal[0] - point[0], goal[1] - point[1])
     for key, cell in free.items():
         if segment_clear(point, cell, obstacles, radius_m):
             yield ("c", key[0], key[1]), math.hypot(cell[0] - point[0], cell[1] - point[1])
@@ -467,14 +536,19 @@ def _empty_plan(
     radius_m: float,
     waypoints: list[tuple[float, float]] | None = None,
     goal: tuple[float, float, float] | None = None,
+    path_length_m: float | None = None,
 ) -> dict[str, Any]:
-    return {
+    plan: dict[str, Any] = {
         "waypoints": [[point[0], point[1]] for point in (waypoints or [])],
         "goal": [goal[0], goal[1], goal[2]] if goal is not None else None,
         "footprint_radius_m": radius_m,
         "position_tolerance_m": POSITION_TOLERANCE_M,
         "yaw_tolerance_rad": YAW_TOLERANCE_RAD,
+        "max_step_m": EXECUTION_STEP_M,
     }
+    if path_length_m is not None:
+        plan["path_length_m"] = path_length_m
+    return plan
 
 
 def _snapshot(env: Any) -> dict[str, float]:
@@ -536,13 +610,15 @@ def _interrupted(
     goal_x: float,
     goal_y: float,
     goal_yaw: float,
+    *,
+    settled: bool,
 ) -> dict[str, Any]:
     pose_x, pose_y, pose_yaw = _read_pose(env)
     return _finish(
         env,
         ok=False,
         reached=False,
-        settled=False,
+        settled=settled,
         reason=reason,
         plan=plan,
         position_error_m=math.hypot(pose_x - goal_x, pose_y - goal_y),
@@ -561,15 +637,15 @@ def _scored(
     position_error = math.hypot(pose_x - goal_x, pose_y - goal_y)
     yaw_error = _wrap(goal_yaw - pose_yaw)
     reached = position_error <= POSITION_TOLERANCE_M and abs(yaw_error) <= YAW_TOLERANCE_RAD
-    # The mock applies the command in memory and the pose above is that readback.
-    # settled stays false when the readback missed the goal.
-    settled = reached
+    # Synchronous mock commands have already stopped the body. Missing the goal
+    # is a stationary miss: settled stays true, matching Genesis waypoint_error.
+    settled = True
     return _finish(
         env,
         ok=reached and settled,
         reached=reached,
         settled=settled,
-        reason="reached" if reached and settled else "goal_not_reached",
+        reason="reached" if reached else "goal_not_reached",
         plan=plan,
         position_error_m=position_error,
         yaw_error_rad=yaw_error,

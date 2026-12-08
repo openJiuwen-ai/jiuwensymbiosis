@@ -123,11 +123,33 @@ ID/时间不能证明缓冲帧新鲜。目标关联额外消费与采集对齐�
 
 `simulation.truth` 门控 `sim_list_entities`、`sim_get_robot_state`、`sim_get_entity_state`，
 返回明确标注 `simulation_ground_truth` 的快照，不是 marker 能力或传感替代品。
-`navigate_to_pose`、`navigate_to_entity` 是另外两项 `motion.goal` 契约。
-本层提供共享契约/算法，Genesis 生产绑定后续接入。检测器工厂会转发 `required_backend`，
+`navigate_to_pose`、`navigate_to_entity` 是另外两项 `motion.goal` 契约，绑定见
+[目标导航](#目标导航)。检测器工厂会转发 `required_backend`，
 但只有调用方显式传值才校验后端一致性。GroundingDINO 接受与框对齐的已解码
 `text_labels` 或字符串 `labels`；缺失、数值或长度不符的标签视为服务失败，不能降级为
 空检测或将请求文本当作预测标签。
+
+## 目标导航
+
+`navigate_to_pose(x_m, y_m, yaw_rad)` 与 `navigate_to_entity(entity_id, stand_off_m=0.4)`
+是 `motion.goal` 契约。`contracts.NavigationResult` 把**到达**和**停稳**分成两个事实：
+`ok` 需要 `goal_reached` **且** `settled`。仅声明 `motion.goal` 不会让适配器自动获得这两项动作。
+
+### 绑定契约
+
+| 绑定 | 契约 |
+|---|---|
+| 障碍图 | 规划器实际使用的可行走/整机包络占用地图，不是 `BaseRobotEnv` 成员。Genesis 用其导航图；离线 Mock 用 `MockDualArmEnv.boxes` 的 XY 包围盒（`tests/mocks/mock_goal_nav`）。Mock 忽略高度（仅 XY）。 |
+| 足迹半径 | 显式半径，有限且 `> 0`。不是在 `BaseRobotEnv` 上 `getattr(env, "footprint_radius_m")`。Mock：`MockDualArmEnv.footprint_radius_m`，默认 **0.55 米**（与该本体 `TargetApproachTuning.body_radius_m` 相同）。 |
+| `entity_id` | 稳定的场景查询 ID。Genesis：`sim_list_entities`。Mock：`WorldBox.entity_id`（缺省为 `name`），不是忽略大小写的显示名。 |
+| `stand_off_m` | 物体 XY 包围盒到足迹的净空，**0.1–2.0 米**（与 Genesis 相同）。`0` 非法，不表示“贴上物体”。 |
+| 底盘执行 | 用阻塞的 `navigate_relative` 跟踪路径，步长遵守实验底盘上限（Genesis **0.6 米**分段，单步不超过 **1.0 米**）。目标/路径长度上限 **20 米**，路点不超过 **64** 个。 |
+| 停车 | 阻塞命令成功后本体应已静止：`settled=True`，`stop_confirmation="measured"`。命令失败/超时：`settled=False`，`stop_confirmation="unknown"`。命令成功但路点偏差是**静止未达**（`settled=True`，`ok=False`），不是“还在动”。 |
+| 结果 | `source` 标明证据来源。Genesis：`simulation_ground_truth`。Mock：`mock_scene`——**不是**仿真真值，也**不是**真机停车测量。Mock 上的 `measured` 表示内存位姿已写入且本体已停。 |
+| 规划 | `waypoints`、`goal`、`footprint_radius_m`、位置/航向容差；Mock 另有 `max_step_m`。 |
+
+Genesis 生产绑定在 `simulators/genesis/navigation.py` 与 `navigation_execution.py`。
+离线 Mock 在 `tests/mocks/`，不得作为 `jiuwensymbiosis.motion` 模块发布。
 
 ## `@implements(SPEC)`
 

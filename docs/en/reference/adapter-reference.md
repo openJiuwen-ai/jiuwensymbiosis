@@ -61,7 +61,8 @@ The `ActionSpec` contract class is defined in `api/decorators.py`, while shared 
 Declaring `manipulation.access` declares that the body has a real open/close mechanism (a door, drawer, or lid) and must override the generic default. `defaults.open_access` / `defaults.close_access` fail closed (`ok=False`, `reason="no mechanism"`) and open nothing. They are not one-line success forwarders. The in-memory latch used by tests lives on the mock, not in `api/defaults.py`.
 
 New RGB-D/goal/simulation contracts do not automatically bind existing adapters.
-See [target approach binding prerequisites](robot-api.md#rgb-d-target-location-and-approach).
+See [target approach binding prerequisites](robot-api.md#rgb-d-target-location-and-approach)
+and [goal navigation binding](robot-api.md#goal-navigation).
 
 The Env manually declares hardware capabilities; the Api **derives** its own from the specs of the actions it implements (plus declared marker-capability class attributes); the effective tool set is their intersection. An Env may declare marker capabilities with no corresponding action; an Api capability absent from the Env never becomes a tool.
 
