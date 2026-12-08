@@ -207,17 +207,43 @@ def replay_html(trace_path: str, *, out=sys.stdout, open_browser: bool = False) 
     return 0
 
 
-def replay_main() -> int:
+def _compare_traces_cli(left: str, right: str, *, as_json: bool) -> int:
+    """Compare two traces. See ``jiuwensymbiosis.agent.trace_diff`` for exit codes.
+
+    Importing the agent package can write to stdout, so the import stays inside
+    a redirect. The report itself is printed after stdout is restored. A
+    single-trace replay does not call this function.
+    """
+    with contextlib.redirect_stdout(sys.stderr):
+        from jiuwensymbiosis.agent.trace_diff import TraceDiffError, compare_traces, render_text
+
+        try:
+            report = compare_traces(left, right)
+        except TraceDiffError as exc:
+            logger.error("%s", exc)
+            return 1
+    if as_json:
+        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(render_text(report), end="")
+    return 0 if report.identical else 2
+
+
+def replay_main(argv: list[str] | None = None) -> int:
     """Console-script entry: ``jiuwensymbiosis replay <trace_path>``.
 
-    Returns a process exit code (0 success, 1 missing/invalid trace) rather
-    than raising ``SystemExit`` — the auto-generated console-script wrapper
-    is the main process entry and owns ``sys.exit(replay_main())``. Any
-    function reachable from library/imports must not trigger process exit.
+    Returns a process exit code rather than raising ``SystemExit`` — the
+    auto-generated console-script wrapper owns ``sys.exit(replay_main())``.
+    Any function reachable from library/imports must not trigger process exit.
+
+    A single trace still exits 0 on success and 1 when the file is missing or
+    invalid. ``--compare OTHER.json`` exits 0 when the traces agree, 2 when
+    they differ, and 1 when a file cannot be read. argparse still uses status
+    2 for a bad flag; that overlap is documented on ``trace_diff``.
     """
     parser = argparse.ArgumentParser(
         prog="jiuwensymbiosis-replay",
-        description="Replay a recorded jiuwensymbiosis execution trace.",
+        description="Replay a recorded jiuwensymbiosis execution trace, or compare two traces.",
     )
     parser.add_argument("trace_path", help="Path to a traces/*.json file")
     parser.add_argument(
@@ -230,7 +256,22 @@ def replay_main() -> int:
         action="store_true",
         help="After generating the HTML, open it in the default browser.",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--compare",
+        metavar="OTHER.json",
+        help="Compare trace_path with another trace and do not render a replay.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="With --compare, write the machine-readable report to stdout.",
+    )
+    args = parser.parse_args(argv)
+    if args.compare:
+        return _compare_traces_cli(args.trace_path, args.compare, as_json=args.json)
+    if args.json:
+        logger.error("--json is only valid together with --compare")
+        return 1
     if args.text:
         return replay(args.trace_path)
     return replay_html(args.trace_path, open_browser=args.open)
