@@ -21,7 +21,12 @@ from jiuwensymbiosis.agent.abstractions import (
     ModelClientConfig,
     ModelRequestConfig,
 )
-from jiuwensymbiosis.agent.execution_config import TrackingConfig
+from jiuwensymbiosis.agent.execution_config import (
+    DEFAULT_MIN_SCORE,
+    DEFAULT_RECALL_K,
+    TrackingConfig,
+    check_recall_settings,
+)
 
 Mode = Literal["tool", "code", "hybrid"]
 
@@ -40,6 +45,7 @@ __all__ = [
     "RobotAgentConfig",
     "ExecutionConfig",
     "FastAgentConfig",
+    "SkillRecallConfig",
     "StepAgentConfig",
     "TrackingConfig",
     "ModulesConfig",
@@ -203,8 +209,26 @@ class StepAgentConfig:
 
 
 @dataclass
+class SkillRecallConfig:
+    """Lexical shortlist before Tier 1. The score is documented on ``agent.fast.recall``.
+
+    ``enabled`` false passes the capability-gated library through whole.
+    ``k`` is the cap once that library is larger than ``k`` (integer >= 1).
+    ``min_score`` is the skill-side coverage floor, not a percentage of the query.
+    """
+
+    enabled: bool = True
+    k: int = DEFAULT_RECALL_K
+    min_score: float = DEFAULT_MIN_SCORE
+
+    def __post_init__(self) -> None:
+        check_recall_settings(self.enabled, self.k, self.min_score)
+
+
+@dataclass
 class FastAgentConfig:
     max_replans: int = 2
+    recall: SkillRecallConfig = field(default_factory=SkillRecallConfig)
     tracking: TrackingConfig = field(default_factory=TrackingConfig)
 
 
