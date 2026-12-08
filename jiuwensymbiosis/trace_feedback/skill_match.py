@@ -120,7 +120,16 @@ def apply_skill_matches(proposals: list[Any], clusters: list[Any], corpus: Any) 
                 found.append(StepSkillMatch(int(example.step), str(example.tool_name), UNRESOLVED, (), "no_evidence"))
                 continue
             hit = _match_example(matches, int(example.step), str(example.tool_name))
-            found.append(hit or StepSkillMatch(int(example.step), str(example.tool_name), UNRESOLVED, (), "no_evidence"))
+            found.append(
+                hit
+                or StepSkillMatch(
+                    int(example.step),
+                    str(example.tool_name),
+                    UNRESOLVED,
+                    (),
+                    "no_evidence",
+                )
+            )
         _annotate(proposal, found)
     return proposals
 
