@@ -39,6 +39,8 @@ __all__ = [
     "GraspFailure",
     "DetectionReason",
     "DETECTION_REASONS",
+    # Barrier open / close
+    "AccessResult",
     # 3-D scene sensing
     "SensingFailure",
     "ObjectGeometryResult",
@@ -161,6 +163,19 @@ class GraspResult(TypedDict, total=False):
     depth_m: float
     grasp_rz: float  # top-surface yaw (deg); only present when top-surface grasp is enabled
     grasp_width_mm: float  # object extent along the gripper closing axis; top-surface grasp only
+
+
+class AccessResult(TypedDict, total=False):
+    """Result of opening or closing a door, drawer, or lid.
+
+    ``state`` is ``open`` or ``closed``. The generic default fails closed and
+    opens nothing; a body with a real mechanism replaces that implementation.
+    """
+
+    ok: bool
+    object_name: str
+    state: Literal["open", "closed"]
+    reason: str | None
 
 
 class CloseEffectorResult(TypedDict, total=False):

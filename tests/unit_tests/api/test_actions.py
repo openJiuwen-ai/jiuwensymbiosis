@@ -43,9 +43,7 @@ class TestVocabularyWellFormed:
     def test_required_params_are_declared_params(self, spec):
         assert set(spec.required_params) <= set(spec.params)
 
-    @pytest.mark.parametrize(
-        "spec", [s for s in ACTIONS.values() if s.produces_location], ids=lambda s: s.name
-    )
+    @pytest.mark.parametrize("spec", [s for s in ACTIONS.values() if s.produces_location], ids=lambda s: s.name)
     def test_location_producers_declare_a_result_shape(self, spec):
         """A step that senses something must say what fields it returns.
 
@@ -101,6 +99,10 @@ class TestSpecValidation:
     def test_required_param_outside_params_is_rejected(self):
         with pytest.raises(ValueError):
             ActionSpec(name="x", description="d", params=("a",), required_params=("b",))
+
+    def test_opens_and_closes_access_are_mutually_exclusive(self):
+        with pytest.raises(ValueError, match="mutually exclusive"):
+            ActionSpec(name="x", description="d", opens_access=True, closes_access=True)
 
     def test_sensing_without_a_result_shape_cannot_enter_the_vocabulary(self):
         # Checked on registration, not construction: a one-off spec declared inline next
@@ -214,7 +216,7 @@ class TestPlannerVocabulary:
         from jiuwensymbiosis.api.actions import SEARCH_TARGET
 
         assert SEARCH_TARGET.produces_location is False
-        assert SEARCH_TARGET.invalidates_locations is False   # reading a frame moves nothing
+        assert SEARCH_TARGET.invalidates_locations is False  # reading a frame moves nothing
         assert "bearing_rad" in schema_from_typeddict(SEARCH_TARGET.result)["properties"]
 
 
