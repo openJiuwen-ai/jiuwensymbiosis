@@ -41,6 +41,7 @@ class XxxEnv(BaseRobotEnv):
             # "grasp.suction",      # [选填] Suction cup
             # "grasp.parallel",     # [选填] Parallel gripper
             # "grasp.paddle",       # [选填] Two flat plates clamping a face each side
+            # "manipulation.access",  # [选填] Real door/drawer/lid mechanism; generic default fails closed
             # "vision.camera",      # [选填] RGB image stream
             # "vision.depth",       # [选填] Depth stream
             # "vision.detection",   # [选填] Object detection (needs detector service)
