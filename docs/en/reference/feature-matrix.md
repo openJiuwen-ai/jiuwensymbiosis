@@ -113,11 +113,13 @@ at the origin, yaw 0, so base coincides with world) with an entity's authored or
 (`position_m` on the table plane, `position_reference` is `authored_origin`) and geometric
 center (`center_m`). `frame="base"` rotates the quaternion and recomputes bounds and size
 about that root. At most 16 snapshots are kept, each for 60 seconds, and `reset` drops them
-immediately. The mock has no integrator: each `move`, `home`, and `servo_to_flange` call counts
-as one step, and `sim_time` accumulates that step's `dt` (default 1 second). Queries do not
-advance the clock, and `reset` zeroes it. A real-time servo loop calls `servo_to_flange` on
-every tick, so `step` / `sim_time` count commands, not wall-clock time. The three actions are
-the tests-only `MockSceneTruthApi` noted above; Piper,
+immediately. The mock has no integrator: each `move`, `home`, and dispatched `servo_to_flange`
+call counts as one step, and `sim_time` accumulates that step's `dt` (default 1 second).
+`servo_to_flange` is called only when there is a target and the pose error is still outside
+tolerance; warm-up, settle, reached, and similar ticks that do not dispatch are not counted.
+Queries do not advance the clock, and `reset` zeroes it. `step` / `sim_time` are command counts
+(each command adds that step's `dt`, default 1 s), not wall-clock time and not ServoController
+tick counts. The three actions are the tests-only `MockSceneTruthApi` noted above; Piper,
 SO-101, and Cruzr do not provide this capability.
 
 ## 4. Execution and tool strategy matrix

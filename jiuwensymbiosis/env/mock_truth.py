@@ -21,7 +21,7 @@ from typing import Any
 
 _MAX_SNAPSHOTS = 16
 _TTL_S = 60.0
-# One mock motion counts as one physics step. There is no integrator; dt is 1 s.
+# One mock command (move/home/servo_to_flange) is one step. No integrator; dt is 1 s.
 _MOCK_DT_S = 1.0
 _CONTRACT_KEYS = (
     "source",
@@ -61,10 +61,15 @@ class MockSceneTruth:
         """Count one command. ``sim_time`` accumulates this ``dt``.
 
         The default is 1 second per step. Queries do not advance. Each
-        ``move``, ``home``, and ``servo_to_flange`` call is one command,
-        including every tick of a real-time servo loop.
+        ``move``, ``home``, and ``servo_to_flange`` call is one command.
         """
-        if isinstance(dt, bool) or not isinstance(dt, (int, float)) or not math.isfinite(dt) or dt <= 0:
+        if isinstance(dt, bool):
+            raise ValueError("dt_must_be_positive_finite")
+        if not isinstance(dt, (int, float)):
+            raise ValueError("dt_must_be_positive_finite")
+        if not math.isfinite(dt):
+            raise ValueError("dt_must_be_positive_finite")
+        if dt <= 0:
             raise ValueError("dt_must_be_positive_finite")
         self._step += 1
         self._sim_time += dt

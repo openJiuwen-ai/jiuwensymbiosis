@@ -183,7 +183,8 @@ class TestThreeQueries:
         assert fresh["step"] == 0
         assert fresh["sim_time"] == pytest.approx(0.0)
 
-    def test_each_servo_tick_counts_one_command(self):
+    def test_each_servo_command_counts_one(self):
+        # Counts env.servo_to_flange commands, not every ServoController tick.
         env, api = _armed()
         before = api.sim_get_robot_state()
         env.servo_to_flange({"x": 110.0, "y": 0.0, "z": 250.0, "r": 0.0})
