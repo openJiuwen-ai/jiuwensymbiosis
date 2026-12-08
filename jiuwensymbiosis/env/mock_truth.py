@@ -21,6 +21,8 @@ from typing import Any
 
 _MAX_SNAPSHOTS = 16
 _TTL_S = 60.0
+# One mock motion counts as one physics step. There is no integrator; dt is 1 s.
+_MOCK_DT_S = 1.0
 _CONTRACT_KEYS = (
     "source",
     "scene_instance_id",
@@ -32,8 +34,7 @@ _CONTRACT_KEYS = (
     "frame",
     "units",
 )
-# Genesis list_entities row (simulators/genesis/truth.py). position/size stay
-# alongside those keys so a page can still be compared without a second query.
+# Genesis list_entities row (simulators/genesis/truth.py). Six keys only.
 _LIST_ENTITY_KEYS = ("entity_id", "name", "kind", "category", "dynamic", "collision")
 
 
@@ -45,6 +46,7 @@ class MockSceneTruth:
         self.scene_instance_id = uuid.uuid4().hex
         self.reset_generation = 0
         self._step = 0
+        self._sim_time = 0.0
         self._snapshots: OrderedDict[str, dict] = OrderedDict()
 
     def invalidate(self) -> None:
@@ -52,7 +54,16 @@ class MockSceneTruth:
         self.reset_generation += 1
         self.scene_instance_id = uuid.uuid4().hex
         self._step = 0
+        self._sim_time = 0.0
         self._snapshots.clear()
+
+    def advance(self, dt: float = _MOCK_DT_S) -> None:
+        """Count one mock physics step. Queries reuse the current counter.
+
+        ``sim_time`` is ``step * dt``. Default mock dt is 1 second per motion.
+        """
+        self._step += 1
+        self._sim_time = self._step * dt
 
     def query(self, operation: str, params: dict | None = None) -> dict:
         params = params or {}
@@ -89,12 +100,14 @@ class MockSceneTruth:
         for index, obj in enumerate(self._scene.objects):
             entity_id = self._entity_id(index, obj.name)
             sx, sy, sz = (float(v) / 1000.0 for v in obj.size_mm)
-            # MockObject is authored as a footprint center resting on z=0,
-            # so position_m is the geometric center, not a mesh origin.
-            position = [float(obj.base_xy_mm[0]) / 1000.0, float(obj.base_xy_mm[1]) / 1000.0, sz / 2.0]
-            half = (sx / 2.0, sy / 2.0, sz / 2.0)
-            low = [position[0] - half[0], position[1] - half[1], position[2] - half[2]]
-            high = [position[0] + half[0], position[1] + half[1], position[2] + half[2]]
+            # Footprint on the table plane (z=0) is the authored origin.
+            # Geometric center sits at half height, matching Genesis wording.
+            base_x = float(obj.base_xy_mm[0]) / 1000.0
+            base_y = float(obj.base_xy_mm[1]) / 1000.0
+            position = [base_x, base_y, 0.0]
+            low = [base_x - sx / 2.0, base_y - sy / 2.0, 0.0]
+            high = [base_x + sx / 2.0, base_y + sy / 2.0, sz]
+            center = [(low[axis] + high[axis]) / 2.0 for axis in range(3)]
             found[entity_id] = {
                 "entity_id": entity_id,
                 "name": obj.name,
@@ -106,9 +119,9 @@ class MockSceneTruth:
                 "collision": False,
                 "position_m": position,
                 "quaternion_wxyz": [1.0, 0.0, 0.0, 0.0],
-                "position_reference": "geometric_center",
+                "position_reference": "authored_origin",
                 "bounds_m": [low, high],
-                "center_m": list(position),
+                "center_m": center,
                 "size_m": [sx, sy, sz],
                 "frame": "world",
             }
@@ -126,14 +139,13 @@ class MockSceneTruth:
             if cached is None:
                 raise ValueError("snapshot_expired_or_scene_reset")
             return cached
-        self._step += 1
         result = {
             "source": "simulation_ground_truth",
             "scene_instance_id": self.scene_instance_id,
             "reset_generation": self.reset_generation,
             "snapshot_id": uuid.uuid4().hex,
             "step": self._step,
-            "sim_time": float(self._step),
+            "sim_time": float(self._sim_time),
             "captured_at": now,
             "frame": "world",
             "units": {"length": "m", "angle": "rad", "time": "s"},
@@ -162,12 +174,7 @@ class MockSceneTruth:
         ]
         end = offset + limit
         page = matched[offset:end]
-        listed = []
-        for entity in page:
-            row = {key: entity[key] for key in _LIST_ENTITY_KEYS}
-            row["position_m"] = list(entity["position_m"])
-            row["size_m"] = list(entity["size_m"])
-            listed.append(row)
+        listed = [{key: entity[key] for key in _LIST_ENTITY_KEYS} for entity in page]
         next_offset = end if end < len(matched) else None
         return {"entities": listed, "total": len(matched), "next_offset": next_offset}
 

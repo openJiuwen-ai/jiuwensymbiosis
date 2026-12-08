@@ -66,8 +66,8 @@ class MockArmEnv(BaseRobotEnv):
         self._move_log: list[dict] = []
         self._scene = scene
         # Truth follows a provider that exposes objects, not a render scene.
-        # The class-level set stays gripper/vision only, so a bare mock arm
-        # does not advertise ground truth.
+        # The class-level set never includes simulation.truth; truth is
+        # instance-only when the scene has objects.
         self._truth: MockSceneTruth | None = None
         if scene is not None and getattr(scene, "objects", None) is not None:
             self._truth = MockSceneTruth(scene)
@@ -145,6 +145,8 @@ class MockArmEnv(BaseRobotEnv):
         if r is not None:
             self._pose["r"] = float(r)
         self._move_log.append(dict(self._pose))
+        if self._truth is not None:
+            self._truth.advance()
 
     def servo_to_flange(self, pose: Any) -> None:
         """Non-blocking pose command for the real-time servo loop.
@@ -169,6 +171,8 @@ class MockArmEnv(BaseRobotEnv):
         self._pose = dict(self._home)
         self._move_log.append(dict(self._pose))
         self._access_open.clear()
+        if self._truth is not None:
+            self._truth.advance()
 
     def get_flange_pose(self) -> Any:
         """Return the current pose as a flange-frame attr object (tip == flange)."""

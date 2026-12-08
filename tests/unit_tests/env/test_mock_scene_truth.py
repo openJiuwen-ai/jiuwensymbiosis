@@ -114,14 +114,41 @@ class TestThreeQueries:
         # Fixed-arm base is the authored root. The tip move above (including
         # yaw 90) must not leak into this snapshot or the next measurement.
         assert third["step"] == first["step"]
+        assert third["sim_time"] == pytest.approx(first["sim_time"])
         assert third["robot"]["position_m"] == pytest.approx([0.0, 0.0, 0.0])
         assert third["robot"]["body_yaw_rad"] == pytest.approx(0.0)
         assert third["robot"]["position_reference"] == "authored_root"
         fresh = api.sim_get_robot_state()
         assert fresh["snapshot_id"] != snap
+        # The intervening move, not the query, may advance the physics counter.
         assert fresh["step"] == first["step"] + 1
+        assert fresh["sim_time"] == pytest.approx(float(fresh["step"]))
         assert fresh["robot"]["position_m"] == pytest.approx([0.0, 0.0, 0.0])
         assert fresh["robot"]["body_yaw_rad"] == pytest.approx(0.0)
+
+    def test_query_does_not_advance_physics_step(self):
+        env, api = _armed()
+        first = api.sim_get_robot_state()
+        second = api.sim_list_entities(limit=1)
+        assert first["step"] == 0
+        assert first["sim_time"] == pytest.approx(0.0)
+        assert second["snapshot_id"] != first["snapshot_id"]
+        assert second["step"] == first["step"]
+        assert second["sim_time"] == pytest.approx(first["sim_time"])
+
+        env.move(100.0, 0.0, 250.0, 0.0)
+        after_move = api.sim_get_robot_state()
+        assert after_move["step"] == first["step"] + 1
+        assert after_move["sim_time"] == pytest.approx(float(after_move["step"]))
+
+        env.servo_to_flange({"x": 120.0, "y": 0.0, "z": 250.0, "r": 0.0})
+        after_servo = api.sim_get_robot_state()
+        assert after_servo["step"] == after_move["step"] + 1
+        assert after_servo["sim_time"] == pytest.approx(float(after_servo["step"]))
+        again = api.sim_list_entities(limit=1)
+        assert again["snapshot_id"] != after_servo["snapshot_id"]
+        assert again["step"] == after_servo["step"]
+        assert again["sim_time"] == pytest.approx(after_servo["sim_time"])
 
     def test_duplicate_names_and_unknown_kind(self):
         _env, api = _armed()
@@ -223,6 +250,8 @@ class TestCapabilityGate:
         assert robot["robot"]["position_reference"] == "authored_root"
         assert base["frame"] == "base"
         assert base["entity"]["frame"] == "base"
+        assert world["entity"]["position_m"] == pytest.approx([0.0, 0.0, 0.0])
+        assert world["entity"]["center_m"] == pytest.approx([0.0, 0.0, 0.015])
         assert base["entity"]["position_m"] == pytest.approx(world["entity"]["position_m"])
         assert base["entity"]["quaternion_wxyz"] == pytest.approx([1.0, 0.0, 0.0, 0.0])
         assert base["entity"]["size_m"] == pytest.approx([0.02, 0.01, 0.03])
@@ -261,14 +290,14 @@ class TestEntityShape:
         _env, api = _armed()
         listed = api.sim_list_entities(limit=1)
         row = listed["entities"][0]
-        assert _GENESIS_LIST_KEYS <= set(row)
+        assert set(row) == _GENESIS_LIST_KEYS
         assert row["category"] is None
         state = api.sim_get_entity_state(row["entity_id"], snapshot_id=listed["snapshot_id"])
         entity = state["entity"]
         assert set(entity) == _GENESIS_ENTITY_KEYS
-        assert entity["position_reference"] == "geometric_center"
+        assert entity["position_reference"] == "authored_origin"
+        assert entity["position_m"] == pytest.approx([0.0, 0.0, 0.0])
         assert entity["center_m"] == pytest.approx([0.0, 0.0, 0.015])
-        assert entity["center_m"] == pytest.approx(entity["position_m"])
         assert entity["bounds_m"][0] == pytest.approx([-0.01, -0.005, 0.0])
         assert entity["bounds_m"][1] == pytest.approx([0.01, 0.005, 0.03])
         assert entity["size_m"] == pytest.approx([0.02, 0.01, 0.03])

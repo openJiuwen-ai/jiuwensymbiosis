@@ -109,11 +109,12 @@ The framework fully defines `grasp.suction`, but this repository has no built-in
 
 A Mock arm declares `simulation.truth` only when its scene exposes `objects`. Callers can page
 entities by name or kind and, under one `snapshot_id`, compare the fixed-arm base (authored root
-at the origin, yaw 0) with an entity's geometric center (`position_reference` is
-`geometric_center`), bounds, center and size. `frame="base"` rotates the quaternion and
-recomputes bounds and size about that root. At most 16 snapshots are kept, each for 60 seconds,
-and `reset` drops them immediately. The three actions are the tests-only `MockSceneTruthApi`
-noted above; Piper, SO-101, and Cruzr do not provide this capability.
+at the origin, yaw 0, so base coincides with world) with an entity's authored origin
+(`position_m` on the table plane, `position_reference` is `authored_origin`) and geometric
+center (`center_m`). `frame="base"` rotates the quaternion and recomputes bounds and size
+about that root. At most 16 snapshots are kept, each for 60 seconds, and `reset` drops them
+immediately. The three actions are the tests-only `MockSceneTruthApi` noted above; Piper,
+SO-101, and Cruzr do not provide this capability.
 
 ## 4. Execution and tool strategy matrix
 
