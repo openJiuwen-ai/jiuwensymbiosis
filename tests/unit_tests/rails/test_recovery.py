@@ -19,7 +19,11 @@ def mock_session():
 
 
 class TestIsWatched:
-    @pytest.mark.parametrize("tool_name", ["home", "close_gripper"], ids=["motion", "grasp"])
+    @pytest.mark.parametrize(
+        "tool_name",
+        ["home", "close_gripper", "open_access", "close_access"],
+        ids=["motion", "grasp", "open-access", "close-access"],
+    )
     def test_default_tags_watched(self, mock_session, tool_name):
         rail = RecoveryRail(mock_session)
         assert rail._is_watched(tool_name, tool_args=None) is True
@@ -32,12 +36,13 @@ class TestIsWatched:
         ("tool_args", "expected"),
         [
             ({"action": "goto_xyzr", "params": {}}, True),
+            ({"action": "open_access", "params": {"object_name": "drawer"}}, True),
             ('{"action": "goto_xyzr", "params": {"x": 1}}', True),
             ('{"action": "get_pose", "params": {}}', False),
             ("not-json{", False),
             (None, False),
         ],
-        ids=["dict", "json-string", "json-string-other-action", "malformed-json", "none"],
+        ids=["dict", "open-access", "json-string", "json-string-other-action", "malformed-json", "none"],
     )
     def test_robot_control_json_string_args(self, mock_session, tool_args, expected):
         """openjiuwen passes ToolCall.arguments as a JSON string (issue #17)."""
@@ -72,6 +77,19 @@ class TestRecoveryRail:
         )
         await rail.on_tool_exception(ctx)
         assert any(call == "home" for call in mock_session.api._call_log)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool_name", ["open_access", "close_access"])
+    async def test_access_failure_releases_then_homes(self, mock_session, tool_name):
+        """A manipulation tag is watched. It is not ``motion``, so a held payload is released."""
+        mock_session.env.holding_payload = True
+        rail = RecoveryRail(mock_session)
+        ctx = FakeCtx(tool_name=tool_name, tool_args={"object_name": "drawer"})
+        await rail.on_tool_exception(ctx)
+        log = mock_session.api._call_log
+        release_at = next(i for i, call in enumerate(log) if call in {"deactivate_suction", "open_gripper"})
+        home_at = next(i for i, call in enumerate(log) if call == "home")
+        assert release_at < home_at
 
     @pytest.mark.asyncio
     async def test_safety_violation_skips_recovery(self, mock_session):
