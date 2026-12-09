@@ -37,8 +37,9 @@ MIN_STAND_OFF_M = 0.1
 MAX_STAND_OFF_M = 2.0
 MAX_GRID_CELLS = 250_000
 MAX_SEGMENT_SAMPLES = 2048
-# Start visibility grows by radius. Each tier ray-casts at most this many free
-# cells in the new ring, nearest first. The goal link is not part of the budget.
+# Start visibility grows by radius. The inner tier keeps every visible cell.
+# Each later ring ray-casts at most this many free cells, nearest first.
+# The goal link is not part of the budget.
 _START_LINK_RADII_M = (1.5, 3.0, 6.0, 12.0, 20.0)
 _START_LINK_BUDGET = 64
 _NEIGHBOURS = []
@@ -259,9 +260,10 @@ def plan_xy_route(
 
     The caller has already rejected a blocked start or goal. A clear straight
     segment is returned as a single waypoint so an empty scene does not grid-search.
-    Otherwise start links to a budgeted set of nearby free cells. A larger radius
-    is searched only when the smaller one finds nothing. Grid cells still expand
-    to their eight neighbours.
+    The first radius keeps every visible free cell. Later rings keep a nearest
+    budget. A larger radius is searched when the smaller one finds nothing, or
+    when the reconstructed route fails the length and waypoint gates. Grid cells
+    still expand to their eight neighbours.
     """
     if segment_clear(start, goal, obstacles, radius_m):
         if math.hypot(goal[0] - start[0], goal[1] - start[1]) <= 1e-9:
@@ -275,7 +277,7 @@ def plan_xy_route(
     checked: set[tuple[int, int]] = set()
     start_links: list[tuple[tuple[Any, ...], float]] = []
     inner_m = 0.0
-    came = None
+    rejected: list[tuple[float, float]] | None = None
     for reach_m in _START_LINK_RADII_M:
         start_links.extend(
             _budgeted_start_links(
@@ -292,13 +294,17 @@ def plan_xy_route(
             )
         )
         came = _astar(start, goal, obstacles, radius_m, free, xmin, ymin, resolution, start_links)
-        if came is not None:
-            break
         inner_m = reach_m
-    if came is None:
-        return None
-    points = _reconstruct(came, start, goal, free, xmin, ymin, resolution)
-    return _shortcut(points, obstacles, radius_m)
+        if came is None:
+            continue
+        points = _reconstruct(came, start, goal, free, xmin, ymin, resolution)
+        route = _shortcut(points, obstacles, radius_m)
+        reason, _length, _split = _execution_gate(start, route)
+        if reason is None:
+            return route
+        # A farther ring can still replace a route the execution gate rejects.
+        rejected = route
+    return rejected
 
 
 def _footprint(env: Any, footprint_radius_m: float | None = None) -> float:
@@ -529,26 +535,35 @@ def _budgeted_start_links(
     reach_m: float,
     checked: set[tuple[int, int]],
 ) -> list[tuple[tuple[Any, ...], float]]:
-    """Visible free cells in ``(inner_m, reach_m]``, nearest first, at most one budget of ray casts.
+    """Visible free cells in ``(inner_m, reach_m]``, nearest first.
 
-    The index window limits which cells are even considered. ``segment_clear`` stops
-    after ``_START_LINK_BUDGET`` candidates, including on the outermost tier.
+    The inner tier (``inner_m == 0``) keeps every visible cell. Later rings
+    ray-cast at most ``_START_LINK_BUDGET`` candidates. Cells trimmed from an
+    outer ring are not retried.
     """
     if resolution <= 0.0 or reach_m <= inner_m:
         return []
+    unlimited = inner_m <= 0.0
     pool: list[tuple[float, int, int]] = []
     for column, row, cell in _cells_in_ring(point, free, origin_x, origin_y, resolution, inner_m, reach_m, checked):
         dist = math.hypot(cell[0] - point[0], cell[1] - point[1])
+        if unlimited:
+            pool.append((dist, column, row))
+            continue
         if len(pool) < _START_LINK_BUDGET:
             heapq.heappush(pool, (-dist, column, row))
         elif dist < -pool[0][0]:
             heapq.heapreplace(pool, (-dist, column, row))
+    if unlimited:
+        ordered = pool
+    else:
+        ordered = [(-neg_dist, column, row) for neg_dist, column, row in pool]
     links: list[tuple[tuple[Any, ...], float]] = []
-    for neg_dist, column, row in sorted(pool, key=lambda item: -item[0]):
+    for dist, column, row in sorted(ordered, key=lambda item: item[0]):
         checked.add((column, row))
         cell = free[(column, row)]
         if segment_clear(point, cell, obstacles, radius_m):
-            links.append((("c", column, row), -neg_dist))
+            links.append((("c", column, row), dist))
     return links
 
 

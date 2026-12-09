@@ -6,8 +6,8 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import math
-import time
 from pathlib import Path
 
 import pytest
@@ -35,6 +35,13 @@ def _gap_m(x_m: float, y_m: float, box: WorldBox) -> float:
     return math.hypot(x_m - nearest_x, y_m - nearest_y)
 
 
+def _timeout(seconds: int):
+    """Use pytest-timeout when the plugin is installed; otherwise leave the test alone."""
+    if importlib.util.find_spec("pytest_timeout") is None:
+        return lambda func: func
+    return pytest.mark.timeout(seconds)
+
+
 def _imports(path: Path) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found: list[str] = []
@@ -48,6 +55,29 @@ def _imports(path: Path) -> list[str]:
 
 def _translation_moves(env: MockDualArmEnv) -> list[dict]:
     return [move for move in env.moves if math.hypot(float(move["dx_m"]), float(move["dy_m"])) > 1e-9]
+
+
+def _free_component(
+    free: dict[tuple[int, int], tuple[float, float]],
+    seeds: list[tuple[int, int]],
+    obstacles: list[tuple[float, float, float, float]],
+    radius: float,
+) -> set[tuple[int, int]]:
+    """Grid component under the same eight-neighbour step the planner uses."""
+    component: set[tuple[int, int]] = set()
+    stack = [seed for seed in seeds if seed in free]
+    while stack:
+        key = stack.pop()
+        if key in component:
+            continue
+        component.add(key)
+        column, row = key
+        for d_column, d_row in mock_goal_nav._NEIGHBOURS:
+            neighbour = (column + d_column, row + d_row)
+            if neighbour in free and neighbour not in component:
+                if segment_clear(free[key], free[neighbour], obstacles, radius):
+                    stack.append(neighbour)
+    return component
 
 
 class TestNavigateToPose:
@@ -384,11 +414,85 @@ class TestAStarStartCompleteness:
         assert result["goal_reached"] is True
         assert _pose(session.env)[1] == pytest.approx(1200.0, abs=1e-6)
 
-    def test_long_wall_detour_stays_under_five_seconds(self):
+    def test_inner_tier_keeps_the_bridge_past_the_nearest_budget(self, monkeypatch):
+        """Nearest free cells are a sealed pocket. The only line of sight out is past the budget.
+
+        The bridge is inside the first search radius and outside the nearest 64 free cells.
+        Those 64 cells cannot walk to the goal, so trimming the inner tier reports no path.
+        """
+        radius = 0.001
+        start = (0.0, 0.008)
+        goal = (0.399, 0.35)
+        bridge = (0.399, 0.049)
+        obstacles = [
+            (-1.20, -0.90, -1.02, 0.90),
+            (1.40, -0.90, 1.58, 0.90),
+            (-1.20, -0.90, 1.58, -0.72),
+            (-1.20, 0.72, 1.58, 0.90),
+            (0.329, -0.90, 0.369, 0.000),
+            (0.329, 0.048, 0.369, 0.90),
+            (0.430, -0.70, 0.470, 0.90),
+            (0.47, 0.10, 1.30, 0.16),
+            (-0.2, 0.10, 0.37, 0.16),
+        ]
+        assert segment_clear(start, bridge, obstacles, radius) is True
+        assert segment_clear(start, goal, obstacles, radius) is False
+        assert math.hypot(bridge[0] - start[0], bridge[1] - start[1]) <= mock_goal_nav._START_LINK_RADII_M[0]
+
+        grid = mock_goal_nav._build_grid(start, goal, obstacles, radius)
+        assert grid is not None
+        _origin_x, _origin_y, _resolution, free = grid
+        ranked = sorted(
+            ((math.hypot(point[0] - start[0], point[1] - start[1]), key, point) for key, point in free.items()),
+            key=lambda item: item[0],
+        )
+        budget = mock_goal_nav._START_LINK_BUDGET
+        bridge_dist = math.hypot(bridge[0] - start[0], bridge[1] - start[1])
+        nearer = [key for dist, key, _point in ranked if dist + 1e-9 < bridge_dist]
+        assert len(nearer) > budget
+        bridge_key = next(
+            key
+            for _dist, key, point in ranked
+            if abs(point[0] - bridge[0]) < 1e-6 and abs(point[1] - bridge[1]) < 1e-6
+        )
+        assert bridge_key not in {ranked[index][1] for index in range(budget)}
+        component = _free_component(free, [key for _dist, key, _point in ranked[:budget]], obstacles, radius)
+        assert bridge_key not in component
+        assert all(not segment_clear(free[key], goal, obstacles, radius) for key in component)
+        visible = [
+            key
+            for dist, key, point in ranked
+            if dist <= mock_goal_nav._START_LINK_RADII_M[0]
+            and key not in component
+            and segment_clear(start, point, obstacles, radius)
+        ]
+        assert visible == [bridge_key]
+
+        tier_sizes: list[tuple[float, int]] = []
+        real_links = mock_goal_nav._budgeted_start_links
+
+        def _record_links(*args, **kwargs):
+            links = real_links(*args, **kwargs)
+            tier_sizes.append((float(kwargs["inner_m"]), len(links)))
+            return links
+
+        monkeypatch.setattr(mock_goal_nav, "_budgeted_start_links", _record_links)
+        route = plan_xy_route(start, goal, obstacles, radius)
+
+        assert route is not None
+        assert route[-1] == pytest.approx(goal, abs=1e-6)
+        assert mock_goal_nav._route_length(start, route) <= mock_goal_nav.MAX_PATH_LENGTH_M
+        assert tier_sizes
+        assert tier_sizes[0][0] == 0.0
+        assert tier_sizes[0][1] > budget
+
+    @_timeout(5)
+    def test_long_wall_detour_stays_under_five_seconds(self, monkeypatch):
         """A 16 m wall blocks the straight line; the near end still leaves a short detour.
 
         The wall is centred at (2 m, 4 m), so it runs from about y=-4 m to y=12 m at x=2 m.
         Start (0, 0), goal (4, 0). Going around the south end is well under 20 m.
+        Cost is capped by call counts, not by wall-clock time.
         """
         wall = WorldBox("wall", (2000.0, 4000.0, 200.0), (80.0, 16000.0, 400.0))
         session = MockDualArmSession([wall])
@@ -396,16 +500,42 @@ class TestAStarStartCompleteness:
         radius = session.env.footprint_radius_m
         assert segment_clear((0.0, 0.0), (4.0, 0.0), obstacles, radius) is False
 
-        started = time.perf_counter()
+        counts = {"segment_clear": 0, "start_links": 0, "link_clear": 0}
+        depth = {"links": 0}
+        real_clear = mock_goal_nav.segment_clear
+        real_links = mock_goal_nav._budgeted_start_links
+
+        def _clear(*args, **kwargs):
+            counts["segment_clear"] += 1
+            if depth["links"]:
+                counts["link_clear"] += 1
+            return real_clear(*args, **kwargs)
+
+        def _links(*args, **kwargs):
+            counts["start_links"] += 1
+            depth["links"] += 1
+            try:
+                return real_links(*args, **kwargs)
+            finally:
+                depth["links"] -= 1
+
+        monkeypatch.setattr(mock_goal_nav, "segment_clear", _clear)
+        monkeypatch.setattr(mock_goal_nav, "_budgeted_start_links", _links)
         result = session.api.navigate_to_pose(4.0, 0.0, 0.0)
-        elapsed = time.perf_counter() - started
 
         assert result["ok"] is True
         assert result["goal_reached"] is True
         assert result["reason"] == "reached"
         assert _pose(session.env) == pytest.approx((4000.0, 0.0, 0.0), abs=1e-6)
         assert 4.0 < result["plan"]["path_length_m"] <= mock_goal_nav.MAX_PATH_LENGTH_M
-        assert elapsed < 5.0
+        # One pass per radius, and only while the detour is still missing.
+        assert 1 <= counts["start_links"] <= len(mock_goal_nav._START_LINK_RADII_M)
+        # The inner disk may be fully ray-cast. Later rings stay inside the budget.
+        span = int(math.ceil(mock_goal_nav._START_LINK_RADII_M[0] / mock_goal_nav.GRID_RESOLUTION_M))
+        disk_cap = (2 * span + 3) ** 2
+        outer_cap = mock_goal_nav._START_LINK_BUDGET * (len(mock_goal_nav._START_LINK_RADII_M) - 1)
+        assert 1 <= counts["link_clear"] <= disk_cap + outer_cap
+        assert counts["segment_clear"] <= 250_000
 
 
 class TestNavigateRelativeUnchanged:
