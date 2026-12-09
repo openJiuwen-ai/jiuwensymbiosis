@@ -19,8 +19,8 @@ Add a skill = add a ``SKILL.md`` directory (auto-discovered by the registry) or
 from jiuwensymbiosis.agent.fast.planner import (
     CAPABILITY_GATE_EMPTY,
     LIBRARY_EMPTY,
-    PlanResult,
     RECALL_EMPTY,
+    PlanResult,
     compile_sequence,
     compose_actions,
     plan_task,

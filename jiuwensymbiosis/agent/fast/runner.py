@@ -666,10 +666,10 @@ class _TrackedGraspContext:
     bind: str | None
 
 
-def _grasp_confirmation(api: Any, result: Any) -> bool | None:
+def _grasp_confirmation(api: Any, result: Any, action: str | None = None) -> bool | None:
     """Return adapter-specific grasp confirmation, or ``None`` if unsupported."""
     try:
-        return read_grasp_confirmation(api, result)
+        return read_grasp_confirmation(api, result, action=action)
     except Exception as exc:
         raise RuntimeError(f"grasp confirmation failed: {type(exc).__name__}: {exc}") from exc
 
@@ -713,7 +713,7 @@ def _retry_unconfirmed_grasp(
             )
         close_result = close_res.get("result")
         sleep_cancellable(max(0.0, cfg.settle_grip_s), token)
-        confirmed = _grasp_confirmation(session.api, close_result)
+        confirmed = _grasp_confirmation(session.api, close_result, "close_gripper")
         if confirmed is True:
             logger.info("[runner] grasp retry %d/%d confirmed", attempt, cfg.max_grasp_retries)
             return detection, close_result, attempt
@@ -853,7 +853,7 @@ def _run_action(step: ActionStep, ctx: _RunContext) -> bool:
                 env[step.bind] = normalize_detection(result)
             if step.op in _GRIP_CLOSE_OPS:
                 sleep_cancellable(max(0.0, cfg.settle_grip_s), token)
-                confirmed = _grasp_confirmation(session.api, result)
+                confirmed = _grasp_confirmation(session.api, result, step.op)
                 if confirmed is None:
                     raise GraspNotConfirmedError("grasp_confirmation_unknown: no measured payload evidence")
                 # An empty close is a failure however the approach was planned.
@@ -874,7 +874,7 @@ def _run_action(step: ActionStep, ctx: _RunContext) -> bool:
                             result = {**result, "grasp_retry_attempts": retry_count}
                         else:
                             result = {"result": result, "grasp_retry_attempts": retry_count}
-                        confirmed = _grasp_confirmation(session.api, result)
+                        confirmed = _grasp_confirmation(session.api, result, "close_gripper")
                     else:
                         raise GraspNotConfirmedError("grasp_not_confirmed: gripper closed without object contact")
                 holding = confirmed is True
