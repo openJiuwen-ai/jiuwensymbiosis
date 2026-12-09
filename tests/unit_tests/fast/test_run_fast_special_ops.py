@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from jiuwensymbiosis.agent.fast.sequence import special_ops_for_capabilities
 from jiuwensymbiosis.agent.run import _resolve_fast_special_ops
 
@@ -134,6 +136,24 @@ def test_enabled_switch_is_the_default():
     assert _resolve_fast_special_ops(env.capabilities, api, env) == _resolve_fast_special_ops(
         env.capabilities, api, env, enabled=True
     )
+
+
+def test_both_camera_mounts_are_rejected():
+    caps = frozenset(
+        {
+            "motion.servo",
+            "vision.detection",
+            "vision.eye_in_hand",
+            "vision.eye_to_hand",
+            "grasp.parallel",
+        }
+    )
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        special_ops_for_capabilities(caps)
+    api = _api(has_servo_to_tip=True)
+    env = _env(caps=caps, has_servo_to_flange=True)
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        _resolve_fast_special_ops(caps, api, env)
 
 
 def test_capability_rule_withholds_track_detect_on_eye_to_hand():

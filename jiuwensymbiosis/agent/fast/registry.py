@@ -16,6 +16,7 @@ subdirectory with a ``SKILL.md``). Register an external skill directory with
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -92,6 +93,41 @@ def _frontmatter_tokens(meta: dict[str, Any], key: str, *, owner: str) -> tuple[
     return validate_tokens((str(t) for t in raw), field=key, owner=f"skill {owner}")
 
 
+def _optional_string_list(meta: Mapping[str, Any], key: str) -> list[str]:
+    """Read a frontmatter string list. A missing key is empty. A scalar is an error."""
+    if key not in meta:
+        return []
+    raw = meta[key]
+    if not isinstance(raw, list):
+        raise ValueError(f"frontmatter {key} must be a list")
+    cleaned: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"frontmatter {key} must be a list of strings")
+        cleaned.append(item.strip())
+    return cleaned
+
+
+def _frontmatter_capability_set(meta: Mapping[str, Any], key: str, *, owner: str) -> frozenset[str]:
+    """Read a capability list and reject names outside ``KNOWN_CAPABILITIES``."""
+    from jiuwensymbiosis.env.base import KNOWN_CAPABILITIES
+
+    names = _optional_string_list(meta, key)
+    unknown = sorted(set(names) - KNOWN_CAPABILITIES)
+    if unknown:
+        raise ValueError(
+            f"skill {owner} {key} declares unknown capability(s) {unknown}. "
+            "Add them to KNOWN_CAPABILITIES in jiuwensymbiosis/env/base.py first."
+        )
+    return frozenset(names)
+
+
+def _frontmatter_may_require(meta: Mapping[str, Any], *, owner: str) -> tuple[str, ...]:
+    """Read ``may_require``. A scalar is an error, and each token must be known."""
+    names = _optional_string_list(meta, "may_require")
+    return validate_tokens(names, field="may_require", owner=f"skill {owner}")
+
+
 def _load_skill(skill_dir: Path) -> SkillSpec | None:
     """Build a ``SkillSpec`` from a skill directory, or ``None`` if no SKILL.md."""
     md = skill_dir / "SKILL.md"
@@ -99,17 +135,14 @@ def _load_skill(skill_dir: Path) -> SkillSpec | None:
         return None
     meta = _parse_frontmatter(md.read_text(encoding="utf-8"))
     caps = meta.get("capabilities") or []
-    required_caps = meta.get("requires_capabilities") or []
     return SkillSpec(
         name=skill_dir.name,
         description=str(meta.get("description", "")),
         md_path=md,
         capabilities=frozenset(str(c) for c in caps) if isinstance(caps, list) else frozenset(),
-        requires_capabilities=(
-            frozenset(str(c) for c in required_caps) if isinstance(required_caps, list) else frozenset()
-        ),
+        requires_capabilities=_frontmatter_capability_set(meta, "requires_capabilities", owner=skill_dir.name),
         requires=_frontmatter_tokens(meta, "requires", owner=skill_dir.name),
-        may_require=_frontmatter_tokens(meta, "may_require", owner=skill_dir.name),
+        may_require=_frontmatter_may_require(meta, owner=skill_dir.name),
         provides=_frontmatter_tokens(meta, "provides", owner=skill_dir.name),
         invalidates=_frontmatter_tokens(meta, "invalidates", owner=skill_dir.name),
         invalidates_locations=bool(meta.get("invalidates_locations", False)),

@@ -89,13 +89,31 @@ SPECIAL_OP_CAPS: dict[str, SpecialOpCaps] = {
 KNOWN_SPECIAL_OPS = frozenset(SPECIAL_OP_CAPS)
 
 
+_CAMERA_MOUNTS = frozenset({"vision.eye_in_hand", "vision.eye_to_hand"})
+
+
+def reject_conflicting_camera_mounts(caps: Iterable[str]) -> None:
+    """Reject a capability set that names both camera mounts.
+
+    ``vision.eye_in_hand`` and ``vision.eye_to_hand`` describe one camera.
+    A set that carries both used to authorize ``track_grasp`` and hide
+    ``track_detect``, with no error. Callers that only filter skills should
+    surface this ``ValueError`` instead of picking a mount.
+    """
+    present = frozenset(str(cap) for cap in caps)
+    if _CAMERA_MOUNTS <= present:
+        raise ValueError("vision.eye_in_hand and vision.eye_to_hand are mutually exclusive camera mounts")
+
+
 def special_ops_for_capabilities(caps: Iterable[str]) -> frozenset[str]:
     """Special ops whose capability rule ``caps`` satisfies.
 
     Necessary, not sufficient. Callers that also need a servo binding or the
     tracking switch must apply those after this filter. An eye-to-hand set
-    yields ``track_grasp`` or nothing, never ``track_detect``.
+    yields ``track_grasp`` or nothing, never ``track_detect``. Both camera
+    mounts together raise ``ValueError`` rather than selecting one op.
     """
+    reject_conflicting_camera_mounts(caps)
     present = frozenset(str(cap) for cap in caps)
     allowed: set[str] = set()
     for op, rule in SPECIAL_OP_CAPS.items():

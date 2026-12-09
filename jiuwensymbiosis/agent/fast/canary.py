@@ -23,8 +23,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
+from jiuwensymbiosis.agent.fast.distill import derive_state_contract
 from jiuwensymbiosis.agent.fast.registry import (
     SkillSpec,
+    _frontmatter_capability_set,
+    _frontmatter_may_require,
     _frontmatter_tokens,
     _parse_frontmatter,
 )
@@ -35,6 +38,7 @@ from jiuwensymbiosis.agent.fast.sequence import (
     LoopStep,
     SequenceError,
     parse_sequence,
+    reject_conflicting_camera_mounts,
 )
 from jiuwensymbiosis.api.actions import ACTIONS
 from jiuwensymbiosis.api.decorators import ActionSpec, ToolMeta
@@ -410,7 +414,9 @@ def _spec_from_meta(meta: Mapping[str, Any], *, name: str, md_path: Path) -> Ski
         description=str(meta.get("description", "")),
         md_path=md_path,
         capabilities=frozenset(str(cap) for cap in caps),
+        requires_capabilities=_frontmatter_capability_set(meta, "requires_capabilities", owner=name),
         requires=_frontmatter_tokens(dict(meta), "requires", owner=name),
+        may_require=_frontmatter_may_require(meta, owner=name),
         provides=_frontmatter_tokens(dict(meta), "provides", owner=name),
         invalidates=_frontmatter_tokens(dict(meta), "invalidates", owner=name),
         invalidates_locations=bool(meta.get("invalidates_locations", False)),
@@ -649,10 +655,22 @@ def _capability_gate(
     if not robot_caps:
         return _check("capability_gate", True, "no robot capabilities supplied; registry does not filter")
 
+    try:
+        reject_conflicting_camera_mounts(robot_caps)
+    except ValueError as exc:
+        return _check("capability_gate", False, str(exc))
+
     problems: list[str] = []
     declared = spec.capabilities
     if declared and declared.isdisjoint(robot_caps):
         problems.append(f"declared requires any of {sorted(declared)}; robot has {sorted(robot_caps)}")
+    if spec.requires_capabilities:
+        missing_required = sorted(spec.requires_capabilities - robot_caps)
+        if missing_required:
+            problems.append(
+                f"requires_capabilities needs all of {sorted(spec.requires_capabilities)}; "
+                f"missing {missing_required}; robot has {sorted(robot_caps)}"
+            )
     if workflow_caps:
         missing = sorted(workflow_caps - robot_caps)
         if missing:
@@ -672,9 +690,9 @@ def _capability_gate(
     if problems:
         return _check("capability_gate", False, "; ".join(problems))
 
-    if not declared and not workflow_caps and not workflow_any:
+    if not declared and not workflow_caps and not workflow_any and not spec.requires_capabilities:
         return _check("capability_gate", True, "skill capabilities empty; applies to any robot")
-    if workflow_caps is None and not workflow_any:
+    if workflow_caps is None and not workflow_any and not spec.requires_capabilities:
         return _check("capability_gate", True, f"overlap {sorted(declared & robot_caps)}")
 
     parts: list[str] = []
@@ -682,6 +700,8 @@ def _capability_gate(
         parts.append(f"declared overlap {sorted(declared & robot_caps)}")
     else:
         parts.append("declared capabilities empty")
+    if spec.requires_capabilities:
+        parts.append(f"requires_capabilities {sorted(spec.requires_capabilities)} all present")
     if workflow_caps:
         parts.append(f"workflow caps {sorted(workflow_caps)} all present")
     elif workflow_caps is not None:
@@ -726,22 +746,37 @@ class _Derived:
 def _derive_contract(raw: Sequence[Any], ops: Mapping[str, Any], special_ops: frozenset[str]) -> _Derived:
     """Simulate the sequence with the same effects ``parse_sequence`` applies.
 
-    When the workflow parses, the steps are the ones ``parse_sequence`` returned
-    (one pass of each loop, effector kept on the step). A sequence that fails
-    that parse is still simulated from the raw ops so an illegal parameter can
-    fail reparse without hiding a contract mismatch. Known special ops are
-    recorded and are not treated as an empty contract. Their capability rule is
-    ``SPECIAL_OP_CAPS``: all-of caps join the workflow gate, grasp stays an
-    any-of group, and ``track_detect`` excludes ``vision.eye_to_hand``. They do
-    not contribute the four contract fields.
+    State fields come from :func:`derive_state_contract`, including every
+    successful ending of a loop: the first detect can stop before the body, a
+    later detect can end after the body, and the iteration cap can stop after
+    the body without another detect. ``provides`` is the tokens every ending
+    still holds. A sequence with no loop has one ending, so those fields stay
+    what a straight simulation already produced.
 
-    Pre-conditions are tokens no earlier step established. Provides are tokens the
-    end state gained. Invalidates are tokens that were true at some point and are
-    not true at the end. ``invalidates_locations`` is true if any step moves the body.
+    Capability rules still walk one pass of each loop, body included. When the
+    workflow parses, that walk uses the steps ``parse_sequence`` returned. A
+    sequence that fails that parse is still walked from the raw ops so an
+    illegal parameter can fail reparse without hiding a contract mismatch.
+    Known special ops are recorded and are not treated as an empty contract.
+    Their capability rule is ``SPECIAL_OP_CAPS``: all-of caps join the workflow
+    gate, grasp stays an any-of group, and ``track_detect`` excludes
+    ``vision.eye_to_hand``. They do not contribute the four contract fields.
     """
     parsed = _parsed_steps(raw, ops, special_ops)
     pairs = _steps_as_pairs(parsed) if parsed is not None else _iter_ops(raw)
-    return _accumulate(pairs, ops)
+    derived = _accumulate(pairs, ops)
+    state = derive_state_contract(raw, ops)
+    return _Derived(
+        requires=state.requires,
+        provides=state.provides,
+        invalidates=state.invalidates,
+        invalidates_locations=state.invalidates_locations,
+        capabilities=derived.capabilities,
+        any_of=derived.any_of,
+        none_of=derived.none_of,
+        special_ops=derived.special_ops,
+        has_ordinary=derived.has_ordinary,
+    )
 
 
 def _parsed_steps(

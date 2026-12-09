@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from jiuwensymbiosis.agent.fast.canary import run_canary
 from jiuwensymbiosis.agent.fast.distill import (
     BUILTIN_SKILL_NAMES,
     DistilledSkill,
@@ -764,6 +765,60 @@ def test_write_skill_refuses_to_overwrite_through_a_symlink(tmp_path):
     with pytest.raises(DistillError, match="symlink"):
         write_skill(skill, tmp_path, overwrite=True)
     assert outside.read_text(encoding="utf-8") == "secret"
+
+
+def test_written_loop_skill_passes_canary(tmp_path):
+    """The SKILL.md distill writes for a loop is the contract canary simulates."""
+    linear = distill_sequence("close the gripper", [{"op": "close_gripper"}], name="distilled_close")
+    write_skill(linear, tmp_path)
+    linear_result = run_canary(tmp_path / linear.name, capabilities=["grasp.parallel"])
+    assert linear_result.ok
+
+    looped = distill_sequence(
+        "pick every cup",
+        _loop([{"op": "close_gripper"}]),
+        name="distilled_every_cup",
+    )
+    assert looped.requires == ()
+    assert looped.may_require == ("payload.clear",)
+    assert "payload.held" not in looped.provides
+    md_path = write_skill(looped, tmp_path)
+    result = run_canary(md_path.parent, capabilities=["vision.detection", "grasp.parallel"])
+    assert result.ok
+    checks = {item["name"]: item for item in result.checks}
+    assert checks["contract_consistency"]["ok"]
+    assert "matches" in checks["contract_consistency"]["detail"]
+
+
+def test_write_skill_keeps_an_existing_mode_and_starts_readable(tmp_path):
+    skill = distill_sequence("pick the red cup", _PICK, name="distilled_mode")
+    md_path = write_skill(skill, tmp_path)
+    assert md_path.stat().st_mode & 0o777 == 0o644
+    md_path.chmod(0o640)
+    write_skill(skill, tmp_path, overwrite=True)
+    assert md_path.stat().st_mode & 0o777 == 0o640
+    assert md_path.read_text(encoding="utf-8").startswith("---\n")
+
+
+def test_registry_rejects_bad_requires_capabilities_and_may_require(tmp_path):
+    cases = [
+        ("scalar_caps", "requires_capabilities: vision.eye_in_hand", "requires_capabilities must be a list"),
+        ("null_caps", "requires_capabilities: null", "requires_capabilities must be a list"),
+        ("unknown_cap", "requires_capabilities: [not_a_capability]", "unknown capability"),
+        ("number_cap", "requires_capabilities: [1]", "list of strings"),
+        ("scalar_may", "may_require: payload.clear", "may_require must be a list"),
+        ("bad_may", "may_require: [not.a.token]", "unknown state token"),
+    ]
+    for name, frontmatter, match in cases:
+        root = tmp_path / name
+        skill_dir = root / name
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: x\n{frontmatter}\n---\n\n# {name}\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match=match):
+            SkillRegistry().register_dir(root)
 
 
 def test_description_keeps_a_literal_ellipsis():

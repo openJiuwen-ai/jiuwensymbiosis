@@ -187,6 +187,8 @@ def write_skill(skill: DistilledSkill, directory: Path | str, *, overwrite: bool
     directory. Existing user files are refused unless ``overwrite=True``.
     A ``SKILL.md`` symlink is refused too, including a dangling one: ``write_text``
     would follow it and create or overwrite a file outside the catalogue.
+    A new file is mode ``0o644``. Overwrite keeps the mode already on the file,
+    so a private catalogue is not opened up and a shared one is not narrowed.
     """
     catalogue = Path(directory)
     skill_dir = _protected_skill_dir(catalogue, skill.name)
@@ -608,6 +610,18 @@ def _derive_contract(raw: list[Any], ops: Mapping[str, Any]) -> _DerivedContract
     )
 
 
+def derive_state_contract(sequence: Sequence[Any], ops: Mapping[str, Any]) -> _DerivedContract:
+    """Root state contract, including every successful ending of a loop.
+
+    ``distill_sequence`` writes this contract into frontmatter. The canary
+    compares ``requires``, ``provides``, ``invalidates``, and
+    ``invalidates_locations`` against the same result, so a distilled loop
+    skill passes that gate. ``may_require`` is not part of the comparison:
+    zero iterations can still succeed without it.
+    """
+    return _derive_contract(list(sequence), ops)
+
+
 def _iter_ops(raw: Sequence[Any]) -> Iterable[tuple[str, dict[str, Any]]]:
     """Yield ``(op, params)`` for every action named in the sequence, including loop bodies.
 
@@ -763,7 +777,14 @@ def _replace_text(path: Path, text: str) -> None:
     appears at ``path``, so a raced link is replaced instead of written through.
     The sibling is unlinked if replace does not take it, so a failed write does
     not leave a temp file behind.
+
+    ``mkstemp`` creates the sibling as mode ``0o600``. A new ``SKILL.md`` is
+    chmod'd to ``0o644`` before the swap. An existing regular file keeps its
+    mode, so ``--overwrite`` does not narrow it.
     """
+    mode = 0o644
+    if not path.is_symlink() and path.exists():
+        mode = path.stat().st_mode & 0o777
     fd, tmp_name = tempfile.mkstemp(prefix=".SKILL.md.", dir=path.parent)
     tmp_path = Path(tmp_name)
     replaced = False
@@ -771,6 +792,8 @@ def _replace_text(path: Path, text: str) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             fd = -1
             handle.write(text)
+            handle.flush()
+            os.fchmod(handle.fileno(), mode)
         os.replace(tmp_path, path)
         replaced = True
     finally:
