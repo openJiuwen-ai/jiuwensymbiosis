@@ -61,6 +61,9 @@ _REJECTED_NAME_CHARS = frozenset("/\\\"'`<>|?*")
 _NAME_CHAR = r"[^\s/\\\"'`<>|?*\x00-\x1f\x7f\u0080-\u009f]"
 # JSON string value, including escapes such as \\ and \uXXXX. Requires a closing quote.
 _SKILL_DIR_JSON_RE = re.compile(r'"skill_directory"[ \t]*:[ \t]*("(?:[^"\\]|\\.)*")')
+# Truncated summaries are not valid JSON, so the dict ``success`` check never
+# runs. Only this unescaped JSON boolean counts; a bare ``"error"`` key does not.
+_RAW_SUCCESS_FALSE_RE = re.compile(r'(?<!\\)"success"[ \t\r\n]*:[ \t\r\n]*false\b')
 _FRONTMATTER_BLOCK_RE = re.compile(r"(?:^|(?<=\n))---[ \t]*\r?\n(.*?)(?:\r?\n)---", re.DOTALL)
 _FRONTMATTER_NAME_RE = re.compile(
     rf"(?:^|(?<=\n))name:[ \t]*[\"']?({_NAME_CHAR}+)[\"']?[ \t]*(?:\r?\n|$)",
@@ -88,7 +91,9 @@ def extract_loaded_skill(output_summary: Any, input_params: Any = None) -> str |
     """Return one skill name from a successful ``skill_tool`` step, or None.
 
     A summary that parses to a dict with ``success`` False is not a load.
-    This returns None before ``input_params.skill_name`` is read, so a failed
+    Truncated text is not valid JSON; an unescaped ``"success": false``
+    (whitespace allowed) is the same failure. This returns None before
+    ``skill_directory`` or ``input_params.skill_name`` is read, so a failed
     lookup is not evidence for the requested name.
 
     ``input_params.skill_name`` wins when it is a usable string. It is compared
@@ -103,13 +108,13 @@ def extract_loaded_skill(output_summary: Any, input_params: Any = None) -> str |
     wins inside the summary; its last path segment is the name. Directory
     values are JSON-decoded so Windows ``\\\\`` and ``\\uXXXX`` paths still
     yield a tail. If that key is absent, a frontmatter ``name:`` inside a
-    ``---`` block is used. A truncated summary is fine when the chosen JSON
-    string (including its closing quote) is still intact; a cut inside the
-    directory value is not evidence. Anything we cannot parse, including
-    several different names in one summary, is no summary name.
+    ``---`` block is used. A truncated summary that does not mark ``success``
+    false is fine when the chosen JSON string (including its closing quote)
+    is still intact; a cut inside the directory value is not evidence.
+    Anything we cannot parse, including several different names in one
+    summary, is no summary name.
     """
-    parsed = _as_parsed(output_summary)
-    if isinstance(parsed, dict) and parsed.get("success") is False:
+    if _summary_reports_failure(_as_parsed(output_summary)):
         return None
     summary_name = _summary_skill_name(output_summary)
     param_name = _param_skill_name(input_params)
@@ -122,9 +127,7 @@ def extract_loaded_skill(output_summary: Any, input_params: Any = None) -> str |
 
 def _summary_skill_name(output_summary: Any) -> str | None:
     parsed = _as_parsed(output_summary)
-    if parsed is None:
-        return None
-    if isinstance(parsed, dict) and parsed.get("success") is False:
+    if parsed is None or _summary_reports_failure(parsed):
         return None
     directories = _skill_directories(parsed)
     if directories:
@@ -321,6 +324,15 @@ def _union(matches: list[StepSkillMatch]) -> tuple[str, ...]:
             if name not in ordered:
                 ordered.append(name)
     return tuple(ordered)
+
+
+def _summary_reports_failure(parsed: dict | str | None) -> bool:
+    """True when a parsed dict or raw summary text says the load failed."""
+    if isinstance(parsed, dict):
+        return parsed.get("success") is False
+    if isinstance(parsed, str):
+        return _RAW_SUCCESS_FALSE_RE.search(parsed) is not None
+    return False
 
 
 def _as_parsed(value: Any) -> dict | str | None:

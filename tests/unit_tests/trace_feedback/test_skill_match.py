@@ -40,6 +40,15 @@ def _fail(step: int, tool_name: str = "goto_xyzr") -> dict:
     return make_entry(step, tool_name=tool_name, success=False, error="gripper timeout")
 
 
+def _truncated_failed_summary() -> str:
+    """Invalid JSON: success false, and a closed skill_directory value."""
+    return (
+        '{"success": false, "error": "Skill not found", "data": {"skill_directory": '
+        '"/xxx/jiuwensymbiosis/skills/visual_pick", "skill_content": "---\\nname: visual_pick'
+        "\\n# visual_pick [... truncated (1034 chars total)]"
+    )
+
+
 def _write(path, trace: dict) -> None:
     path.write_text(json.dumps(trace), encoding="utf-8")
 
@@ -104,6 +113,24 @@ class TestExtractLoadedSkill:
             {"success": False, "error": "Skill not found", "data": {"skill_directory": "/skills/visual_pick"}}
         )
         assert extract_loaded_skill(with_directory, {"skill_name": "visual_pick"}) is None
+
+    def test_truncated_success_false_ignores_directory_and_skill_name(self):
+        text = _truncated_failed_summary()
+        assert extract_loaded_skill(text, {"skill_name": "visual_pick"}) is None
+        spaced = '{"success" : false, "data": {"skill_directory": "/skills/visual_pick", "skill_content": "'
+        tight = '{"success":false,"data":{"skill_directory":"/skills/visual_pick","skill_content":"'
+        multiline = '{\n"success"\n:\nfalse,\n"data": {"skill_directory": "/skills/visual_pick", "skill_content": "'
+        for raw in (text, spaced, tight, multiline):
+            assert extract_loaded_skill(raw) is None
+            assert extract_loaded_skill(raw, {"skill_name": "visual_pick"}) is None
+
+    def test_truncated_error_key_without_success_false_still_yields_directory(self):
+        text = (
+            '{"success": true, "error": "mentioned but not a failure", "data": {"skill_directory": '
+            '"/skills/visual_pick", "note": "example \\"success\\": false", "skill_content": "'
+        )
+        assert extract_loaded_skill(text) == "visual_pick"
+        assert extract_loaded_skill(text, {"skill_name": "visual_pick"}) == "visual_pick"
 
     def test_rejects_skill_name_with_markdown(self):
         assert extract_loaded_skill('{"skill_directory": "/skills/visual`pick"}') is None
@@ -214,6 +241,25 @@ class TestMatchFailures:
             params={"skill_name": "visual_pick"},
         )
         failed_load["output_summary"] = '{"success": false, "error": "Skill not found"}'
+        alone = match_failures(make_trace([failed_load, _fail(2)]))
+        assert alone[0].status == "no_evidence"
+        assert alone[0].target_skill == UNRESOLVED
+        assert alone[0].candidates == ()
+
+        placed = _load(2, "/skills/visual_place")
+        mixed = match_failures(make_trace([failed_load, placed, _fail(3)]))
+        assert mixed[0].status == "unique"
+        assert mixed[0].target_skill == "visual_place"
+        assert mixed[0].candidates == ("visual_place",)
+
+    def test_truncated_summary_failure_is_not_evidence_or_a_wrong_target(self):
+        failed_load = make_entry(
+            1,
+            tool_name="skill_tool",
+            success=True,
+            params={"skill_name": "visual_pick"},
+        )
+        failed_load["output_summary"] = _truncated_failed_summary()
         alone = match_failures(make_trace([failed_load, _fail(2)]))
         assert alone[0].status == "no_evidence"
         assert alone[0].target_skill == UNRESOLVED
