@@ -690,8 +690,9 @@ def _capability_gate(
     if problems:
         return _check("capability_gate", False, "; ".join(problems))
 
-    if not declared and not workflow_caps and not workflow_any and not spec.requires_capabilities:
-        return _check("capability_gate", True, "skill capabilities empty; applies to any robot")
+    if not declared and not workflow_caps:
+        if not workflow_any and not spec.requires_capabilities:
+            return _check("capability_gate", True, "skill capabilities empty; applies to any robot")
     if workflow_caps is None and not workflow_any and not spec.requires_capabilities:
         return _check("capability_gate", True, f"overlap {sorted(declared & robot_caps)}")
 
