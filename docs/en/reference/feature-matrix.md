@@ -66,7 +66,7 @@ found no target.
 
 ## 3. Framework Capability matrix
 
-Capability axes are **orthogonal and freely combinable**: motion (cartesian/joint/servo/base/base_servo/lift/waist/goal/dual_arm), sensing (camera/depth/detection/search/eye_to_hand/eye_in_hand), end effector (parallel/suction/paddle), access (manipulation.access), and planning (reachability) each stand alone. End-effector axes (`grasp.parallel` / `grasp.suction` / paddle) are orthogonal as framework capabilities, but a single Env body cannot advertise both `grasp.parallel` and `grasp.suction` at once (`set_end_effector` dispatches with if/elif). The Mock column below covers two mutually exclusive test bodies: `MockArmEnv` (parallel) and `MockSuctionEnv` (suction).
+Capability axes are **orthogonal and freely combinable**, except the two camera mounts: motion (cartesian/joint/servo/base/base_servo/lift/waist/goal/dual_arm), sensing (camera/depth/detection/search/eye_to_hand/eye_in_hand), end effector (parallel/suction/paddle), access (manipulation.access), and planning (reachability) each stand alone. `vision.eye_in_hand` and `vision.eye_to_hand` are mutually exclusive: one body declares only one camera mount. End-effector axes (`grasp.parallel` / `grasp.suction` / paddle) are orthogonal as framework capabilities, but a single Env body cannot advertise both `grasp.parallel` and `grasp.suction` at once (`set_end_effector` dispatches with if/elif). The Mock column below covers two mutually exclusive test bodies: `MockArmEnv` (parallel) and `MockSuctionEnv` (suction).
 
 | Capability | Framework interface | Actions (`ActionSpec`) | MockArm[^mock-bodies] | Piper | SO-101 | Cruzr |
 |---|---|---|---|---|---|---|

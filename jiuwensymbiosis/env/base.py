@@ -132,6 +132,12 @@ class BaseRobotEnv(ABC):
                 f"{cls.__name__} declares unknown capabilities: {sorted(unknown)}. "
                 f"Add them to KNOWN_CAPABILITIES in jiuwensymbiosis/env/base.py first."
             )
+        camera_mounts = {"vision.eye_in_hand", "vision.eye_to_hand"}
+        if camera_mounts <= set(cls.capabilities):
+            raise ValueError(
+                f"{cls.__name__} declares both vision.eye_in_hand and vision.eye_to_hand; "
+                "these camera mounts are mutually exclusive"
+            )
 
     # --- context manager ---
 

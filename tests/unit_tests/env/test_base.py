@@ -124,6 +124,25 @@ class TestBaseRobotEnvSubclass:
                 def home(self):
                     pass
 
+    def test_both_camera_mounts_raise(self):
+        with pytest.raises(ValueError, match="mutually exclusive"):
+
+            class BothMountsEnv(BaseRobotEnv):
+                capabilities = frozenset({"vision.eye_in_hand", "vision.eye_to_hand"})
+                name = "both_mounts"
+
+                def connect(self):
+                    pass
+
+                def disconnect(self):
+                    pass
+
+                def get_observation(self):
+                    return RobotObservation()
+
+                def home(self):
+                    pass
+
     def test_has_method(self):
         class ValidEnv(BaseRobotEnv):
             capabilities = frozenset({"motion.cartesian"})

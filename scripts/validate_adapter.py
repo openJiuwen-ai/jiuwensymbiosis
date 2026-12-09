@@ -401,6 +401,20 @@ def run_checks(module_str: str) -> list[CheckResult]:
             results.append(("A-08", _SEVERITY_INFO, "[OK] Api 能力 ⊆ Env.capabilities"))
 
     # ====================================================================
+    # camera mount 互斥：两种相机安装不能同时声明
+    if env_cls is not None:
+        env_caps = set(getattr(env_cls, "capabilities", frozenset()))
+        api_caps = _compute_api_capabilities(api_cls) if api_cls is not None else set()
+        mounts = {"vision.eye_in_hand", "vision.eye_to_hand"}
+        if mounts <= env_caps or mounts <= api_caps:
+            results.append(
+                (
+                    "E-04",
+                    _SEVERITY_ERROR,
+                    "同时声明了 vision.eye_in_hand 和 vision.eye_to_hand，这两种相机安装互斥。",
+                )
+            )
+
     # [A-09] Env 有无动作对应的标记能力 .............. INFO / WARN
     # ====================================================================
     # Ordinary env-only markers stay informational. vision.eye_in_hand,
