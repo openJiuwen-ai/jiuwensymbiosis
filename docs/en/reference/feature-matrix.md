@@ -30,7 +30,7 @@ Support means that a code path and interface exist; it does not certify every ro
 | Dual-arm coordination | — | — | — | ✅ `dual_arm_grasp`/`dual_arm_place` (`motion.dual_arm`) |
 | Parallel gripper | ✅ Simulated state | ✅ Two-state operation with configured width/effort | ✅ Two-state percentage control with conservative contact detection | — |
 | Paddle grasp | — | — | — | ✅ `grasp.paddle` (two plates clamp a face each; force-confirmed) |
-| Suction | — | — | — | — |
+| Suction | ✅ `MockSuctionEnv` (tests-only; mutually exclusive with the gripper mock body) | — | — | — |
 | Barrier open/close | ✅ Mock latch only (not hardware) | — | — | — |
 | RGB | ✅ Synthetic image | ◐ Wrist RealSense | ◐ Desktop RealSense D405 | ✅ Waist + head, dual cameras |
 | Depth | ◐ Test scenes can provide it, but `vision.depth` is not advertised | ◐ With camera enabled | ◐ With camera enabled | ✅ Waist RGBD |
@@ -66,9 +66,9 @@ found no target.
 
 ## 3. Framework Capability matrix
 
-Capability axes are **orthogonal and freely combinable**: motion (cartesian/joint/servo/base/base_servo/lift/waist/goal/dual_arm), sensing (camera/depth/detection/search/eye_to_hand), end effector (parallel/suction/paddle), access (manipulation.access), and planning (reachability) each stand alone.
+Capability axes are **orthogonal and freely combinable**: motion (cartesian/joint/servo/base/base_servo/lift/waist/goal/dual_arm), sensing (camera/depth/detection/search/eye_to_hand), end effector (parallel/suction/paddle), access (manipulation.access), and planning (reachability) each stand alone. End-effector axes (`grasp.parallel` / `grasp.suction` / paddle) are orthogonal as framework capabilities, but a single Env body cannot advertise both `grasp.parallel` and `grasp.suction` at once (`set_end_effector` dispatches with if/elif). The Mock column below covers two mutually exclusive test bodies: `MockArmEnv` (parallel) and `MockSuctionEnv` (suction).
 
-| Capability | Framework interface | Actions (`ActionSpec`) | MockArm | Piper | SO-101 | Cruzr |
+| Capability | Framework interface | Actions (`ActionSpec`) | MockArm[^mock-bodies] | Piper | SO-101 | Cruzr |
 |---|---|---|---|---|---|---|
 | `motion.cartesian` | `CartesianDriver` | `goto_xyzr`, `goto_pose`, `move_direction`, `get_pose`, `get_home_pose` | ✅ | ✅ | ✅ | — |
 | `motion.joint` | `JointDriver`/`NamedJointDriver` | `move_joint`, `move_named_joint`, `get_joint_positions` | — | ✅ | ✅ | ✅ |
@@ -82,7 +82,7 @@ Capability axes are **orthogonal and freely combinable**: motion (cartesian/join
 | `motion.dual_arm` | `motion/dual_arm` | `dual_arm_grasp`, `dual_arm_place` | — | — | — | ✅ |
 | `grasp.parallel` | `GripperDriver` | `open_gripper`, `close_gripper` | ✅ | ✅ | ✅ | — |
 | `grasp.paddle` | Body `dual_arm_grasp` | — (implemented via `dual_arm_grasp`) | — | — | — | ✅ |
-| `grasp.suction` | `SuctionDriver` | `activate_suction`, `deactivate_suction` | — | — | — | — |
+| `grasp.suction` | `SuctionDriver` | `activate_suction`, `deactivate_suction` | ✅ | — | — | — |
 | `manipulation.access` | No driver. Generic default fails closed (`reason="no mechanism"`); a real body must override. The mock latch is test-only | `open_access`, `close_access` | ✅ | — | — | — |
 | `vision.camera` | `grab_rgb`/`grab_calibrated_frame` | `get_image`, `pixel_to_base_xyz` | ✅ | ◐ | ◐ | ✅ |
 | `vision.depth` | `grab_calibrated_frame` | — (no standalone action) | — | ◐ | ◐ | ✅ |
@@ -105,7 +105,10 @@ bindings; the existing body marks do not claim support for them. See
 
 A ✅ capability entry means the body provides actions under that capability, not every action in the action column. Piper's Cartesian actions are `goto_xyzr`, `move_direction`, `get_pose`, and `get_home_pose`; `goto_xyzr` uses the calibrated tilt. SO-101 currently implements the full-pose action `goto_pose`.
 
-The framework fully defines `grasp.suction`, but this repository has no built-in real suction adapter. The Tutorial's SCARA-with-suction implementation is educational and is not hardware-accepted built-in support.
+The framework fully defines `grasp.suction`. `MockSuctionEnv` (tests-only) declares it among its five capabilities and, when paired with `MockSuctionApi`, the planner can call `activate_suction` / `deactivate_suction`. Among `grasp.*`, the parallel-gripper `MockArmEnv` declares only `grasp.parallel`. Piper, SO-101, and Cruzr have no built-in real suction adapter. The Tutorial's SCARA-with-suction implementation is educational and is not hardware-accepted built-in support.
+
+
+[^mock-bodies]: The MockArm column aggregates two mutually exclusive in-memory bodies: `MockArmEnv` (`grasp.parallel`) and `MockSuctionEnv` (`grasp.suction`). One Env cannot declare both.
 
 A Mock arm declares `simulation.truth` only when its scene exposes `objects`. Callers can page
 entities by name or kind and, under one `snapshot_id`, compare the fixed-arm base (authored root

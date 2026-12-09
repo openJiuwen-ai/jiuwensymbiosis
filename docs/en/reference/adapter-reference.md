@@ -63,7 +63,7 @@ Declaring `manipulation.access` declares that the body has a real open/close mec
 New RGB-D/goal/simulation contracts do not automatically bind existing adapters.
 See [target approach binding prerequisites](robot-api.md#rgb-d-target-location-and-approach).
 
-The Env manually declares hardware capabilities; the Api **derives** its own from the specs of the actions it implements (plus declared marker-capability class attributes); the effective tool set is their intersection. An Env may declare marker capabilities with no corresponding action; an Api capability absent from the Env never becomes a tool.
+The Env manually declares hardware capabilities; the Api **derives** its own from the specs of the actions it implements (plus declared marker-capability class attributes); the effective tool set is their intersection. An Env may declare marker capabilities with no corresponding action; an Api capability absent from the Env never becomes a tool. `MockSuctionEnv` is a **tests-only** suction body (in `tests/mocks/`): it keeps the same five capability axes as `MockArmEnv`, but among `grasp.*` it declares only `grasp.suction` (not `grasp.parallel`). Pair it with `MockSuctionApi` / `make_suction_session`; it is not exported from the installed package and `--mock` still builds `MockArmEnv`. Piper, SO-101, and Cruzr still do not implement suction. The Tutorial SCARA-with-suction example remains educational.
 
 `adapters/_common/capability_spec.py` provides capability→action and capability→driver-member maps (`CAPABILITY_ACTIONS`, `CAPABILITY_DRIVER_MEMBERS`), shared by the validator and generator, mirroring `api/defaults.py` and `env/protocol.py`.
 
