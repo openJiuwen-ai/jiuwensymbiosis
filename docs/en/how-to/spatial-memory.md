@@ -49,6 +49,14 @@ Capture writes RGB-D and camera pose for each committed frame. The default is 10
 
 Replay requires a previously saved detection bundle (`detections.json` and `masks.npz`) per numbered frame, produced with `frame_files.write_detections`. Python callers may supply a `Discovery` instance to infer detections. This release ships no inference weights. Check the terms of your chosen models and data before use.
 
+By default, replay stores references to the source frames. The evidence root is the parent of the output directory, and it must contain every sequence frame and its referenced RGB-D payload. For example, with frames in `$run/capture` and output in `$run/results/trial`, the default root is `$run/results`. Use the common ancestor explicitly:
+
+```bash
+jiuwensymbiosis-memory replay "$run/capture" "$run/results/trial" --detections "$run/prepared/detections" --evidence-root "$run"
+```
+
+If each frame carries its own RGB-D data, you can instead pass `--inline-payload` to import a sequence outside the default root into SQLite.
+
 Use a fresh output directory. The database references source frames and masks copied into the result. Pass the common run directory as `--evidence-root` for externally referenced bundles, including when visualizing them. Keep their relative layout when moving the run. `--inline-payload` embeds arrays in SQLite; detection copies and report files remain separate. On failed ingestion the database and failure receipt retain the committed prefix. Retry in a fresh output directory. Use `--no-report` to skip review images and HTML; a report-generation error is recorded in the summary after the database has been checked.
 
 For optional local appearance descriptors, install `.[spatial-memory-appearance]` and pass `--appearance clip`, `dinov3-cls` or `dinov3-patch` with `--appearance-model DIR`. The directory must contain weights, `config.json` and `preprocessor_config.json`. Use `--appearance-sha256` to check the manifest, `--device cpu` for CPU and `--appearance-weight` to override the default 0.15.

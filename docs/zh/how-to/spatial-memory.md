@@ -49,6 +49,14 @@ jiuwensymbiosis-memory visualize "$run/result/memory.sqlite" "$run/view.html" --
 
 回放需要已保存的逐帧检测包，每个编号目录包含 `detections.json` 和 `masks.npz`，可通过 `frame_files.write_detections` 写出。Python 调用方也可通过 `Discovery` 接口提供检测器。本批不分发推理权重。请按所用模型和数据的授权条件使用。
 
+默认回放会保存对源帧的引用。证据根目录默认为输出目录的父目录，必须包含序列的每个帧目录及其引用的 RGB-D 数据。例如，帧在 `$run/capture`、输出在 `$run/results/trial` 时，默认根为 `$run/results`。请显式指定两者的共同上级目录：
+
+```bash
+jiuwensymbiosis-memory replay "$run/capture" "$run/results/trial" --detections "$run/prepared/detections" --evidence-root "$run"
+```
+
+如果每帧自带 RGB-D 数据，也可以改用 `--inline-payload`，将默认根目录外的序列直接导入 SQLite。
+
 输出目录须为新目录。数据库引用源帧，并引用复制到结果目录的掩码。回放和导出查看页时，使用 `--evidence-root` 指定共同的运行目录；搬迁时保留各目录的相对位置。`--inline-payload` 将数组写入 SQLite，结果目录仍保留检测副本和报告。写入失败时，数据库和失败记录保留已经提交的帧；重试请选择新输出目录。`--no-report` 跳过图片和 HTML。展示失败会在数据库回读校验后记入摘要。
 
 使用本地外观特征时安装 `.[spatial-memory-appearance]`，通过 `--appearance` 选择 `clip`、`dinov3-cls` 或 `dinov3-patch`。`--appearance-model` 指向包含权重、`config.json` 和 `preprocessor_config.json` 的目录。`--appearance-sha256` 校验模型清单，`--device cpu` 选择 CPU，`--appearance-weight` 默认 0.15。

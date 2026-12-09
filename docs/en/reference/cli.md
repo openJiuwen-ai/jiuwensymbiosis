@@ -121,7 +121,7 @@ Capture, replay and inspect spatial evidence. [Spatial survey evidence](../how-t
 | Subcommand | Behavior |
 | --- | --- |
 | `capture OUTPUT --map-frame NAME` | Record 10 stationary frames by default, at 0.5 s intervals and depth stride 4. |
-| `replay SEQUENCE OUTPUT --detections DIR` | Read frozen masks into a fresh result directory. The default evidence root is the output parent. Reports are enabled by default. |
+| `replay SEQUENCE OUTPUT --detections DIR` | Read frozen masks into a fresh result directory. By default, the sequence frames must be under the parent of `OUTPUT`. For a sequence elsewhere, pass a common ancestor as `--evidence-root`, or use `--inline-payload` if each frame contains its own RGB-D data. Reports are enabled by default. |
 | `status DATABASE` | Read database counts and scope. |
 | `query DATABASE [--label LABEL] [--near X Y Z]` | Filter entities. The default search radius is 1 m. |
 | `entity DATABASE ENTITY_ID` | Read an entity record. |

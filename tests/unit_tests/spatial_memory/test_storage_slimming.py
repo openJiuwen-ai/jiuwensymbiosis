@@ -433,3 +433,23 @@ def test_inline_read_checks_committed_fingerprint(tmp_path):
         store.connection.execute("UPDATE observations SET fingerprint = ? WHERE id = ?", ("stale", obs.observation_id))
         with pytest.raises(ValueError, match="Inline observation evidence digest mismatch"):
             store.get_detections(obs.observation_id)
+
+
+def test_replay_sequence_outside_default_root(tmp_path: Path) -> None:
+    obs, batch = sample()
+    sequence = tmp_path / "capture"
+    write_observation(sequence / "000", obs)
+    (sequence / "sequence.json").write_text(canonical({"schema_version": 1, "frames": ["000"]}), encoding="utf-8")
+    frozen = tmp_path / "prepared" / "detections"
+    write_detections(frozen / "000", batch, obs.depth_m.shape)
+    output = tmp_path / "results" / "trial"
+
+    with pytest.raises(ValueError, match="Sequence escapes allowed evidence root"):
+        replay(sequence, output, frozen_detections=frozen)
+    assert not output.exists()
+
+    external = replay(sequence, output, frozen_detections=frozen, allowed_external_root=tmp_path)
+    inline = replay(sequence, output.with_name("inline"), frozen_detections=frozen, inline_payload=True)
+    assert len(external["receipts"]) == 1
+    assert inline["evidence_sha256"] == external["evidence_sha256"]
+    assert "report_error" not in external and "report_error" not in inline

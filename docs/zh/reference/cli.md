@@ -119,7 +119,7 @@ jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--speci
 | 子命令 | 行为 |
 | --- | --- |
 | `capture OUTPUT --map-frame NAME` | 默认采集 10 帧静止观测，间隔 0.5 秒，深度步长 4。 |
-| `replay SEQUENCE OUTPUT --detections DIR` | 将冻结掩码回放到新的结果目录。证据根目录默认为输出目录的父目录，默认生成报告。 |
+| `replay SEQUENCE OUTPUT --detections DIR` | 将冻结掩码回放到新的结果目录。默认要求序列的帧目录位于 `OUTPUT` 的父目录内。若序列在其他位置，用 `--evidence-root` 指定共同上级目录；若每帧自带 RGB-D 数据，也可用 `--inline-payload`。默认生成报告。 |
 | `status DATABASE` | 查询数据库计数和范围。 |
 | `query DATABASE [--label LABEL] [--near X Y Z]` | 筛选实体。邻近查询默认半径为 1 米。 |
 | `entity DATABASE ENTITY_ID` | 读取实体记录。 |
