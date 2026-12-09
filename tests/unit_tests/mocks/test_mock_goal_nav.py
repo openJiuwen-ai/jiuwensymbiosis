@@ -486,6 +486,93 @@ class TestAStarStartCompleteness:
         assert tier_sizes[0][0] == 0.0
         assert tier_sizes[0][1] > budget
 
+    def test_outer_tier_keeps_the_bridge_past_the_nearest_budget(self, monkeypatch):
+        """The only line of sight out of the ring sits past that ring's nearest 64 cells.
+
+        The slit is in the 1.5–3 m band. Closer free cells fill the sealed room, so a
+        nearest-64 sample never rays the bridge. Two shadowed cells share its angle
+        bin and are closer, but the fixed per-sector sample still reaches the bridge.
+        """
+        radius = 0.001
+        start = (0.0, 0.0)
+        goal = (2.22, 0.35)
+        bridge = (2.199, 0.049)
+        x1 = 1.97
+        obstacles = [
+            (-2.50, -2.30, -2.35, 2.30),
+            (-2.50, 2.15, x1 + 0.70, 2.30),
+            (-2.50, -2.30, x1 + 0.70, -2.15),
+            (1.85, -2.30, x1, 0.0),
+            (1.85, 0.045, x1, 2.30),
+            (x1, 0.50, x1 + 0.62, 2.30),
+            (x1, -2.30, x1 + 0.62, -0.06),
+            (x1 + 0.48, -0.06, x1 + 0.62, 0.50),
+            (x1, -0.06, 2.16, 0.040),
+            (x1, 0.048, 2.06, 0.50),
+            (2.06, 0.070, 2.16, 0.50),
+        ]
+        inner_r = mock_goal_nav._START_LINK_RADII_M[0]
+        outer_r = mock_goal_nav._START_LINK_RADII_M[1]
+        bridge_dist = math.hypot(bridge[0] - start[0], bridge[1] - start[1])
+        assert inner_r < bridge_dist <= outer_r
+        assert segment_clear(start, bridge, obstacles, radius) is True
+        assert segment_clear(start, goal, obstacles, radius) is False
+
+        grid = mock_goal_nav._build_grid(start, goal, obstacles, radius)
+        assert grid is not None
+        _origin_x, _origin_y, _resolution, free = grid
+        ring = sorted(
+            (
+                (math.hypot(point[0] - start[0], point[1] - start[1]), key, point)
+                for key, point in free.items()
+                if inner_r < math.hypot(point[0] - start[0], point[1] - start[1]) <= outer_r
+            ),
+            key=lambda item: item[0],
+        )
+        budget = mock_goal_nav._START_LINK_BUDGET
+        nearer = [key for dist, key, _point in ring if dist + 1e-9 < bridge_dist]
+        assert len(nearer) > budget
+        bridge_key = next(
+            key
+            for _dist, key, point in ring
+            if abs(point[0] - bridge[0]) < 1e-4 and abs(point[1] - bridge[1]) < 1e-4
+        )
+        nearest_keys = {item[1] for item in ring[:budget]}
+        assert bridge_key not in nearest_keys
+        pocket = mock_goal_nav._adjacent_component(free, [key for _dist, key, _point in ring[:budget]])
+        assert bridge_key not in pocket
+        sector = mock_goal_nav._sector_index(bridge[0] - start[0], bridge[1] - start[1])
+        shadowed = [
+            key
+            for dist, key, point in ring
+            if key not in pocket
+            and dist + 1e-9 < bridge_dist
+            and mock_goal_nav._sector_index(point[0] - start[0], point[1] - start[1]) == sector
+        ]
+        assert shadowed
+        assert len(shadowed) < mock_goal_nav._OUTER_PER_SECTOR
+
+        tier_links: list[tuple[float, set[tuple[int, int]]]] = []
+        real_links = mock_goal_nav._budgeted_start_links
+
+        def _record_links(*args, **kwargs):
+            links = real_links(*args, **kwargs)
+            keys = {(item[0][1], item[0][2]) for item in links}
+            tier_links.append((float(kwargs["inner_m"]), keys))
+            return links
+
+        monkeypatch.setattr(mock_goal_nav, "_budgeted_start_links", _record_links)
+        route = plan_xy_route(start, goal, obstacles, radius)
+
+        assert route is not None
+        assert route[-1] == pytest.approx(goal, abs=1e-6)
+        assert mock_goal_nav._route_length(start, route) <= mock_goal_nav.MAX_PATH_LENGTH_M
+        assert tier_links[0][0] == 0.0
+        assert bridge_key not in tier_links[0][1]
+        outer_tier = next(keys for inner_m, keys in tier_links if inner_m == inner_r)
+        assert bridge_key in outer_tier
+        assert len(outer_tier) <= mock_goal_nav._OUTER_LINK_CAP
+
     @_timeout(5)
     def test_long_wall_detour_stays_under_five_seconds(self, monkeypatch):
         """A 16 m wall blocks the straight line; the near end still leaves a short detour.
@@ -530,10 +617,11 @@ class TestAStarStartCompleteness:
         assert 4.0 < result["plan"]["path_length_m"] <= mock_goal_nav.MAX_PATH_LENGTH_M
         # One pass per radius, and only while the detour is still missing.
         assert 1 <= counts["start_links"] <= len(mock_goal_nav._START_LINK_RADII_M)
-        # The inner disk may be fully ray-cast. Later rings stay inside the budget.
+        # The inner disk may be fully ray-cast. Later rings stay inside the fixed
+        # per-tier cap: nearest budget plus one small sample from each angle sector.
         span = int(math.ceil(mock_goal_nav._START_LINK_RADII_M[0] / mock_goal_nav.GRID_RESOLUTION_M))
         disk_cap = (2 * span + 3) ** 2
-        outer_cap = mock_goal_nav._START_LINK_BUDGET * (len(mock_goal_nav._START_LINK_RADII_M) - 1)
+        outer_cap = mock_goal_nav._OUTER_LINK_CAP * (len(mock_goal_nav._START_LINK_RADII_M) - 1)
         assert 1 <= counts["link_clear"] <= disk_cap + outer_cap
         assert counts["segment_clear"] <= 250_000
 

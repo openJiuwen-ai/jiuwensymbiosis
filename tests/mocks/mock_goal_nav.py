@@ -38,10 +38,17 @@ MAX_STAND_OFF_M = 2.0
 MAX_GRID_CELLS = 250_000
 MAX_SEGMENT_SAMPLES = 2048
 # Start visibility grows by radius. The inner tier keeps every visible cell.
-# Each later ring ray-casts at most this many free cells, nearest first.
-# The goal link is not part of the budget.
+# Each later ring ray-casts the nearest `_START_LINK_BUDGET` free cells, then
+# up to `_OUTER_PER_SECTOR` cells in each of `_OUTER_SECTORS` equal angle bins,
+# taken from outside that neighbourhood's grid component. One direction's bridge
+# is therefore not dropped just because other directions are closer. The union
+# is at most `_OUTER_LINK_CAP` segment checks. Cells outside that sample are not
+# retried on a larger ring. The goal link is not part of the budget.
 _START_LINK_RADII_M = (1.5, 3.0, 6.0, 12.0, 20.0)
 _START_LINK_BUDGET = 64
+_OUTER_SECTORS = 16
+_OUTER_PER_SECTOR = 4
+_OUTER_LINK_CAP = _START_LINK_BUDGET + _OUTER_SECTORS * _OUTER_PER_SECTOR
 _NEIGHBOURS = []
 for _di in (-1, 0, 1):
     for _dj in (-1, 0, 1):
@@ -260,10 +267,11 @@ def plan_xy_route(
 
     The caller has already rejected a blocked start or goal. A clear straight
     segment is returned as a single waypoint so an empty scene does not grid-search.
-    The first radius keeps every visible free cell. Later rings keep a nearest
-    budget. A larger radius is searched when the smaller one finds nothing, or
-    when the reconstructed route fails the length and waypoint gates. Grid cells
-    still expand to their eight neighbours.
+    The first radius keeps every visible free cell. Later rings keep the nearest
+    budget plus a fixed per-sector sample outside that neighbourhood. A larger
+    radius is searched when the smaller one finds nothing, or when the
+    reconstructed route fails the length and waypoint gates. Grid cells still
+    expand to their eight neighbours.
     """
     if segment_clear(start, goal, obstacles, radius_m):
         if math.hypot(goal[0] - start[0], goal[1] - start[1]) <= 1e-9:
@@ -522,6 +530,64 @@ def _expand(
         yield ("t",), math.hypot(goal[0] - point[0], goal[1] - point[1])
 
 
+def _sector_index(dx: float, dy: float) -> int:
+    """Equal-angle bin in ``[0, _OUTER_SECTORS)``. ``atan2(0, 0)`` stays in bin 0."""
+    if dx == 0.0 and dy == 0.0:
+        return 0
+    index = int(math.floor((math.atan2(dy, dx) + math.pi) / (2.0 * math.pi) * _OUTER_SECTORS))
+    if index >= _OUTER_SECTORS:
+        return _OUTER_SECTORS - 1
+    if index < 0:
+        return 0
+    return index
+
+
+def _adjacent_component(
+    free: dict[tuple[int, int], tuple[float, float]],
+    seeds: list[tuple[int, int]],
+) -> set[tuple[int, int]]:
+    """Eight-neighbour free-cell component. No segment tests: this only filters candidates."""
+    component: set[tuple[int, int]] = set()
+    stack = [seed for seed in seeds if seed in free]
+    while stack:
+        key = stack.pop()
+        if key in component:
+            continue
+        component.add(key)
+        column, row = key
+        for d_column, d_row in _NEIGHBOURS:
+            neighbour = (column + d_column, row + d_row)
+            if neighbour in free and neighbour not in component:
+                stack.append(neighbour)
+    return component
+
+
+def _emit_start_links(
+    point: tuple[float, float],
+    obstacles: list[tuple[float, float, float, float]],
+    radius_m: float,
+    free: dict[tuple[int, int], tuple[float, float]],
+    chosen: list[tuple[float, int, int]],
+    checked: set[tuple[int, int]],
+) -> list[tuple[tuple[Any, ...], float]]:
+    """Ray-cast ``chosen`` nearest-first. Every cast cell is marked checked."""
+    links: list[tuple[tuple[Any, ...], float]] = []
+    for dist, column, row in sorted(chosen, key=lambda item: item[0]):
+        checked.add((column, row))
+        cell = free[(column, row)]
+        if segment_clear(point, cell, obstacles, radius_m):
+            links.append((("c", column, row), dist))
+    return links
+
+
+def _keep_nearest(dist: float, column: int, row: int, heap: list[tuple[float, int, int]], limit: int) -> None:
+    """Max-heap of the ``limit`` nearest ``(dist, column, row)`` items, stored as ``-dist``."""
+    if len(heap) < limit:
+        heapq.heappush(heap, (-dist, column, row))
+    elif dist < -heap[0][0]:
+        heapq.heapreplace(heap, (-dist, column, row))
+
+
 def _budgeted_start_links(
     point: tuple[float, float],
     obstacles: list[tuple[float, float, float, float]],
@@ -537,33 +603,43 @@ def _budgeted_start_links(
 ) -> list[tuple[tuple[Any, ...], float]]:
     """Visible free cells in ``(inner_m, reach_m]``, nearest first.
 
-    The inner tier (``inner_m == 0``) keeps every visible cell. Later rings
-    ray-cast at most ``_START_LINK_BUDGET`` candidates. Cells trimmed from an
-    outer ring are not retried.
+    The inner tier (``inner_m == 0``) keeps every visible cell. An outer ring
+    ray-casts at most ``_OUTER_LINK_CAP`` cells: the nearest ``_START_LINK_BUDGET``,
+    plus up to ``_OUTER_PER_SECTOR`` cells in each of ``_OUTER_SECTORS`` angle bins
+    that sit outside the grid component of that nearest set. Cells left out of
+    that sample are not retried on a larger ring.
     """
     if resolution <= 0.0 or reach_m <= inner_m:
         return []
-    unlimited = inner_m <= 0.0
-    pool: list[tuple[float, int, int]] = []
-    for column, row, cell in _cells_in_ring(point, free, origin_x, origin_y, resolution, inner_m, reach_m, checked):
+    cells = _cells_in_ring(point, free, origin_x, origin_y, resolution, inner_m, reach_m, checked)
+    if inner_m <= 0.0:
+        pool = [
+            (math.hypot(cell[0] - point[0], cell[1] - point[1]), column, row) for column, row, cell in cells
+        ]
+        return _emit_start_links(point, obstacles, radius_m, free, pool, checked)
+
+    nearest_heap: list[tuple[float, int, int]] = []
+    indexed: list[tuple[float, int, int, tuple[float, float]]] = []
+    for column, row, cell in cells:
         dist = math.hypot(cell[0] - point[0], cell[1] - point[1])
-        if unlimited:
-            pool.append((dist, column, row))
+        indexed.append((dist, column, row, cell))
+        _keep_nearest(dist, column, row, nearest_heap, _START_LINK_BUDGET)
+    nearest = [(-neg_dist, column, row) for neg_dist, column, row in nearest_heap]
+    links = _emit_start_links(point, obstacles, radius_m, free, nearest, checked)
+    component = _adjacent_component(free, [(column, row) for _dist, column, row in nearest])
+    sectors: list[list[tuple[float, int, int]]] = [[] for _ in range(_OUTER_SECTORS)]
+    for dist, column, row, cell in indexed:
+        if (column, row) in component:
             continue
-        if len(pool) < _START_LINK_BUDGET:
-            heapq.heappush(pool, (-dist, column, row))
-        elif dist < -pool[0][0]:
-            heapq.heapreplace(pool, (-dist, column, row))
-    if unlimited:
-        ordered = pool
-    else:
-        ordered = [(-neg_dist, column, row) for neg_dist, column, row in pool]
-    links: list[tuple[tuple[Any, ...], float]] = []
-    for dist, column, row in sorted(ordered, key=lambda item: item[0]):
-        checked.add((column, row))
-        cell = free[(column, row)]
-        if segment_clear(point, cell, obstacles, radius_m):
-            links.append((("c", column, row), dist))
+        _keep_nearest(
+            dist,
+            column,
+            row,
+            sectors[_sector_index(cell[0] - point[0], cell[1] - point[1])],
+            _OUTER_PER_SECTOR,
+        )
+    extra = [(-neg_dist, column, row) for sector in sectors for neg_dist, column, row in sector]
+    links.extend(_emit_start_links(point, obstacles, radius_m, free, extra, checked))
     return links
 
 
