@@ -298,6 +298,31 @@ class TestNavigateToEntity:
         arrived = (_pose(session.env)[0] / 1000.0, _pose(session.env)[1] / 1000.0)
         assert arrived == pytest.approx(calls[0], abs=1e-6)
 
+    def test_far_side_when_near_stand_off_is_blocked(self):
+        """A long wall covers the near (west) stand-off; another face is still chosen."""
+        target = WorldBox("crate", (3000.0, 0.0, 250.0), (400.0, 400.0, 500.0), entity_id="crate")
+        # Long wall between start and the crate, covering the west stand-off strip.
+        wall = WorldBox("wall", (1500.0, 0.0, 200.0), (200.0, 6000.0, 400.0))
+        session = MockDualArmSession([target, wall])
+        obstacles = mock_goal_nav.obstacles_from_boxes(session.env.boxes)
+        radius = session.env.footprint_radius_m
+        assert disk_blocked(0.0, 0.0, obstacles, radius) is False
+        assert disk_blocked(1.85, 0.0, obstacles, radius) is True
+
+        result = session.api.navigate_to_entity("crate", stand_off_m=0.4)
+
+        assert result["ok"] is True, result
+        assert result["goal_reached"] is True
+        assert result["plan"]["entity_id"] == "crate"
+        x_m = _pose(session.env)[0] / 1000.0
+        y_m = _pose(session.env)[1] / 1000.0
+        # Must pass the wall; must not stop on the blocked west stand-off (~1.85 m).
+        assert x_m > 2.0
+        assert abs(x_m - 1.85) > 0.2
+        assert _gap_m(x_m, y_m, target) == pytest.approx(radius + 0.4, abs=1e-6)
+        yaw = _pose(session.env)[2]
+        assert yaw == pytest.approx(math.atan2(0.0 - y_m, 3.0 - x_m), abs=1e-6)
+
     def test_over_split_candidate_is_skipped(self, monkeypatch):
         monkeypatch.setattr(mock_goal_nav, "MAX_WAYPOINTS", 4)
         box = WorldBox("crate", (1000.0, 0.0, 250.0), (400.0, 400.0, 500.0), entity_id="crate")
