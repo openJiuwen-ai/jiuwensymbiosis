@@ -87,6 +87,10 @@ class StepSkillMatch:
 def extract_loaded_skill(output_summary: Any, input_params: Any = None) -> str | None:
     """Return one skill name from a successful ``skill_tool`` step, or None.
 
+    A summary that parses to a dict with ``success`` False is not a load.
+    This returns None before ``input_params.skill_name`` is read, so a failed
+    lookup is not evidence for the requested name.
+
     ``input_params.skill_name`` wins when it is a usable string. It is compared
     with the one summary name (directory tail, otherwise frontmatter ``name:``).
     Both sides naming a different skill is not evidence: this returns None
@@ -104,6 +108,9 @@ def extract_loaded_skill(output_summary: Any, input_params: Any = None) -> str |
     directory value is not evidence. Anything we cannot parse, including
     several different names in one summary, is no summary name.
     """
+    parsed = _as_parsed(output_summary)
+    if isinstance(parsed, dict) and parsed.get("success") is False:
+        return None
     summary_name = _summary_skill_name(output_summary)
     param_name = _param_skill_name(input_params)
     if param_name is not None:

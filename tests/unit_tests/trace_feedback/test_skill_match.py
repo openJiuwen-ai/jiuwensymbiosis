@@ -97,6 +97,14 @@ class TestExtractLoadedSkill:
         text = json.dumps({"success": False, "data": {"skill_directory": "/skills/visual_pick"}})
         assert extract_loaded_skill(text) is None
 
+    def test_summary_success_false_ignores_skill_name_param(self):
+        text = '{"success": false, "error": "Skill not found"}'
+        assert extract_loaded_skill(text, {"skill_name": "visual_pick"}) is None
+        with_directory = json.dumps(
+            {"success": False, "error": "Skill not found", "data": {"skill_directory": "/skills/visual_pick"}}
+        )
+        assert extract_loaded_skill(with_directory, {"skill_name": "visual_pick"}) is None
+
     def test_rejects_skill_name_with_markdown(self):
         assert extract_loaded_skill('{"skill_directory": "/skills/visual`pick"}') is None
         assert extract_loaded_skill("---\nname: visual`pick\n---\n") is None
@@ -197,6 +205,25 @@ class TestMatchFailures:
         load["input_params"] = {"skill_name": "visual_pick"}
         trace = make_trace([load, _fail(2)])
         assert match_failures(trace)[0].status == "no_evidence"
+
+    def test_summary_failure_is_not_evidence_or_a_wrong_target(self):
+        failed_load = make_entry(
+            1,
+            tool_name="skill_tool",
+            success=True,
+            params={"skill_name": "visual_pick"},
+        )
+        failed_load["output_summary"] = '{"success": false, "error": "Skill not found"}'
+        alone = match_failures(make_trace([failed_load, _fail(2)]))
+        assert alone[0].status == "no_evidence"
+        assert alone[0].target_skill == UNRESOLVED
+        assert alone[0].candidates == ()
+
+        placed = _load(2, "/skills/visual_place")
+        mixed = match_failures(make_trace([failed_load, placed, _fail(3)]))
+        assert mixed[0].status == "unique"
+        assert mixed[0].target_skill == "visual_place"
+        assert mixed[0].candidates == ("visual_place",)
 
     def test_skill_name_on_other_tools_is_not_a_load(self):
         other = make_entry(1, tool_name="run_python", success=True, params={"skill_name": "visual_pick"})
