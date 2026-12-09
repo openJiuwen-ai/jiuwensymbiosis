@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -111,6 +112,333 @@ def test_fetch_requires_git_before_creating_directories(tmp_path, monkeypatch):
     with pytest.raises(AssetError, match="Git executable"):
         robot_assets.fetch_assets("jumper", destination)
     assert not destination.parent.exists()
+
+
+def _write_minimal_bundle(command, bundle_bytes: bytes) -> None:
+    """`git init` 时铺一个空 bundle，让用例只验证 timeout 而能走完校验。"""
+    if command[1] == "init":
+        bundle = Path(command[2]) / "out" / "bundle_example" / "jumper"
+        bundle.mkdir(parents=True)
+        (bundle / "bundle.json").write_bytes(bundle_bytes)
+
+
+def test_fetch_passes_default_timeout_to_every_git_call(tmp_path, monkeypatch):
+    """默认 120 s 必须真的传到 5 次 run 与 check_output，而不只是被 kwargs 吞掉。"""
+
+    from jiuwensymbiosis.simulators.assets import robot_assets
+
+    executable = str(tmp_path / "bin" / "git")
+    bundle_bytes = json.dumps({"files": {}}).encode()
+    monkeypatch.delenv(robot_assets.TIMEOUT_ENV, raising=False)
+    monkeypatch.setattr(robot_assets.shutil, "which", lambda name: executable)
+    monkeypatch.setattr(robot_assets, "JUMPER_MANIFEST", hashlib.sha256(bundle_bytes).hexdigest())
+    monkeypatch.setattr(robot_assets, "jumper_export_files", lambda: [])
+    seen = []
+
+    def run(command, **kwargs):
+        seen.append(("run", kwargs.get("timeout")))
+        _write_minimal_bundle(command, bundle_bytes)
+
+    def head(command, **kwargs):
+        seen.append(("check_output", kwargs.get("timeout")))
+        return robot_assets.REVISIONS["jumper"][1] + "\n"
+
+    monkeypatch.setattr(robot_assets.subprocess, "run", run)
+    monkeypatch.setattr(robot_assets.subprocess, "check_output", head)
+
+    robot_assets.fetch_assets("jumper", tmp_path / "robot")
+    assert [kind for kind, _ in seen] == ["run"] * 5 + ["check_output"]
+    assert {timeout for _, timeout in seen} == {120.0}
+
+
+def test_fetch_override_timeout_is_applied(tmp_path, monkeypatch):
+    from jiuwensymbiosis.simulators.assets import robot_assets
+
+    executable = str(tmp_path / "bin" / "git")
+    bundle_bytes = json.dumps({"files": {}}).encode()
+    monkeypatch.setenv(robot_assets.TIMEOUT_ENV, "7.5")
+    monkeypatch.setattr(robot_assets.shutil, "which", lambda name: executable)
+    monkeypatch.setattr(robot_assets, "JUMPER_MANIFEST", hashlib.sha256(bundle_bytes).hexdigest())
+    monkeypatch.setattr(robot_assets, "jumper_export_files", lambda: [])
+    seen_run = []
+    seen_check = []
+
+    def run(command, **kwargs):
+        seen_run.append(kwargs.get("timeout"))
+        _write_minimal_bundle(command, bundle_bytes)
+
+    def check_output(command, **kwargs):
+        seen_check.append(kwargs.get("timeout"))
+        return robot_assets.REVISIONS["jumper"][1] + "\n"
+
+    monkeypatch.setattr(robot_assets.subprocess, "run", run)
+    monkeypatch.setattr(robot_assets.subprocess, "check_output", check_output)
+
+    robot_assets.fetch_assets("jumper", tmp_path / "robot")
+    assert set(seen_run) == {7.5}
+    assert set(seen_check) == {7.5}
+    assert robot_assets._asset_git_timeout() == 7.5
+
+
+@pytest.mark.parametrize("raw", ["120s", "2m", "abc", "", "  ", "0", "-5", "nan", "inf"])
+def test_fetch_rejects_invalid_git_timeout_before_creating_directories(tmp_path, monkeypatch, raw):
+    """非法配置必须变成带变量名的 AssetError，且不留下空目录（important 1）。"""
+
+    from jiuwensymbiosis.simulators.assets import robot_assets
+
+    executable = str(tmp_path / "bin" / "git")
+    monkeypatch.setenv(robot_assets.TIMEOUT_ENV, raw)
+    monkeypatch.setattr(robot_assets.shutil, "which", lambda name: executable)
+    # 若真的走到子进程就说明校验没拦住
+    monkeypatch.setattr(robot_assets.subprocess, "run", lambda *a, **k: pytest.fail("git must not run"))
+    destination = tmp_path / "missing-parent" / "robot"
+    with pytest.raises(AssetError, match=robot_assets.TIMEOUT_ENV):
+        robot_assets.fetch_assets("jumper", destination)
+    assert not destination.parent.exists()
+
+
+def test_fetch_timeout_reaches_cli_json_contract(tmp_path, monkeypatch, capsys):
+    """TimeoutExpired 必须收成 stderr JSON + 退出码 1，而不是 traceback（important 3）。"""
+
+    from jiuwensymbiosis.simulators.assets import __main__ as cli
+    from jiuwensymbiosis.simulators.assets import robot_assets
+
+    executable = str(tmp_path / "bin" / "git")
+    monkeypatch.delenv(robot_assets.TIMEOUT_ENV, raising=False)
+    monkeypatch.setattr(robot_assets.shutil, "which", lambda name: executable)
+
+    def run(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, kwargs.get("timeout"))
+
+    monkeypatch.setattr(robot_assets.subprocess, "run", run)
+    assert cli.main(["register-robot", "jumper", "--fetch", "--source", str(tmp_path / "robot")]) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert "timed out" in error and robot_assets.TIMEOUT_ENV in error
+
+
+def test_fetch_called_process_error_reaches_cli_json_contract(tmp_path, monkeypatch, capsys):
+    """CalledProcessError 同样必须收成 stderr JSON + 退出码 1。"""
+
+    from jiuwensymbiosis.simulators.assets import __main__ as cli
+    from jiuwensymbiosis.simulators.assets import robot_assets
+
+    executable = str(tmp_path / "bin" / "git")
+    monkeypatch.delenv(robot_assets.TIMEOUT_ENV, raising=False)
+    monkeypatch.setattr(robot_assets.shutil, "which", lambda name: executable)
+
+    def run(command, **kwargs):
+        raise subprocess.CalledProcessError(128, command)
+
+    monkeypatch.setattr(robot_assets.subprocess, "run", run)
+    assert cli.main(["register-robot", "jumper", "--fetch", "--source", str(tmp_path / "robot")]) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert "failed with exit 128" in error
+
+
+def _stub_git_phase(tmp_path, monkeypatch):
+    """让 5 条 run 全部通过，把失败留给 rev-parse，以便单独验证 check_output 分支。"""
+    from jiuwensymbiosis.simulators.assets import robot_assets
+
+    executable = str(tmp_path / "bin" / "git")
+    monkeypatch.delenv(robot_assets.TIMEOUT_ENV, raising=False)
+    monkeypatch.setattr(robot_assets.shutil, "which", lambda name: executable)
+    monkeypatch.setattr(robot_assets.subprocess, "run", lambda command, **kwargs: None)
+    return robot_assets
+
+
+def test_fetch_rev_parse_timeout_reaches_cli_json_contract(tmp_path, monkeypatch, capsys):
+    """rev-parse 超时同样要收成带变量名的 stderr JSON，且标签指向该子命令。"""
+
+    from jiuwensymbiosis.simulators.assets import __main__ as cli
+
+    robot_assets = _stub_git_phase(tmp_path, monkeypatch)
+
+    def check_output(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, kwargs.get("timeout"))
+
+    monkeypatch.setattr(robot_assets.subprocess, "check_output", check_output)
+    assert cli.main(["register-robot", "jumper", "--fetch", "--source", str(tmp_path / "robot")]) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert "git rev-parse timed out" in error
+    assert robot_assets.TIMEOUT_ENV in error
+    # 子串断言钉不住完整文案：逐项断言，避免前缀被改短仍能通过。
+    assert "git rev-parse timed out after 120s" in error
+    assert str(tmp_path / "robot") not in error
+
+
+def test_fetch_rev_parse_timeout_keeps_asset_error_as_cause(tmp_path, monkeypatch):
+    """要让调用方能顺着 __cause__ 拿到原始 TimeoutExpired，而不是只剩一段文案。"""
+
+    from jiuwensymbiosis.simulators.assets import robot_assets
+
+    _stub_git_phase(tmp_path, monkeypatch)
+    trigger = subprocess.TimeoutExpired(["git", "rev-parse"], 120)
+
+    def check_output(command, **kwargs):
+        raise trigger
+
+    monkeypatch.setattr(robot_assets.subprocess, "check_output", check_output)
+    with pytest.raises(robot_assets.AssetError) as excinfo:
+        robot_assets.fetch_assets("jumper", tmp_path / "robot")
+    assert excinfo.value.__cause__ is trigger
+
+
+def test_fetch_rev_parse_exit_reaches_cli_json_contract(tmp_path, monkeypatch, capsys):
+    """rev-parse 非零退出要报出标签与退出码，不能退化成裸 traceback。"""
+
+    from jiuwensymbiosis.simulators.assets import __main__ as cli
+
+    robot_assets = _stub_git_phase(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        robot_assets.subprocess,
+        "check_output",
+        lambda command, **kwargs: (_ for _ in ()).throw(subprocess.CalledProcessError(1, command)),
+    )
+    assert cli.main(["register-robot", "jumper", "--fetch", "--source", str(tmp_path / "robot")]) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert "git rev-parse failed with exit 1" in error
+
+
+def test_asset_git_timeout_accepts_plain_and_fractional_seconds(monkeypatch):
+    """正整数与带小数秒都要接受；空白要 trim 掉而不是当成非法值。"""
+
+    from jiuwensymbiosis.simulators.assets import robot_assets
+
+    monkeypatch.setenv(robot_assets.TIMEOUT_ENV, "  7.5  ")
+    assert robot_assets._asset_git_timeout() == 7.5
+    monkeypatch.setenv(robot_assets.TIMEOUT_ENV, "600")
+    assert robot_assets._asset_git_timeout() == 600.0
+    monkeypatch.delenv(robot_assets.TIMEOUT_ENV, raising=False)
+    assert robot_assets._asset_git_timeout() == 120.0
+
+
+def test_publish_checkout_retries_after_windows_rename_refusal(tmp_path, monkeypatch):
+    """Windows 的 rename 即使目标是空目录也报 WinError 183，必须删占位后重试一次。
+
+    POSIX 上无论有没有这段回退 rename 都会成功，所以只断言「最终成功」没有判别力。
+    这里让第一次 rename 抛出 Windows 形态的错误，断言回退真的删了空占位并重试成功。
+    """
+
+    from jiuwensymbiosis.simulators.assets import robot_assets
+
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "marker.txt").write_text("payload")
+    destination = tmp_path / "destination"
+    destination.mkdir()
+
+    real_rename = Path.rename
+    calls = {"count": 0}
+
+    def flaky_rename(self, target):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise FileExistsError(17, "File exists") if os.name != "nt" else OSError(183, "WinError 183")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", flaky_rename)
+    monkeypatch.setattr(robot_assets.os, "name", "nt")
+
+    robot_assets._publish_checkout(checkout, destination)
+
+    assert calls["count"] == 2, "rename 应当重试一次"
+    assert (destination / "marker.txt").read_text() == "payload"
+    assert not checkout.exists()
+
+
+def test_publish_checkout_refuses_to_delete_a_non_empty_destination(tmp_path, monkeypatch):
+    """占位必须仍是空目录；目标被写入内容时只能报错，绝不替用户删文件。"""
+
+    from jiuwensymbiosis.simulators.assets import robot_assets
+
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "marker.txt").write_text("payload")
+    destination = tmp_path / "destination"
+    destination.mkdir()
+    (destination / "user-file.txt").write_text("important")
+
+    def refuse(self, target):
+        raise OSError(183, "WinError 183")
+
+    monkeypatch.setattr(Path, "rename", refuse)
+    monkeypatch.setattr(robot_assets.os, "name", "nt")
+
+    with pytest.raises(robot_assets.AssetError, match="non-empty destination"):
+        robot_assets._publish_checkout(checkout, destination)
+    assert (destination / "user-file.txt").read_text() == "important"
+
+
+def test_git_failure_maps_oserror_to_asset_error_naming_the_command():
+    """git 在 which 与 Popen 之间消失/失权时，文案要点名是哪条命令，而不是裸 OS 错误。"""
+
+    from jiuwensymbiosis.simulators.assets import robot_assets
+
+    revision = robot_assets.REVISIONS["jumper"][1]
+    error = robot_assets._git_failure(
+        PermissionError(13, "Permission denied"), "git fetch", 120.0, "jumper", revision
+    )
+    assert isinstance(error, robot_assets.AssetError)
+    assert "git fetch" in str(error)
+    assert "Permission denied" in str(error)
+
+
+def test_git_failure_does_not_leak_the_temporary_checkout_path():
+    """无法归类时也不能原样拼接 cause，否则临时目录会进用户可见的报错。"""
+
+    from jiuwensymbiosis.simulators.assets import robot_assets
+
+    revision = robot_assets.REVISIONS["jumper"][1]
+    secret = "/tmp/.robot-assets-deadbeef/checkout"
+
+    class Bare(subprocess.SubprocessError):
+        pass
+
+    error = robot_assets._git_failure(Bare(f"boom {secret}"), "git init", 120.0, "jumper", revision)
+    assert secret not in str(error)
+    assert "git init" in str(error)
+
+
+def test_run_git_helpers_convert_oserror(tmp_path, monkeypatch):
+    """两条 git 辅助路径都要把 OSError 收成 AssetError，不能冒泡成裸 traceback。"""
+
+    from jiuwensymbiosis.simulators.assets import robot_assets
+
+    revision = robot_assets.REVISIONS["jumper"][1]
+
+    def boom(*args, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(robot_assets.subprocess, "run", boom)
+    monkeypatch.setattr(robot_assets.subprocess, "check_output", boom)
+
+    with pytest.raises(robot_assets.AssetError, match="git init"):
+        robot_assets._run_git(["init", "x"], "git", 120.0, "jumper", revision, label="git init")
+    with pytest.raises(robot_assets.AssetError, match="git rev-parse"):
+        robot_assets._run_git_output(
+            ["rev-parse", "HEAD"], "git", 120.0, "jumper", revision, label="git rev-parse"
+        )
+
+
+def test_git_commands_run_in_their_own_process_group(tmp_path, monkeypatch):
+    """超时只杀直接子进程时，git 派生的 helper 会残留；至少要脱离当前进程组。"""
+
+    from jiuwensymbiosis.simulators.assets import robot_assets
+
+    seen = []
+    revision = robot_assets.REVISIONS["jumper"][1]
+
+    def run(command, **kwargs):
+        seen.append(kwargs)
+
+    monkeypatch.setattr(robot_assets.subprocess, "run", run)
+    robot_assets._run_git(["init", "x"], "git", 120.0, "jumper", revision, label="git init")
+
+    (kwargs,) = seen
+    if os.name == "nt":
+        assert kwargs.get("creationflags") == subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        assert kwargs.get("start_new_session") is True
 
 
 def test_fetch_uses_resolved_git_and_verifies_downloaded_bundle(tmp_path, monkeypatch):
