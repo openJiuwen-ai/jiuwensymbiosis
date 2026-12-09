@@ -92,7 +92,12 @@ Capability axes are **orthogonal and freely combinable**: motion (cartesian/join
 | `planning.reachability` | `Reachability` (derived) | — (planning-time judge) | — | — | — | ✅ |
 | `sorting.command` | Vocabulary and adapter extension point | — (no built-in generic tool) | — | — | — | — |
 | `speech.tts` | Vocabulary marker; voice front end provides TTS separately | — (no built-in robot action) | — | — | — | — |
-| `simulation.truth` | Explicit simulator snapshot contracts | `sim_list_entities`, `sim_get_robot_state`, `sim_get_entity_state` | — | — | — | — |
+| `simulation.truth` | Explicit simulator snapshot contracts | `sim_list_entities`, `sim_get_robot_state`, `sim_get_entity_state` | ◐¹ | — | — | — |
+
+¹ MockArm only, and tests only. `MockSceneTruthApi` (`tests.mocks.mock_api`) pairs with
+`MockArmEnv` when the scene exposes `objects` (for example `tests.mocks.mock_scene.MockScene`).
+It is not part of the installed package. Production `--mock` constructs a bare `MockArmEnv()`
+and has no ground-truth entry.
 
 The new target and navigation actions are contracts/shared algorithms awaiting production
 bindings; the existing body marks do not claim support for them. See
@@ -104,6 +109,23 @@ The framework fully defines `grasp.suction`. `MockSuctionEnv` (tests-only) decla
 
 
 [^mock-bodies]: The MockArm column aggregates two mutually exclusive in-memory bodies: `MockArmEnv` (`grasp.parallel`) and `MockSuctionEnv` (`grasp.suction`). One Env cannot declare both.
+
+A Mock arm declares `simulation.truth` only when its scene exposes `objects`. Callers can page
+entities by name or kind and, under one `snapshot_id`, compare the fixed-arm base (authored root
+at the origin, yaw 0, so base coincides with world) with an entity's authored origin
+(`position_m` on the table plane, `position_reference` is `authored_origin`) and geometric
+center (`center_m`). `frame="base"` rotates the quaternion and recomputes bounds and size
+about that root. At most 16 snapshots are kept, each for 60 seconds, and `reset` drops them
+immediately. The mock has no integrator. `step` counts commands: each `move`, each `home`, and
+each `env.servo_to_flange` call adds one. `sim_time` is in seconds (`units.time` is `"s"`);
+`advance` adds that call's `dt`. The default `dt` is 1 second, and only then do `step` and
+`sim_time` show the same number. Queries do not advance either value, and `reset` zeroes both.
+On the real-time path, a tick does not call `env.servo_to_flange` when there is no target, the
+pose is already inside tolerance (including settle and reached), or the target has been lost.
+Warm-up (`progress_pose is None`) only skips the progress budget; if a target is already present
+and the error is still outside tolerance, that tick still dispatches and counts as one step.
+Neither value is wall-clock time or a ServoController tick count. The three actions are the
+tests-only `MockSceneTruthApi` noted above; Piper, SO-101, and Cruzr do not provide this capability.
 
 ## 4. Execution and tool strategy matrix
 

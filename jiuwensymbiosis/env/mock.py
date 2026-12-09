@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
+from jiuwensymbiosis.env.mock_truth import MockSceneTruth
 
 
 class MockArmEnv(BaseRobotEnv):
@@ -21,6 +22,10 @@ class MockArmEnv(BaseRobotEnv):
     ``get_observation`` renders RGB + depth from the scene instead of the
     default gray frame + center marker. This enables scene-aware mock apis
     to run the real perception pipeline against synthetic ground truth.
+
+    ``simulation.truth`` is separate from rendering. It is declared only when
+    the scene exposes ``objects``. A render-only scene still draws frames and
+    does not advertise ground truth.
     """
 
     capabilities = frozenset(
@@ -52,7 +57,8 @@ class MockArmEnv(BaseRobotEnv):
         Args:
             scene: Optional scene object with ``render_rgb() -> np.ndarray`` and
                 ``render_depth_m() -> np.ndarray`` methods. When set,
-                ``get_observation`` renders from the scene.
+                ``get_observation`` renders from the scene. Ground truth is
+                added only when the scene also exposes ``objects``.
         """
         self._home = home_pose or {"x": 200.0, "y": 0.0, "z": 250.0, "r": 0.0}
         self._pose = dict(self._home)
@@ -63,6 +69,13 @@ class MockArmEnv(BaseRobotEnv):
         self._image_hw = image_hw
         self._move_log: list[dict] = []
         self._scene = scene
+        # Truth follows a provider that exposes objects, not a render scene.
+        # The class-level set never includes simulation.truth; truth is
+        # instance-only when the scene has objects.
+        self._truth: MockSceneTruth | None = None
+        if scene is not None and getattr(scene, "objects", None) is not None:
+            self._truth = MockSceneTruth(scene)
+            self.capabilities = frozenset(type(self).capabilities | {"simulation.truth"})
         # Test latch only. Empty until open_access; home and reset clear it.
         self._access_open: dict[str, bool] = {}
 
@@ -80,11 +93,23 @@ class MockArmEnv(BaseRobotEnv):
         self._connected = False
 
     def reset(self) -> None:
-        """Reset pose back to home, release suction, clear the access latch and move log."""
+        """Reset pose back to home, release suction, clear the access latch and move log.
+
+        An attached scene drops its truth snapshots immediately. A later
+        query with an old ``snapshot_id`` fails instead of mixing generations.
+        """
         self._pose = dict(self._home)
         self._suction = False
         self._access_open.clear()
         self._move_log.clear()
+        if self._truth is not None:
+            self._truth.invalidate()
+
+    def query_truth(self, operation: str, params: dict | None = None) -> dict:
+        """Read simulator ground truth. Requires a scene that exposes ``objects``."""
+        if self._truth is None:
+            raise RuntimeError(f"{self.name}: simulation.truth requires an attached MockScene with objects")
+        return self._truth.query(operation, params)
 
     # ----------------------------------------------------------------- query
     def get_observation(self) -> RobotObservation:
@@ -124,6 +149,8 @@ class MockArmEnv(BaseRobotEnv):
         if r is not None:
             self._pose["r"] = float(r)
         self._move_log.append(dict(self._pose))
+        if self._truth is not None:
+            self._truth.advance()
 
     def servo_to_flange(self, pose: Any) -> None:
         """Non-blocking pose command for the real-time servo loop.
@@ -148,6 +175,8 @@ class MockArmEnv(BaseRobotEnv):
         self._pose = dict(self._home)
         self._move_log.append(dict(self._pose))
         self._access_open.clear()
+        if self._truth is not None:
+            self._truth.advance()
 
     def get_flange_pose(self) -> Any:
         """Return the current pose as a flange-frame attr object (tip == flange)."""
