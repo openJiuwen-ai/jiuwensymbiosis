@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -81,6 +82,146 @@ def complete_policies(body: str, root: Path) -> None:
                 verify_digest(target, digest)
 
 
+TIMEOUT_ENV = "JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT"
+DEFAULT_GIT_TIMEOUT = 120.0
+
+
+def _asset_git_timeout() -> float:
+    """Resolve the asset git timeout, reporting bad input as ``AssetError``.
+
+    A bare ``int(os.environ.get(...))`` raises an unattributed ``ValueError``
+    ("invalid literal for int() with base 10: '120s'") that never names the
+    variable, breaking this module's ``AssetError`` contract. ``timeout<=0`` is
+    rejected too: ``subprocess`` treats it as already expired, so an operator
+    who sets ``0`` meaning "no limit" would kill every fetch instantly.
+    """
+    raw = os.environ.get(TIMEOUT_ENV)
+    if raw is None:
+        return DEFAULT_GIT_TIMEOUT
+    try:
+        value = float(raw.strip())
+    except ValueError as exc:
+        raise AssetError(f"{TIMEOUT_ENV} must be a number of seconds, got {raw!r}") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise AssetError(f"{TIMEOUT_ENV} must be a positive number of seconds, got {raw!r}")
+    return value
+
+
+def _git_failure(
+    cause: subprocess.SubprocessError | OSError,
+    label: str,
+    timeout: float,
+    body: str,
+    revision: str,
+) -> AssetError:
+    """Translate one failed git command into an operator-facing ``AssetError``.
+
+    Both helpers below build their message here so the two paths cannot drift.
+    The reward is not "unhandled becomes handled": the CLI already catches
+    ``SubprocessError`` and ``OSError``. It is that the raw message quotes the
+    temp checkout and omits the variable, so a stuck fetch reads as "network
+    hung" without saying what to change.
+    """
+    if isinstance(cause, subprocess.TimeoutExpired):
+        return AssetError(
+            f"{label} timed out after {timeout:g}s for {body} ({revision[:12]}); "
+            f"raise {TIMEOUT_ENV} if the network is slow"
+        )
+    if isinstance(cause, subprocess.CalledProcessError):
+        return AssetError(f"{label} failed with exit {cause.returncode} for {body} ({revision[:12]})")
+    if isinstance(cause, OSError):
+        # git can vanish or become unexecutable between ``shutil.which`` and the
+        # spawn. Name the file and the operation; the bare OS text does not say
+        # which command of the six broke.
+        detail = cause.strerror or type(cause).__name__
+        return AssetError(f"{label} could not be run for {body} ({revision[:12]}): {detail}")
+    # Any other SubprocessError. Kept for safety even though the two helpers
+    # narrow their ``except`` clauses; see the type of ``cause`` above.
+    return AssetError(f"{label} failed for {body} ({revision[:12]})")
+
+
+def _git_spawn_options() -> dict[str, object]:
+    """Detach git from our process group so forked helpers are not reparented to us.
+
+    ``subprocess.run(timeout=...)`` only kills the direct child. ``git fetch``
+    forks ``git-remote-https`` / ``index-pack``, and on POSIX those survive the
+    direct child's death. Running each command in its own session keeps that
+    collateral sub-tree out of our own group. The helpers are still orphaned
+    rather than reaped -- ``subprocess.run`` does not expose the child pid on the
+    timeout path -- so this narrows the blast radius instead of eliminating it.
+    """
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def _run_git(args: list[str], executable: str, timeout: float, body: str, revision: str, *, label: str) -> None:
+    """Run one git command, streaming its output and mapping failures onto ``AssetError``."""
+    try:
+        subprocess.run(  # noqa: S603 - fixed argv, executable resolved via shutil.which
+            [executable, *args],
+            check=True,
+            stdout=sys.stderr,
+            timeout=timeout,
+            **_git_spawn_options(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise _git_failure(exc, label, timeout, body, revision) from exc
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise _git_failure(exc, label, timeout, body, revision) from exc
+
+
+def _run_git_output(
+    args: list[str],
+    executable: str,
+    timeout: float,
+    body: str,
+    revision: str,
+    *,
+    label: str,
+) -> str:
+    """Run one git command and return its stdout, mapping failures the same way."""
+    try:
+        return subprocess.check_output(  # noqa: S603 - fixed argv, resolved executable
+            [executable, *args],
+            text=True,
+            timeout=timeout,
+            **_git_spawn_options(),
+        ).strip()
+    except subprocess.TimeoutExpired as exc:
+        raise _git_failure(exc, label, timeout, body, revision) from exc
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise _git_failure(exc, label, timeout, body, revision) from exc
+
+
+def _publish_checkout(checkout: Path, destination: Path) -> None:
+    """Move the finished checkout onto the placeholder directory.
+
+    ``destination`` was created empty by ``fetch_assets`` to reserve the name. POSIX
+    ``rename`` replaces an empty directory, so it succeeds as-is. Windows raises
+    ``FileExistsError``/``WinError 183`` even for an empty target, so the placeholder
+    is removed only on that failure and the rename retried once. Doing the ``rmdir``
+    unconditionally would reopen the window the placeholder exists to close: on POSIX
+    a concurrent writer's empty directory would be silently replaced.
+    """
+    try:
+        checkout.rename(destination)
+        return
+    except OSError:
+        if os.name != "nt":
+            raise
+    # Windows only. The placeholder must still be the empty directory we created;
+    # if anything was written into it, refuse rather than delete someone's files.
+    try:
+        destination.rmdir()
+    except OSError as exc:
+        raise AssetError(f"Cannot publish assets to a non-empty destination: {destination}") from exc
+    try:
+        checkout.rename(destination)
+    except OSError as exc:
+        raise AssetError(f"Cannot move downloaded assets into place: {destination}") from exc
+
+
 def fetch_assets(body: str, destination: Path) -> None:
     """Fetch official assets once; refuse to alter any existing destination."""
     destination = destination.expanduser().absolute()
@@ -91,6 +232,10 @@ def fetch_assets(body: str, destination: Path) -> None:
     git_executable = shutil.which("git")
     if git_executable is None:
         raise AssetError("Git executable is required to fetch robot assets")
+    # Validate the override before creating any directory: a bad value must not
+    # leave an empty destination.parent behind, which is what
+    # test_fetch_rejects_invalid_git_timeout_before_creating_directories pins.
+    git_timeout = _asset_git_timeout()
     url, revision = REVISIONS[body]
     destination.parent.mkdir(parents=True, exist_ok=True)
     patterns = (
@@ -107,15 +252,22 @@ def fetch_assets(body: str, destination: Path) -> None:
     )
     with tempfile.TemporaryDirectory(prefix=".robot-assets-", dir=destination.parent) as temporary:
         checkout = Path(temporary) / "checkout"
-        for command in (
-            [git_executable, "init", str(checkout)],
-            [git_executable, "-C", str(checkout), "remote", "add", "origin", url],
-            [git_executable, "-C", str(checkout), "sparse-checkout", "set", "--no-cone", *patterns],
-            [git_executable, "-C", str(checkout), "fetch", "--filter=blob:none", "--depth=1", "origin", revision],
-            [git_executable, "-C", str(checkout), "checkout", "--detach", "FETCH_HEAD"],
+        for args, label in (
+            (["init", str(checkout)], "git init"),
+            (["-C", str(checkout), "remote", "add", "origin", url], "git remote add"),
+            (["-C", str(checkout), "sparse-checkout", "set", "--no-cone", *patterns], "git sparse-checkout"),
+            (["-C", str(checkout), "fetch", "--filter=blob:none", "--depth=1", "origin", revision], "git fetch"),
+            (["-C", str(checkout), "checkout", "--detach", "FETCH_HEAD"], "git checkout"),
         ):
-            subprocess.run(command, check=True, stdout=sys.stderr)
-        actual = subprocess.check_output([git_executable, "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+            _run_git(args, git_executable, git_timeout, body, revision, label=label)
+        actual = _run_git_output(
+            ["-C", str(checkout), "rev-parse", "HEAD"],
+            git_executable,
+            git_timeout,
+            body,
+            revision,
+            label="git rev-parse",
+        )
         if actual != revision:
             raise AssetError("Unexpected upstream revision")
         if body == "microduck":
@@ -130,9 +282,10 @@ def fetch_assets(body: str, destination: Path) -> None:
                 verify_digest(path, entry["sha256"])
             for _, _, relative, digest in jumper_export_files():
                 verify_digest(checkout / relative, digest)
-        # mkdir reserves the name, protecting a destination created during the download.
+        # mkdir reserves the name, protecting against a destination created while
+        # the download was in flight.
         destination.mkdir()
-        checkout.rename(destination)
+        _publish_checkout(checkout, destination)
 
 
 def register_robot(body: str, source: Path, home: Path | None = None) -> dict[str, str]:
