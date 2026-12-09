@@ -399,8 +399,8 @@ async def test_disconnected_backend_does_not_skip_local_media_cleanup():
     service._peer, service._track = peer, track
     service._watchdog = asyncio.create_task(asyncio.sleep(60))
     watcher = service._watchdog
-    with pytest.raises(RuntimeError, match="backend lost"):
-        await service.stop()
+    assert (await service.stop())["state"] == "stopped"
+    assert preview.stops == 1
     assert watcher.cancelled()
     track.stop.assert_called_once()
     peer.close.assert_awaited_once()
@@ -488,3 +488,21 @@ async def test_configuration_closes_peer_only_after_worker_restart(monkeypatch, 
     peer.close.assert_awaited_once()
     assert service._session is None and service._peer is None
     preview.set_streaming.assert_called_once_with(False)
+
+
+async def test_stale_watchdog_finishes_when_peer_close_fails():
+    from unittest.mock import AsyncMock
+
+    preview = CpuPreview()
+    service = PreviewStream(preview)
+    await service.start()
+    peer = service._peer = AsyncMock()
+    peer.connectionState = "connected"
+    peer.close.side_effect = OSError("peer already gone")
+    service._session = "viewer"
+    service._last_seen = time.monotonic()
+    watchdog = service._watchdog = asyncio.create_task(service._watch("viewer", "previous-worker"))
+    await asyncio.wait_for(watchdog, timeout=10)
+    peer.close.assert_awaited_once_with()
+    assert service._session is None and service._watchdog is None
+    assert preview.state == "ready" and preview.stops == 0

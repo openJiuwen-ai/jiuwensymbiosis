@@ -499,3 +499,59 @@ def test_backend_timeout_returns_recoverable_error(client, monkeypatch, action):
     response = http.post(f"/genesis/backend/{action}", headers=headers(action), json={})
     assert response.status_code == 409
     assert response.json()["detail"] == "backend unavailable"
+
+
+@pytest.mark.parametrize("failed_resource", ["streaming", "track", "peer"])
+def test_stop_releases_backend_after_media_cleanup_error(client, monkeypatch, failed_resource):
+    from unittest.mock import AsyncMock, Mock
+
+    http, backend, service = client
+    backend.start()
+    streaming = Mock()
+    monkeypatch.setattr(backend, "set_streaming", streaming)
+    track = service._track = Mock()
+    peer = service._peer = AsyncMock()
+    cleanup = {"streaming": streaming, "track": track.stop, "peer": peer.close}
+    cleanup[failed_resource].side_effect = LookupError("media resource gone")
+    response = http.post(
+        "/simulation/backend/stop", headers={"Origin": "http://127.0.0.1:8770", "X-Simulation-Action": "stop"}
+    )
+    assert response.status_code == 200
+    assert response.json() == {"state": "stopped"} and backend.stops == 1
+    streaming.assert_called_once_with(False)
+    track.stop.assert_called_once_with()
+    peer.close.assert_awaited_once_with()
+
+
+def test_backend_stop_failure_survives_media_cleanup_error(client, monkeypatch):
+    from unittest.mock import Mock
+
+    http, backend, service = client
+    service._track = Mock()
+    service._track.stop.side_effect = LookupError("track gone")
+    monkeypatch.setattr(backend, "stop", Mock(side_effect=RuntimeError("worker still running")))
+    response = http.post(
+        "/simulation/backend/stop", headers={"Origin": "http://127.0.0.1:8770", "X-Simulation-Action": "stop"}
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"] == "worker still running"
+
+
+def test_disconnect_acknowledges_revoked_session_after_media_cleanup_error(client):
+    from unittest.mock import AsyncMock
+
+    http, backend, service = client
+    backend.start()
+    session = service._session = "a" * 32
+    peer = service._peer = AsyncMock()
+    peer.close.side_effect = OSError("peer already gone")
+    response = http.post(
+        "/simulation/disconnect",
+        headers={"Origin": "http://127.0.0.1:8770", "X-Simulation-Action": "disconnect"},
+        json={"session_id": session},
+    )
+    assert response.status_code == 200
+    assert response.json() == {"disconnected": True}
+    assert service.status()["connection"] == "closed"
+    assert backend.state == "ready" and backend.stops == 0
+    peer.close.assert_awaited_once_with()

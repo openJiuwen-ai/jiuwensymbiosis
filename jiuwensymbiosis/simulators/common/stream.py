@@ -124,7 +124,7 @@ class PreviewStream:
 
     async def stop(self) -> dict[str, Any]:
         async with self._lock:
-            await self._close_peer()
+            await self._retire_peer()
             return await asyncio.to_thread(self.preview.stop)
 
     async def close(self) -> None:
@@ -172,7 +172,7 @@ class PreviewStream:
         try:
             await self._close_peer()
         except Exception:
-            # Media cleanup must not mask a committed switch or a negotiation error.
+            # The session has been revoked. Report media errors independently of the backend operation.
             logger.warning("Failed to clean up the revoked video session", exc_info=True)
 
     async def offer(self, sdp: str) -> dict[str, str]:
@@ -338,7 +338,7 @@ class PreviewStream:
         """An old page's late disconnect must never close its replacement connection."""
         async with self._lock:
             if session == self._session:
-                await self._close_peer()
+                await self._retire_peer()
 
     async def _watch(self, session: str, worker_id: str) -> None:
         while session == self._session:
