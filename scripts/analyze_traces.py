@@ -22,9 +22,12 @@
   - ``failure_report.md`` — 人读的失败报告
   - ``skill_patch_proposals.md`` — 人审用 SKILL.md 补丁建议
 
-``--match-skills`` 默认关闭。打开后，才根据成功 ``skill_tool`` 步骤里已有的
-技能加载记录填写建议的 target_skill；该 cluster 全部失败都同意同一个唯一
-技能才写入，否则仍是 ``<unresolved>``。不修改 SKILL.md，也不写 ``skill_hint``。
+``--match-skills`` 默认关闭。打开后才填写建议的 target_skill。轨迹 JSON 没有
+单独的 current-skill 字段；成功的 ``skill_tool`` 若带 ``input_params.skill_name``，
+用这个精确名字，并与 summary 里的目录尾段或 frontmatter name 对照，对不上就不当
+证据；没有这个参数时才回退到 summary。该 cluster 全部失败都同意同一个唯一技能
+才写入，否则仍是 ``<unresolved>``。传入的是全量 evidence。不修改 SKILL.md，
+也不写 ``skill_hint``。
 
 退出码:
 
@@ -71,9 +74,11 @@ def run(
 
     Returns a process exit code (0 success, 1 no valid traces). Pure I/O at the
     edges (read JSON, write reports); analysis is delegated to ``trace_feedback``.
-    ``match_skills`` defaults off. When set, skill names are taken only from
-    successful ``skill_tool`` load evidence already stored in the trace, using
-    the full evidence list rather than report-capped cluster examples.
+    ``match_skills`` defaults off. When set, a successful ``skill_tool`` prefers
+    ``input_params.skill_name`` and checks it against the summary directory tail
+    or frontmatter name; a mismatch is not evidence, and a missing parameter
+    falls back to the summary. The full evidence list is passed, not
+    report-capped cluster examples.
     """
     if not trace_paths:
         logger.error("未提供任何 trace 路径")

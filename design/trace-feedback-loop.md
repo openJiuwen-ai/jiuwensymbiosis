@@ -87,8 +87,8 @@ finally 回调时重复诊断。
 不等价于真机安全置信度。
 
 可选的 `apply_skill_matches`（CLI `--match-skills`，默认关闭）是 **`target_skill` 的唯一写入方**。
-它只读成功 `skill_tool` 步骤里已有的 `skill_directory` / frontmatter `name`；该 cluster 的全部失败
-样本都指向同一个唯一加载技能时才填写，否则保持 `<unresolved>` 并在风险里列出候选。
+轨迹 JSON 没有单独的 current-skill 字段。成功的 `skill_tool` 若带 `input_params.skill_name`，用这个精确名字，并与 summary 里的目录尾段或 frontmatter `name` 对照；对不上就不当证据；没有这个参数时才回退到 summary 的 `skill_directory` / frontmatter `name`。该 cluster 的全部失败
+样本都指向同一个唯一加载技能时才填写，否则保持 `<unresolved>` 并在风险里列出候选。按 signature 取到的 evidence 条数若不等于 `cluster.count`，视为截断，不填 target。
 `FailureSignature.skill_hint` 不参与此次匹配，保持 `None`，因此 `failure_clusters.json` 仍是
 skill-blind 的失败模式，与 `skill_patch_proposals.md` 上的 `target_skill` 不是同一字段。
 

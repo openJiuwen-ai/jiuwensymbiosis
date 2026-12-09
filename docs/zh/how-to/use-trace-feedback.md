@@ -179,7 +179,7 @@ python scripts/analyze_traces.py --trace path/to/one_trace.json --out /tmp/out
 
 **全局 post-process**：任何 cluster 的 examples 里出现 `RecoveryRail/recover` 事件，都追加「建议在『## 失败处理』补『动作失败后重新 `get_observation` 确认末端空载与位姿再继续』」。
 
-`target_skill` 默认仍是 `<unresolved>`。trace 里没有单独的当前技能字段，也不能凭工具名去猜（`goto_xyzr` 好几个技能都会用，猜错比留空更糟）。只有给 `scripts/analyze_traces.py` 加上 `--match-skills` 时，才读取**成功**的 `skill_tool` 步骤里已经写下的加载记录：优先用结构化 `data.skill_directory` 的最后一段（JSON 解码，含 Windows/`\\uXXXX` 路径），没有再看 `---` frontmatter 块里的 `name:`（允许可选引号）。任意其它工具输出里的 `name:` / `skill_directory` 不算已加载。该 cluster 的**全部**失败样本（不是报告里最多 3 条 example）都指向同一个唯一技能才写入；有的样本缺证据、有的指向别的技能、或同一次失败前加载过多个技能，都保持 `<unresolved>`，风险文案按原因分开写，不把“只有一个候选”说成“不止一个技能”。开关默认关闭，也不改 SKILL.md。
+`target_skill` 默认仍是 `<unresolved>`。轨迹 JSON 没有单独的 current-skill 字段，也不能凭工具名去猜（`goto_xyzr` 好几个技能都会用，猜错比留空更糟）。只有给 `scripts/analyze_traces.py` 加上 `--match-skills` 时，才读取**成功**的 `skill_tool` 步骤：若带 `input_params.skill_name`，用这个精确名字，并与 summary 里的目录尾段或 frontmatter `name` 对照，对不上就不当证据；没有这个参数（或它不是可用字符串）时，才回退到 summary——先用结构化 `data.skill_directory` 的最后一段（JSON 解码，含 Windows/`\\uXXXX` 路径），再看 `---` frontmatter 块里的 `name:`（允许可选引号）。其它工具的 `input_params` 或输出不算已加载。该 cluster 的**全部**失败样本（不是报告里最多 3 条 example）都指向同一个唯一技能才写入；有的样本缺证据、有的指向别的技能、或同一次失败前加载过多个技能，都保持 `<unresolved>`，风险文案按原因分开写，不把“只有一个候选”说成“不止一个技能”。开关默认关闭，也不改 SKILL.md。
 
 `FailureSignature.skill_hint` 保持为空：聚类仍按失败模式，不按技能。`--match-skills` 只改 `SkillPatchProposal.target_skill`，所以 `failure_clusters.json` 和 `skill_patch_proposals.md` 不是同一字段。
 
@@ -322,7 +322,7 @@ print(render_patch_proposals(proposals))
 - **不**在 DiagnosisRail 内硬编码修复策略——它只增强 LLM 可见证据。
 - **不**自动写回生产 SKILL.md——离线只写 reports。
 - **不**读 env/config 做语义分桶（z floor / workspace bounds / joint limits）——离线第一版只做 trace 内可定的数量级桶。
-- **不**打开磁盘上的 SKILL.md，也**不**写回。`target_skill` 默认是 `<unresolved>`。`--match-skills`（默认关闭）只读成功 `skill_tool` 里已有的 `skill_directory` 或 `---` 块中的 frontmatter `name`；该 cluster 全部失败都同意同一个唯一技能才填上，否则保持 `<unresolved>` 并按原因列出候选。不写 `skill_hint`。
+- **不**打开磁盘上的 SKILL.md，也**不**写回。`target_skill` 默认是 `<unresolved>`。`--match-skills`（默认关闭）只读成功 `skill_tool`：有可用的 `input_params.skill_name` 时用这个精确名字，并与 summary 里的目录尾段或 frontmatter `name` 对照，对不上就不当证据；没有该参数时才回退到 summary 的 `skill_directory` 或 `---` 块中的 frontmatter `name`。该 cluster 全部失败都同意同一个唯一技能才填上，否则保持 `<unresolved>` 并按原因列出候选。不写 `skill_hint`。
 - **不**引 LLM/VLM——离线第一版纯确定性。
 - **不**引新依赖——yaml 解析 / markdown 拼字符串都用 stdlib。
 

@@ -3,10 +3,16 @@
 
 """Optional skill attribution for offline failure proposals.
 
-Trace JSON has no current-skill field. A successful ``skill_tool`` step may
-copy ``data.skill_directory``, or the skill markdown frontmatter ``name:``,
-into ``output_summary``. This module reads only that evidence. It does not
-open SKILL.md, does not write one back, and does not guess from ``tool_name``.
+Trace JSON has no separate current-skill field. On a successful ``skill_tool``
+step, a usable ``input_params.skill_name`` is the exact name. It is checked
+against the directory tail or frontmatter ``name:`` in ``output_summary``;
+when both sides yield a name and they differ, the step is not load evidence.
+When ``skill_name`` is missing, not a string, empty, or rejected, the summary
+is the fallback: ``data.skill_directory`` (last path segment) first, then a
+frontmatter ``name:`` inside a ``---`` block. A rejected parameter does not
+discard a summary that still parses. This module does not open SKILL.md, does
+not write one back, and does not guess from ``tool_name`` or from any other
+tool's ``input_params``.
 
 For each failed step the candidate set is every distinct skill loaded at or
 before that step, including the step itself. A single name may fill
@@ -34,6 +40,7 @@ from typing import Any
 from jiuwensymbiosis.trace_feedback.analysis import (
     FailureCluster,
     FailureEvidence,
+    FailureSignature,
     build_failure_signature,
     entry_step,
     entry_tool_name,
@@ -47,12 +54,16 @@ from jiuwensymbiosis.trace_feedback.patches import (
 
 UNRESOLVED = UNRESOLVED_TARGET
 _SKILL_TOOL = "skill_tool"
-_SKILL_NAME_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
+# Names already loaded: the registry uses ``skill_dir.name`` with no character
+# class. Canary promotion (``^[a-z][a-z0-9_]{0,62}$``) is a separate gate and
+# is not applied here. Reject values that are not directory names.
+_REJECTED_NAME_CHARS = frozenset("/\\\"'`<>|?*")
+_NAME_CHAR = r"[^\s/\\\"'`<>|?*\x00-\x1f\x7f\u0080-\u009f]"
 # JSON string value, including escapes such as \\ and \uXXXX. Requires a closing quote.
 _SKILL_DIR_JSON_RE = re.compile(r'"skill_directory"[ \t]*:[ \t]*("(?:[^"\\]|\\.)*")')
 _FRONTMATTER_BLOCK_RE = re.compile(r"(?:^|(?<=\n))---[ \t]*\r?\n(.*?)(?:\r?\n)---", re.DOTALL)
 _FRONTMATTER_NAME_RE = re.compile(
-    r"(?:^|(?<=\n))name:[ \t]*[\"']?([A-Za-z0-9_\-]+)[\"']?[ \t]*(?:\r?\n|$)",
+    rf"(?:^|(?<=\n))name:[ \t]*[\"']?({_NAME_CHAR}+)[\"']?[ \t]*(?:\r?\n|$)",
 )
 
 UNIQUE_LOAD_RISK = "target_skill 来自该失败之前唯一的技能加载记录，仍需人审，程序不会改 SKILL.md。"
@@ -73,18 +84,36 @@ class StepSkillMatch:
     status: str
 
 
-def extract_loaded_skill(output_summary: Any) -> str | None:
-    """Return one skill name copied into a successful ``skill_tool`` summary, or None.
+def extract_loaded_skill(output_summary: Any, input_params: Any = None) -> str | None:
+    """Return one skill name from a successful ``skill_tool`` step, or None.
+
+    ``input_params.skill_name`` wins when it is a usable string. It is compared
+    with the one summary name (directory tail, otherwise frontmatter ``name:``).
+    Both sides naming a different skill is not evidence: this returns None
+    instead of picking one. A missing, non-string, empty, or rejected
+    ``skill_name`` leaves that summary name in place. This function does not
+    look at ``tool_name``; ``match_failures`` only calls it for a successful
+    ``skill_tool``.
 
     Structured ``data.skill_directory`` (or a top-level ``skill_directory``)
-    wins; its last path segment is the name. Directory values are JSON-decoded
-    so Windows ``\\\\`` and ``\\uXXXX`` paths still yield a tail. If that key
-    is absent, a frontmatter ``name:`` inside a ``---`` block is used. A
-    truncated summary is fine when the chosen JSON string (including its
-    closing quote) is still intact; a cut inside the directory value is not
-    evidence. Anything we cannot parse, including several different names in
-    one summary, is treated as no load evidence.
+    wins inside the summary; its last path segment is the name. Directory
+    values are JSON-decoded so Windows ``\\\\`` and ``\\uXXXX`` paths still
+    yield a tail. If that key is absent, a frontmatter ``name:`` inside a
+    ``---`` block is used. A truncated summary is fine when the chosen JSON
+    string (including its closing quote) is still intact; a cut inside the
+    directory value is not evidence. Anything we cannot parse, including
+    several different names in one summary, is no summary name.
     """
+    summary_name = _summary_skill_name(output_summary)
+    param_name = _param_skill_name(input_params)
+    if param_name is not None:
+        if summary_name is not None and summary_name != param_name:
+            return None
+        return param_name
+    return summary_name
+
+
+def _summary_skill_name(output_summary: Any) -> str | None:
     parsed = _as_parsed(output_summary)
     if parsed is None:
         return None
@@ -99,6 +128,16 @@ def extract_loaded_skill(output_summary: Any) -> str | None:
     return None
 
 
+def _param_skill_name(input_params: Any) -> str | None:
+    """Usable ``skill_name`` only. Unusable values are None so the summary stands."""
+    if not isinstance(input_params, dict):
+        return None
+    raw = input_params.get("skill_name")
+    if not isinstance(raw, str):
+        return None
+    return _valid_skill_name(raw)
+
+
 def match_failures(trace: dict[str, Any]) -> list[StepSkillMatch]:
     """Attribute every failed step in one trace. Never raises on a messy summary."""
     entries = trace.get("entries") if isinstance(trace, dict) else None
@@ -110,7 +149,7 @@ def match_failures(trace: dict[str, Any]) -> list[StepSkillMatch]:
             continue
         if entry_tool_name(entry) != _SKILL_TOOL or is_failed_entry(entry):
             continue
-        name = extract_loaded_skill(entry.get("output_summary"))
+        name = extract_loaded_skill(entry.get("output_summary"), entry.get("input_params"))
         if name:
             loads.append((index, name))
     matched: list[StepSkillMatch] = []
@@ -137,12 +176,15 @@ def apply_skill_matches(
 ) -> list[SkillPatchProposal]:
     """Fill ``target_skill`` only when every failure of a cluster agrees on one skill.
 
-    Uses the full evidence list that clustering already saw, not the
-    report-capped ``cluster.examples``. SKILL.md is not read or written.
-    Clusters with mixed, missing, or ambiguous evidence keep ``<unresolved>``
-    and gain a risk line that lists the candidates. ``proposals`` and
-    ``clusters`` must be the same length and the same order; a truncated
-    example list without ``evidence`` is not enough to fill a target.
+    When ``evidence`` is passed, each signature is built once and the cluster
+    loop only looks up ``cluster.signature``. ``len(members) != cluster.count``
+    means that list does not cover the cluster (a truncated slice included):
+    the target stays ``<unresolved>`` and the incomplete-cluster risk is kept.
+    When ``evidence`` is omitted, report-capped ``cluster.examples`` are used,
+    and a length other than ``cluster.count`` is the same truncation. SKILL.md
+    is not read or written. Clusters with mixed, missing, or ambiguous evidence
+    keep ``<unresolved>`` and gain a risk line that lists the candidates.
+    ``proposals`` and ``clusters`` must be the same length and the same order.
     """
     if len(proposals) != len(clusters):
         raise ValueError(
@@ -150,11 +192,12 @@ def apply_skill_matches(
             f"got {len(proposals)} proposals and {len(clusters)} clusters"
         )
     by_path = _index_corpus(corpus)
+    members_by_signature = _members_by_signature(evidence) if evidence is not None else None
     for proposal, cluster in zip(proposals, clusters, strict=True):
         sigs = getattr(proposal, "evidence_signatures", [])
         if sigs and cluster.signature not in sigs:
             raise ValueError("apply_skill_matches: proposal and cluster signatures do not match")
-        members, incomplete = _cluster_members(cluster, evidence)
+        members, incomplete = _cluster_members(cluster, members_by_signature)
         if incomplete:
             _annotate(proposal, [], incomplete=True)
             continue
@@ -179,13 +222,23 @@ def apply_skill_matches(
     return proposals
 
 
+def _members_by_signature(
+    evidence: list[FailureEvidence],
+) -> dict[FailureSignature, list[FailureEvidence]]:
+    grouped: dict[FailureSignature, list[FailureEvidence]] = {}
+    for item in evidence:
+        grouped.setdefault(build_failure_signature(item), []).append(item)
+    return grouped
+
+
 def _cluster_members(
     cluster: FailureCluster,
-    evidence: list[FailureEvidence] | None,
+    members_by_signature: dict[FailureSignature, list[FailureEvidence]] | None,
 ) -> tuple[list[FailureEvidence], bool]:
-    if evidence is not None:
-        members = [ev for ev in evidence if build_failure_signature(ev) == cluster.signature]
-        return members, not members
+    if members_by_signature is not None:
+        members = list(members_by_signature.get(cluster.signature, ()))
+        count = int(getattr(cluster, "count", len(members)))
+        return members, len(members) != count
     examples = list(getattr(cluster, "examples", []))
     count = int(getattr(cluster, "count", len(examples)))
     if count != len(examples):
@@ -343,7 +396,10 @@ def _frontmatter_names(text: str) -> list[str]:
     names: list[str] = []
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     for block in _FRONTMATTER_BLOCK_RE.findall(normalized):
-        names.extend(_FRONTMATTER_NAME_RE.findall(block))
+        for raw in _FRONTMATTER_NAME_RE.findall(block):
+            name = _valid_skill_name(raw)
+            if name:
+                names.append(name)
     return names
 
 
@@ -355,8 +411,12 @@ def _path_tail(raw: str) -> str:
 
 
 def _valid_skill_name(name: str | None) -> str | None:
-    if not name or not _SKILL_NAME_RE.fullmatch(name):
+    if not isinstance(name, str) or name in {"", ".", ".."}:
         return None
+    for char in name:
+        code = ord(char)
+        if char.isspace() or code < 32 or code == 127 or 128 <= code <= 159 or char in _REJECTED_NAME_CHARS:
+            return None
     return name
 
 

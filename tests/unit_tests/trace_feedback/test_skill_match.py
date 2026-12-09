@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from jiuwensymbiosis.agent.fast.canary import _NAME_RE
 from jiuwensymbiosis.trace_feedback.analysis import (
     cluster_failures,
     extract_failure_evidence,
@@ -98,6 +99,39 @@ class TestExtractLoadedSkill:
 
     def test_rejects_skill_name_with_markdown(self):
         assert extract_loaded_skill('{"skill_directory": "/skills/visual`pick"}') is None
+        assert extract_loaded_skill("---\nname: visual`pick\n---\n") is None
+
+    def test_unicode_directory_tail_and_dotted_name(self):
+        assert extract_loaded_skill('{"skill_directory": "/skills/抓取"}') == "抓取"
+        assert extract_loaded_skill('{"skill_directory": "/opt/skills/visual.pick"}') == "visual.pick"
+        assert extract_loaded_skill("---\nname: 抓取\ndescription: x\n---\n") == "抓取"
+        assert extract_loaded_skill("---\nname: visual.pick\n---\n") == "visual.pick"
+        assert extract_loaded_skill('---\nname: "visual.pick"\n---\n') == "visual.pick"
+        assert extract_loaded_skill('{"skill_directory": "."}') is None
+        assert extract_loaded_skill('{"skill_directory": "/skills/.."}') is None
+
+    def test_loaded_names_are_wider_than_canary_promotion(self):
+        assert _NAME_RE.pattern == r"^[a-z][a-z0-9_]{0,62}$"
+        assert _NAME_RE.fullmatch("抓取") is None
+        assert _NAME_RE.fullmatch("visual.pick") is None
+        long_name = "n" + ("a" * 70)
+        assert extract_loaded_skill(json.dumps({"skill_directory": f"/skills/{long_name}"})) == long_name
+        assert _NAME_RE.fullmatch(long_name) is None
+
+    def test_skill_name_param_preferred_and_cross_checked(self):
+        directory = '{"skill_directory": "/skills/visual_pick"}'
+        frontmatter = "---\nname: visual_place\n---\n"
+        assert extract_loaded_skill(directory, {"skill_name": "visual_pick"}) == "visual_pick"
+        assert extract_loaded_skill("", {"skill_name": "visual.pick"}) == "visual.pick"
+        assert extract_loaded_skill("", {"skill_name": "抓取"}) == "抓取"
+        assert extract_loaded_skill(directory, {"skill_name": "visual_place"}) is None
+        assert extract_loaded_skill(frontmatter, {"skill_name": "visual_pick"}) is None
+        assert extract_loaded_skill(directory, {"skill_name": ""}) == "visual_pick"
+        assert extract_loaded_skill(directory, {"skill_name": " "}) == "visual_pick"
+        assert extract_loaded_skill(directory, {"skill_name": "visual`pick"}) == "visual_pick"
+        assert extract_loaded_skill(directory, {"skill_name": None}) == "visual_pick"
+        assert extract_loaded_skill(directory, {"skill_name": 12}) == "visual_pick"
+        assert extract_loaded_skill(directory, ["visual_pick"]) == "visual_pick"
 
 
 class TestMatchFailures:
@@ -160,8 +194,20 @@ class TestMatchFailures:
         load = _load(1, "/skills/visual_pick")
         load["success"] = False
         load["error"] = "read failed"
+        load["input_params"] = {"skill_name": "visual_pick"}
         trace = make_trace([load, _fail(2)])
         assert match_failures(trace)[0].status == "no_evidence"
+
+    def test_skill_name_on_other_tools_is_not_a_load(self):
+        other = make_entry(1, tool_name="run_python", success=True, params={"skill_name": "visual_pick"})
+        trace = make_trace([other, _fail(2)])
+        assert match_failures(trace)[0].status == "no_evidence"
+
+    def test_skill_name_alone_fills_a_successful_skill_tool(self):
+        load = make_entry(1, tool_name="skill_tool", success=True, params={"skill_name": "抓取"})
+        matched = match_failures(make_trace([load, _fail(2)]))
+        assert matched[0].status == "unique"
+        assert matched[0].target_skill == "抓取"
 
     def test_blank_error_matches_analysis_failure_rule(self):
         fail = make_entry(2, success=True, error="   ")
@@ -219,6 +265,18 @@ class TestApplySkillMatches:
         assert "visual_place" in joined
         assert "不同失败样本指向不同技能" in joined
         assert "同一次失败前不止一个技能" not in joined
+
+    def test_truncated_evidence_subset_stays_unresolved(self, tmp_path):
+        traces = [
+            (f"t{i}.json", make_trace([_load(1, "/skills/visual_pick"), _fail(2)], conversation_id=f"c{i}"))
+            for i in range(10)
+        ]
+        proposals, clusters, corpus, evidence = self._cluster_from_traces(tmp_path, traces)
+        assert clusters[0].count == 10
+        assert len(evidence) == 10
+        apply_skill_matches(proposals, clusters, corpus, evidence[:3])
+        assert proposals[0].target_skill == UNRESOLVED
+        assert any("截断样本" in line for line in proposals[0].risks)
 
     def test_truncated_examples_without_evidence_stay_unresolved(self, tmp_path):
         traces = [
