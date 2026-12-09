@@ -43,6 +43,11 @@ class SkillSpec:
     names those actions. Empty = no requires-all gate. It does not affect a skill
     that only sets ``capabilities``.
 
+    ``excludes_capabilities`` drops the skill when the robot has any listed
+    capability. Distilled ``track_detect`` lists ``vision.eye_to_hand`` here,
+    from the same runner rule as ``requires_capabilities``. Empty = no exclusion.
+    Unknown names are rejected the same way as ``requires_capabilities``.
+
     ``requires`` / ``provides`` / ``invalidates`` / ``invalidates_locations`` are the
     same planning contract an action carries (``api.state``) — a skill is a compound
     action, so skill-level and action-level planning share one reasoning machinery.
@@ -60,6 +65,7 @@ class SkillSpec:
     md_path: Path
     capabilities: frozenset[str] = frozenset()
     requires_capabilities: frozenset[str] = frozenset()
+    excludes_capabilities: frozenset[str] = frozenset()
     requires: tuple[str, ...] = ()
     may_require: tuple[str, ...] = ()
     provides: tuple[str, ...] = ()
@@ -141,6 +147,7 @@ def _load_skill(skill_dir: Path) -> SkillSpec | None:
         md_path=md,
         capabilities=frozenset(str(c) for c in caps) if isinstance(caps, list) else frozenset(),
         requires_capabilities=_frontmatter_capability_set(meta, "requires_capabilities", owner=skill_dir.name),
+        excludes_capabilities=_frontmatter_capability_set(meta, "excludes_capabilities", owner=skill_dir.name),
         requires=_frontmatter_tokens(meta, "requires", owner=skill_dir.name),
         may_require=_frontmatter_may_require(meta, owner=skill_dir.name),
         provides=_frontmatter_tokens(meta, "provides", owner=skill_dir.name),
@@ -186,7 +193,8 @@ class SkillRegistry:
 
         The compact planning view (no markdown): enough for skill-level planning to
         reason about which skills apply and in what order, without reading any prose.
-        ``requires_capabilities`` and ``may_require`` are included only when set.
+        ``requires_capabilities``, ``excludes_capabilities``, and ``may_require``
+        are included only when set.
         """
         entries: list[dict[str, Any]] = []
         for s in self._skills.values():
@@ -201,6 +209,8 @@ class SkillRegistry:
             }
             if s.requires_capabilities:
                 entry["requires_capabilities"] = sorted(s.requires_capabilities)
+            if s.excludes_capabilities:
+                entry["excludes_capabilities"] = sorted(s.excludes_capabilities)
             if s.may_require:
                 entry["may_require"] = list(s.may_require)
             entries.append(entry)

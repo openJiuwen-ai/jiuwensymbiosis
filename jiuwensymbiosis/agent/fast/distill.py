@@ -24,11 +24,17 @@ not added to ``requires``. Later steps are checked the way ``parse_sequence``
 checks them: a loop does not publish those effects outward.
 
 A distilled skill is one fixed sequence, so it publishes
-``requires_capabilities`` (the robot needs every one). It leaves
-``capabilities`` empty, except when the sequence uses ``track_grasp``:
-that op also needs ``grasp.parallel`` or ``grasp.suction``, and the OR is
-published on ``capabilities`` (requires-any). On a hand-written skill that
-field is requires-any for whatever the author listed.
+``requires_capabilities`` (the robot needs every one). Runner ops take that
+list from ``SPECIAL_OP_CAPS[op].all_of``. ``none_of`` is published as
+``excludes_capabilities``: if the robot has any listed capability, the skill
+is dropped. ``track_detect`` therefore requires ``motion.servo`` and
+``vision.detection``, and excludes ``vision.eye_to_hand``. ``vision.eye_in_hand``
+is a wrist-camera marker and is not part of that gate. ``track_grasp`` has no
+``none_of``, so the field is omitted. The skill leaves ``capabilities`` empty,
+except when the sequence uses ``track_grasp``: that op also needs
+``grasp.parallel`` or ``grasp.suction``, and the OR is published on
+``capabilities`` (requires-any), not in ``requires_capabilities``. On a
+hand-written skill that field is requires-any for whatever the author listed.
 """
 
 from __future__ import annotations
@@ -84,6 +90,10 @@ class DistilledSkill:
     # putting either name into ``requires_capabilities``.
     capabilities: tuple[str, ...] = ()
     requires_capabilities: tuple[str, ...] = ()
+    # Any one of these on the robot drops the skill. Empty means no exclusion.
+    # Omitted from frontmatter when empty. ``track_detect`` lists
+    # ``vision.eye_to_hand``; ``track_grasp`` has no ``none_of``.
+    excludes_capabilities: tuple[str, ...] = ()
 
     def markdown(self) -> str:
         """SKILL.md text the registry loader can parse (frontmatter + workflow)."""
@@ -101,6 +111,7 @@ class DistilledSkill:
             "invalidates_locations": self.invalidates_locations,
             "capabilities": list(self.capabilities),
             "requires_capabilities": list(self.requires_capabilities),
+            "excludes_capabilities": list(self.excludes_capabilities),
             "sequence": self.sequence,
             "markdown": self.markdown(),
         }
@@ -177,6 +188,7 @@ def distill_sequence(
         invalidates_locations=contract.invalidates_locations,
         capabilities=contract.capabilities,
         requires_capabilities=contract.requires_capabilities,
+        excludes_capabilities=contract.excludes_capabilities,
     )
 
 
@@ -342,6 +354,8 @@ class _Facts:
     seen_scoped: set[str] = field(default_factory=set)
     requires_capabilities: list[str] = field(default_factory=list)
     seen_caps: set[str] = field(default_factory=set)
+    excludes_capabilities: list[str] = field(default_factory=list)
+    seen_excludes: set[str] = field(default_factory=set)
     uses_track_grasp: bool = False
     invalidates_locations: bool = False
 
@@ -356,15 +370,22 @@ class _Facts:
             self.invalidates_locations = True
 
     def note_op(self, op: str, meta: ToolMeta | None) -> None:
-        from jiuwensymbiosis.agent.fast.sequence import SPECIAL_OP_CAPABILITIES, TRACK_GRASP
+        from jiuwensymbiosis.agent.fast.sequence import SPECIAL_OP_CAPS, TRACK_GRASP
 
         self.note(meta)
         if op == TRACK_GRASP:
             self.uses_track_grasp = True
-        for cap in SPECIAL_OP_CAPABILITIES.get(op, ()):
+        rule = SPECIAL_OP_CAPS.get(op)
+        if rule is None:
+            return
+        for cap in sorted(rule.all_of):
             if cap and cap not in self.seen_caps:
                 self.seen_caps.add(cap)
                 self.requires_capabilities.append(cap)
+        for cap in sorted(rule.none_of):
+            if cap and cap not in self.seen_excludes:
+                self.seen_excludes.add(cap)
+                self.excludes_capabilities.append(cap)
 
     def record(self, token: str) -> None:
         """Remember one unmet precondition: root for frontmatter, raw token for the re-check."""
@@ -571,6 +592,7 @@ class _DerivedContract:
     invalidates_locations: bool
     capabilities: tuple[str, ...]
     requires_capabilities: tuple[str, ...]
+    excludes_capabilities: tuple[str, ...]
     scoped_requires: tuple[str, ...]
 
 
@@ -606,6 +628,7 @@ def _derive_contract(raw: list[Any], ops: Mapping[str, Any]) -> _DerivedContract
         invalidates_locations=facts.invalidates_locations,
         capabilities=TRACK_GRASP_ANY_CAPABILITIES if facts.uses_track_grasp else (),
         requires_capabilities=tuple(facts.requires_capabilities),
+        excludes_capabilities=tuple(facts.excludes_capabilities),
         scoped_requires=tuple(facts.scoped),
     )
 
@@ -848,6 +871,8 @@ def _render_frontmatter(skill: DistilledSkill) -> str:
         lines.append(f"capabilities: {_flow_list(skill.capabilities)}")
     if skill.requires_capabilities:
         lines.append(f"requires_capabilities: {_flow_list(skill.requires_capabilities)}")
+    if skill.excludes_capabilities:
+        lines.append(f"excludes_capabilities: {_flow_list(skill.excludes_capabilities)}")
     if skill.requires:
         lines.append(f"requires: {_flow_list(skill.requires)}")
     if skill.may_require:

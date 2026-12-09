@@ -127,21 +127,15 @@ def special_ops_for_capabilities(caps: Iterable[str]) -> frozenset[str]:
     return frozenset(allowed)
 
 
-# Capabilities a distilled sequence must list in ``requires_capabilities``
-# (requires-all) when it uses these runner ops.
-# A distilled track_detect skill lists ``vision.eye_in_hand``: the camera is on
-# the wrist/flange, a detection is a base-frame point, and tracking adds the
-# target's displacement since entry onto the entry pose. That list is what
-# distillation publishes. The shared runner gate is separate and follows
-# ``special_ops_for_capabilities``: servo plus detection authorizes
-# ``track_detect`` unless ``vision.eye_to_hand`` is present. ``vision.eye_in_hand``
-# is not part of that runner rule.
+# Requires-all list distillation publishes for these runner ops. It is
+# ``SPECIAL_OP_CAPS[op].all_of``, sorted so the frontmatter does not depend on
+# set order. ``none_of`` is published as ``excludes_capabilities``, not here.
+# ``vision.eye_in_hand`` is a wrist-camera marker and is not part of the rule.
 # track_grasp also needs a grasp capability, but that gate is OR
 # (``TRACK_GRASP_ANY_CAPABILITIES``). It is published on ``capabilities``
 # (requires-any), not here.
 SPECIAL_OP_CAPABILITIES: dict[str, tuple[str, ...]] = {
-    TRACK_DETECT: ("motion.servo", "vision.detection", "vision.eye_in_hand"),
-    TRACK_GRASP: ("motion.servo", "vision.detection", "vision.eye_to_hand"),
+    op: tuple(sorted(rule.all_of)) for op, rule in SPECIAL_OP_CAPS.items()
 }
 
 # Same OR set ``_resolve_fast_special_ops`` intersects with the session caps.

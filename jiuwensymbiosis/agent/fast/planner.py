@@ -599,11 +599,12 @@ def _filter_skills_md_by_capability(
 
     out: list[dict[str, str]] = []
     for skill in skills_md:
-        # Two independent skill-level gates. `capabilities` is requires-any: a robot
+        # Three independent skill-level gates. `capabilities` is requires-any: a robot
         # with none of them can't use the skill (e.g. `transport` needs a movable
         # base or waist; a distilled `track_grasp` skill lists grasp.parallel or
         # grasp.suction). `requires_capabilities` is requires-all, used by a distilled
-        # fixed sequence that names every action. Empty on either field adds nothing,
+        # fixed sequence that names every action. `excludes_capabilities` drops the
+        # skill when the robot has any listed name. Empty on a field adds nothing,
         # so a hand-written skill that only sets `capabilities` keeps its old meaning.
         # Drop the whole skill so its prose can't leak actions either.
         req = set(skill.get("capabilities") or ())
@@ -611,6 +612,9 @@ def _filter_skills_md_by_capability(
             continue
         needed = skill.get("requires_capabilities") or ()
         if needed and not set(needed) <= caps:
+            continue
+        excluded = skill.get("excludes_capabilities") or ()
+        if excluded and not caps.isdisjoint(excluded):
             continue
         kept: list[str] = []
         drop_level = 0  # >0 → inside a dropped section headed at this level
@@ -671,6 +675,9 @@ def _format_skills_md(skills_md: Sequence[Mapping[str, Any]]) -> str:
         all_needed = s.get("requires_capabilities")
         if all_needed:
             head += f"\n能力门（须全部具备）：{', '.join(sorted(all_needed))}"
+        excluded = s.get("excludes_capabilities")
+        if excluded:
+            head += f"\n能力门（具备其中任一项则不可用）：{', '.join(sorted(excluded))}"
         effects = _format_effects(s)
         if effects:
             head += f"\n{effects}"

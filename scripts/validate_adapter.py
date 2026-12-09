@@ -136,10 +136,11 @@ _SEVERITY_INFO = "INFO"
 
 CheckResult = tuple[str, str, str]  # (code, severity, message)
 
-# No action advertises these. Runtime authorization reads env.capabilities; the
-# planner keeps a distilled skill only when the api declares the same marker.
-# Env-only is therefore not harmless: track_detect needs vision.eye_in_hand on
-# both sides, and motion.servo is the streaming prerequisite of that op.
+# No action advertises these, so an env-only declaration is invisible to the
+# planner (it reads api) while the runner reads env. track_detect needs
+# motion.servo and vision.detection, and it does not run when
+# vision.eye_to_hand is present. vision.eye_in_hand is a wrist-camera marker,
+# not that gate. Distillation publishes the same all_of and none_of.
 _BILATERAL_MARKERS = frozenset({"vision.eye_in_hand", "vision.eye_to_hand", "motion.servo"})
 
 
@@ -403,8 +404,9 @@ def run_checks(module_str: str) -> list[CheckResult]:
     # [A-09] Env 有无动作对应的标记能力 .............. INFO / WARN
     # ====================================================================
     # Ordinary env-only markers stay informational. vision.eye_in_hand,
-    # vision.eye_to_hand, and motion.servo must be declared on both sides:
-    # env-only lets the runner authorize tracking and then drops the distilled skill.
+    # vision.eye_to_hand, and motion.servo have no action, so declare them on
+    # both sides. track_detect needs motion.servo and vision.detection, and is
+    # off when vision.eye_to_hand is present. vision.eye_in_hand is not that gate.
     if env_cls is not None and api_cls is not None:
         env_caps = set(getattr(env_cls, "capabilities", frozenset()))
         api_caps = _compute_api_capabilities(api_cls)
@@ -710,10 +712,11 @@ def _check_env_only_markers(env_caps: set[str], api_caps: set[str]) -> list[Chec
                 "A-09",
                 _SEVERITY_WARN,
                 "Env 单侧声明了必须在 env 与 api 双侧声明的标记能力: "
-                f"{bilateral}。运行授权读 env，规划过滤读 api∩env；"
-                "只写在 env 上会放行 track_detect/track_grasp，蒸馏出的技能却被丢掉。"
-                "vision.eye_in_hand（track_detect 需要它）、vision.eye_to_hand、motion.servo "
-                "都要写进 Api.capability，并与 Env.capabilities 对齐。",
+                f"{bilateral}。运行授权读 env，规划过滤读 api；只写在一侧，两边看到的门会分叉。"
+                "track_detect 需要 motion.servo 与 vision.detection，并且不能带 vision.eye_to_hand。"
+                "vision.eye_in_hand 是腕部相机标记，不是这道运行门的条件。"
+                "蒸馏把运行门里必须全部具备的能力写成 requires_capabilities，把排除项写成 excludes_capabilities。"
+                "motion.servo、vision.eye_to_hand、vision.eye_in_hand 仍要写进 Api.capability，与 Env.capabilities 对齐。",
             )
         )
     if ordinary:

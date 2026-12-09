@@ -29,6 +29,8 @@ def _markdown(
     invalidates: list[str] | None = None,
     invalidates_locations: bool = False,
     capabilities: list[str] | None = None,
+    requires_capabilities: list[str] | None = None,
+    excludes_capabilities: list[str] | None = None,
     sequence: list[dict] | None = None,
     body: str | None = None,
 ) -> str:
@@ -43,6 +45,10 @@ def _markdown(
     ]
     if capabilities is not None:
         lines.append("capabilities: [" + ", ".join(capabilities) + "]")
+    if requires_capabilities is not None:
+        lines.append("requires_capabilities: [" + ", ".join(requires_capabilities) + "]")
+    if excludes_capabilities is not None:
+        lines.append("excludes_capabilities: [" + ", ".join(excludes_capabilities) + "]")
     lines.append("requires: [" + ", ".join(requires) + "]")
     lines.append("provides: [" + ", ".join(provides) + "]")
     lines.append("invalidates: [" + ", ".join(invalidates) + "]")
@@ -502,6 +508,8 @@ def test_directory_name_match_uses_stripped_frontmatter_name(tmp_path) -> None:
         ("capabilities", "grasp.parallel"),
         ("requires_capabilities", "vision.eye_in_hand"),
         ("requires_capabilities", "null"),
+        ("excludes_capabilities", "vision.eye_to_hand"),
+        ("excludes_capabilities", "null"),
         ("may_require", "payload.clear"),
         ("may_require", "null"),
     ],
@@ -545,6 +553,18 @@ def test_requires_capabilities_must_name_known_capabilities() -> None:
     assert (
         _checks(item_result)["load"]["detail"]
         == "ValueError: frontmatter requires_capabilities must be a list of strings"
+    )
+
+    unknown_excludes = "---\nname: grasp_block\nexcludes_capabilities: [not_a_capability]\n---\n\nProse only.\n"
+    excludes_result = run_canary(markdown=unknown_excludes)
+    assert not _checks(excludes_result)["load"]["ok"]
+    assert "unknown capability" in _checks(excludes_result)["load"]["detail"]
+
+    bad_excludes = "---\nname: grasp_block\nexcludes_capabilities: [1]\n---\n\nProse only.\n"
+    bad_excludes_result = run_canary(markdown=bad_excludes)
+    assert (
+        _checks(bad_excludes_result)["load"]["detail"]
+        == "ValueError: frontmatter excludes_capabilities must be a list of strings"
     )
 
     bad_may = "---\nname: grasp_block\nmay_require: [not.a.token]\n---\n\nProse only.\n"
@@ -725,6 +745,75 @@ def test_special_op_passes_when_required_capabilities_are_present() -> None:
     assert not gate["ok"]
     assert "grasp.parallel" in gate["detail"]
     assert "grasp.suction" in gate["detail"]
+
+
+def test_frontmatter_excludes_capabilities_gate_stands_alone() -> None:
+    """A prose skill with only excludes_capabilities still drops a robot that has one."""
+    text = (
+        "---\n"
+        "name: drop_eye\n"
+        "description: Prose skill with no workflow.\n"
+        "excludes_capabilities: [vision.eye_to_hand]\n"
+        "---\n\n"
+        "Prose only.\n"
+    )
+    blocked = run_canary(
+        markdown=text,
+        capabilities=["motion.servo", "vision.detection", "vision.eye_to_hand"],
+    )
+    gate = _checks(blocked)["capability_gate"]
+    assert not blocked.ok
+    assert not gate["ok"]
+    assert "excludes_capabilities" in gate["detail"]
+    assert "vision.eye_to_hand" in gate["detail"]
+
+    clear = run_canary(markdown=text, capabilities=["motion.servo", "vision.detection"])
+    assert clear.ok
+    detail = _checks(clear)["capability_gate"]["detail"]
+    assert "excludes_capabilities" in detail
+    assert "absent" in detail
+
+    unfiltered = run_canary(markdown=text)
+    assert unfiltered.ok
+    assert "does not filter" in _checks(unfiltered)["capability_gate"]["detail"]
+
+
+def test_workflow_exclusion_is_not_repeated_for_the_same_frontmatter_cap() -> None:
+    """track_detect's none_of and the same frontmatter name are one failure."""
+    sequence = [{"op": "track_detect", "params": {"object_name": "box"}, "bind": "box"}]
+    markdown = _markdown(
+        requires=[],
+        provides=[],
+        invalidates=[],
+        excludes_capabilities=["vision.eye_to_hand"],
+        sequence=sequence,
+    )
+    eye = ["motion.servo", "vision.detection", "vision.eye_to_hand"]
+    result = run_canary(markdown=markdown, special_ops=["track_detect"], capabilities=eye)
+    gate = _checks(result)["capability_gate"]
+    assert not result.ok
+    assert not gate["ok"]
+    assert "track_detect excludes" in gate["detail"]
+    assert "vision.eye_to_hand" in gate["detail"]
+    assert "excludes_capabilities" not in gate["detail"]
+
+    extra = _markdown(
+        requires=[],
+        provides=[],
+        invalidates=[],
+        excludes_capabilities=["vision.eye_to_hand", "vision.camera"],
+        sequence=sequence,
+    )
+    both = run_canary(
+        markdown=extra,
+        special_ops=["track_detect"],
+        capabilities=[*eye, "vision.camera"],
+    )
+    both_gate = _checks(both)["capability_gate"]
+    assert not both_gate["ok"]
+    assert "track_detect excludes" in both_gate["detail"]
+    assert "excludes_capabilities" in both_gate["detail"]
+    assert "present ['vision.camera']" in both_gate["detail"]
 
 
 def test_track_detect_fails_on_eye_to_hand_caps(tmp_path, capsys) -> None:

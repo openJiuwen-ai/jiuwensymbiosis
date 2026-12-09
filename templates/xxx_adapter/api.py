@@ -72,10 +72,12 @@ class XxxApi(BaseRobotApi):
     #   vision.eye_in_hand  — the camera rides the wrist/flange. A detection is a base-frame
     #                         point. Tracking adds the target's displacement since entry onto
     #                         the entry pose. Not a desk-fixed camera (that marker is
-    #                         vision.eye_to_hand). ``track_detect`` needs this marker on BOTH
-    #                         env and api.
+    #                         vision.eye_to_hand). This marker is not a track_detect gate.
     #   vision.eye_to_hand  — the camera is bolted to the desk, not the wrist. A detection is
     #                         a base-frame point, and tracking uses that point directly.
+    #                         track_detect needs motion.servo and vision.detection, and it does
+    #                         not run when this marker is declared. Distillation publishes that
+    #                         same all-of list and this none-of list.
     # Uncomment the one mount this body actually has, and the same set on the Env.
     # capability = {"motion.servo", "vision.eye_in_hand"}
     # capability = {"motion.servo", "vision.eye_to_hand"}

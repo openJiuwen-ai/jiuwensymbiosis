@@ -27,6 +27,7 @@ _FRONTMATTER_KEYS = {
     "description",
     "capabilities",
     "requires_capabilities",
+    "excludes_capabilities",
     "requires",
     "may_require",
     "provides",
@@ -52,6 +53,8 @@ def test_every_frontmatter_field_survives_in_the_header(skills):
             assert cap in head, f"{s['name']}: capability gate {cap} lost"
         for cap in s.get("requires_capabilities") or ():
             assert cap in head, f"{s['name']}: requires-all capability {cap} lost"
+        for cap in s.get("excludes_capabilities") or ():
+            assert cap in head, f"{s['name']}: excludes capability {cap} lost"
         for token in (
             *s.get("requires", ()),
             *s.get("may_require", ()),

@@ -157,9 +157,9 @@ class MockApi(_MockArmApi):
 
     # Marker no action advertises. The planner filters on ``api.capabilities``,
     # and a session's effective set is api ∩ env. The default mock camera is
-    # top-down and fixed, so this side does not declare vision.eye_in_hand and
-    # does not authorize track_detect. motion.servo stays: the env can stream,
-    # and the marker is what lets the planner see that. Wrist-camera tests use
+    # top-down and fixed, so this side does not declare vision.eye_in_hand.
+    # That marker is not the track_detect gate. Servo plus detection authorizes
+    # the op unless vision.eye_to_hand is set. Wrist-camera tests use
     # EyeInHandMockApi. The suction double does not inherit this marker.
     capability = {"motion.servo"}
 

@@ -85,6 +85,26 @@ def test_requires_capabilities_is_all_and_capabilities_stays_any():
     assert _filter_skills_md_by_capability([handwritten], ["vision.detection"]) == []
 
 
+def test_excludes_capabilities_drops_when_the_robot_has_any_listed_cap():
+    """Distilled track_detect stays on servo+detection and drops once eye_to_hand is present."""
+    skill = {
+        "name": "distilled_track_detect",
+        "description": "track",
+        "capabilities": [],
+        "requires_capabilities": ["motion.servo", "vision.detection"],
+        "excludes_capabilities": ["vision.eye_to_hand"],
+        "markdown": "---\nname: distilled_track_detect\n---\n# distilled_track_detect\n",
+    }
+    kept = _filter_skills_md_by_capability([skill], ["motion.servo", "vision.detection"])
+    assert [item["name"] for item in kept] == ["distilled_track_detect"]
+    dropped = _filter_skills_md_by_capability(
+        [skill],
+        ["motion.servo", "vision.detection", "vision.eye_to_hand"],
+    )
+    assert dropped == []
+    assert _filter_skills_md_by_capability([skill], []) == [skill]
+
+
 def test_skills_declare_both_branches():
     for name in ("visual_pick", "visual_place"):
         md = (Path(sp.__file__).parent / name / "SKILL.md").read_text(encoding="utf-8")

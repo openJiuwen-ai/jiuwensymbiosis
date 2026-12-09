@@ -81,8 +81,12 @@ def test_track_detect_contributes_special_op_capabilities():
         [{"op": "track_detect", "params": {"object_name": "cup"}, "bind": "obj"}],
     )
     assert skill.capabilities == ()
-    assert skill.requires_capabilities == ("motion.servo", "vision.detection", "vision.eye_in_hand")
-    assert "capabilities" not in _frontmatter(skill)
+    assert skill.requires_capabilities == ("motion.servo", "vision.detection")
+    assert skill.excludes_capabilities == ("vision.eye_to_hand",)
+    assert "vision.eye_in_hand" not in skill.requires_capabilities
+    meta = _frontmatter(skill)
+    assert "capabilities" not in meta
+    assert meta["excludes_capabilities"] == ["vision.eye_to_hand"]
 
 
 def test_track_grasp_contributes_special_op_capabilities():
@@ -93,7 +97,10 @@ def test_track_grasp_contributes_special_op_capabilities():
     # Grasp is OR (parallel or suction), so it lives on requires-any ``capabilities``.
     assert skill.capabilities == ("grasp.parallel", "grasp.suction")
     assert skill.requires_capabilities == ("motion.servo", "vision.detection", "vision.eye_to_hand")
-    assert _frontmatter(skill)["capabilities"] == ["grasp.parallel", "grasp.suction"]
+    assert skill.excludes_capabilities == ()
+    meta = _frontmatter(skill)
+    assert meta["capabilities"] == ["grasp.parallel", "grasp.suction"]
+    assert "excludes_capabilities" not in meta
 
 
 def test_track_grasp_keeps_action_capabilities():
@@ -117,26 +124,73 @@ def test_special_op_capabilities_stay_inside_the_known_vocabulary():
     from jiuwensymbiosis.agent.fast.sequence import (
         KNOWN_SPECIAL_OPS,
         SPECIAL_OP_CAPABILITIES,
+        SPECIAL_OP_CAPS,
         TRACK_GRASP_ANY_CAPABILITIES,
     )
     from jiuwensymbiosis.env.base import KNOWN_CAPABILITIES
 
     assert set(SPECIAL_OP_CAPABILITIES) == set(KNOWN_SPECIAL_OPS)
-    for caps in SPECIAL_OP_CAPABILITIES.values():
+    for op, caps in SPECIAL_OP_CAPABILITIES.items():
         assert set(caps) <= KNOWN_CAPABILITIES
+        assert caps == tuple(sorted(SPECIAL_OP_CAPS[op].all_of))
     assert set(TRACK_GRASP_ANY_CAPABILITIES) <= KNOWN_CAPABILITIES
-    assert "vision.eye_in_hand" in SPECIAL_OP_CAPABILITIES["track_detect"]
+    assert "vision.eye_in_hand" not in SPECIAL_OP_CAPABILITIES["track_detect"]
     assert "grasp.parallel" not in SPECIAL_OP_CAPABILITIES["track_grasp"]
     assert "grasp.suction" not in SPECIAL_OP_CAPABILITIES["track_grasp"]
 
 
+def test_each_special_op_publishes_the_runner_gate(tmp_path):
+    """Published requires and excludes match SPECIAL_OP_CAPS, value for value."""
+    from jiuwensymbiosis.agent.fast.planner import _format_skills_md
+    from jiuwensymbiosis.agent.fast.sequence import SPECIAL_OP_CAPS
+
+    samples = {
+        "track_detect": [{"op": "track_detect", "params": {"object_name": "cup"}, "bind": "obj"}],
+        "track_grasp": [{"op": "track_grasp", "params": {"object_name": "cup", "approach_mm": 40}, "bind": "obj"}],
+    }
+    assert set(samples) == set(SPECIAL_OP_CAPS)
+    for op, rule in SPECIAL_OP_CAPS.items():
+        skill = distill_sequence(f"run {op}", samples[op], name=f"distilled_{op}")
+        assert skill.requires_capabilities == tuple(sorted(rule.all_of))
+        assert skill.excludes_capabilities == tuple(sorted(rule.none_of))
+        assert "grasp.parallel" not in skill.requires_capabilities
+        assert "grasp.suction" not in skill.requires_capabilities
+        assert "vision.eye_in_hand" not in skill.requires_capabilities
+        meta = _frontmatter(skill)
+        if rule.none_of:
+            assert meta["excludes_capabilities"] == list(skill.excludes_capabilities)
+        else:
+            assert "excludes_capabilities" not in meta
+        write_skill(skill, tmp_path / op)
+        catalogue = SkillRegistry()
+        assert catalogue.register_dir(tmp_path / op) == 1
+        spec = catalogue.get(skill.name)
+        assert spec is not None
+        assert spec.requires_capabilities == frozenset(rule.all_of)
+        assert spec.excludes_capabilities == frozenset(rule.none_of)
+        entry = catalogue.catalogue()[0]
+        markdown_entry = catalogue.skills_markdown()[0]
+        if rule.none_of:
+            assert entry["excludes_capabilities"] == sorted(rule.none_of)
+            assert markdown_entry["excludes_capabilities"] == sorted(rule.none_of)
+            head = _format_skills_md([markdown_entry]).split("\n#", 1)[0]
+            for cap in rule.none_of:
+                assert cap in head
+        else:
+            assert "excludes_capabilities" not in entry
+            assert "excludes_capabilities" not in markdown_entry
+
+
 def _skill_md(skill):
-    return {
+    entry = {
         "name": skill.name,
         "capabilities": list(skill.capabilities),
         "requires_capabilities": list(skill.requires_capabilities),
         "markdown": skill.markdown(),
     }
+    if skill.excludes_capabilities:
+        entry["excludes_capabilities"] = list(skill.excludes_capabilities)
+    return entry
 
 
 def _kept_names(skills, caps):
@@ -146,10 +200,12 @@ def _kept_names(skills, caps):
 
 
 def test_distilled_special_ops_follow_piper_and_so101_capability_gates():
-    """A piper-distilled track_detect must not survive on so101, and the reverse for track_grasp.
+    """track_detect stays on piper and drops on so101; track_grasp is the reverse.
 
     The sets are the live api capability lists (what the planner filters on), not a
     hardware session. so101 has eye_to_hand and no eye_in_hand; piper is the opposite.
+    so101 drops track_detect because excludes_capabilities lists vision.eye_to_hand.
+    piper drops track_grasp because requires_capabilities still lists that mount.
     """
     from jiuwensymbiosis.adapters.piper.api import PiperApi
     from jiuwensymbiosis.adapters.piper.config import PiperConfig
@@ -198,8 +254,14 @@ def test_distilled_special_ops_follow_piper_and_so101_capability_gates():
         )
     )
 
+    assert detect["excludes_capabilities"] == ["vision.eye_to_hand"]
+    assert "vision.eye_in_hand" not in detect["requires_capabilities"]
+    assert "vision.eye_to_hand" not in detect["requires_capabilities"]
     assert _kept_names([detect], piper) == [detect["name"]]
     assert _kept_names([detect], so101) == []
+    assert "excludes_capabilities" not in grasp
+    assert "vision.eye_to_hand" in grasp["requires_capabilities"]
+    assert "vision.eye_to_hand" not in piper
     assert _kept_names([grasp], so101) == [grasp["name"]]
     assert _kept_names([grasp], piper) == []
 
@@ -213,8 +275,9 @@ def test_eye_in_hand_fixture_keeps_its_own_distilled_track_detect():
     """A track_detect sequence on the wrist-camera fixture survives its own capability gate.
 
     Caps come from EyeInHandMockArmEnv and EyeInHandMockApi, not a handwritten
-    set. The planner filters on ``api.capabilities``; both sides declare
-    ``vision.eye_in_hand``.
+    set. The fixture still declares ``vision.eye_in_hand``. That marker is not
+    what keeps the skill: the published gate is servo plus detection, and this
+    body does not declare ``vision.eye_to_hand``.
     """
     from jiuwensymbiosis.agent.fast.sequence import TRACK_DETECT, parse_sequence
     from jiuwensymbiosis.agent.run import _resolve_fast_special_ops
@@ -231,7 +294,9 @@ def test_eye_in_hand_fixture_keeps_its_own_distilled_track_detect():
     index = _build_action_index(api, env, planner_only=True)
     parse_sequence(raw, allowed_ops=index, special_ops=special)
     skill = distill_sequence("keep the cup in view", raw, allowed_ops=index, special_ops=special)
-    assert "vision.eye_in_hand" in skill.requires_capabilities
+    assert "vision.eye_in_hand" not in skill.requires_capabilities
+    assert skill.requires_capabilities == ("motion.servo", "vision.detection")
+    assert skill.excludes_capabilities == ("vision.eye_to_hand",)
 
     api_caps = sorted(api.capabilities)
     assert "vision.eye_in_hand" in api_caps
@@ -241,11 +306,12 @@ def test_eye_in_hand_fixture_keeps_its_own_distilled_track_detect():
     assert _kept_names([_skill_md(skill)], both) == [skill.name]
 
 
-def test_default_mock_authorizes_track_detect_but_drops_the_distilled_skill():
-    """Servo plus detection authorizes the runner op; the distilled skill still needs the marker.
+def test_default_mock_authorizes_track_detect_and_keeps_the_distilled_skill():
+    """Servo plus detection authorizes the runner op and keeps the distilled skill.
 
-    The landed runner gate does not require ``vision.eye_in_hand``. Distillation
-    still publishes that capability, so the default top-down mock drops the skill.
+    The default top-down mock does not declare ``vision.eye_in_hand``. That
+    marker is not the gate. The published skill requires servo and detection,
+    and excludes ``vision.eye_to_hand``, which this body does not have.
     """
     from jiuwensymbiosis.agent.fast.sequence import TRACK_DETECT
     from jiuwensymbiosis.agent.run import _resolve_fast_special_ops
@@ -256,17 +322,20 @@ def test_default_mock_authorizes_track_detect_but_drops_the_distilled_skill():
     api = MockApi(env)
     assert "vision.eye_in_hand" not in env.capabilities
     assert "vision.eye_in_hand" not in api.capabilities
+    assert "vision.eye_to_hand" not in env.capabilities
     assert TRACK_DETECT in _resolve_fast_special_ops(env.capabilities, api, env)
 
     skill = distill_sequence(
         "keep the cup in view",
         [{"op": "track_detect", "params": {"object_name": "cup"}, "bind": "obj"}],
     )
-    assert "vision.eye_in_hand" in skill.requires_capabilities
+    assert "vision.eye_in_hand" not in skill.requires_capabilities
+    assert skill.requires_capabilities == ("motion.servo", "vision.detection")
+    assert skill.excludes_capabilities == ("vision.eye_to_hand",)
     api_caps = sorted(api.capabilities)
-    assert _kept_names([_skill_md(skill)], api_caps) == []
+    assert _kept_names([_skill_md(skill)], api_caps) == [skill.name]
     both = sorted(set(api.capabilities) & set(env.capabilities))
-    assert _kept_names([_skill_md(skill)], both) == []
+    assert _kept_names([_skill_md(skill)], both) == [skill.name]
 
 
 def _run_eye_in_hand_track_detect(monkeypatch, api, env, *, before_follow=None):
@@ -443,6 +512,7 @@ def test_written_skill_is_loadable_via_register_skill_dir(tmp_path):
     assert loaded.invalidates_locations is True
     assert loaded.capabilities == frozenset()
     assert loaded.requires_capabilities == frozenset(skill.requires_capabilities)
+    assert loaded.excludes_capabilities == frozenset(skill.excludes_capabilities)
     assert loaded.description == skill.description
 
     before = set(DEFAULT_REGISTRY.names())
@@ -806,6 +876,10 @@ def test_registry_rejects_bad_requires_capabilities_and_may_require(tmp_path):
         ("null_caps", "requires_capabilities: null", "requires_capabilities must be a list"),
         ("unknown_cap", "requires_capabilities: [not_a_capability]", "unknown capability"),
         ("number_cap", "requires_capabilities: [1]", "list of strings"),
+        ("scalar_excludes", "excludes_capabilities: vision.eye_to_hand", "excludes_capabilities must be a list"),
+        ("null_excludes", "excludes_capabilities: null", "excludes_capabilities must be a list"),
+        ("unknown_excludes", "excludes_capabilities: [not_a_capability]", "unknown capability"),
+        ("number_excludes", "excludes_capabilities: [1]", "list of strings"),
         ("scalar_may", "may_require: payload.clear", "may_require must be a list"),
         ("bad_may", "may_require: [not.a.token]", "unknown state token"),
     ]

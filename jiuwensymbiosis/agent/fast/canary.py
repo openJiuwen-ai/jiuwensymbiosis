@@ -141,7 +141,10 @@ def run_canary(
     has ``vision.eye_to_hand``. Eye-to-hand caps authorize ``track_grasp`` only.
     ``track_grasp`` contributes ``motion.servo``, ``vision.detection``, and
     ``vision.eye_to_hand``, and requires either ``grasp.parallel`` or
-    ``grasp.suction``. The caps check is necessary only: servo binding and the
+    ``grasp.suction``. Frontmatter ``excludes_capabilities`` is that same
+    exclusion when the skill has no workflow, and any extra name the workflow
+    did not already report. A capability the workflow exclusion already failed
+    is not reported again. The caps check is necessary only: servo binding and the
     tracking switch cannot be inferred from capabilities.
 
     Checks do not raise for a failed gate. A missing or non-string frontmatter
@@ -415,6 +418,7 @@ def _spec_from_meta(meta: Mapping[str, Any], *, name: str, md_path: Path) -> Ski
         md_path=md_path,
         capabilities=frozenset(str(cap) for cap in caps),
         requires_capabilities=_frontmatter_capability_set(meta, "requires_capabilities", owner=name),
+        excludes_capabilities=_frontmatter_capability_set(meta, "excludes_capabilities", owner=name),
         requires=_frontmatter_tokens(dict(meta), "requires", owner=name),
         may_require=_frontmatter_may_require(meta, owner=name),
         provides=_frontmatter_tokens(dict(meta), "provides", owner=name),
@@ -644,8 +648,10 @@ def _capability_gate(
     ``workflow_any`` holds grasp groups: the robot needs one member of each.
     ``workflow_none`` names caps a special op cannot run beside. ``track_detect``
     excludes ``vision.eye_to_hand``; that mount authorizes ``track_grasp`` only.
-    The caps gate is necessary only. Servo binding and the tracking switch cannot
-    be inferred from capabilities.
+    Frontmatter ``excludes_capabilities`` is the same kind of exclusion. A name
+    ``workflow_none`` already failed is not repeated. The frontmatter list still
+    applies when there is no workflow. The caps gate is necessary only. Servo
+    binding and the tracking switch cannot be inferred from capabilities.
     An empty declared list does not admit ``close_gripper``. Every rule must pass.
 
     An empty robot set does not filter, matching ``_filter_skills_md_by_capability``
@@ -681,19 +687,35 @@ def _capability_gate(
         needed = frozenset(group)
         if needed.isdisjoint(robot_caps):
             problems.append(f"workflow requires any of {sorted(needed)}; robot has {sorted(robot_caps)}")
+    reported_excluded: set[str] = set()
     for op, forbidden in workflow_none:
         blocked = sorted(frozenset(forbidden) & robot_caps)
         if blocked:
+            reported_excluded.update(blocked)
             problems.append(
                 f"{op} excludes {blocked}; eye-to-hand caps authorize track_grasp only; robot has {sorted(robot_caps)}"
+            )
+    if spec.excludes_capabilities:
+        # Skip names the workflow exclusion already named, so one missing mount
+        # is not written twice. Names only the frontmatter lists still fail.
+        fresh = sorted((spec.excludes_capabilities & robot_caps) - reported_excluded)
+        if fresh:
+            problems.append(
+                f"excludes_capabilities forbids {sorted(spec.excludes_capabilities)}; "
+                f"present {fresh}; robot has {sorted(robot_caps)}"
             )
     if problems:
         return _check("capability_gate", False, "; ".join(problems))
 
     if not declared and not workflow_caps:
-        if not workflow_any and not spec.requires_capabilities:
+        if not workflow_any and not spec.requires_capabilities and not spec.excludes_capabilities:
             return _check("capability_gate", True, "skill capabilities empty; applies to any robot")
-    if workflow_caps is None and not workflow_any and not spec.requires_capabilities:
+    if (
+        workflow_caps is None
+        and not workflow_any
+        and not spec.requires_capabilities
+        and not spec.excludes_capabilities
+    ):
         return _check("capability_gate", True, f"overlap {sorted(declared & robot_caps)}")
 
     parts: list[str] = []
@@ -703,6 +725,8 @@ def _capability_gate(
         parts.append("declared capabilities empty")
     if spec.requires_capabilities:
         parts.append(f"requires_capabilities {sorted(spec.requires_capabilities)} all present")
+    if spec.excludes_capabilities:
+        parts.append(f"excludes_capabilities {sorted(spec.excludes_capabilities)} absent")
     if workflow_caps:
         parts.append(f"workflow caps {sorted(workflow_caps)} all present")
     elif workflow_caps is not None:

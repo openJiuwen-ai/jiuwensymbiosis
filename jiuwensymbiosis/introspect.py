@@ -271,6 +271,8 @@ def render_skills(skills: list[dict[str, Any]]) -> str:
             lines.append(f"    能力门: {s['capabilities']}")
         if s.get("requires_capabilities"):
             lines.append(f"    能力门（须全部具备）: {s['requires_capabilities']}")
+        if s.get("excludes_capabilities"):
+            lines.append(f"    能力门（具备其中任一项则不可用）: {s['excludes_capabilities']}")
         eff = _effects(s)
         if eff:
             lines.append(f"    {eff}")

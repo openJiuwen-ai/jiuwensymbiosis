@@ -55,8 +55,8 @@ jiuwensymbiosis/calibration/adapters/<name>.py
 | `grasp.paddle` | （经 `dual_arm_grasp` 实现） |
 | `vision.camera` | `get_image`、`pixel_to_base_xyz` |
 | `vision.detection` | `get_grasp_info_simple`、`locate_for_grasp`、`locate_for_place`、`analyze_scene`、`locate_target` |
-| `vision.eye_in_hand` | （标记能力，无公共动作。相机在腕/法兰上。`track_detect` 要求 `vision.eye_in_hand` 在 Env 与 Api 双侧声明，并同时具备 `motion.servo` 与 `vision.detection`） |
-| `vision.eye_to_hand` | （标记能力，无公共动作。相机固定在基座/世界坐标系。须在 Env 与 Api 双侧声明；`track_grasp` 使用该标记，并同时具备 `motion.servo` 与 `vision.detection`） |
+| `vision.eye_in_hand` | （标记能力，无公共动作。相机在腕或法兰上。不是 `track_detect` 的运行条件） |
+| `vision.eye_to_hand` | （标记能力，无公共动作。相机固定在基座或世界坐标系。须在 Env 与 Api 双侧声明。`track_grasp` 需要它，并同时具备 `motion.servo` 与 `vision.detection`。声明了该标记时 `track_detect` 不运行） |
 | `vision.search` | `search_target` |
 | `simulation.truth` | `sim_list_entities`、`sim_get_robot_state`、`sim_get_entity_state` |
 
@@ -65,7 +65,7 @@ jiuwensymbiosis/calibration/adapters/<name>.py
 新增 RGB-D、导航、仿真契约不会自动为旧适配器提供实现，绑定前提见
 [目标定位与接近](robot-api.md#rgb-d-目标定位与接近)。
 
-Env 手动声明硬件能力；Api 的能力**反推自它实现的动作的 spec**（加上声明的 marker 能力类属性）；有效工具能力为二者交集。Env 可声明无对应动作的标记能力，Api 有而 Env 无的能力不会生成工具。`vision.eye_in_hand`、`vision.eye_to_hand` 和 `motion.servo` 没有对应动作，但不能只写在 Env 上：三者都要在 Env 与 Api 双侧声明。`track_detect` 需要双侧的 `vision.eye_in_hand`（以及 `motion.servo` 和 `vision.detection`）。运行授权读 env，规划器只在 api 也声明了同一标记时才保留蒸馏出的技能。
+Env 手动声明硬件能力；Api 的能力**反推自它实现的动作的 spec**（加上声明的 marker 能力类属性）；有效工具能力为二者交集。Env 可声明无对应动作的标记能力，Api 有而 Env 无的能力不会生成工具。`vision.eye_in_hand`、`vision.eye_to_hand` 和 `motion.servo` 没有对应动作，但不能只写在 Env 上：三者都要在 Env 与 Api 双侧声明。`track_detect` 需要 `motion.servo` 和 `vision.detection`，声明了 `vision.eye_to_hand` 时不运行。`vision.eye_in_hand` 只表示腕部相机，不是这道门的条件。蒸馏把运行门里必须全部具备的能力写成 `requires_capabilities`，把排除项写成 `excludes_capabilities`（空则省略）。运行授权读 env。规划器只在 api 具备这些必选能力、且没有排除项里的能力时，才留下蒸馏出的技能。
 
 `MockSuctionEnv` 是 **仅测试用** 的吸盘本体（在 `tests/mocks/`）：与 `MockArmEnv` 一样有五项能力轴，但在 `grasp.*` 中只声明 `grasp.suction`（不声明 `grasp.parallel`）。需与 `MockSuctionApi` / `make_suction_session` 配对；不从安装包导出，`--mock` 仍构造 `MockArmEnv`。Piper、SO-101、Cruzr 仍不实现吸盘。Tutorial 的 SCARA + 吸盘仍是教学实现。
 
