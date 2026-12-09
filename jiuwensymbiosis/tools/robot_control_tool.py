@@ -76,14 +76,15 @@ def action_scope(api: Any, method: Callable[..., Any], params: dict[str, Any]) -
             record_action(api, method, params, {"ok": False})
 
 
-def read_grasp_confirmation(api: Any, result: Any) -> bool | None:
+def read_grasp_confirmation(api: Any, result: Any, *, action: str | None = None) -> bool | None:
     """Combine explicit evidence and the body's hook; contradiction wins over belief.
 
     ``env.holding_payload`` is deliberately NOT evidence here: it is the coarse
     RecoveryRail flag (adapters may leave it stale between grasps), while this
     decision needs per-action evidence — the result fields or ``is_grasp_confirmed``.
     A body with no measured channel may declare ``trust_command_grasp``; then a
-    successful close command itself counts, logged so the acceptance is auditable.
+    successful command itself counts. The warning names that action so the
+    acceptance stays auditable.
     """
     if isinstance(result, dict) and "holding_payload" in result and result["holding_payload"] is None:
         return None
@@ -97,8 +98,9 @@ def read_grasp_confirmation(api: Any, result: Any) -> bool | None:
         return True
     if getattr(api, "trust_command_grasp", False) and action_succeeded(result):
         logger.warning(
-            "[grasp] %s declares trust_command_grasp: unmeasured close accepted as held",
+            "[grasp] %s declares trust_command_grasp: unmeasured %s accepted as held",
             type(api).__name__,
+            action or "close",
         )
         return True
     return None
@@ -118,7 +120,7 @@ def record_action(api: Any, method: Callable[..., Any], params: dict[str, Any], 
     try:
         confirmed = None
         if meta is not None and "payload.held" in meta.provides and action_succeeded(result):
-            confirmed = read_grasp_confirmation(api, result)
+            confirmed = read_grasp_confirmation(api, result, action=meta.name)
         memory.observe(meta, params, result, grasp_confirmed=confirmed)
         _stale_sensing_cache(api, meta, result)
     except Exception as exc:  # noqa: BLE001 - state bookkeeping must not break dispatch

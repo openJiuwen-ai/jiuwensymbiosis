@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 from jiuwensymbiosis.agent.session import RobotSession
+from jiuwensymbiosis.api.base import BaseRobotApi
 from jiuwensymbiosis.env.mock import MockArmEnv
 from tests.mocks.mock_api import MockApi
 
@@ -82,16 +83,30 @@ class RecordingRailSink:
         self.events.append((rail_name, kind, detail, success))
 
 
+def _api_for_env(env: MockArmEnv, api_kwargs: dict[str, Any]) -> BaseRobotApi:
+    """Pick the mock API that actually implements this env's end effector.
+
+    ``MockApi`` does not ``@implements`` suction, so a suction env left on that
+    API would advertise ``grasp.suction`` and then expose no suction tools.
+    """
+    from tests.mocks.mock_suction import MockSuctionApi, MockSuctionEnv
+
+    if isinstance(env, MockSuctionEnv):
+        return MockSuctionApi(env, **api_kwargs)
+    return MockApi(env, **api_kwargs)
+
+
 def make_mock_session(
     *,
     name: str = "test",
     env: MockArmEnv | None = None,
-    api: MockApi | None = None,
+    api: BaseRobotApi | None = None,
     api_kwargs: dict[str, Any] | None = None,
     **session_kwargs: Any,
 ) -> RobotSession:
     env = env or MockArmEnv()
-    api = api or MockApi(env, **(api_kwargs or {}))
+    if api is None:
+        api = _api_for_env(env, api_kwargs or {})
     return RobotSession(env=env, api=api, name=name, **session_kwargs)
 
 

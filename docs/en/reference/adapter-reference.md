@@ -67,6 +67,8 @@ See [target approach binding prerequisites](robot-api.md#rgb-d-target-location-a
 
 The Env manually declares hardware capabilities; the Api **derives** its own from the specs of the actions it implements (plus declared marker-capability class attributes); the effective tool set is their intersection. An Env may declare marker capabilities with no corresponding action; an Api capability absent from the Env never becomes a tool. `vision.eye_in_hand`, `vision.eye_to_hand`, and `motion.servo` have no action of their own, but they are not env-only: declare each on both Env and Api. `track_detect` needs `vision.eye_in_hand` on both sides (together with `motion.servo` and `vision.detection`). Runtime authorization reads the env; the planner keeps a distilled skill only when the api declares the same markers.
 
+`MockSuctionEnv` is a **tests-only** suction body (in `tests/mocks/`): it keeps the same five capability axes as `MockArmEnv`, but among `grasp.*` it declares only `grasp.suction` (not `grasp.parallel`). Pair it with `MockSuctionApi` / `make_suction_session`; it is not exported from the installed package and `--mock` still builds `MockArmEnv`. Piper, SO-101, and Cruzr still do not implement suction. The Tutorial SCARA-with-suction example remains educational.
+
 `adapters/_common/capability_spec.py` provides capability→action and capability→driver-member maps (`CAPABILITY_ACTIONS`, `CAPABILITY_DRIVER_MEMBERS`), shared by the validator and generator, mirroring `api/defaults.py` and `env/protocol.py`.
 
 ## 3. Driver Protocol contract

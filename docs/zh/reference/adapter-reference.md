@@ -67,6 +67,8 @@ jiuwensymbiosis/calibration/adapters/<name>.py
 
 Env 手动声明硬件能力；Api 的能力**反推自它实现的动作的 spec**（加上声明的 marker 能力类属性）；有效工具能力为二者交集。Env 可声明无对应动作的标记能力，Api 有而 Env 无的能力不会生成工具。`vision.eye_in_hand`、`vision.eye_to_hand` 和 `motion.servo` 没有对应动作，但不能只写在 Env 上：三者都要在 Env 与 Api 双侧声明。`track_detect` 需要双侧的 `vision.eye_in_hand`（以及 `motion.servo` 和 `vision.detection`）。运行授权读 env，规划器只在 api 也声明了同一标记时才保留蒸馏出的技能。
 
+`MockSuctionEnv` 是 **仅测试用** 的吸盘本体（在 `tests/mocks/`）：与 `MockArmEnv` 一样有五项能力轴，但在 `grasp.*` 中只声明 `grasp.suction`（不声明 `grasp.parallel`）。需与 `MockSuctionApi` / `make_suction_session` 配对；不从安装包导出，`--mock` 仍构造 `MockArmEnv`。Piper、SO-101、Cruzr 仍不实现吸盘。Tutorial 的 SCARA + 吸盘仍是教学实现。
+
 `adapters/_common/capability_spec.py` 提供能力→动作、能力→Driver 成员映射（`CAPABILITY_ACTIONS`、`CAPABILITY_DRIVER_MEMBERS`），供验证器与生成器共用，与 `api/defaults.py`、`env/protocol.py` 保持一致。
 
 ## 3. Driver Protocol 契约
