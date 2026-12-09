@@ -88,7 +88,11 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 | `planning.reachability` | `Reachability`（派生） | —（规划期判据） | — | — | — | ✅ |
 | `sorting.command` | 词表和适配器扩展点 | —（无内置通用工具） | — | — | — | — |
 | `speech.tts` | 词表标记；语音前端独立提供 TTS | —（无内置机器人动作） | — | — | — | — |
-| `simulation.truth` | 显式仿真快照契约 | `sim_list_entities`、`sim_get_robot_state`、`sim_get_entity_state` | — | — | — | — |
+| `simulation.truth` | 显式仿真快照契约 | `sim_list_entities`、`sim_get_robot_state`、`sim_get_entity_state` | ◐¹ | — | — | — |
+
+¹ 仅 MockArm，且只在测试中。`MockSceneTruthApi`（`tests.mocks.mock_api`）与场景暴露了 `objects` 的
+`MockArmEnv` 配对，例如 `tests.mocks.mock_scene.MockScene`。它不随安装包分发。生产 `--mock`
+构造的是不带场景的 `MockArmEnv()`，没有真值入口。
 
 新增目标感知/接近和导航动作目前提供契约及共享算法，生产绑定后续接入；现有本体标记
 不代表已支持这些新动作，详见 [RGB-D 绑定前提](robot-api.md#rgb-d-目标定位与接近)。
@@ -99,6 +103,19 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 
 
 [^mock-bodies]: MockArm 列汇总两个互斥的内存本体：`MockArmEnv`（`grasp.parallel`）与 `MockSuctionEnv`（`grasp.suction`）。同一个 Env 不能同时声明两者。
+
+只有场景暴露 `objects` 时，Mock 臂才声明 `simulation.truth`。调用方可以按名称或种类分页查询物体，
+并在同一 `snapshot_id` 下把固定臂基座（authored root，原点、yaw 为 0，基座与世界重合）与实体的
+authored origin（`position_m` 在桌面平面，`position_reference` 为 `authored_origin`）以及几何中心
+（`center_m`）对照。`frame="base"` 会绕该基座旋转四元数，并重算包围盒和尺寸。快照最多保留 16 份、
+60 秒内有效，`reset` 后立即失效。Mock 没有积分器。`step` 是命令次数：每次 `move`、`home`，以及每次
+`env.servo_to_flange` 调用，都记一步。`sim_time` 的单位是秒（`units.time` 为 `"s"`），`advance` 把该次
+调用的 `dt` 累加进去。默认 `dt` 是 1 秒，只有这时 `step` 和 `sim_time` 的数值才相同。查询不推进这两项，
+`reset` 把它们清零。实时路径里，没有 target、位姿已在容差内（含 settle 和 reached）、以及 target-lost
+的 tick 不会调用 `env.servo_to_flange`。warm-up（`progress_pose is None`）只跳过进度预算；只要 target
+已经存在且误差仍超出容差，这一 tick 仍会下发并记一步。这两项都不是墙钟，也不是 ServoController 的 tick 数。
+这三条动作就是上面脚注里的、仅测试使用的 `MockSceneTruthApi`。
+Piper、SO-101、Cruzr 不提供该能力。
 
 ## 4. 执行与工具策略矩阵
 

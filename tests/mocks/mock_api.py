@@ -20,6 +20,9 @@ from jiuwensymbiosis.api.actions import (
     OPEN_ACCESS,
     OPEN_GRIPPER,
     PIXEL_TO_BASE_XYZ,
+    SIM_GET_ENTITY_STATE,
+    SIM_GET_ROBOT_STATE,
+    SIM_LIST_ENTITIES,
     implements,
 )
 from jiuwensymbiosis.api.base import BaseRobotApi
@@ -177,3 +180,35 @@ class MockApi(_MockArmApi):
         self._call_log.append("open_gripper")
         self.env.set_suction(False)
         return {"ok": True, "state": "open"}
+
+
+class MockSceneTruthApi(MockApi):
+    """Tests-only pairing for ``simulation.truth`` on a Mock arm.
+
+    Not used by production ``--mock``, which builds a bare ``MockArmEnv``.
+    Tools stay gated by the env. Truth is declared only when the scene
+    exposes ``objects``.
+    """
+
+    @implements(SIM_LIST_ENTITIES)
+    def sim_list_entities(
+        self, query: str = "", kind: str = "", limit: int = 20, offset: int = 0, snapshot_id: str = ""
+    ) -> dict:
+        self._call_log.append("sim_list_entities")
+        return self.env.query_truth(
+            "list_entities",
+            {"query": query, "kind": kind, "limit": limit, "offset": offset, "snapshot_id": snapshot_id},
+        )
+
+    @implements(SIM_GET_ROBOT_STATE)
+    def sim_get_robot_state(self, snapshot_id: str = "") -> dict:
+        self._call_log.append("sim_get_robot_state")
+        return self.env.query_truth("robot_state", {"snapshot_id": snapshot_id})
+
+    @implements(SIM_GET_ENTITY_STATE)
+    def sim_get_entity_state(self, entity_id: str, frame: str = "world", snapshot_id: str = "") -> dict:
+        self._call_log.append("sim_get_entity_state")
+        return self.env.query_truth(
+            "entity_state",
+            {"entity_id": entity_id, "frame": frame, "snapshot_id": snapshot_id},
+        )
