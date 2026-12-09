@@ -37,6 +37,10 @@ MIN_STAND_OFF_M = 0.1
 MAX_STAND_OFF_M = 2.0
 MAX_GRID_CELLS = 250_000
 MAX_SEGMENT_SAMPLES = 2048
+# Start visibility grows by radius. Each tier ray-casts at most this many free
+# cells in the new ring, nearest first. The goal link is not part of the budget.
+_START_LINK_RADII_M = (1.5, 3.0, 6.0, 12.0, 20.0)
+_START_LINK_BUDGET = 64
 _NEIGHBOURS = []
 for _di in (-1, 0, 1):
     for _dj in (-1, 0, 1):
@@ -101,8 +105,13 @@ def navigate_to_pose(
     yaw_rad: float,
     *,
     footprint_radius_m: float | None = None,
+    route: list[tuple[float, float]] | None = None,
 ) -> dict[str, Any]:
-    """Plan around mock boxes and follow the route with ``navigate_relative``."""
+    """Plan around mock boxes and follow the route with ``navigate_relative``.
+
+    ``route`` is an already planned polyline from the current pose through the
+    goal. Passing it skips a second search. The length and waypoint gates still run.
+    """
     try:
         radius_m = _footprint(env, footprint_radius_m)
         goal_x = _finite_number(x_m, "x_m")
@@ -130,15 +139,15 @@ def navigate_to_pose(
     if disk_blocked(goal_x, goal_y, obstacles, radius_m):
         return _blocked(env, "goal_blocked", radius_m, goal_x, goal_y, goal_yaw)
 
-    waypoints = plan_xy_route(start, goal, obstacles, radius_m)
-    if waypoints is None:
-        return _blocked(env, "no_path", radius_m, goal_x, goal_y, goal_yaw)
-    length = _route_length(start, waypoints)
-    if length > MAX_PATH_LENGTH_M:
-        return _blocked(env, "path_too_long", radius_m, goal_x, goal_y, goal_yaw)
-    waypoints = _split_steps(start, waypoints, EXECUTION_STEP_M)
-    if len(waypoints) > MAX_WAYPOINTS:
-        return _blocked(env, "path_too_complex", radius_m, goal_x, goal_y, goal_yaw)
+    if route is None:
+        planned = plan_xy_route(start, goal, obstacles, radius_m)
+        if planned is None:
+            return _blocked(env, "no_path", radius_m, goal_x, goal_y, goal_yaw)
+    else:
+        planned = list(route)
+    reason, length, waypoints = _execution_gate(start, planned)
+    if reason is not None:
+        return _blocked(env, reason, radius_m, goal_x, goal_y, goal_yaw)
 
     plan = _empty_plan(radius_m, waypoints=waypoints, goal=(goal_x, goal_y, goal_yaw), path_length_m=length)
     for waypoint in waypoints:
@@ -199,24 +208,40 @@ def navigate_to_entity(
     if disk_blocked(start_x, start_y, obstacles, radius_m):
         return _blocked(env, "start_blocked", radius_m, start_x, start_y, 0.0)
 
-    best: tuple[float, tuple[float, float, float]] | None = None
-    for candidate in _stand_off_candidates(chosen, radius_m, stand_off):
-        cand_x, cand_y, cand_yaw = candidate
+    start = (start_x, start_y)
+    ranked = [
+        (math.hypot(cand_x - start_x, cand_y - start_y), (cand_x, cand_y, cand_yaw))
+        for cand_x, cand_y, cand_yaw in _stand_off_candidates(chosen, radius_m, stand_off)
+    ]
+    ranked.sort(key=lambda item: item[0])
+
+    best_length: float | None = None
+    best_route: list[tuple[float, float]] | None = None
+    best_candidate: tuple[float, float, float] | None = None
+    for straight, candidate in ranked:
+        # Straight distance is a lower bound on path length.
+        if best_length is not None and straight + 1e-9 >= best_length:
+            break
+        cand_x, cand_y, _cand_yaw = candidate
         if disk_blocked(cand_x, cand_y, obstacles, radius_m):
             continue
-        route = plan_xy_route((start_x, start_y), (cand_x, cand_y), obstacles, radius_m)
+        if straight > MAX_GOAL_DISTANCE_M:
+            break
+        route = plan_xy_route(start, (cand_x, cand_y), obstacles, radius_m)
         if route is None:
             continue
-        length = _route_length((start_x, start_y), route)
-        if length > MAX_PATH_LENGTH_M:
+        reason, length, _split = _execution_gate(start, route)
+        if reason is not None:
             continue
-        if best is None or length < best[0]:
-            best = (length, candidate)
-    if best is None:
+        if best_length is None or length < best_length:
+            best_length = length
+            best_route = route
+            best_candidate = candidate
+    if best_candidate is None or best_route is None:
         return _finish(env, ok=False, reached=False, settled=False, reason="no_stand_off", plan=_empty_plan(radius_m))
 
-    goal_x, goal_y, goal_yaw = best[1]
-    result = navigate_to_pose(env, goal_x, goal_y, goal_yaw, footprint_radius_m=radius_m)
+    goal_x, goal_y, goal_yaw = best_candidate
+    result = navigate_to_pose(env, goal_x, goal_y, goal_yaw, footprint_radius_m=radius_m, route=best_route)
     plan = result.get("plan")
     if isinstance(plan, dict):
         ident = str(getattr(chosen, "entity_id", "") or chosen.name)
@@ -234,6 +259,9 @@ def plan_xy_route(
 
     The caller has already rejected a blocked start or goal. A clear straight
     segment is returned as a single waypoint so an empty scene does not grid-search.
+    Otherwise start links to a budgeted set of nearby free cells. A larger radius
+    is searched only when the smaller one finds nothing. Grid cells still expand
+    to their eight neighbours.
     """
     if segment_clear(start, goal, obstacles, radius_m):
         if math.hypot(goal[0] - start[0], goal[1] - start[1]) <= 1e-9:
@@ -244,7 +272,29 @@ def plan_xy_route(
     if grid is None:
         return None
     xmin, ymin, resolution, free = grid
-    came = _astar(start, goal, obstacles, radius_m, free, xmin, ymin, resolution)
+    checked: set[tuple[int, int]] = set()
+    start_links: list[tuple[tuple[Any, ...], float]] = []
+    inner_m = 0.0
+    came = None
+    for reach_m in _START_LINK_RADII_M:
+        start_links.extend(
+            _budgeted_start_links(
+                start,
+                obstacles,
+                radius_m,
+                free,
+                xmin,
+                ymin,
+                resolution,
+                inner_m=inner_m,
+                reach_m=reach_m,
+                checked=checked,
+            )
+        )
+        came = _astar(start, goal, obstacles, radius_m, free, xmin, ymin, resolution, start_links)
+        if came is not None:
+            break
+        inner_m = reach_m
     if came is None:
         return None
     points = _reconstruct(came, start, goal, free, xmin, ymin, resolution)
@@ -319,6 +369,20 @@ def _samples(low: float, high: float, step_m: float = 0.25) -> list[float]:
         low, high = high, low
     count = max(1, int(math.ceil((high - low) / step_m)))
     return [low + (high - low) * index / count for index in range(count + 1)]
+
+
+def _execution_gate(
+    start: tuple[float, float],
+    route: list[tuple[float, float]],
+) -> tuple[str | None, float, list[tuple[float, float]]]:
+    """Shared length and waypoint gate used while choosing a candidate and while driving it."""
+    length = _route_length(start, route)
+    if length > MAX_PATH_LENGTH_M:
+        return "path_too_long", length, []
+    split = _split_steps(start, route, EXECUTION_STEP_M)
+    if len(split) > MAX_WAYPOINTS:
+        return "path_too_complex", length, split
+    return None, length, split
 
 
 def _route_length(start: tuple[float, float], waypoints: list[tuple[float, float]]) -> float:
@@ -396,6 +460,7 @@ def _astar(
     origin_x: float,
     origin_y: float,
     resolution: float,
+    start_links: list[tuple[tuple[Any, ...], float]],
 ) -> dict[tuple[Any, ...], tuple[Any, ...] | None] | None:
     del origin_x, origin_y, resolution  # cell keys already map to world points
     start_node: tuple[Any, ...] = ("s",)
@@ -412,7 +477,7 @@ def _astar(
             continue
         if node == goal_node:
             return came
-        for neighbour, step_cost in _expand(node, start, goal, obstacles, radius_m, free):
+        for neighbour, step_cost in _expand(node, start, goal, obstacles, radius_m, free, start_links):
             updated = spent + step_cost
             if updated + 1e-9 < cost.get(neighbour, math.inf):
                 cost[neighbour] = updated
@@ -431,10 +496,13 @@ def _expand(
     obstacles: list[tuple[float, float, float, float]],
     radius_m: float,
     free: dict[tuple[int, int], tuple[float, float]],
+    start_links: list[tuple[tuple[Any, ...], float]],
 ):
     point = _node_point(node, start, goal, free)
     if node[0] == "s":
-        yield from _links_from_point(point, goal, obstacles, radius_m, free)
+        if segment_clear(point, goal, obstacles, radius_m):
+            yield ("t",), math.hypot(goal[0] - point[0], goal[1] - point[1])
+        yield from start_links
         return
     column, row = int(node[1]), int(node[2])
     for d_column, d_row in _NEIGHBOURS:
@@ -448,19 +516,90 @@ def _expand(
         yield ("t",), math.hypot(goal[0] - point[0], goal[1] - point[1])
 
 
-def _links_from_point(
+def _budgeted_start_links(
     point: tuple[float, float],
-    goal: tuple[float, float],
     obstacles: list[tuple[float, float, float, float]],
     radius_m: float,
     free: dict[tuple[int, int], tuple[float, float]],
-):
-    """Connect start to every visible free cell (and the goal). Nearby-only linking is incomplete."""
-    if segment_clear(point, goal, obstacles, radius_m):
-        yield ("t",), math.hypot(goal[0] - point[0], goal[1] - point[1])
-    for key, cell in free.items():
+    origin_x: float,
+    origin_y: float,
+    resolution: float,
+    *,
+    inner_m: float,
+    reach_m: float,
+    checked: set[tuple[int, int]],
+) -> list[tuple[tuple[Any, ...], float]]:
+    """Visible free cells in ``(inner_m, reach_m]``, nearest first, at most one budget of ray casts.
+
+    The index window limits which cells are even considered. ``segment_clear`` stops
+    after ``_START_LINK_BUDGET`` candidates, including on the outermost tier.
+    """
+    if resolution <= 0.0 or reach_m <= inner_m:
+        return []
+    pool: list[tuple[float, int, int]] = []
+    for column, row, cell in _cells_in_ring(point, free, origin_x, origin_y, resolution, inner_m, reach_m, checked):
+        dist = math.hypot(cell[0] - point[0], cell[1] - point[1])
+        if len(pool) < _START_LINK_BUDGET:
+            heapq.heappush(pool, (-dist, column, row))
+        elif dist < -pool[0][0]:
+            heapq.heapreplace(pool, (-dist, column, row))
+    links: list[tuple[tuple[Any, ...], float]] = []
+    for neg_dist, column, row in sorted(pool, key=lambda item: -item[0]):
+        checked.add((column, row))
+        cell = free[(column, row)]
         if segment_clear(point, cell, obstacles, radius_m):
-            yield ("c", key[0], key[1]), math.hypot(cell[0] - point[0], cell[1] - point[1])
+            links.append((("c", column, row), -neg_dist))
+    return links
+
+
+def _cells_in_ring(
+    point: tuple[float, float],
+    free: dict[tuple[int, int], tuple[float, float]],
+    origin_x: float,
+    origin_y: float,
+    resolution: float,
+    inner_m: float,
+    reach_m: float,
+    checked: set[tuple[int, int]],
+):
+    """Free cells whose centres fall in ``(inner_m, reach_m]`` around ``point``."""
+    col_lo = int(math.floor((point[0] - reach_m - origin_x) / resolution))
+    col_hi = int(math.ceil((point[0] + reach_m - origin_x) / resolution))
+    row_lo = int(math.floor((point[1] - reach_m - origin_y) / resolution))
+    row_hi = int(math.ceil((point[1] + reach_m - origin_y) / resolution))
+    # A 20 m window on a 5 cm grid is hundreds of thousands of empty lookups.
+    # Walk the real free cells instead when the window is larger than the grid.
+    window = (col_hi - col_lo + 1) * (row_hi - row_lo + 1)
+    if window > len(free) * 2 and len(free) > 0:
+        pairs = ((key[0], key[1], cell) for key, cell in free.items() if key not in checked)
+    else:
+        pairs = _window_cells(free, col_lo, col_hi, row_lo, row_hi, checked)
+    inner_sq = inner_m * inner_m
+    reach_sq = reach_m * reach_m
+    for column, row, cell in pairs:
+        dx = cell[0] - point[0]
+        dy = cell[1] - point[1]
+        dist_sq = dx * dx + dy * dy
+        if inner_sq < dist_sq <= reach_sq:
+            yield column, row, cell
+
+
+def _window_cells(
+    free: dict[tuple[int, int], tuple[float, float]],
+    col_lo: int,
+    col_hi: int,
+    row_lo: int,
+    row_hi: int,
+    checked: set[tuple[int, int]],
+):
+    for column in range(col_lo, col_hi + 1):
+        for row in range(row_lo, row_hi + 1):
+            key = (column, row)
+            if key in checked:
+                continue
+            cell = free.get(key)
+            if cell is not None:
+                yield column, row, cell
 
 
 def _node_point(

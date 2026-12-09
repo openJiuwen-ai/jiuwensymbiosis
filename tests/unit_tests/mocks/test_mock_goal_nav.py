@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import math
+import time
 from pathlib import Path
 
 import pytest
@@ -279,6 +280,57 @@ class TestNavigateToEntity:
         assert result["ok"] is True
         assert result["plan"]["stand_off_m"] == stand_off_m
 
+    def test_nearest_clear_candidate_is_planned_once(self, monkeypatch):
+        box = WorldBox("crate", (1000.0, 0.0, 250.0), (400.0, 400.0, 500.0), entity_id="crate")
+        session = MockDualArmSession([box])
+        calls: list[tuple[float, float]] = []
+        real = mock_goal_nav.plan_xy_route
+
+        def wrapped(start, goal, obstacles, radius):
+            calls.append((float(goal[0]), float(goal[1])))
+            return real(start, goal, obstacles, radius)
+
+        monkeypatch.setattr(mock_goal_nav, "plan_xy_route", wrapped)
+        result = session.api.navigate_to_entity("crate", stand_off_m=0.4)
+
+        assert result["ok"] is True
+        assert len(calls) == 1
+        arrived = (_pose(session.env)[0] / 1000.0, _pose(session.env)[1] / 1000.0)
+        assert arrived == pytest.approx(calls[0], abs=1e-6)
+
+    def test_over_split_candidate_is_skipped(self, monkeypatch):
+        monkeypatch.setattr(mock_goal_nav, "MAX_WAYPOINTS", 4)
+        box = WorldBox("crate", (1000.0, 0.0, 250.0), (400.0, 400.0, 500.0), entity_id="crate")
+        session = MockDualArmSession([box])
+        calls: list[tuple[float, float]] = []
+        real = mock_goal_nav.plan_xy_route
+
+        def wrapped(start, goal, obstacles, radius):
+            calls.append((float(goal[0]), float(goal[1])))
+            route = real(start, goal, obstacles, radius)
+            if len(calls) == 1 and route is not None:
+                pieces = 8
+                dense = []
+                for index in range(1, pieces + 1):
+                    scale = index / pieces
+                    dense.append(
+                        (
+                            start[0] + (goal[0] - start[0]) * scale,
+                            start[1] + (goal[1] - start[1]) * scale,
+                        )
+                    )
+                return dense
+            return route
+
+        monkeypatch.setattr(mock_goal_nav, "plan_xy_route", wrapped)
+        result = session.api.navigate_to_entity("crate", stand_off_m=0.4)
+
+        assert result["ok"] is True
+        assert result["reason"] == "reached"
+        assert len(calls) == 2
+        arrived = (_pose(session.env)[0] / 1000.0, _pose(session.env)[1] / 1000.0)
+        assert arrived == pytest.approx(calls[1], abs=1e-6)
+
 
 class TestAStarStartCompleteness:
     def test_dead_end_neighbours_with_distant_exit(self):
@@ -306,6 +358,29 @@ class TestAStarStartCompleteness:
         assert result["ok"] is True
         assert result["goal_reached"] is True
         assert _pose(session.env)[1] == pytest.approx(1200.0, abs=1e-6)
+
+    def test_long_wall_detour_stays_under_five_seconds(self):
+        """A 16 m wall blocks the straight line; the near end still leaves a short detour.
+
+        The wall is centred at (2 m, 4 m), so it runs from about y=-4 m to y=12 m at x=2 m.
+        Start (0, 0), goal (4, 0). Going around the south end is well under 20 m.
+        """
+        wall = WorldBox("wall", (2000.0, 4000.0, 200.0), (80.0, 16000.0, 400.0))
+        session = MockDualArmSession([wall])
+        obstacles = mock_goal_nav.obstacles_from_boxes(session.env.boxes)
+        radius = session.env.footprint_radius_m
+        assert segment_clear((0.0, 0.0), (4.0, 0.0), obstacles, radius) is False
+
+        started = time.perf_counter()
+        result = session.api.navigate_to_pose(4.0, 0.0, 0.0)
+        elapsed = time.perf_counter() - started
+
+        assert result["ok"] is True
+        assert result["goal_reached"] is True
+        assert result["reason"] == "reached"
+        assert _pose(session.env) == pytest.approx((4000.0, 0.0, 0.0), abs=1e-6)
+        assert 4.0 < result["plan"]["path_length_m"] <= mock_goal_nav.MAX_PATH_LENGTH_M
+        assert elapsed < 5.0
 
 
 class TestNavigateRelativeUnchanged:
