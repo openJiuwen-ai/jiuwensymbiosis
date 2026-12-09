@@ -64,7 +64,8 @@ Compared fields:
 | per aligned step: `success`, `error`, `input_params` | `rail_events`, `log_events`, `frame_path`, `started_at`, `conversation_id`, `workspace`, `trace_log` |
 
 Integers are compared exactly (values above `2**53` are not coerced to float). `True` is not equal to `1`. JSON object
-key order does not matter. `1` and `1.0` compare equal.
+key order does not matter. `1` and `1.0` compare equal. A non-finite float equals only the same non-finite value
+(`NaN` equals `NaN`; `Infinity` equals `Infinity`; `-Infinity` equals `-Infinity`).
 
 A file is a trace when its top-level JSON is an object that has an `entries` array, or that has `conversation_id` or
 `started_at` (missing `entries` is then an empty list). `{}` and unrelated objects are not traces. Missing files,

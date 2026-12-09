@@ -195,6 +195,66 @@ class TestCompareTraces:
 
         assert report.identical is True
 
+    def test_nan_in_the_same_file_is_identical(self, tmp_path):
+        path = tmp_path / "trace.json"
+        _write(
+            path,
+            _trace(
+                [
+                    _step(
+                        1,
+                        "goto_xyzr",
+                        params={"x": float("nan"), "pose": {"z": float("nan")}, "samples": [1.0, float("nan")]},
+                    )
+                ]
+            ),
+        )
+
+        report = compare_traces(path, path)
+
+        assert report.identical is True
+        assert report.differences == []
+
+    def test_nan_params_match_across_two_files(self, tmp_path):
+        params = {"x": float("nan"), "pose": {"z": float("nan")}, "samples": [float("nan")]}
+        left, right = _pair(
+            tmp_path,
+            _trace([_step(1, "goto_xyzr", params=params)]),
+            _trace([_step(1, "goto_xyzr", params=params)]),
+        )
+
+        assert compare_traces(left, right).identical is True
+
+    def test_nan_is_not_equal_to_a_number(self, tmp_path):
+        left, right = _pair(
+            tmp_path,
+            _trace([_step(1, "goto_xyzr", params={"x": float("nan")})]),
+            _trace([_step(1, "goto_xyzr", params={"x": 1})]),
+        )
+
+        report = compare_traces(left, right)
+
+        assert report.identical is False
+        assert report.differences[0]["kind"] == "changed"
+        assert report.differences[0]["fields"] == ["input_params"]
+
+    def test_infinities_equal_themselves_but_not_each_other(self, tmp_path):
+        positive, positive_again = _pair(
+            tmp_path,
+            _trace([_step(1, "goto_xyzr", params={"x": float("inf")})]),
+            _trace([_step(1, "goto_xyzr", params={"x": float("inf")})]),
+        )
+        assert compare_traces(positive, positive_again).identical is True
+
+        negative, positive = _pair(
+            tmp_path,
+            _trace([_step(1, "goto_xyzr", params={"x": float("-inf")})]),
+            _trace([_step(1, "goto_xyzr", params={"x": float("inf")})]),
+        )
+        report = compare_traces(negative, positive)
+        assert report.identical is False
+        assert report.differences[0]["fields"] == ["input_params"]
+
     def test_duration_and_observation_are_ignored(self, tmp_path):
         left_entries = [_step(1, "goto_xyzr", params={"x": 1})]
         right_entries = [_step(1, "goto_xyzr", params={"x": 1})]
@@ -304,6 +364,17 @@ class TestReplayCompareCli:
         payload = json.loads(capsys.readouterr().out)
         assert payload["identical"] is True
         assert payload["left"]["steps"] == 1
+        assert payload["differences"] == []
+
+    def test_nan_self_compare_exits_0(self, tmp_path, capsys):
+        path = tmp_path / "trace.json"
+        _write(path, _trace([_step(1, "goto_xyzr", params={"x": float("nan"), "ys": [float("nan")]})]))
+
+        code = replay_main([str(path), "--compare", str(path), "--json"])
+
+        assert code == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["identical"] is True
         assert payload["differences"] == []
 
     def test_difference_exits_2(self, tmp_path, capsys):

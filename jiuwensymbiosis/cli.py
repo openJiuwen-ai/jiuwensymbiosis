@@ -229,9 +229,9 @@ def _compare_traces_cli(left: str, right: str, *, as_json: bool, out: TextIO | N
             logger.error("%s", exc)
             return 1
         if as_json:
-            print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2, allow_nan=False), file=target)
+            target.write(json.dumps(report.to_dict(), ensure_ascii=False, indent=2, allow_nan=False) + "\n")
         else:
-            print(render_text(report), end="", file=target)
+            target.write(render_text(report))
         return 0 if report.identical else 2
 
 
