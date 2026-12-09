@@ -39,11 +39,13 @@ MAX_GRID_CELLS = 250_000
 MAX_SEGMENT_SAMPLES = 2048
 # Start visibility grows by radius. The inner tier keeps every visible cell.
 # Each later ring ray-casts the nearest `_START_LINK_BUDGET` free cells, then
-# up to `_OUTER_PER_SECTOR` cells in each of `_OUTER_SECTORS` equal angle bins,
-# taken from outside that neighbourhood's grid component. One direction's bridge
-# is therefore not dropped just because other directions are closer. The union
-# is at most `_OUTER_LINK_CAP` segment checks. Cells outside that sample are not
-# retried on a larger ring. The goal link is not part of the budget.
+# up to `_OUTER_PER_SECTOR` cells in each of `_OUTER_SECTORS` equal angle bins
+# from the rest of that ring: the nearer half of the per-sector budget and the
+# farther half. There is no connectivity filter. That sample is at most
+# `_OUTER_LINK_CAP` segment checks. If it does not produce a route that passes
+# the execution gate, the same ring ray-casts every remaining free cell before
+# the radius grows. Cells are not retried on a larger ring. The goal link is
+# not part of the budget.
 _START_LINK_RADII_M = (1.5, 3.0, 6.0, 12.0, 20.0)
 _START_LINK_BUDGET = 64
 _OUTER_SECTORS = 16
@@ -267,11 +269,13 @@ def plan_xy_route(
 
     The caller has already rejected a blocked start or goal. A clear straight
     segment is returned as a single waypoint so an empty scene does not grid-search.
-    The first radius keeps every visible free cell. Later rings keep the nearest
-    budget plus a fixed per-sector sample outside that neighbourhood. A larger
-    radius is searched when the smaller one finds nothing, or when the
-    reconstructed route fails the length and waypoint gates. Grid cells still
-    expand to their eight neighbours.
+    The first radius keeps every visible free cell. Each later ring keeps the
+    nearest budget plus a nearer-and-farther sample in every angle bin. If that
+    sample does not produce a route that passes the length and waypoint gates,
+    the same ring is ray-cast in full before the next radius. A route that still
+    fails those gates does not stop the search: a larger radius can replace it,
+    and the last rejected route is returned when every tier fails. Grid cells
+    still expand to their eight neighbours.
     """
     if segment_clear(start, goal, obstacles, radius_m):
         if math.hypot(goal[0] - start[0], goal[1] - start[1]) <= 1e-9:
@@ -301,18 +305,62 @@ def plan_xy_route(
                 checked=checked,
             )
         )
-        came = _astar(start, goal, obstacles, radius_m, free, xmin, ymin, resolution, start_links)
-        inner_m = reach_m
-        if came is None:
-            continue
-        points = _reconstruct(came, start, goal, free, xmin, ymin, resolution)
-        route = _shortcut(points, obstacles, radius_m)
-        reason, _length, _split = _execution_gate(start, route)
-        if reason is None:
+        route, reason = _linked_route(start, goal, obstacles, radius_m, free, xmin, ymin, resolution, start_links)
+        if route is not None and reason is None:
             return route
-        # A farther ring can still replace a route the execution gate rejects.
-        rejected = route
+        if route is not None:
+            rejected = route
+        # A cell left out of this ring is not inside a larger ring, so the full
+        # ray-cast has to happen here. The inner disk is already complete.
+        if inner_m > 0.0:
+            extra = _fallback_ring_links(
+                start,
+                obstacles,
+                radius_m,
+                free,
+                xmin,
+                ymin,
+                resolution,
+                inner_m=inner_m,
+                reach_m=reach_m,
+                checked=checked,
+            )
+            if extra:
+                start_links.extend(extra)
+                route, reason = _linked_route(
+                    start, goal, obstacles, radius_m, free, xmin, ymin, resolution, start_links
+                )
+                if route is not None and reason is None:
+                    return route
+                if route is not None:
+                    rejected = route
+        inner_m = reach_m
     return rejected
+
+
+def _linked_route(
+    start: tuple[float, float],
+    goal: tuple[float, float],
+    obstacles: list[tuple[float, float, float, float]],
+    radius_m: float,
+    free: dict[tuple[int, int], tuple[float, float]],
+    origin_x: float,
+    origin_y: float,
+    resolution: float,
+    start_links: list[tuple[tuple[Any, ...], float]],
+) -> tuple[list[tuple[float, float]] | None, str | None]:
+    """Search ``start_links`` and run the execution gate.
+
+    ``(None, None)`` means the search found nothing. A route with a reason failed
+    the length or waypoint gate and must not be driven as-is.
+    """
+    came = _astar(start, goal, obstacles, radius_m, free, origin_x, origin_y, resolution, start_links)
+    if came is None:
+        return None, None
+    points = _reconstruct(came, start, goal, free, origin_x, origin_y, resolution)
+    route = _shortcut(points, obstacles, radius_m)
+    reason, _length, _split = _execution_gate(start, route)
+    return route, reason
 
 
 def _footprint(env: Any, footprint_radius_m: float | None = None) -> float:
@@ -542,26 +590,6 @@ def _sector_index(dx: float, dy: float) -> int:
     return index
 
 
-def _adjacent_component(
-    free: dict[tuple[int, int], tuple[float, float]],
-    seeds: list[tuple[int, int]],
-) -> set[tuple[int, int]]:
-    """Eight-neighbour free-cell component. No segment tests: this only filters candidates."""
-    component: set[tuple[int, int]] = set()
-    stack = [seed for seed in seeds if seed in free]
-    while stack:
-        key = stack.pop()
-        if key in component:
-            continue
-        component.add(key)
-        column, row = key
-        for d_column, d_row in _NEIGHBOURS:
-            neighbour = (column + d_column, row + d_row)
-            if neighbour in free and neighbour not in component:
-                stack.append(neighbour)
-    return component
-
-
 def _emit_start_links(
     point: tuple[float, float],
     obstacles: list[tuple[float, float, float, float]],
@@ -588,6 +616,29 @@ def _keep_nearest(dist: float, column: int, row: int, heap: list[tuple[float, in
         heapq.heapreplace(heap, (-dist, column, row))
 
 
+def _sector_near_and_far(sector: list[tuple[float, int, int]], limit: int) -> list[tuple[float, int, int]]:
+    """Up to ``limit`` cells: the nearer half and the farther half, each cell once.
+
+    A short sector is returned whole. ``limit`` of 4 keeps the nearest 2 and the
+    farthest 2 when the sector is longer than that.
+    """
+    if limit <= 0 or not sector:
+        return []
+    ordered = sorted(sector, key=lambda item: item[0])
+    if len(ordered) <= limit:
+        return ordered
+    near_count = limit // 2
+    far_count = limit - near_count
+    chosen = list(ordered[:near_count])
+    chosen_keys = {(column, row) for _dist, column, row in chosen}
+    for item in ordered[-far_count:]:
+        key = (item[1], item[2])
+        if key not in chosen_keys:
+            chosen.append(item)
+            chosen_keys.add(key)
+    return chosen
+
+
 def _budgeted_start_links(
     point: tuple[float, float],
     obstacles: list[tuple[float, float, float, float]],
@@ -605,17 +656,17 @@ def _budgeted_start_links(
 
     The inner tier (``inner_m == 0``) keeps every visible cell. An outer ring
     ray-casts at most ``_OUTER_LINK_CAP`` cells: the nearest ``_START_LINK_BUDGET``,
-    plus up to ``_OUTER_PER_SECTOR`` cells in each of ``_OUTER_SECTORS`` angle bins
-    that sit outside the grid component of that nearest set. Cells left out of
-    that sample are not retried on a larger ring.
+    then up to ``_OUTER_PER_SECTOR`` cells in each of ``_OUTER_SECTORS`` angle bins
+    drawn from every other cell in the ring. Each bin keeps its nearer half and
+    its farther half (2 and 2 when the budget is 4). Nothing is dropped for being
+    connected to the nearest cells. Cells left out of this sample stay unchecked
+    so the same ring can ray-cast them before the radius grows.
     """
     if resolution <= 0.0 or reach_m <= inner_m:
         return []
     cells = _cells_in_ring(point, free, origin_x, origin_y, resolution, inner_m, reach_m, checked)
     if inner_m <= 0.0:
-        pool = [
-            (math.hypot(cell[0] - point[0], cell[1] - point[1]), column, row) for column, row, cell in cells
-        ]
+        pool = [(math.hypot(cell[0] - point[0], cell[1] - point[1]), column, row) for column, row, cell in cells]
         return _emit_start_links(point, obstacles, radius_m, free, pool, checked)
 
     nearest_heap: list[tuple[float, int, int]] = []
@@ -626,21 +677,46 @@ def _budgeted_start_links(
         _keep_nearest(dist, column, row, nearest_heap, _START_LINK_BUDGET)
     nearest = [(-neg_dist, column, row) for neg_dist, column, row in nearest_heap]
     links = _emit_start_links(point, obstacles, radius_m, free, nearest, checked)
-    component = _adjacent_component(free, [(column, row) for _dist, column, row in nearest])
+    nearest_keys = {(column, row) for _dist, column, row in nearest}
     sectors: list[list[tuple[float, int, int]]] = [[] for _ in range(_OUTER_SECTORS)]
     for dist, column, row, cell in indexed:
-        if (column, row) in component:
+        if (column, row) in nearest_keys:
             continue
-        _keep_nearest(
-            dist,
-            column,
-            row,
-            sectors[_sector_index(cell[0] - point[0], cell[1] - point[1])],
-            _OUTER_PER_SECTOR,
-        )
-    extra = [(-neg_dist, column, row) for sector in sectors for neg_dist, column, row in sector]
+        sectors[_sector_index(cell[0] - point[0], cell[1] - point[1])].append((dist, column, row))
+    extra = [item for sector in sectors for item in _sector_near_and_far(sector, _OUTER_PER_SECTOR)]
     links.extend(_emit_start_links(point, obstacles, radius_m, free, extra, checked))
     return links
+
+
+def _fallback_ring_links(
+    point: tuple[float, float],
+    obstacles: list[tuple[float, float, float, float]],
+    radius_m: float,
+    free: dict[tuple[int, int], tuple[float, float]],
+    origin_x: float,
+    origin_y: float,
+    resolution: float,
+    *,
+    inner_m: float,
+    reach_m: float,
+    checked: set[tuple[int, int]],
+) -> list[tuple[tuple[Any, ...], float]]:
+    """Ray-cast every not-yet-checked free cell in ``(inner_m, reach_m]``.
+
+    Used after an outer ring's capped sample fails to produce a route that
+    passes the execution gate. The inner tier is already complete, and a later
+    ring does not overlap this one, so skipped cells would otherwise never be
+    tried. Cells already ray-cast stay in ``checked`` and are not repeated.
+    """
+    if resolution <= 0.0 or reach_m <= inner_m or inner_m <= 0.0:
+        return []
+    pool = [
+        (math.hypot(cell[0] - point[0], cell[1] - point[1]), column, row)
+        for column, row, cell in _cells_in_ring(
+            point, free, origin_x, origin_y, resolution, inner_m, reach_m, checked
+        )
+    ]
+    return _emit_start_links(point, obstacles, radius_m, free, pool, checked)
 
 
 def _cells_in_ring(

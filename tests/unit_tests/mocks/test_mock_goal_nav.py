@@ -80,6 +80,30 @@ def _free_component(
     return component
 
 
+def _free_grid_component(
+    free: dict[tuple[int, int], tuple[float, float]],
+    seeds: list[tuple[int, int]],
+) -> set[tuple[int, int]]:
+    """Eight-neighbour component of free cells, with no segment test."""
+    component: set[tuple[int, int]] = set()
+    stack = [seed for seed in seeds if seed in free]
+    while stack:
+        key = stack.pop()
+        if key in component:
+            continue
+        component.add(key)
+        column, row = key
+        for d_column, d_row in mock_goal_nav._NEIGHBOURS:
+            neighbour = (column + d_column, row + d_row)
+            if neighbour in free and neighbour not in component:
+                stack.append(neighbour)
+    return component
+
+
+def _link_keys(links: list[tuple[tuple, float]]) -> set[tuple[int, int]]:
+    return {(item[0][1], item[0][2]) for item in links}
+
+
 class TestNavigateToPose:
     def test_open_floor_reaches_the_pose(self):
         session = MockDualArmSession([])
@@ -490,8 +514,9 @@ class TestAStarStartCompleteness:
         """The only line of sight out of the ring sits past that ring's nearest 64 cells.
 
         The slit is in the 1.5–3 m band. Closer free cells fill the sealed room, so a
-        nearest-64 sample never rays the bridge. Two shadowed cells share its angle
-        bin and are closer, but the fixed per-sector sample still reaches the bridge.
+        nearest-64 sample never rays the bridge. The bridge is not on the free-grid
+        component of those 64 cells. Sector samples or the same-ring full ray-cast
+        still link it, and the route uses that outer-tier link.
         """
         radius = 0.001
         start = (0.0, 0.0)
@@ -539,39 +564,146 @@ class TestAStarStartCompleteness:
         )
         nearest_keys = {item[1] for item in ring[:budget]}
         assert bridge_key not in nearest_keys
-        pocket = mock_goal_nav._adjacent_component(free, [key for _dist, key, _point in ring[:budget]])
+        pocket = _free_grid_component(free, [key for _dist, key, _point in ring[:budget]])
         assert bridge_key not in pocket
-        sector = mock_goal_nav._sector_index(bridge[0] - start[0], bridge[1] - start[1])
-        shadowed = [
-            key
-            for dist, key, point in ring
-            if key not in pocket
-            and dist + 1e-9 < bridge_dist
-            and mock_goal_nav._sector_index(point[0] - start[0], point[1] - start[1]) == sector
-        ]
-        assert shadowed
-        assert len(shadowed) < mock_goal_nav._OUTER_PER_SECTOR
 
-        tier_links: list[tuple[float, set[tuple[int, int]]]] = []
+        tier_links: list[tuple[float, set[tuple[int, int]], str]] = []
         real_links = mock_goal_nav._budgeted_start_links
+        real_fallback = mock_goal_nav._fallback_ring_links
 
         def _record_links(*args, **kwargs):
             links = real_links(*args, **kwargs)
-            keys = {(item[0][1], item[0][2]) for item in links}
-            tier_links.append((float(kwargs["inner_m"]), keys))
+            tier_links.append((float(kwargs["inner_m"]), _link_keys(links), "sample"))
+            return links
+
+        def _record_fallback(*args, **kwargs):
+            links = real_fallback(*args, **kwargs)
+            tier_links.append((float(kwargs["inner_m"]), _link_keys(links), "fallback"))
             return links
 
         monkeypatch.setattr(mock_goal_nav, "_budgeted_start_links", _record_links)
+        monkeypatch.setattr(mock_goal_nav, "_fallback_ring_links", _record_fallback)
         route = plan_xy_route(start, goal, obstacles, radius)
 
         assert route is not None
         assert route[-1] == pytest.approx(goal, abs=1e-6)
         assert mock_goal_nav._route_length(start, route) <= mock_goal_nav.MAX_PATH_LENGTH_M
         assert tier_links[0][0] == 0.0
+        assert tier_links[0][2] == "sample"
         assert bridge_key not in tier_links[0][1]
-        outer_tier = next(keys for inner_m, keys in tier_links if inner_m == inner_r)
-        assert bridge_key in outer_tier
-        assert len(outer_tier) <= mock_goal_nav._OUTER_LINK_CAP
+        outer_samples = [keys for inner_m, keys, kind in tier_links if inner_m == inner_r and kind == "sample"]
+        outer_fallbacks = [keys for inner_m, keys, kind in tier_links if inner_m == inner_r and kind == "fallback"]
+        assert outer_samples
+        assert all(len(keys) <= mock_goal_nav._OUTER_LINK_CAP for keys in outer_samples)
+        assert bridge_key in set().union(*outer_samples, *outer_fallbacks)
+
+    def test_outer_tier_keeps_a_connected_bridge_past_the_nearest_budget(self, monkeypatch):
+        """The ring's only line of sight shares a free-grid component with its nearest 64 cells.
+
+        The slit is in the 1.5–3 m band and ranks past those 64. They sit in a hidden
+        chamber of the same eight-neighbour component, so dropping every connected
+        cell leaves the slit unlinked. The nearer-and-farther sector sample also
+        misses it. The same-ring full ray-cast is what links the slit.
+        """
+        radius = 0.001
+        start = (0.0, 0.0)
+        goal = (2.70, 0.40)
+        bridge = (2.399, 0.049)
+        # Solid box. Openings: start room, hidden chamber, channel to one slit
+        # cell, goal pocket. Specks cover the slit's horizontal neighbours.
+        obstacles = [
+            (-3.400, -3.400, -0.950, 3.400),
+            (2.900, -3.400, 3.400, 3.400),
+            (2.500, -3.400, 2.900, 0.280),
+            (2.500, 0.550, 2.900, 3.400),
+            (0.950, -3.400, 2.150, 0.012),
+            (0.950, 0.049, 2.150, 1.950),
+            (2.460, -3.400, 2.500, 0.080),
+            (2.300, -3.400, 2.460, 0.040),
+            (2.150, -3.400, 2.300, 0.012),
+            (2.150, 0.049, 2.280, 0.080),
+            (0.950, 2.200, 2.500, 3.400),
+            (-0.950, -3.400, 0.950, -0.950),
+            (-0.950, 0.950, -0.200, 3.400),
+            (0.800, 0.950, 0.950, 1.950),
+            (0.800, 2.200, 0.950, 3.400),
+            (-0.200, 0.950, 0.800, 1.620),
+            (-0.200, 2.200, 0.800, 3.400),
+            (2.349, 0.049, 2.3494, 0.0494),
+            (2.449, 0.049, 2.4494, 0.0494),
+        ]
+        inner_r = mock_goal_nav._START_LINK_RADII_M[0]
+        outer_r = mock_goal_nav._START_LINK_RADII_M[1]
+        bridge_dist = math.hypot(bridge[0] - start[0], bridge[1] - start[1])
+        assert inner_r < bridge_dist <= outer_r
+        assert segment_clear(start, bridge, obstacles, radius) is True
+        assert segment_clear(start, goal, obstacles, radius) is False
+
+        grid = mock_goal_nav._build_grid(start, goal, obstacles, radius)
+        assert grid is not None
+        _origin_x, _origin_y, _resolution, free = grid
+        ring = sorted(
+            (
+                (math.hypot(point[0] - start[0], point[1] - start[1]), key, point)
+                for key, point in free.items()
+                if inner_r < math.hypot(point[0] - start[0], point[1] - start[1]) <= outer_r
+            ),
+            key=lambda item: item[0],
+        )
+        budget = mock_goal_nav._START_LINK_BUDGET
+        assert len(ring) > budget
+        bridge_key = next(
+            key
+            for _dist, key, point in ring
+            if abs(point[0] - bridge[0]) < 1e-3 and abs(point[1] - bridge[1]) < 1e-3
+        )
+        nearest_keys = {item[1] for item in ring[:budget]}
+        assert bridge_key not in nearest_keys
+        assert ring[budget - 1][0] + 1e-6 < bridge_dist
+        assert bridge_key in _free_grid_component(free, [key for _dist, key, _point in ring[:budget]])
+        visible = [key for _dist, key, point in ring if segment_clear(start, point, obstacles, radius)]
+        assert visible == [bridge_key]
+        assert all(not segment_clear(start, free[key], obstacles, radius) for key in nearest_keys)
+
+        sector = mock_goal_nav._sector_index(bridge[0] - start[0], bridge[1] - start[1])
+        rest = [
+            (dist, key[0], key[1])
+            for dist, key, point in ring
+            if key not in nearest_keys
+            and mock_goal_nav._sector_index(point[0] - start[0], point[1] - start[1]) == sector
+        ]
+        assert len(rest) > mock_goal_nav._OUTER_PER_SECTOR
+        picked = mock_goal_nav._sector_near_and_far(rest, mock_goal_nav._OUTER_PER_SECTOR)
+        assert bridge_key not in {(column, row) for _dist, column, row in picked}
+
+        tier_links: list[tuple[float, set[tuple[int, int]], str]] = []
+        real_links = mock_goal_nav._budgeted_start_links
+        real_fallback = mock_goal_nav._fallback_ring_links
+
+        def _record_links(*args, **kwargs):
+            links = real_links(*args, **kwargs)
+            tier_links.append((float(kwargs["inner_m"]), _link_keys(links), "sample"))
+            return links
+
+        def _record_fallback(*args, **kwargs):
+            links = real_fallback(*args, **kwargs)
+            tier_links.append((float(kwargs["inner_m"]), _link_keys(links), "fallback"))
+            return links
+
+        monkeypatch.setattr(mock_goal_nav, "_budgeted_start_links", _record_links)
+        monkeypatch.setattr(mock_goal_nav, "_fallback_ring_links", _record_fallback)
+        route = plan_xy_route(start, goal, obstacles, radius)
+
+        assert route is not None
+        assert route[-1] == pytest.approx(goal, abs=1e-6)
+        assert mock_goal_nav._route_length(start, route) <= mock_goal_nav.MAX_PATH_LENGTH_M
+        outer_samples = [keys for inner_m, keys, kind in tier_links if inner_m == inner_r and kind == "sample"]
+        outer_fallbacks = [keys for inner_m, keys, kind in tier_links if inner_m == inner_r and kind == "fallback"]
+        assert outer_samples
+        assert all(bridge_key not in keys for keys in outer_samples)
+        assert all(len(keys) <= mock_goal_nav._OUTER_LINK_CAP for keys in outer_samples)
+        assert outer_fallbacks
+        assert bridge_key in outer_fallbacks[0]
 
     @_timeout(5)
     def test_long_wall_detour_stays_under_five_seconds(self, monkeypatch):
