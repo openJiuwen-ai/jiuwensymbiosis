@@ -429,12 +429,20 @@ def _path_tail(raw: str) -> str:
     return cleaned.split("/")[-1].strip()
 
 
+def _rejected_skill_char(char: str) -> bool:
+    if char.isspace() or char in _REJECTED_NAME_CHARS:
+        return True
+    code = ord(char)
+    if code < 32 or code == 127:
+        return True
+    return 128 <= code <= 159
+
+
 def _valid_skill_name(name: str | None) -> str | None:
     if not isinstance(name, str) or name in {"", ".", ".."}:
         return None
     for char in name:
-        code = ord(char)
-        if char.isspace() or code < 32 or code == 127 or 128 <= code <= 159 or char in _REJECTED_NAME_CHARS:
+        if _rejected_skill_char(char):
             return None
     return name
 
