@@ -123,8 +123,11 @@ ID/时间不能证明缓冲帧新鲜。目标关联额外消费与采集对齐�
 
 `simulation.truth` 门控 `sim_list_entities`、`sim_get_robot_state`、`sim_get_entity_state`，
 返回明确标注 `simulation_ground_truth` 的快照，不是 marker 能力或传感替代品。
+Mock 侧只在测试里配对：`tests.mocks.mock_api.MockSceneTruthApi` 加一个暴露 `objects` 的场景。
+生产 `--mock` 构造的 `MockArmEnv()` 不带场景，也没有真值入口。
 `navigate_to_pose`、`navigate_to_entity` 是另外两项 `motion.goal` 契约，绑定见
-[目标导航](#目标导航)。检测器工厂会转发 `required_backend`，
+[目标导航](#目标导航)。本层提供共享契约/算法，Genesis 生产绑定后续接入。
+检测器工厂会转发 `required_backend`，
 但只有调用方显式传值才校验后端一致性。GroundingDINO 接受与框对齐的已解码
 `text_labels` 或字符串 `labels`；缺失、数值或长度不符的标签视为服务失败，不能降级为
 空检测或将请求文本当作预测标签。
