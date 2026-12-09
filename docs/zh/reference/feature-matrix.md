@@ -108,10 +108,12 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 并在同一 `snapshot_id` 下把固定臂基座（authored root，原点、yaw 为 0，基座与世界重合）与实体的
 authored origin（`position_m` 在桌面平面，`position_reference` 为 `authored_origin`）以及几何中心
 （`center_m`）对照。`frame="base"` 会绕该基座旋转四元数，并重算包围盒和尺寸。快照最多保留 16 份、
-60 秒内有效，`reset` 后立即失效。Mock 没有积分器：`move`、`home`、以及每次实际下发的
-`servo_to_flange` 记一步（有目标且误差未进容差才会调用），`sim_time` 累加该步的 `dt`（默认 1 秒）；
-查询不推进，`reset` 清零。warm-up / settle / reached 等不调用的 tick 不记。`step` / `sim_time`
-是命令计数（每次命令累加该步 dt，默认 1s），不是墙钟，也不是 ServoController 的 tick 数。
+60 秒内有效，`reset` 后立即失效。Mock 没有积分器。`step` 是命令次数：每次 `move`、`home`，以及每次
+`env.servo_to_flange` 调用，都记一步。`sim_time` 的单位是秒（`units.time` 为 `"s"`），`advance` 把该次
+调用的 `dt` 累加进去。默认 `dt` 是 1 秒，只有这时 `step` 和 `sim_time` 的数值才相同。查询不推进这两项，
+`reset` 把它们清零。实时路径里，没有 target、位姿已在容差内（含 settle 和 reached）、以及 target-lost
+的 tick 不会调用 `env.servo_to_flange`。warm-up（`progress_pose is None`）只跳过进度预算；只要 target
+已经存在且误差仍超出容差，这一 tick 仍会下发并记一步。这两项都不是墙钟，也不是 ServoController 的 tick 数。
 这三条动作就是上面脚注里的、仅测试使用的 `MockSceneTruthApi`。
 Piper、SO-101、Cruzr 不提供该能力。
 
