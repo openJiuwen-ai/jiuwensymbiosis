@@ -273,18 +273,21 @@ def _values_equal(left: Any, right: Any) -> bool:
     equal only the same non-finite value: ``NaN`` equals ``NaN``, ``+inf``
     equals ``+inf``, and ``-inf`` equals ``-inf``.
     """
-    if type(left) is bool or type(right) is bool:
-        return type(left) is bool and type(right) is bool and left is right
+    left_is_bool = isinstance(left, bool)
+    right_is_bool = isinstance(right, bool)
+    if left_is_bool or right_is_bool:
+        return left_is_bool and right_is_bool and left is right
     if isinstance(left, dict) and isinstance(right, dict):
         if left.keys() != right.keys():
             return False
         return all(_values_equal(left[key], right[key]) for key in left)
     if isinstance(left, list) and isinstance(right, list):
         return len(left) == len(right) and all(_values_equal(a, b) for a, b in zip(left, right, strict=True))
-    if isinstance(left, float) and isinstance(right, float) and not math.isfinite(left) and not math.isfinite(right):
-        if math.isnan(left) or math.isnan(right):
-            return math.isnan(left) and math.isnan(right)
-        return left == right
+    if isinstance(left, float) and isinstance(right, float):
+        if not math.isfinite(left) and not math.isfinite(right):
+            if math.isnan(left) or math.isnan(right):
+                return math.isnan(left) and math.isnan(right)
+            return left == right
     return left == right
 
 
