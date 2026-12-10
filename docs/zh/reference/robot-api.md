@@ -146,7 +146,7 @@ Mock 侧只在测试里配对：`tests.mocks.mock_api.MockSceneTruthApi` 加一�
 | 足迹半径 | 显式半径，有限且 `> 0`。不是在 `BaseRobotEnv` 上 `getattr(env, "footprint_radius_m")`。Mock：`MockDualArmEnv.footprint_radius_m`，默认 **0.55 米**（与该本体 `TargetApproachTuning.body_radius_m` 相同）。 |
 | `entity_id` | 稳定的场景查询 ID。Genesis：`sim_list_entities`。Mock：`WorldBox.entity_id`（缺省为 `name`），不是忽略大小写的显示名。 |
 | `stand_off_m` | 物体 XY 包围盒到足迹的净空，**0.1–2.0 米**（与 Genesis 相同）。`0` 非法，不表示“贴上物体”。 |
-| 底盘执行 | 用阻塞的 `navigate_relative` 跟踪路径，步长遵守实验底盘上限（Genesis **0.6 米**分段，单步不超过 **1.0 米**）。目标/路径长度上限 **20 米**，路点不超过 **64** 个。 |
+| 底盘执行 | 用阻塞的 `navigate_relative` 跟踪路径。平移按 **0.6 米**分段，单步不超过 **1.0 米**；本体若设置了更紧的 `base_step_limits` 步长，按该步长分段。最终转向拆成若干条命令，每条不超过本体的单次最大转角（实验默认 **π** 弧度）。目标/路径长度上限 **20 米**，路点不超过 **64** 个。 |
 | 停车 | 阻塞命令成功后本体应已静止：`settled=True`，`stop_confirmation="measured"`。命令失败/超时：`settled=False`，`stop_confirmation="unknown"`。命令成功但路点偏差是**静止未达**（`settled=True`，`ok=False`），不是“还在动”。 |
 | 结果 | `source` 标明证据来源。Genesis：`simulation_ground_truth`。Mock：`mock_scene`——**不是**仿真真值，也**不是**真机停车测量。Mock 上的 `measured` 表示内存位姿已写入且本体已停。 |
 | 规划 | `waypoints`、`goal`、`footprint_radius_m`、位置/航向容差；Mock 另有 `max_step_m`。 |

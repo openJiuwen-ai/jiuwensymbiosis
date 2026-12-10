@@ -36,16 +36,24 @@ EXECUTION_STEP_M = 0.6
 MIN_STAND_OFF_M = 0.1
 MAX_STAND_OFF_M = 2.0
 MAX_GRID_CELLS = 250_000
-MAX_SEGMENT_SAMPLES = 2048
+# One sample every `_SEGMENT_STEP_M`. This is the same boundary as
+# `MAX_PATH_LENGTH_M` (1000 samples at 20 m). A larger constant cannot fire.
+MAX_SEGMENT_SAMPLES = int(math.ceil(MAX_PATH_LENGTH_M / _SEGMENT_STEP_M))
+# Hard stop for one outer-ring fallback. Nearest-first, not the whole free grid.
+_FALLBACK_LINK_CAP = 8192
+# Experimental base envelope: 0.6 m chunks, never one step above 1 m, turn at most pi.
+_ABSOLUTE_STEP_CAP_M = 1.0
+_DEFAULT_TURN_CAP_RAD = math.pi
 # Start visibility grows by radius. The inner tier keeps every visible cell.
 # Each later ring ray-casts the nearest `_START_LINK_BUDGET` free cells, then
 # up to `_OUTER_PER_SECTOR` cells in each of `_OUTER_SECTORS` equal angle bins
 # from the rest of that ring: the nearer half of the per-sector budget and the
-# farther half. There is no connectivity filter. That sample is at most
+# farther half. A short bin returns fewer cells; the number is a cap, not a
+# quota. There is no connectivity filter. That sample is at most
 # `_OUTER_LINK_CAP` segment checks. If it does not produce a route that passes
-# the execution gate, the same ring ray-casts every remaining free cell before
-# the radius grows. Cells are not retried on a larger ring. The goal link is
-# not part of the budget.
+# the execution gate, the same ring ray-casts at most `_FALLBACK_LINK_CAP`
+# further free cells, nearest first, before the radius grows. Cells past that
+# cap are not retried on a larger ring. The goal link is not part of the budget.
 _START_LINK_RADII_M = (1.5, 3.0, 6.0, 12.0, 20.0)
 _START_LINK_BUDGET = 64
 _OUTER_SECTORS = 16
@@ -83,10 +91,13 @@ def segment_clear(
     obstacles: list[tuple[float, float, float, float]],
     radius_m: float,
 ) -> bool:
-    """True when every sample of the disk along the segment stays out of obstacles."""
+    """True when every sample of the disk along the segment stays out of obstacles.
+
+    A segment longer than ``MAX_PATH_LENGTH_M`` needs more than
+    ``MAX_SEGMENT_SAMPLES`` samples and is not clear. That sample cap is the
+    length gate; it is not a second, unreachable constant.
+    """
     length = math.hypot(goal[0] - start[0], goal[1] - start[1])
-    if length > MAX_PATH_LENGTH_M + 1e-9:
-        return False
     steps = max(1, int(math.ceil(length / _SEGMENT_STEP_M)))
     if steps > MAX_SEGMENT_SAMPLES:
         return False
@@ -139,7 +150,7 @@ def navigate_to_pose(
         )
 
     obstacles = obstacles_from_boxes(list(getattr(env, "boxes", [])))
-    start_x, start_y, _start_yaw = _read_pose(env)
+    start_x, start_y, start_yaw = _read_pose(env)
     start = (start_x, start_y)
     goal = (goal_x, goal_y)
     if math.hypot(goal_x - start_x, goal_y - start_y) > MAX_GOAL_DISTANCE_M:
@@ -149,27 +160,36 @@ def navigate_to_pose(
     if disk_blocked(goal_x, goal_y, obstacles, radius_m):
         return _blocked(env, "goal_blocked", radius_m, goal_x, goal_y, goal_yaw)
 
+    step_m, max_turn = _command_limits(env)
     if route is None:
-        planned = plan_xy_route(start, goal, obstacles, radius_m)
+        planned, failure = _search_route(start, goal, obstacles, radius_m)
         if planned is None:
-            return _blocked(env, "no_path", radius_m, goal_x, goal_y, goal_yaw)
+            return _blocked(env, failure or "no_path", radius_m, goal_x, goal_y, goal_yaw)
     else:
         planned = list(route)
-    reason, length, waypoints = _execution_gate(start, planned)
+    # Every route is gated here before a command is issued, including one the
+    # caller passed in. `_search_route` already drops a route it knows is bad.
+    reason, length, waypoints = _execution_gate(start, planned, step_m)
     if reason is not None:
         return _blocked(env, reason, radius_m, goal_x, goal_y, goal_yaw)
+    if _yaw_pieces(_wrap(goal_yaw - start_yaw), max_turn) is None:
+        return _blocked(env, "path_too_complex", radius_m, goal_x, goal_y, goal_yaw)
 
     plan = _empty_plan(radius_m, waypoints=waypoints, goal=(goal_x, goal_y, goal_yaw), path_length_m=length)
     for waypoint in waypoints:
-        if not _drive_toward(env, waypoint):
+        if not _drive_toward(env, waypoint, max_step_m=step_m, max_turn_rad=max_turn):
             return _interrupted(env, "navigate_relative_failed", plan, goal_x, goal_y, goal_yaw, settled=False)
         pose_x, pose_y, _pose_yaw = _read_pose(env)
         if math.hypot(pose_x - waypoint[0], pose_y - waypoint[1]) > POSITION_TOLERANCE_M:
             return _interrupted(env, "waypoint_error", plan, goal_x, goal_y, goal_yaw, settled=True)
 
     _pose_x, _pose_y, pose_yaw = _read_pose(env)
-    if not _drive_toward(env, None, dyaw_rad=_wrap(goal_yaw - pose_yaw)):
-        return _interrupted(env, "navigate_relative_failed", plan, goal_x, goal_y, goal_yaw, settled=False)
+    yaw_pieces = _yaw_pieces(_wrap(goal_yaw - pose_yaw), max_turn)
+    if yaw_pieces is None:
+        return _interrupted(env, "path_too_complex", plan, goal_x, goal_y, goal_yaw, settled=True)
+    for piece in yaw_pieces:
+        if not _drive_toward(env, None, dyaw_rad=piece, max_step_m=step_m, max_turn_rad=max_turn):
+            return _interrupted(env, "navigate_relative_failed", plan, goal_x, goal_y, goal_yaw, settled=False)
     return _scored(env, plan, goal_x, goal_y, goal_yaw)
 
 
@@ -228,6 +248,7 @@ def navigate_to_entity(
     best_length: float | None = None
     best_route: list[tuple[float, float]] | None = None
     best_candidate: tuple[float, float, float] | None = None
+    step_m, _max_turn = _command_limits(env)
     for straight, candidate in ranked:
         # Straight distance is a lower bound on path length.
         if best_length is not None and straight + 1e-9 >= best_length:
@@ -240,7 +261,9 @@ def navigate_to_entity(
         route = plan_xy_route(start, (cand_x, cand_y), obstacles, radius_m)
         if route is None:
             continue
-        reason, length, _split = _execution_gate(start, route)
+        # Gate again before this route can be driven. A too-long or too-complex
+        # candidate is skipped even if a caller injected it.
+        reason, length, _split = _execution_gate(start, route, step_m)
         if reason is not None:
             continue
         if best_length is None or length < best_length:
@@ -265,31 +288,55 @@ def plan_xy_route(
     obstacles: list[tuple[float, float, float, float]],
     radius_m: float,
 ) -> list[tuple[float, float]] | None:
-    """Waypoints from just after ``start`` through ``goal``, or None when no route exists.
+    """Waypoints from just after ``start`` through ``goal``, or None.
+
+    None means there is no route, or every route found failed the length or
+    waypoint gate. A route already known to be too long or too complex is not
+    returned. ``navigate_to_pose`` and ``navigate_to_entity`` run that same
+    gate again before any ``navigate_relative`` call, including a route the
+    caller supplied.
 
     The caller has already rejected a blocked start or goal. A clear straight
-    segment is returned as a single waypoint so an empty scene does not grid-search.
+    segment is a single waypoint so an empty scene does not grid-search.
     The first radius keeps every visible free cell. Each later ring keeps the
     nearest budget plus a nearer-and-farther sample in every angle bin. If that
-    sample does not produce a route that passes the length and waypoint gates,
-    the same ring is ray-cast in full before the next radius. A route that still
-    fails those gates does not stop the search: a larger radius can replace it,
-    and the last rejected route is returned when every tier fails. Grid cells
-    still expand to their eight neighbours.
+    sample does not pass the gates, the same ring ray-casts at most
+    ``_FALLBACK_LINK_CAP`` further free cells, nearest first. Cells past that
+    cap are not retried on a larger ring. A failing route does not stop the
+    search: a larger radius can replace it. Grid cells still expand to their
+    eight neighbours.
+    """
+    route, reason = _search_route(start, goal, obstacles, radius_m)
+    if reason is not None:
+        return None
+    return route
+
+
+def _search_route(
+    start: tuple[float, float],
+    goal: tuple[float, float],
+    obstacles: list[tuple[float, float, float, float]],
+    radius_m: float,
+) -> tuple[list[tuple[float, float]] | None, str | None]:
+    """Return ``(route, None)`` or ``(None, reason)``.
+
+    ``(None, None)`` means the search found nothing. A reason means a route
+    was found and rejected by the execution gate; that polyline is not returned.
     """
     if segment_clear(start, goal, obstacles, radius_m):
-        if math.hypot(goal[0] - start[0], goal[1] - start[1]) <= 1e-9:
-            return []
-        return [goal]
+        straight: list[tuple[float, float]] = []
+        if math.hypot(goal[0] - start[0], goal[1] - start[1]) > 1e-9:
+            straight = [goal]
+        return _gated(start, straight)
 
     grid = _build_grid(start, goal, obstacles, radius_m)
     if grid is None:
-        return None
+        return None, None
     xmin, ymin, resolution, free = grid
     checked: set[tuple[int, int]] = set()
     start_links: list[tuple[tuple[Any, ...], float]] = []
     inner_m = 0.0
-    rejected: list[tuple[float, float]] | None = None
+    failure: str | None = None
     for reach_m in _START_LINK_RADII_M:
         start_links.extend(
             _budgeted_start_links(
@@ -305,13 +352,15 @@ def plan_xy_route(
                 checked=checked,
             )
         )
-        route, reason = _linked_route(start, goal, obstacles, radius_m, free, xmin, ymin, resolution, start_links)
-        if route is not None and reason is None:
-            return route
-        if route is not None:
-            rejected = route
-        # A cell left out of this ring is not inside a larger ring, so the full
-        # ray-cast has to happen here. The inner disk is already complete.
+        found, reason = _linked_or_fail(
+            start, goal, obstacles, radius_m, free, xmin, ymin, resolution, start_links
+        )
+        if found is not None:
+            return found, None
+        if reason is not None:
+            failure = reason
+        # A cell left out of this ring is not inside a larger ring. The inner
+        # disk is already complete, so only an outer ring has a capped fallback.
         if inner_m > 0.0:
             extra = _fallback_ring_links(
                 start,
@@ -324,18 +373,50 @@ def plan_xy_route(
                 inner_m=inner_m,
                 reach_m=reach_m,
                 checked=checked,
+                limit=_FALLBACK_LINK_CAP,
             )
             if extra:
                 start_links.extend(extra)
-                route, reason = _linked_route(
+                found, reason = _linked_or_fail(
                     start, goal, obstacles, radius_m, free, xmin, ymin, resolution, start_links
                 )
-                if route is not None and reason is None:
-                    return route
-                if route is not None:
-                    rejected = route
+                if found is not None:
+                    return found, None
+                if reason is not None:
+                    failure = reason
         inner_m = reach_m
-    return rejected
+    return None, failure
+
+
+def _gated(
+    start: tuple[float, float],
+    route: list[tuple[float, float]],
+) -> tuple[list[tuple[float, float]] | None, str | None]:
+    """Drop a route that fails the length or waypoint gate."""
+    reason, _length, _split = _execution_gate(start, route)
+    if reason is not None:
+        return None, reason
+    return route, None
+
+
+def _linked_or_fail(
+    start: tuple[float, float],
+    goal: tuple[float, float],
+    obstacles: list[tuple[float, float, float, float]],
+    radius_m: float,
+    free: dict[tuple[int, int], tuple[float, float]],
+    origin_x: float,
+    origin_y: float,
+    resolution: float,
+    start_links: list[tuple[tuple[Any, ...], float]],
+) -> tuple[list[tuple[float, float]] | None, str | None]:
+    """``(route, None)`` when the gate passes, else ``(None, reason)``."""
+    route, reason = _linked_route(
+        start, goal, obstacles, radius_m, free, origin_x, origin_y, resolution, start_links
+    )
+    if route is not None and reason is None:
+        return route, None
+    return None, reason
 
 
 def _linked_route(
@@ -427,21 +508,36 @@ def _stand_off_candidates(box: Any, radius_m: float, stand_off_m: float) -> list
 
 
 def _samples(low: float, high: float, step_m: float = 0.25) -> list[float]:
+    """Points from ``low`` through ``high``, each endpoint once.
+
+    A zero-length span is a single point. The previous ``count + 1`` formula
+    repeated that point.
+    """
     if high < low:
         low, high = high, low
-    count = max(1, int(math.ceil((high - low) / step_m)))
-    return [low + (high - low) * index / count for index in range(count + 1)]
+    span = high - low
+    if span <= 1e-12:
+        return [low]
+    count = max(1, int(math.ceil(span / step_m)))
+    return [low + span * index / count for index in range(count + 1)]
 
 
 def _execution_gate(
     start: tuple[float, float],
     route: list[tuple[float, float]],
+    max_step_m: float = EXECUTION_STEP_M,
 ) -> tuple[str | None, float, list[tuple[float, float]]]:
-    """Shared length and waypoint gate used while choosing a candidate and while driving it."""
+    """Shared length and waypoint gate used while choosing a candidate and while driving it.
+
+    ``max_step_m`` is the translation chunk actually issued. A tighter body
+    limit produces more waypoints and can fail this gate before any command.
+    """
     length = _route_length(start, route)
     if length > MAX_PATH_LENGTH_M:
         return "path_too_long", length, []
-    split = _split_steps(start, route, EXECUTION_STEP_M)
+    if max_step_m <= 0.0:
+        return "path_too_complex", length, []
+    split = _split_steps(start, route, max_step_m)
     if len(split) > MAX_WAYPOINTS:
         return "path_too_complex", length, split
     return None, length, split
@@ -617,9 +713,13 @@ def _keep_nearest(dist: float, column: int, row: int, heap: list[tuple[float, in
 
 
 def _sector_near_and_far(sector: list[tuple[float, int, int]], limit: int) -> list[tuple[float, int, int]]:
-    """Up to ``limit`` cells: the nearer half and the farther half, each cell once.
+    """At most ``limit`` cells: the nearer half and the farther half, each cell once.
 
-    A short sector is returned whole. ``limit`` of 4 keeps the nearest 2 and the
+    A sector no longer than ``limit`` is returned whole, so the count can be
+    smaller than ``limit``. A longer sector with unique keys returns exactly
+    ``limit`` cells: the two halves do not overlap once the sector is longer
+    than ``limit``. The count is a cap, not a promise that every sector
+    contributes ``limit`` links. ``limit`` of 4 keeps the nearest 2 and the
     farthest 2 when the sector is longer than that.
     """
     if limit <= 0 or not sector:
@@ -658,9 +758,11 @@ def _budgeted_start_links(
     ray-casts at most ``_OUTER_LINK_CAP`` cells: the nearest ``_START_LINK_BUDGET``,
     then up to ``_OUTER_PER_SECTOR`` cells in each of ``_OUTER_SECTORS`` angle bins
     drawn from every other cell in the ring. Each bin keeps its nearer half and
-    its farther half (2 and 2 when the budget is 4). Nothing is dropped for being
-    connected to the nearest cells. Cells left out of this sample stay unchecked
-    so the same ring can ray-cast them before the radius grows.
+    its farther half (2 and 2 when the budget is 4 and the bin is longer than
+    that). A shorter bin contributes fewer cells; the number is a cap. Nothing
+    is dropped for being connected to the nearest cells. Cells left out of this
+    sample stay unchecked so the same ring can ray-cast up to
+    ``_FALLBACK_LINK_CAP`` of them before the radius grows.
     """
     if resolution <= 0.0 or reach_m <= inner_m:
         return []
@@ -700,15 +802,19 @@ def _fallback_ring_links(
     inner_m: float,
     reach_m: float,
     checked: set[tuple[int, int]],
+    limit: int = _FALLBACK_LINK_CAP,
 ) -> list[tuple[tuple[Any, ...], float]]:
-    """Ray-cast every not-yet-checked free cell in ``(inner_m, reach_m]``.
+    """Ray-cast at most ``limit`` not-yet-checked free cells in ``(inner_m, reach_m]``.
 
     Used after an outer ring's capped sample fails to produce a route that
-    passes the execution gate. The inner tier is already complete, and a later
-    ring does not overlap this one, so skipped cells would otherwise never be
-    tried. Cells already ray-cast stay in ``checked`` and are not repeated.
+    passes the execution gate. The nearest remaining cells are cast first.
+    The inner tier is already complete, and a later ring does not overlap this
+    one, so cells past ``limit`` are not tried again. Cells already ray-cast
+    stay in ``checked`` and are not repeated.
     """
-    if resolution <= 0.0 or reach_m <= inner_m or inner_m <= 0.0:
+    if resolution <= 0.0 or reach_m <= inner_m:
+        return []
+    if inner_m <= 0.0 or limit <= 0:
         return []
     pool = [
         (math.hypot(cell[0] - point[0], cell[1] - point[1]), column, row)
@@ -716,6 +822,8 @@ def _fallback_ring_links(
             point, free, origin_x, origin_y, resolution, inner_m, reach_m, checked
         )
     ]
+    if len(pool) > limit:
+        pool = heapq.nsmallest(limit, pool)
     return _emit_start_links(point, obstacles, radius_m, free, pool, checked)
 
 
@@ -820,7 +928,77 @@ def _shortcut(
     return kept
 
 
-def _drive_toward(env: Any, waypoint: tuple[float, float] | None, dyaw_rad: float = 0.0) -> bool:
+def _positive_limit(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number) or number <= 0.0:
+        return None
+    return number
+
+
+def _limit_pair(raw: Any) -> tuple[float | None, float | None] | None:
+    if not isinstance(raw, tuple) or len(raw) != 2:
+        return None
+    return _positive_limit(raw[0]), _positive_limit(raw[1])
+
+
+def _command_limits(env: Any) -> tuple[float, float]:
+    """Translation chunk and max turn for one ``navigate_relative``.
+
+    Translation stays at ``EXECUTION_STEP_M`` and never above 1 m. A positive
+    ``base_step_limits`` pair tightens either cap. Missing or unusable limits
+    keep the experimental envelope: 0.6 m and π rad.
+    """
+    max_step = min(EXECUTION_STEP_M, _ABSOLUTE_STEP_CAP_M)
+    max_turn = _DEFAULT_TURN_CAP_RAD
+    raw = env.base_step_limits if hasattr(env, "base_step_limits") else None
+    pair = _limit_pair(raw)
+    if pair is None:
+        return max_step, max_turn
+    step, turn = pair
+    if step is not None:
+        max_step = min(max_step, step)
+    if turn is not None:
+        max_turn = turn
+    return max_step, max_turn
+
+
+def _yaw_pieces(delta: float, max_turn: float) -> list[float] | None:
+    """Split one heading change into commands of at most ``max_turn``.
+
+    None means the turn does not fit in ``MAX_WAYPOINTS`` pieces. A wrapped
+    angle is at most π, so the experimental π cap is a single command.
+    """
+    if max_turn <= 0.0:
+        return None
+    remaining = delta
+    pieces: list[float] = []
+    while abs(remaining) > 1e-9:
+        if len(pieces) >= MAX_WAYPOINTS:
+            return None
+        step = min(abs(remaining), max_turn)
+        pieces.append(math.copysign(step, remaining))
+        remaining -= math.copysign(step, remaining)
+    return pieces
+
+
+def _drive_toward(
+    env: Any,
+    waypoint: tuple[float, float] | None,
+    dyaw_rad: float = 0.0,
+    *,
+    max_step_m: float = _ABSOLUTE_STEP_CAP_M,
+    max_turn_rad: float = _DEFAULT_TURN_CAP_RAD,
+) -> bool:
+    """Issue one base command, or refuse it when it exceeds the step caps.
+
+    Refusal happens before ``navigate_relative``, so an oversized translation
+    or turn is not written to the body.
+    """
+    if abs(dyaw_rad) > max_turn_rad + 1e-9:
+        logger.debug("mock goal nav refused a turn of %.3f rad", abs(dyaw_rad))
+        return False
     if waypoint is None:
         forward, left = 0.0, 0.0
     else:
@@ -830,6 +1008,9 @@ def _drive_toward(env: Any, waypoint: tuple[float, float] | None, dyaw_rad: floa
         cosine, sine = math.cos(pose_yaw), math.sin(pose_yaw)
         forward = cosine * dx_m + sine * dy_m
         left = -sine * dx_m + cosine * dy_m
+    if math.hypot(forward, left) > max_step_m + 1e-9:
+        logger.debug("mock goal nav refused a step of %.3f m", math.hypot(forward, left))
+        return False
     try:
         result = env.navigate_relative(forward, left, dyaw_rad)
     except Exception as exc:

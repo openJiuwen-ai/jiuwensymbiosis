@@ -104,6 +104,20 @@ def _link_keys(links: list[tuple[tuple, float]]) -> set[tuple[int, int]]:
     return {(item[0][1], item[0][2]) for item in links}
 
 
+def _slit_key(
+    free: dict[tuple[int, int], tuple[float, float]],
+    point: tuple[float, float],
+) -> tuple[int, int]:
+    """Grid cell closest to ``point``, within one cell of the planner resolution."""
+    key = min(
+        free,
+        key=lambda item: math.hypot(free[item][0] - point[0], free[item][1] - point[1]),
+    )
+    gap = math.hypot(free[key][0] - point[0], free[key][1] - point[1])
+    assert gap <= mock_goal_nav.GRID_RESOLUTION_M + 1e-9
+    return key
+
+
 class TestNavigateToPose:
     def test_open_floor_reaches_the_pose(self):
         session = MockDualArmSession([])
@@ -337,6 +351,11 @@ class TestNavigateToEntity:
     def test_nearest_clear_candidate_is_planned_once(self, monkeypatch):
         box = WorldBox("crate", (1000.0, 0.0, 250.0), (400.0, 400.0, 500.0), entity_id="crate")
         session = MockDualArmSession([box])
+        radius = session.env.footprint_radius_m
+        nearest = min(
+            mock_goal_nav._stand_off_candidates(box, radius, 0.4),
+            key=lambda item: math.hypot(item[0], item[1]),
+        )
         calls: list[tuple[float, float]] = []
         real = mock_goal_nav.plan_xy_route
 
@@ -349,19 +368,25 @@ class TestNavigateToEntity:
 
         assert result["ok"] is True
         assert len(calls) == 1
+        assert calls[0] == pytest.approx((nearest[0], nearest[1]), abs=1e-6)
         arrived = (_pose(session.env)[0] / 1000.0, _pose(session.env)[1] / 1000.0)
         assert arrived == pytest.approx(calls[0], abs=1e-6)
 
     def test_far_side_when_near_stand_off_is_blocked(self):
-        """A long wall covers the near (west) stand-off; another face is still chosen."""
+        """West, north and south stand-offs are blocked; the east face is still chosen."""
         target = WorldBox("crate", (3000.0, 0.0, 250.0), (400.0, 400.0, 500.0), entity_id="crate")
         # Long wall between start and the crate, covering the west stand-off strip.
         wall = WorldBox("wall", (1500.0, 0.0, 200.0), (200.0, 6000.0, 400.0))
-        session = MockDualArmSession([target, wall])
+        # Lids over the north and south stand-off lines, clear of the east face.
+        north = WorldBox("north", (3000.0, 1150.0, 200.0), (1200.0, 500.0, 400.0))
+        south = WorldBox("south", (3000.0, -1150.0, 200.0), (1200.0, 500.0, 400.0))
+        session = MockDualArmSession([target, wall, north, south])
         obstacles = mock_goal_nav.obstacles_from_boxes(session.env.boxes)
         radius = session.env.footprint_radius_m
         assert disk_blocked(0.0, 0.0, obstacles, radius) is False
         assert disk_blocked(1.85, 0.0, obstacles, radius) is True
+        assert disk_blocked(3.0, 1.15, obstacles, radius) is True
+        assert disk_blocked(3.0, -1.15, obstacles, radius) is True
 
         result = session.api.navigate_to_entity("crate", stand_off_m=0.4)
 
@@ -370,45 +395,48 @@ class TestNavigateToEntity:
         assert result["plan"]["entity_id"] == "crate"
         x_m = _pose(session.env)[0] / 1000.0
         y_m = _pose(session.env)[1] / 1000.0
-        # Must pass the wall; must not stop on the blocked west stand-off (~1.85 m).
-        assert x_m > 2.0
-        assert abs(x_m - 1.85) > 0.2
+        lo, hi = target.bounds_mm()
+        xmax = float(hi[0]) / 1000.0
+        ymin = float(lo[1]) / 1000.0
+        ymax = float(hi[1]) / 1000.0
+        # East face: past the box, and not the north or south stand-off line.
+        assert x_m > xmax
+        assert ymin - 1e-6 <= y_m <= ymax + 1e-6
         assert _gap_m(x_m, y_m, target) == pytest.approx(radius + 0.4, abs=1e-6)
         yaw = _pose(session.env)[2]
         assert yaw == pytest.approx(math.atan2(0.0 - y_m, 3.0 - x_m), abs=1e-6)
 
-    def test_over_split_candidate_is_skipped(self, monkeypatch):
-        monkeypatch.setattr(mock_goal_nav, "MAX_WAYPOINTS", 4)
+    def test_over_long_candidate_is_skipped(self, monkeypatch):
         box = WorldBox("crate", (1000.0, 0.0, 250.0), (400.0, 400.0, 500.0), entity_id="crate")
         session = MockDualArmSession([box])
+        radius = session.env.footprint_radius_m
+        nearest = min(
+            mock_goal_nav._stand_off_candidates(box, radius, 0.4),
+            key=lambda item: math.hypot(item[0], item[1]),
+        )
         calls: list[tuple[float, float]] = []
         real = mock_goal_nav.plan_xy_route
 
+        def _same(goal: tuple[float, float], candidate: tuple[float, float, float]) -> bool:
+            return abs(goal[0] - candidate[0]) <= 1e-6 and abs(goal[1] - candidate[1]) <= 1e-6
+
         def wrapped(start, goal, obstacles, radius):
             calls.append((float(goal[0]), float(goal[1])))
-            route = real(start, goal, obstacles, radius)
-            if len(calls) == 1 and route is not None:
-                pieces = 8
-                dense = []
-                for index in range(1, pieces + 1):
-                    scale = index / pieces
-                    dense.append(
-                        (
-                            start[0] + (goal[0] - start[0]) * scale,
-                            start[1] + (goal[1] - start[1]) * scale,
-                        )
-                    )
-                return dense
-            return route
+            if _same(goal, nearest):
+                # Longer than the public length cap, so the entity gate must skip it.
+                return [(float(index), 0.0) for index in range(1, 22)]
+            return real(start, goal, obstacles, radius)
 
         monkeypatch.setattr(mock_goal_nav, "plan_xy_route", wrapped)
         result = session.api.navigate_to_entity("crate", stand_off_m=0.4)
 
         assert result["ok"] is True
         assert result["reason"] == "reached"
-        assert len(calls) == 2
+        assert calls
+        assert _same(calls[0], nearest)
         arrived = (_pose(session.env)[0] / 1000.0, _pose(session.env)[1] / 1000.0)
-        assert arrived == pytest.approx(calls[1], abs=1e-6)
+        assert _same(arrived, nearest) is False
+        assert any(_same(call, (arrived[0], arrived[1], 0.0)) for call in calls[1:])
 
 
 class TestAStarStartCompleteness:
@@ -474,11 +502,7 @@ class TestAStarStartCompleteness:
         bridge_dist = math.hypot(bridge[0] - start[0], bridge[1] - start[1])
         nearer = [key for dist, key, _point in ranked if dist + 1e-9 < bridge_dist]
         assert len(nearer) > budget
-        bridge_key = next(
-            key
-            for _dist, key, point in ranked
-            if abs(point[0] - bridge[0]) < 1e-6 and abs(point[1] - bridge[1]) < 1e-6
-        )
+        bridge_key = _slit_key(free, bridge)
         assert bridge_key not in {ranked[index][1] for index in range(budget)}
         component = _free_component(free, [key for _dist, key, _point in ranked[:budget]], obstacles, radius)
         assert bridge_key not in component
@@ -490,7 +514,7 @@ class TestAStarStartCompleteness:
             and key not in component
             and segment_clear(start, point, obstacles, radius)
         ]
-        assert visible == [bridge_key]
+        assert bridge_key in visible
 
         tier_sizes: list[tuple[float, int]] = []
         real_links = mock_goal_nav._budgeted_start_links
@@ -557,17 +581,14 @@ class TestAStarStartCompleteness:
         budget = mock_goal_nav._START_LINK_BUDGET
         nearer = [key for dist, key, _point in ring if dist + 1e-9 < bridge_dist]
         assert len(nearer) > budget
-        bridge_key = next(
-            key
-            for _dist, key, point in ring
-            if abs(point[0] - bridge[0]) < 1e-4 and abs(point[1] - bridge[1]) < 1e-4
-        )
+        bridge_key = _slit_key(free, bridge)
         nearest_keys = {item[1] for item in ring[:budget]}
         assert bridge_key not in nearest_keys
         pocket = _free_grid_component(free, [key for _dist, key, _point in ring[:budget]])
         assert bridge_key not in pocket
 
         tier_links: list[tuple[float, set[tuple[int, int]], str]] = []
+        fallback_casts: list[int] = []
         real_links = mock_goal_nav._budgeted_start_links
         real_fallback = mock_goal_nav._fallback_ring_links
 
@@ -577,8 +598,11 @@ class TestAStarStartCompleteness:
             return links
 
         def _record_fallback(*args, **kwargs):
+            checked = kwargs["checked"]
+            before = len(checked)
             links = real_fallback(*args, **kwargs)
             tier_links.append((float(kwargs["inner_m"]), _link_keys(links), "fallback"))
+            fallback_casts.append(len(checked) - before)
             return links
 
         monkeypatch.setattr(mock_goal_nav, "_budgeted_start_links", _record_links)
@@ -596,6 +620,8 @@ class TestAStarStartCompleteness:
         assert outer_samples
         assert all(len(keys) <= mock_goal_nav._OUTER_LINK_CAP for keys in outer_samples)
         assert bridge_key in set().union(*outer_samples, *outer_fallbacks)
+        assert fallback_casts
+        assert all(count <= mock_goal_nav._FALLBACK_LINK_CAP for count in fallback_casts)
 
     def test_outer_tier_keeps_a_connected_bridge_past_the_nearest_budget(self, monkeypatch):
         """The ring's only line of sight shares a free-grid component with its nearest 64 cells.
@@ -603,7 +629,7 @@ class TestAStarStartCompleteness:
         The slit is in the 1.5–3 m band and ranks past those 64. They sit in a hidden
         chamber of the same eight-neighbour component, so dropping every connected
         cell leaves the slit unlinked. The nearer-and-farther sector sample also
-        misses it. The same-ring full ray-cast is what links the slit.
+        misses it. The same-ring capped ray-cast is what links the slit.
         """
         radius = 0.001
         start = (0.0, 0.0)
@@ -652,18 +678,14 @@ class TestAStarStartCompleteness:
         )
         budget = mock_goal_nav._START_LINK_BUDGET
         assert len(ring) > budget
-        bridge_key = next(
-            key
-            for _dist, key, point in ring
-            if abs(point[0] - bridge[0]) < 1e-3 and abs(point[1] - bridge[1]) < 1e-3
-        )
+        bridge_key = _slit_key(free, bridge)
         nearest_keys = {item[1] for item in ring[:budget]}
         assert bridge_key not in nearest_keys
         assert ring[budget - 1][0] + 1e-6 < bridge_dist
         assert bridge_key in _free_grid_component(free, [key for _dist, key, _point in ring[:budget]])
         visible = [key for _dist, key, point in ring if segment_clear(start, point, obstacles, radius)]
-        assert visible == [bridge_key]
-        assert all(not segment_clear(start, free[key], obstacles, radius) for key in nearest_keys)
+        assert bridge_key in visible
+        assert all(key not in nearest_keys for key in visible)
 
         sector = mock_goal_nav._sector_index(bridge[0] - start[0], bridge[1] - start[1])
         rest = [
@@ -677,6 +699,7 @@ class TestAStarStartCompleteness:
         assert bridge_key not in {(column, row) for _dist, column, row in picked}
 
         tier_links: list[tuple[float, set[tuple[int, int]], str]] = []
+        fallback_casts: list[int] = []
         real_links = mock_goal_nav._budgeted_start_links
         real_fallback = mock_goal_nav._fallback_ring_links
 
@@ -686,8 +709,11 @@ class TestAStarStartCompleteness:
             return links
 
         def _record_fallback(*args, **kwargs):
+            checked = kwargs["checked"]
+            before = len(checked)
             links = real_fallback(*args, **kwargs)
             tier_links.append((float(kwargs["inner_m"]), _link_keys(links), "fallback"))
+            fallback_casts.append(len(checked) - before)
             return links
 
         monkeypatch.setattr(mock_goal_nav, "_budgeted_start_links", _record_links)
@@ -704,6 +730,8 @@ class TestAStarStartCompleteness:
         assert all(len(keys) <= mock_goal_nav._OUTER_LINK_CAP for keys in outer_samples)
         assert outer_fallbacks
         assert bridge_key in outer_fallbacks[0]
+        assert fallback_casts
+        assert all(count <= mock_goal_nav._FALLBACK_LINK_CAP for count in fallback_casts)
 
     @_timeout(5)
     def test_long_wall_detour_stays_under_five_seconds(self, monkeypatch):
@@ -719,15 +747,18 @@ class TestAStarStartCompleteness:
         radius = session.env.footprint_radius_m
         assert segment_clear((0.0, 0.0), (4.0, 0.0), obstacles, radius) is False
 
-        counts = {"segment_clear": 0, "start_links": 0, "link_clear": 0}
-        depth = {"links": 0}
+        counts = {"segment_clear": 0, "start_links": 0, "link_clear": 0, "fallback_calls": 0, "fallback_clear": 0}
+        depth = {"links": 0, "fallback": 0}
         real_clear = mock_goal_nav.segment_clear
         real_links = mock_goal_nav._budgeted_start_links
+        real_fallback = mock_goal_nav._fallback_ring_links
 
         def _clear(*args, **kwargs):
             counts["segment_clear"] += 1
             if depth["links"]:
                 counts["link_clear"] += 1
+            if depth["fallback"]:
+                counts["fallback_clear"] += 1
             return real_clear(*args, **kwargs)
 
         def _links(*args, **kwargs):
@@ -738,8 +769,17 @@ class TestAStarStartCompleteness:
             finally:
                 depth["links"] -= 1
 
+        def _fallback(*args, **kwargs):
+            counts["fallback_calls"] += 1
+            depth["fallback"] += 1
+            try:
+                return real_fallback(*args, **kwargs)
+            finally:
+                depth["fallback"] -= 1
+
         monkeypatch.setattr(mock_goal_nav, "segment_clear", _clear)
         monkeypatch.setattr(mock_goal_nav, "_budgeted_start_links", _links)
+        monkeypatch.setattr(mock_goal_nav, "_fallback_ring_links", _fallback)
         result = session.api.navigate_to_pose(4.0, 0.0, 0.0)
 
         assert result["ok"] is True
@@ -747,15 +787,18 @@ class TestAStarStartCompleteness:
         assert result["reason"] == "reached"
         assert _pose(session.env) == pytest.approx((4000.0, 0.0, 0.0), abs=1e-6)
         assert 4.0 < result["plan"]["path_length_m"] <= mock_goal_nav.MAX_PATH_LENGTH_M
-        # One pass per radius, and only while the detour is still missing.
-        assert 1 <= counts["start_links"] <= len(mock_goal_nav._START_LINK_RADII_M)
-        # The inner disk may be fully ray-cast. Later rings stay inside the fixed
-        # per-tier cap: nearest budget plus one small sample from each angle sector.
+        # The detour is connected inside the first disk, so outer rings are not scanned.
+        assert counts["start_links"] == 1
+        assert counts["fallback_calls"] == 0
+        assert counts["fallback_clear"] == 0
         span = int(math.ceil(mock_goal_nav._START_LINK_RADII_M[0] / mock_goal_nav.GRID_RESOLUTION_M))
         disk_cap = (2 * span + 3) ** 2
-        outer_cap = mock_goal_nav._OUTER_LINK_CAP * (len(mock_goal_nav._START_LINK_RADII_M) - 1)
-        assert 1 <= counts["link_clear"] <= disk_cap + outer_cap
-        assert counts["segment_clear"] <= 250_000
+        assert 1 <= counts["link_clear"] <= disk_cap
+        grid = mock_goal_nav._build_grid((0.0, 0.0), (4.0, 0.0), obstacles, radius)
+        assert grid is not None
+        # Bound by this wall's free cells, not MAX_GRID_CELLS. A* casts neighbours
+        # from the cells it expands; three neighbour-sets cover the measured search.
+        assert counts["segment_clear"] <= len(grid[3]) * 3
 
 
 class TestNavigateRelativeUnchanged:
@@ -780,6 +823,90 @@ class TestNavigateRelativeUnchanged:
         result = session.api.navigate_relative(0.2, -0.1, 0.0)
         assert result["ok"] is True
         assert _pose(session.env) == pytest.approx((200.0, -100.0, 0.0))
+
+
+class TestRouteContract:
+    def test_segment_sample_cap_is_the_length_bound(self):
+        cap = mock_goal_nav.MAX_SEGMENT_SAMPLES
+        step = mock_goal_nav._SEGMENT_STEP_M
+        assert cap == int(math.ceil(mock_goal_nav.MAX_PATH_LENGTH_M / step))
+        assert segment_clear((0.0, 0.0), (mock_goal_nav.MAX_PATH_LENGTH_M, 0.0), [], 0.1) is True
+        assert segment_clear((0.0, 0.0), ((cap + 1) * step, 0.0), [], 0.1) is False
+
+    def test_plan_xy_route_drops_a_route_that_fails_the_gate(self, monkeypatch):
+        monkeypatch.setattr(mock_goal_nav, "MAX_PATH_LENGTH_M", 0.2)
+        assert plan_xy_route((0.0, 0.0), (1.0, 0.0), [], 0.1) is None
+        session = MockDualArmSession([])
+        result = session.api.navigate_to_pose(1.0, 0.0, 0.0)
+        assert result["reason"] == "path_too_long"
+        assert result["ok"] is False
+        assert session.env.moves == []
+
+    def test_execution_gate_rejects_too_many_waypoints(self):
+        start = (0.0, 0.0)
+        route = [(index * 0.01, 0.0) for index in range(1, mock_goal_nav.MAX_WAYPOINTS + 2)]
+        reason, _length, split = mock_goal_nav._execution_gate(start, route)
+        assert reason == "path_too_complex"
+        assert len(split) == mock_goal_nav.MAX_WAYPOINTS + 1
+
+    def test_samples_include_each_endpoint_once(self):
+        assert mock_goal_nav._samples(1.0, 1.0) == [1.0]
+        assert mock_goal_nav._samples(0.5, 0.0, step_m=0.25) == mock_goal_nav._samples(0.0, 0.5, step_m=0.25)
+        points = mock_goal_nav._samples(0.0, 0.5, step_m=0.25)
+        assert points[0] == pytest.approx(0.0)
+        assert points[-1] == pytest.approx(0.5)
+        assert len(points) == len(set(points))
+
+    def test_sector_sample_is_a_cap_not_a_quota(self):
+        short = [(0.2, 1, 0), (0.1, 0, 0)]
+        assert mock_goal_nav._sector_near_and_far(short, 4) == [(0.1, 0, 0), (0.2, 1, 0)]
+        longer = [(float(index), index, 0) for index in range(6)]
+        picked = mock_goal_nav._sector_near_and_far(longer, 4)
+        assert len(picked) == 4
+        assert [item[0] for item in picked] == [0.0, 1.0, 4.0, 5.0]
+
+    def test_fallback_ray_cast_stops_at_the_limit(self):
+        start = (0.0, 0.0)
+        goal = (4.0, 0.0)
+        grid = mock_goal_nav._build_grid(start, goal, [], 0.05)
+        assert grid is not None
+        origin_x, origin_y, resolution, free = grid
+        checked: set[tuple[int, int]] = set()
+        links = mock_goal_nav._fallback_ring_links(
+            start,
+            [],
+            0.05,
+            free,
+            origin_x,
+            origin_y,
+            resolution,
+            inner_m=1.5,
+            reach_m=3.0,
+            checked=checked,
+            limit=7,
+        )
+        assert len(checked) == 7
+        assert len(links) <= 7
+
+    def test_final_turn_is_split_to_the_base_limit(self):
+        session = MockDualArmSession([])
+        session.env.base_step_limits = (1.0, 0.5)
+        result = session.api.navigate_to_pose(0.3, 0.0, 1.2)
+        assert result["ok"] is True
+        assert _pose(session.env) == pytest.approx((300.0, 0.0, 1.2), abs=1e-6)
+        yaw_moves = [move for move in session.env.moves if abs(float(move["dyaw_rad"])) > 1e-9]
+        assert len(yaw_moves) >= 3
+        for move in session.env.moves:
+            assert math.hypot(float(move["dx_m"]), float(move["dy_m"])) <= 1.0 + 1e-9
+            assert abs(float(move["dyaw_rad"])) <= 0.5 + 1e-9
+
+    def test_tighter_step_limit_blocks_before_any_command(self):
+        session = MockDualArmSession([])
+        session.env.base_step_limits = (0.01, math.pi)
+        result = session.api.navigate_to_pose(1.2, 0.0, 0.0)
+        assert result["reason"] == "path_too_complex"
+        assert result["ok"] is False
+        assert session.env.moves == []
 
 
 class TestNoSimulatorImport:

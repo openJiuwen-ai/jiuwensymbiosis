@@ -4,12 +4,14 @@
 """A second dual-arm mobile body, assembled from framework mixins only.
 
 Nothing here imports an adapter. The body declares its capabilities and supplies
-the three genuinely body-specific pieces — a calibrated frame, a detector, and the
-dual-arm/lifter actuation — then inherits everything else: 3-D scene sensing from
-the shared 3-D sensing and the search sweep, face-normal squaring and approach
-convergence from ``Approach``. A plan written for one dual-arm body running
-here unchanged is what makes those layers body-agnostic in fact, not just in
-intent.
+four genuinely body-specific pieces — a calibrated frame, a detector, the
+dual-arm/lifter actuation, and goal navigation around its own boxes — then
+inherits everything else: 3-D scene sensing from the shared 3-D sensing and the
+search sweep, face-normal squaring and approach convergence from ``Approach``.
+Goal navigation is ``navigate_to_pose`` / ``navigate_to_entity`` in
+``tests.mocks.mock_goal_nav``, not a production ``motion/`` planner. A plan
+written for one dual-arm body running here unchanged is what makes those layers
+body-agnostic in fact, not just in intent.
 
 The world is a set of axis-aligned boxes plus a base pose; the camera is a
 forward-looking, down-pitched RGBD rendered by ray-casting those boxes. So the
@@ -278,13 +280,15 @@ class MockDualArmEnv(BaseRobotEnv):
 
 
 class MockDualArmApi(BaseRobotApi):
-    """The api layer of the second body: two sensing components and its own actuation.
+    """The api layer of the second body: sensing, actuation, and goal navigation.
 
     Every action is declared against the shared spec, exactly as an adapter declares
     it — the base/lifter/waist verbs by forwarding to ``api.defaults`` because nothing
-    about them is body-specific, the dual-arm ones by writing the body out. What the
-    spec fixes (schema, requires/provides, capability gate) this body cannot restate,
-    so a plan compiled for cruzr means the same thing here.
+    about them is body-specific, the dual-arm ones by writing the body out, and
+    ``navigate_to_pose`` / ``navigate_to_entity`` by planning in
+    ``tests.mocks.mock_goal_nav``. What the spec fixes (schema, requires/provides,
+    capability gate) this body cannot restate, so a plan compiled for cruzr means
+    the same thing here.
     """
 
     # Marker: the end-effector axis, which no action advertises (see CruzrApi).
