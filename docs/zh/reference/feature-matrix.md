@@ -90,9 +90,12 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 | `speech.tts` | 词表标记；语音前端独立提供 TTS | —（无内置机器人动作） | — | — | — | — |
 | `simulation.truth` | 显式仿真快照契约 | `sim_list_entities`、`sim_get_robot_state`、`sim_get_entity_state` | ◐¹ | — | — | — |
 
-¹ 仅 MockArm，且只在测试中。`MockSceneTruthApi`（`tests.mocks.mock_api`）与场景暴露了 `objects` 的
-`MockArmEnv` 配对，例如 `tests.mocks.mock_scene.MockScene`。它不随安装包分发。生产 `--mock`
-构造的是不带场景的 `MockArmEnv()`，没有真值入口。
+¹ 仅 MockArm。`MockSceneTruthApi`（`tests.mocks.mock_api`）只在测试里用，与场景暴露了 `objects` 的
+`MockArmEnv` 配对，例如 `tests.mocks.mock_scene.MockScene`。这个测试替身不随安装包分发。
+随包的 outcome mock（`jiuwensymbiosis.testing.outcome_session`）会一起安装，
+`build_outcome_mock_session(with_truth=True)` 提供 `simulation.truth`，覆盖
+`sim_list_entities`、`sim_get_robot_state`、`sim_get_entity_state`。
+生产 `--mock` 若构造的是不带场景的 `MockArmEnv()`，仍然没有真值入口。
 
 新增目标感知/接近和导航动作目前提供契约及共享算法，生产绑定后续接入；现有本体标记
 不代表已支持这些新动作，详见 [RGB-D 绑定前提](robot-api.md#rgb-d-目标定位与接近)。
@@ -114,7 +117,7 @@ authored origin（`position_m` 在桌面平面，`position_reference` 为 `autho
 `reset` 把它们清零。实时路径里，没有 target、位姿已在容差内（含 settle 和 reached）、以及 target-lost
 的 tick 不会调用 `env.servo_to_flange`。warm-up（`progress_pose is None`）只跳过进度预算；只要 target
 已经存在且误差仍超出容差，这一 tick 仍会下发并记一步。这两项都不是墙钟，也不是 ServoController 的 tick 数。
-这三条动作就是上面脚注里的、仅测试使用的 `MockSceneTruthApi`。
+这三条动作可由上面脚注里仅测试使用的 `MockSceneTruthApi` 提供，也可由随包的 outcome mock（`jiuwensymbiosis.testing.outcome_session`）在 `with_truth=True` 时提供。
 Piper、SO-101、Cruzr 不提供该能力。
 
 ## 4. 执行与工具策略矩阵

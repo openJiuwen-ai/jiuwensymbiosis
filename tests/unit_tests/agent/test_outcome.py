@@ -315,6 +315,15 @@ def test_packaged_truth_api_robot_state_shares_list_snapshot() -> None:
     assert robot["source"] == listed["source"] == "simulation_ground_truth"
 
 
+def test_packaged_robot_state_matches_env_mock_scene_truth() -> None:
+    from jiuwensymbiosis.testing.outcome_session import build_outcome_mock_session
+
+    session = build_outcome_mock_session(with_truth=True)
+    api_robot = session.api.sim_get_robot_state()["robot"]
+    env_robot = session.env.query_truth("robot_state", {})["robot"]
+    assert api_robot == env_robot
+
+
 def test_packaged_truth_session_attaches_mock_scene_truth() -> None:
     """with_truth uses scene.objects so MockArmEnv advertises truth and query_truth works."""
     from jiuwensymbiosis.testing.outcome_session import build_outcome_mock_session
