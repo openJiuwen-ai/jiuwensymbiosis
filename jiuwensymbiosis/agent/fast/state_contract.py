@@ -11,8 +11,8 @@ have to raise the distill error.
 A loop can end three ways, matching the runner: the first detect already sees
 no target, a later detect ends it when another iteration is allowed, or
 ``max_iters`` / the hard cap stops after the body. ``max_iters`` of 1 has no
-later detect. A JSON boolean is not a cap; ``True`` is one iteration, the same
-count ``range(True)`` runs.
+later detect. The raw walk counts a boolean ``max_iters`` as one iteration,
+the same count ``range(True)`` runs. ``parse_sequence`` still rejects a boolean.
 
 ``aligned`` is the state ``parse_sequence`` would still be holding. A loop is
 not folded into it, and neither is a special op. Later steps therefore do not
@@ -202,10 +202,11 @@ class _LoopParts:
 
 
 def _explicit_max_iters(raw_cap: Any) -> int | None:
-    """Cap a direct walk would use. ``parse_sequence`` rejects a boolean.
+    """Cap the raw walk uses. A boolean counts as one iteration.
 
-    ``True`` is one iteration, matching ``range(True)``. Any other boolean is
-    treated the same so a raw flag cannot invent a later detect. ``0`` and
+    ``parse_sequence`` still rejects a boolean. ``True`` matches ``range(True)``.
+    ``False`` is also one iteration, not ``range(False)``: a raw flag must not
+    fall through to "no explicit cap" and invent a later detect. ``0`` and
     other non-positive values stay "no explicit cap", which is the runner's
     hard-cap ending, not a one-iteration loop.
     """
@@ -400,7 +401,10 @@ def derive_state_contract(sequence: Sequence[Any], ops: Mapping[str, Any]) -> St
     """Root state contract, including every successful ending of a loop.
 
     ``may_require`` is not part of the canary's four-field comparison: zero
-    iterations can still succeed without it.
+    iterations can still succeed without it. A boolean ``max_iters`` is one
+    iteration on this raw walk. ``parse_sequence`` still rejects a boolean.
+    ``distill_sequence`` parses before it calls here. The canary still walks a
+    sequence the parser refused, and that walk uses the same one-iteration cap.
     """
     return _derive_contract(list(sequence), ops)
 

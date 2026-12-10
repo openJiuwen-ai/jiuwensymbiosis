@@ -149,8 +149,11 @@ SPECIAL_OP_CAPABILITIES: Mapping[str, tuple[str, ...]] = MappingProxyType({
     op: tuple(sorted(rule.all_of)) for op, rule in SPECIAL_OP_CAPS.items()
 })
 
-# Same OR set ``_resolve_fast_special_ops`` intersects with the session caps.
-TRACK_GRASP_ANY_CAPABILITIES: tuple[str, ...] = ("grasp.parallel", "grasp.suction")
+# Requires-any list distillation publishes for ``track_grasp``. It is
+# ``SPECIAL_OP_CAPS[TRACK_GRASP].any_of``, sorted so the frontmatter does not
+# depend on set order. ``special_ops_for_capabilities`` reads that frozenset
+# directly; this tuple is the stable published form.
+TRACK_GRASP_ANY_CAPABILITIES: tuple[str, ...] = tuple(sorted(SPECIAL_OP_CAPS[TRACK_GRASP].any_of))
 
 # Fields ``normalize_detection`` synthesises on top of whatever the action returned.
 # They are always addressable, so field checking must not reject them.

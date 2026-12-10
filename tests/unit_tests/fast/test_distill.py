@@ -174,6 +174,7 @@ def test_special_op_capabilities_stay_inside_the_known_vocabulary():
         KNOWN_SPECIAL_OPS,
         SPECIAL_OP_CAPABILITIES,
         SPECIAL_OP_CAPS,
+        TRACK_GRASP,
         TRACK_GRASP_ANY_CAPABILITIES,
     )
     from jiuwensymbiosis.env.base import KNOWN_CAPABILITIES
@@ -182,6 +183,7 @@ def test_special_op_capabilities_stay_inside_the_known_vocabulary():
     for op, caps in SPECIAL_OP_CAPABILITIES.items():
         assert set(caps) <= KNOWN_CAPABILITIES
         assert caps == tuple(sorted(SPECIAL_OP_CAPS[op].all_of))
+    assert TRACK_GRASP_ANY_CAPABILITIES == tuple(sorted(SPECIAL_OP_CAPS[TRACK_GRASP].any_of))
     assert set(TRACK_GRASP_ANY_CAPABILITIES) <= KNOWN_CAPABILITIES
     assert "vision.eye_in_hand" not in SPECIAL_OP_CAPABILITIES["track_detect"]
     assert "grasp.parallel" not in SPECIAL_OP_CAPABILITIES["track_grasp"]
@@ -991,7 +993,7 @@ def test_special_op_tables_are_read_only():
     from jiuwensymbiosis.agent.fast import SPECIAL_OP_CAPABILITIES, TRACK_GRASP_ANY_CAPABILITIES
     from jiuwensymbiosis.agent.fast.sequence import SPECIAL_OP_CAPS
 
-    assert set(TRACK_GRASP_ANY_CAPABILITIES) == {"grasp.parallel", "grasp.suction"}
+    assert TRACK_GRASP_ANY_CAPABILITIES == ("grasp.parallel", "grasp.suction")
     with pytest.raises(TypeError):
         SPECIAL_OP_CAPABILITIES["track_detect"] = ()
     with pytest.raises(TypeError):
