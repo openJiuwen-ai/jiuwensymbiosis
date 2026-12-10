@@ -22,6 +22,7 @@ from jiuwensymbiosis.trace_io import (
     load_trace_entries,
     load_trace_log,
     read_trace_json,
+    read_trace_json_strict,
 )
 
 
@@ -119,12 +120,17 @@ class TestLoadTraceLog:
             load_trace_log({"entries": [], "trace_log": ["x"]})
 
 
-def test_read_trace_json_strict_rejects_nan(tmp_path):
-    from jiuwensymbiosis.trace_io import read_trace_json_strict
-    path = tmp_path / 'bad.json'
-    path.write_text('{"z": NaN}', encoding='utf-8')
-    try:
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
+def test_read_trace_json_strict_rejects_nonfinite_token(tmp_path: Path, token: str):
+    path = tmp_path / "bad.json"
+    path.write_text(f'{{"z": {token}}}', encoding="utf-8")
+
+    with pytest.raises(ValueError, match=f"non-finite JSON constant: {token}"):
         read_trace_json_strict(path)
-    except ValueError:
-        return
-    raise AssertionError('expected ValueError')
+
+
+def test_read_trace_json_strict_accepts_float_marker(tmp_path: Path):
+    path = tmp_path / "marker.json"
+    path.write_text('{"__float__":"NaN"}', encoding="utf-8")
+
+    assert read_trace_json_strict(path) == {NONFINITE_FLOAT_KEY: NONFINITE_NAN}
