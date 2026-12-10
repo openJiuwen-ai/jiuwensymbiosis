@@ -110,6 +110,31 @@ class RobotObservation:
     extra: dict = field(default_factory=dict)
 
 
+def body_capabilities(env: Any) -> set[str]:
+    """Capabilities the tool gate sees: effective set, else the declared set."""
+    caps = getattr(env, "effective_capabilities", None) or getattr(env, "capabilities", None) or frozenset()
+    return set(caps)
+
+
+def describe_body(name: str, env: Any, api: Any) -> dict[str, Any]:
+    """JSON-able body summary. ``effective_capabilities`` is env ∩ api.
+
+    ``RobotSession.describe`` and the offline dual-arm session both return this
+    shape. ``name``, ``effective_capabilities``, and ``base_motion`` are the keys
+    ``build_robot_agent`` copies into its system prompt.
+    """
+    env_caps = body_capabilities(env)
+    api_caps = set(getattr(api, "capabilities", None) or ())
+    return {
+        "name": name,
+        "env": getattr(env, "name", type(env).__name__),
+        "env_capabilities": sorted(env_caps),
+        "api_capabilities": sorted(api_caps),
+        "effective_capabilities": sorted(env_caps & api_caps),
+        "base_motion": {"supports_lateral": getattr(env, "supports_lateral", None)},
+    }
+
+
 class BaseRobotEnv(ABC):
     """Robot hardware protocol — minimal common surface."""
 

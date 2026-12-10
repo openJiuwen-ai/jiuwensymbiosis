@@ -66,10 +66,9 @@ def __getattr__(name: str) -> Any:
         "build_mock_dual_arm_session": build_mock_dual_arm_session,
     }
     globals().update(exports)
-    try:
-        return exports[name]
-    except KeyError as exc:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    # ``name`` was checked against ``_DUAL_ARM_EXPORTS`` before the import.
+    # Those names are exactly the keys of ``exports``.
+    return exports[name]
 
 
 def __dir__() -> list[str]:

@@ -17,39 +17,63 @@
 
 ## 2. 内置硬件适配器矩阵
 
-| 特性 | MockArm | Piper | SO-101 | Cruzr | 离线 Mock 双臂 |
-|---|---|---|---|---|---|
-| 定位 | 内存 4-DoF 仿真臂 | AgileX Piper 6-DoF CAN 机械臂 | LeRobot SO-101 5-DoF 欠驱动机械臂 | Cruzr 移动双臂（底盘 + 升降 + 腰部） | 内存移动双臂，无 Cruzr / ROS；供规划与回归，不是已验收真机 |
-| 会话入口 | `MockArmEnv` + Mock Api/Model | `build_piper_session` | `build_so101_session` | `build_cruzr_session` | `jiuwensymbiosis.env.build_mock_dual_arm_session`：普通函数，不是带 `from_yaml` / `from_dict` 的 Builder。返回内存会话，无配置，默认未连接，需 `connect()` 或 `with`。不是 `RobotSession`。`describe()` 的 `name` / `effective_capabilities` / `base_motion` 供 `build_robot_agent` 写系统提示；`MockDualArmSession` 不是受支持的 builder 输入（没有 `globals_provider` / `attach_trace_rail`），要用于 agent 须先用 `RobotSession` 包装 env/api |
-| 笛卡尔运动 | ✅ 内存位姿 | ✅ `goto_xyzr`（工具尖端 XYZ/R，标定倾角） | ✅ XYZ + 最佳努力姿态 IK | — | — |
-| 关节运动 | — | ✅ 六关节 | ✅ 五个机械臂关节 | ✅ 双臂（named joint，弧度） | — |
-| 实时伺服 | ✅ 仿真 sink | ✅ `servo_to_tip`/`servo_to_flange`（fast path 伺服 op 驱动） | ✅ `servo_to_tip`/`servo_to_flange`（fast path 伺服 op 驱动） | — | — |
-| 移动底盘 | — | — | — | ✅ `navigate_relative`/`rotate_base`/`drive_arc`；连续 `base_servo` | ✅ `navigate_relative`/`rotate_base`（内存位姿，无连续伺服） |
-| 升降 / 腰部 | — | — | — | ✅ `set_lift_pose`/`lift_to_clearance`/`turn_waist` | ✅ `set_lift_pose`/`lift_to_clearance`/`turn_waist` |
-| 目标接近 | — | — | — | ✅ `approach_for_grasp`/`approach_for_place`（`motion.goal`） | ✅ `approach_for_grasp`/`approach_for_place`（`motion.goal`） |
-| 双臂协同 | — | — | — | ✅ `dual_arm_grasp`/`dual_arm_place`（`motion.dual_arm`） | ✅ `dual_arm_grasp`/`dual_arm_place`（`motion.dual_arm`） |
-| 平行夹爪 | ✅ 仿真状态 | ✅ 两态开合，宽度/力由配置控制 | ✅ 百分比两态，带保守接触判断 | — | — |
-| 夹板夹取 | — | — | — | ✅ `grasp.paddle`（双夹板各夹一面，接触力确认） | ✅ `grasp.paddle`（内存判定，无实测接触力） |
-| 吸盘 | ✅ `MockSuctionEnv`（仅测试；与夹爪 Mock 本体互斥） | — | — | — | — |
-| 开合屏障 | ✅ 仅 Mock 闩，不是真机机构 | — | — | — | — |
-| RGB | ✅ 合成图像 | ◐ 腕部 RealSense | ◐ 桌面 RealSense D405 | ✅ 腰部 + 头部双路 | ✅ 合成图像 |
-| 深度 | ◐ 测试场景可生成，但不声明 `vision.depth` | ◐ 相机启用时 | ◐ 相机启用时 | ✅ 腰部 RGBD | ✅ 声明 `vision.depth`，射线求交 |
-| 开放词汇检测 | ✅ 测试/仿真路径 | ◐ 相机 + 检测服务 | ◐ 相机 + 检测服务 | ◐ 相机 + 检测服务 | ✅ 按物体名匹配合成场景，不访问检测服务 |
-| 主动搜索 | — | — | — | ✅ `vision.search` + `search_target`（当前朝向检查头/腰相机并报方位） | ✅ `vision.search` + `search_target` |
-| 相机安装模型 | 合成场景 | eye-in-hand | eye-to-hand | eye-to-hand（腰部 + 头部随动） | 合成前视 RGB-D，装在底盘上 |
-| 手眼变换 | 测试几何 | `T_base_flange(live) @ T_flange_cam` | 固定 `T_base_cam` | 实时 `T_base_cam`（TF 查找，静态标定回退；头部按关节实时算） | 测试几何 |
-| 可达性（URDF） | — | — | — | ✅ `planning.reachability`（双臂 + 自适应升降判据） | — |
-| HTTP 检测服务 | — | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` | — |
-| 本地托管检测子进程（sidecar） | — | ◐ 仅 `mode: local` | ◐ 仅 `mode: local` | ◐ 仅 `mode: local` | — |
-| 主要可选依赖 | `dev`（测试） | `piper`；HTTP 客户端 `remote`；RealSense `camera` | Python 3.12 + `so101`；HTTP 客户端 `remote`；RealSense `camera` | `cruzr`；HTTP 客户端 `remote`；运行时需 source ROS 工作区 | 核心安装即可 |
-| 配置目录 | 测试或示例内构造 | `configs/piper/` | `configs/so101/` | `configs/cruzr/` | 代码构造，无 YAML 适配器 |
+| 特性 | MockArm | Piper | SO-101 | Cruzr |
+|---|---|---|---|---|
+| 定位 | 内存 4-DoF 仿真臂 | AgileX Piper 6-DoF CAN 机械臂 | LeRobot SO-101 5-DoF 欠驱动机械臂 | Cruzr 移动双臂（底盘 + 升降 + 腰部） |
+| 会话入口 | `MockArmEnv` + Mock Api/Model | `build_piper_session` | `build_so101_session` | `build_cruzr_session` |
+| 笛卡尔运动 | ✅ 内存位姿 | ✅ `goto_xyzr`（工具尖端 XYZ/R，标定倾角） | ✅ XYZ + 最佳努力姿态 IK | — |
+| 关节运动 | — | ✅ 六关节 | ✅ 五个机械臂关节 | ✅ 双臂（named joint，弧度） |
+| 实时伺服 | ✅ 仿真 sink | ✅ `servo_to_tip`/`servo_to_flange`（fast path 伺服 op 驱动） | ✅ `servo_to_tip`/`servo_to_flange`（fast path 伺服 op 驱动） | — |
+| 移动底盘 | — | — | — | ✅ `navigate_relative`/`rotate_base`/`drive_arc`；连续 `base_servo` |
+| 升降 / 腰部 | — | — | — | ✅ `set_lift_pose`/`lift_to_clearance`/`turn_waist` |
+| 目标接近 | — | — | — | ✅ `approach_for_grasp`/`approach_for_place`（`motion.goal`） |
+| 双臂协同 | — | — | — | ✅ `dual_arm_grasp`/`dual_arm_place`（`motion.dual_arm`） |
+| 平行夹爪 | ✅ 仿真状态 | ✅ 两态开合，宽度/力由配置控制 | ✅ 百分比两态，带保守接触判断 | — |
+| 夹板夹取 | — | — | — | ✅ `grasp.paddle`（双夹板各夹一面，接触力确认） |
+| 吸盘 | ✅ `MockSuctionEnv`（仅测试；与夹爪 Mock 本体互斥） | — | — | — |
+| 开合屏障 | ✅ 仅 Mock 闩，不是真机机构 | — | — | — |
+| RGB | ✅ 合成图像 | ◐ 腕部 RealSense | ◐ 桌面 RealSense D405 | ✅ 腰部 + 头部双路 |
+| 深度 | ◐ 测试场景可生成，但不声明 `vision.depth` | ◐ 相机启用时 | ◐ 相机启用时 | ✅ 腰部 RGBD |
+| 开放词汇检测 | ✅ 测试/仿真路径 | ◐ 相机 + 检测服务 | ◐ 相机 + 检测服务 | ◐ 相机 + 检测服务 |
+| 主动搜索 | — | — | — | ✅ `vision.search` + `search_target`（当前朝向检查头/腰相机并报方位） |
+| 相机安装模型 | 合成场景 | eye-in-hand | eye-to-hand | eye-to-hand（腰部 + 头部随动） |
+| 手眼变换 | 测试几何 | `T_base_flange(live) @ T_flange_cam` | 固定 `T_base_cam` | 实时 `T_base_cam`（TF 查找，静态标定回退；头部按关节实时算） |
+| 可达性（URDF） | — | — | — | ✅ `planning.reachability`（双臂 + 自适应升降判据） |
+| HTTP 检测服务 | — | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` |
+| 本地托管检测子进程（sidecar） | — | ◐ 仅 `mode: local` | ◐ 仅 `mode: local` | ◐ 仅 `mode: local` |
+| 主要可选依赖 | `dev`（测试） | `piper`；HTTP 客户端 `remote`；RealSense `camera` | Python 3.12 + `so101`；HTTP 客户端 `remote`；RealSense `camera` | `cruzr`；HTTP 客户端 `remote`；运行时需 source ROS 工作区 |
+| 配置目录 | 测试或示例内构造 | `configs/piper/` | `configs/so101/` | `configs/cruzr/` |
+
+### 2.1 离线 Mock 双臂（不是硬件适配器）
+
+`jiuwensymbiosis.env.mock_dual_arm` 是内存中的移动双臂，不是硬件适配器，所以不出现在上面的硬件矩阵里。
+`MockArmEnv` 是另一套内存机械臂。从 `jiuwensymbiosis.env` 导入的 `build_mock_dual_arm_session` 是普通函数，
+不是带 `from_yaml` / `from_dict` 的 Builder。它返回无配置的内存会话，默认未连接，需 `connect()` 或 `with`；
+未连接时运动和感知会报错。`MockDualArmSession` 不是受支持的 builder 输入（没有 `globals_provider` /
+`attach_trace_rail`）。要用于 agent 须写成 `RobotSession(env, api, name="mock_dual_arm")`。
+省略 `name` 时默认为 `"robot"`。`describe()` 仍提供 `name`、`effective_capabilities` 和 `base_motion`，
+供系统提示使用。`jiuwensymbiosis-actions --mock-dual-arm` 列出动作契约，不能和 `--config` 或
+`--vocabulary` 一起用。这不是已经验收过的真机，Cruzr 列的含义不变。
+
+| 特性 | 离线 Mock 双臂 |
+|---|---|
+| 定位 | 内存移动双臂，无 Cruzr / ROS；供规划与回归 |
+| 会话入口 | `build_mock_dual_arm_session`；包装为 `RobotSession(env, api, name="mock_dual_arm")` |
+| 移动底盘 | ✅ `navigate_relative` / `rotate_base` / `drive_arc`（内存位姿，无连续伺服） |
+| 升降 / 腰部 | ✅ `set_lift_pose` / `lift_to_clearance` / `turn_waist` |
+| 目标接近 | ✅ `approach_for_grasp` / `approach_for_place`（`motion.goal`） |
+| 双臂协同 | ✅ `dual_arm_grasp` / `dual_arm_place`（`motion.dual_arm`） |
+| 夹板夹取 | ✅ `grasp.paddle`（内存判定，无实测接触力） |
+| RGB / 深度 | ✅ 合成前视 RGB-D，装在底盘上；声明 `vision.depth`（射线求交）。按物体名匹配时，图像必须是当前视角 |
+| 主动搜索 | ✅ `vision.search` + `search_target` |
+| 配置 | 代码构造，无 YAML 适配器。核心安装即可 |
 
 视觉条件有一处实现差异：
 
 - Piper Env 的类级能力包含视觉，`camera_serial` 未配置时不会创建相机；运行视觉任务仍必须提供相机、标定和检测服务。
 - SO-101 根据 `camera_serial` 生成实例能力；未配置相机时不会声明视觉能力，已连接 Driver 若报告相机不可用还会进一步收窄能力。配置了相机但启动失败时，连接按 fail-closed 处理。
 - Cruzr 声明腰部 + 头部双路相机与深度；与其他正式适配器共用 `detector.mode` 和 HTTP 客户端。
-- 离线 Mock 双臂用合成前视 RGB-D 覆盖 `vision.depth` / `vision.detection` / `vision.search`，不声明 `vision.camera`，也不接 HTTP 检测。它能跑 `motion.base` / `motion.lift` / `motion.waist` / `motion.goal` / `motion.dual_arm` / `grasp.paddle`，给没有 Cruzr 和 ROS 时的规划、回归用。从 `jiuwensymbiosis.env` 导入该函数。`jiuwensymbiosis-actions --mock-dual-arm` 列出动作契约，不能和 `--config` 或 `--vocabulary` 一起用。这不是已经验收过的真机适配器，Cruzr 列的含义不变。
+- 离线 Mock 双臂见上文 2.1，不是硬件矩阵的一列。它用合成前视 RGB-D 覆盖 `vision.depth` / `vision.detection` / `vision.search`，`motion.base` 含 `drive_arc`。它不声明 `vision.camera`，也不接 HTTP 检测。
 
 三个适配器的检测配置缺省为 `disabled`。`local` 表示由 Session 管理的本地托管子进程
 （sidecar）；`remote` 表示外部管理的 HTTP 推理服务，包含独立运行在 `localhost` 的服务。

@@ -329,10 +329,14 @@ def actions_main() -> int:
             if args.config:
                 logger.error("--mock-dual-arm does not take --config; it builds the offline body directly")
                 return 1
-            from jiuwensymbiosis.env.mock_dual_arm import build_mock_dual_arm_session
+            try:
+                from jiuwensymbiosis.env import build_mock_dual_arm_session
 
-            session = build_mock_dual_arm_session()
-            contracts = introspect.action_contracts(session)
+                session = build_mock_dual_arm_session()
+                contracts = introspect.action_contracts(session)
+            except Exception as exc:  # noqa: BLE001 - a broken offline body is a user error, not a crash
+                logger.error("could not list offline dual-arm actions: %s", exc)
+                return 1
             introspect.emit(contracts, introspect.render_actions(contracts), as_json=args.json, stream=out)
             return 0
         if args.vocabulary:

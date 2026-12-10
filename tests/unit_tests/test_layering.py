@@ -37,14 +37,29 @@ _MOCK_DUAL_ARM_MODULE = f"{_ENV_PACKAGE}.mock_dual_arm"
 _FORBIDDEN_ENV_ROOTS = frozenset({"api", "adapters", "agent"})
 
 
+def _lazy_module_name(name: object, row: object) -> str | None:
+    """Module of one ``(module, attr)`` lazy row. A bad row is skipped."""
+    if not isinstance(name, str) or not name:
+        return None
+    if not isinstance(row, tuple) or len(row) != 2:
+        return None
+    module_name, attr = row
+    if not isinstance(module_name, str) or not module_name:
+        return None
+    if not isinstance(attr, str) or not attr:
+        return None
+    return module_name
+
+
 def _root_lazy_modules() -> dict[str, str]:
     raw = getattr(jiuwensymbiosis, "_LAZY_ATTRIBUTES", {})
     mapped: dict[str, str] = {}
     if not isinstance(raw, dict):
         return mapped
     for name, row in raw.items():
-        if isinstance(row, tuple) and len(row) >= 1 and isinstance(row[0], str):
-            mapped[str(name)] = row[0]
+        module_name = _lazy_module_name(name, row)
+        if module_name:
+            mapped[str(name)] = module_name
     return mapped
 
 
@@ -112,11 +127,40 @@ def _string_constant(node: ast.AST) -> str | None:
     return None
 
 
-def _dynamic_import_aliases(tree: ast.AST) -> tuple[set[str], set[str]]:
+def _is_type_checking_guard(test: ast.AST) -> bool:
+    """True for ``TYPE_CHECKING`` or ``typing.TYPE_CHECKING`` only.
+
+    Any other attribute named ``TYPE_CHECKING`` is a runtime check and stays visible.
+    """
+    if isinstance(test, ast.Name):
+        return test.id == "TYPE_CHECKING"
+    if isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING":
+        return isinstance(test.value, ast.Name) and test.value.id == "typing"
+    return False
+
+
+def _runtime_nodes(tree: ast.AST) -> list[ast.AST]:
+    """Nodes that execute. A ``TYPE_CHECKING`` body is omitted; its else branch is kept."""
+    found: list[ast.AST] = []
+
+    def visit(node: ast.AST) -> None:
+        if isinstance(node, ast.If) and _is_type_checking_guard(node.test):
+            for statement in node.orelse:
+                visit(statement)
+            return
+        found.append(node)
+        for child in ast.iter_child_nodes(node):
+            visit(child)
+
+    visit(tree)
+    return found
+
+
+def _dynamic_import_aliases(nodes: list[ast.AST]) -> tuple[set[str], set[str]]:
     """Names bound to the importlib module, and names bound to import_module or __import__."""
     modules = {"importlib"}
     functions = {"__import__"}
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name == "importlib" or alias.name.startswith("importlib."):
@@ -132,10 +176,10 @@ def _dynamic_import_aliases(tree: ast.AST) -> tuple[set[str], set[str]]:
     return modules, functions
 
 
-def _literal_dynamic_imports(tree: ast.AST) -> set[str]:
-    modules, functions = _dynamic_import_aliases(tree)
+def _literal_dynamic_imports(nodes: list[ast.AST]) -> set[str]:
+    modules, functions = _dynamic_import_aliases(nodes)
     found: set[str] = set()
-    for node in ast.walk(tree):
+    for node in nodes:
         if not isinstance(node, ast.Call):
             continue
         func = node.func
@@ -166,15 +210,16 @@ def _literal_dynamic_imports(tree: ast.AST) -> set[str]:
 def _imported_modules(path: Path, *, module: str | None = None, is_package: bool = False) -> set[str]:
     """Module names imported in ``path``, including relative and literal dynamic imports."""
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    nodes = _runtime_nodes(tree)
     if module is None:
         module, is_package = _module_name(path, _REPO_ROOT)
     names: set[str] = set()
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             names.update(_resolve_import_from(node, module=module, is_package=is_package))
-    names.update(_literal_dynamic_imports(tree))
+    names.update(_literal_dynamic_imports(nodes))
     return names
 
 
@@ -182,9 +227,14 @@ def _under(module: str, prefix: str) -> bool:
     return module == prefix or module.startswith(f"{prefix}.")
 
 
+def _api_import_allowed(module: str) -> bool:
+    """Only the offline dual-arm module may import api. The file name is not enough."""
+    return module == _MOCK_DUAL_ARM_MODULE
+
+
 def _env_boundary_offenders(path: Path, imported: set[str]) -> list[str]:
     module, _ = _module_name(path, _REPO_ROOT)
-    allow_api = module == _MOCK_DUAL_ARM_MODULE
+    allow_api = _api_import_allowed(module)
     allow_dual_arm = module in {_MOCK_DUAL_ARM_MODULE, _ENV_PACKAGE}
     offenders: list[str] = []
     for name in sorted(imported):
@@ -243,24 +293,71 @@ def test_env_import_boundary_fails_when_no_python_file_is_scanned(tmp_path: Path
 
 
 @pytest.mark.parametrize(
-    "source",
+    ("source", "expected"),
     [
-        "import importlib\nimportlib.import_module('jiuwensymbiosis.api')\n",
-        "from importlib import import_module\nimport_module('jiuwensymbiosis.adapters')\n",
-        "__import__('jiuwensymbiosis.agent')\n",
-        "import builtins\nbuiltins.__import__('jiuwensymbiosis.api.base')\n",
-        "from ..api import defaults\n",
+        ("import importlib\nimportlib.import_module('jiuwensymbiosis.api')\n", "jiuwensymbiosis.api"),
+        (
+            "from importlib import import_module\nimport_module('jiuwensymbiosis.adapters')\n",
+            "jiuwensymbiosis.adapters",
+        ),
+        ("__import__('jiuwensymbiosis.agent')\n", "jiuwensymbiosis.agent"),
+        ("import builtins\nbuiltins.__import__('jiuwensymbiosis.api.base')\n", "jiuwensymbiosis.api"),
+        ("from ..api import defaults\n", "jiuwensymbiosis.api"),
+        ("from jiuwensymbiosis import *\n", "jiuwensymbiosis.api"),
+        ("from . import *\n", "jiuwensymbiosis.env.mock_dual_arm"),
     ],
 )
-def test_imported_modules_sees_relative_and_literal_dynamic_imports(tmp_path: Path, source: str) -> None:
+def test_imported_modules_sees_relative_star_and_literal_dynamic_imports(
+    tmp_path: Path, source: str, expected: str
+) -> None:
     path = tmp_path / "sample.py"
     path.write_text(source, encoding="utf-8")
     imported = _imported_modules(path, module="jiuwensymbiosis.env.mock", is_package=False)
-    assert any(
-        _under(name, prefix)
-        for name in imported
-        for prefix in ("jiuwensymbiosis.api", "jiuwensymbiosis.adapters", "jiuwensymbiosis.agent")
-    ), imported
+    assert any(name == expected or _under(name, expected) for name in imported), imported
+
+
+def test_type_checking_import_is_not_a_runtime_boundary(tmp_path: Path) -> None:
+    source = "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from jiuwensymbiosis.api import defaults\n"
+    path = tmp_path / "sample.py"
+    path.write_text(source, encoding="utf-8")
+    imported = _imported_modules(path, module="jiuwensymbiosis.env.base", is_package=False)
+    assert not any(_under(name, "jiuwensymbiosis.api") for name in imported), imported
+
+
+def test_else_of_type_checking_is_still_a_runtime_import(tmp_path: Path) -> None:
+    source = (
+        "from typing import TYPE_CHECKING\n"
+        "if TYPE_CHECKING:\n"
+        "    pass\n"
+        "else:\n"
+        "    from jiuwensymbiosis.api import defaults\n"
+    )
+    path = tmp_path / "sample.py"
+    path.write_text(source, encoding="utf-8")
+    imported = _imported_modules(path, module="jiuwensymbiosis.env.base", is_package=False)
+    assert any(_under(name, "jiuwensymbiosis.api") for name in imported), imported
+
+
+def test_api_import_is_allowed_only_for_the_offline_module() -> None:
+    assert _api_import_allowed("jiuwensymbiosis.env.mock_dual_arm")
+    assert not _api_import_allowed("jiuwensymbiosis.env.nested.mock_dual_arm")
+    assert not _api_import_allowed("jiuwensymbiosis.env.mock_dual_arm_extra")
+
+
+def test_lazy_module_reader_skips_a_bad_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        jiuwensymbiosis,
+        "_LAZY_ATTRIBUTES",
+        {
+            "Ok": ("jiuwensymbiosis.api.base", "Ok"),
+            "Bad": "not-a-pair",
+            "Short": ("only-module",),
+            "Empty": ("", "attr"),
+            1: ("jiuwensymbiosis.api", "x"),
+        },
+        raising=False,
+    )
+    assert _root_lazy_modules() == {"Ok": "jiuwensymbiosis.api.base"}
 
 
 def test_importing_env_package_does_not_load_api_or_dual_arm() -> None:

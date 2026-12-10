@@ -17,39 +17,68 @@ Support means that a code path and interface exist; it does not certify every ro
 
 ## 2. Built-in hardware adapter matrix
 
-| Feature | MockArm | Piper | SO-101 | Cruzr | Offline Mock dual-arm |
-|---|---|---|---|---|---|
-| Positioning | In-memory 4-DoF simulated arm | AgileX Piper 6-DoF CAN arm | LeRobot SO-101 underactuated 5-DoF arm | Cruzr mobile dual-arm (base + lift + waist) | In-memory mobile dual-arm, no Cruzr / ROS; for planning and regression, not an accepted real robot |
-| Session entry | `MockArmEnv` + Mock Api/Model | `build_piper_session` | `build_so101_session` | `build_cruzr_session` | `jiuwensymbiosis.env.build_mock_dual_arm_session`: a plain function, not a Builder (`from_yaml` / `from_dict`). Returns an in-memory session, no config, disconnected until `connect()` or `with`. Not a `RobotSession`. `describe()` `name` / `effective_capabilities` / `base_motion` feed the `build_robot_agent` system prompt, but `MockDualArmSession` is not a supported builder input (no `globals_provider` / `attach_trace_rail`); wrap the env and api in `RobotSession` before an agent uses them |
-| Cartesian motion | ✅ In-memory pose | ✅ `goto_xyzr` (tool-tip XYZ/R, calibrated tilt) | ✅ XYZ plus best-effort orientation IK | — | — |
-| Joint motion | — | ✅ Six joints | ✅ Five arm joints | ✅ Dual arms (named joint, radians) | — |
-| Real-time servo | ✅ Simulated sink | ✅ `servo_to_tip`/`servo_to_flange` (driven by fast-path servo ops) | ✅ `servo_to_tip`/`servo_to_flange` (driven by fast-path servo ops) | — | — |
-| Mobile base | — | — | — | ✅ `navigate_relative`/`rotate_base`/`drive_arc`; continuous `base_servo` | ✅ `navigate_relative`/`rotate_base` (in-memory pose, no continuous servo) |
-| Lift / waist | — | — | — | ✅ `set_lift_pose`/`lift_to_clearance`/`turn_waist` | ✅ `set_lift_pose`/`lift_to_clearance`/`turn_waist` |
-| Target approach | — | — | — | ✅ `approach_for_grasp`/`approach_for_place` (`motion.goal`) | ✅ `approach_for_grasp`/`approach_for_place` (`motion.goal`) |
-| Dual-arm coordination | — | — | — | ✅ `dual_arm_grasp`/`dual_arm_place` (`motion.dual_arm`) | ✅ `dual_arm_grasp`/`dual_arm_place` (`motion.dual_arm`) |
-| Parallel gripper | ✅ Simulated state | ✅ Two-state operation with configured width/effort | ✅ Two-state percentage control with conservative contact detection | — | — |
-| Paddle grasp | — | — | — | ✅ `grasp.paddle` (two plates clamp a face each; force-confirmed) | ✅ `grasp.paddle` (in-memory decision, no measured contact force) |
-| Suction | ✅ `MockSuctionEnv` (tests-only; mutually exclusive with the gripper mock body) | — | — | — | — |
-| Barrier open/close | ✅ Mock latch only (not hardware) | — | — | — | — |
-| RGB | ✅ Synthetic image | ◐ Wrist RealSense | ◐ Desktop RealSense D405 | ✅ Waist + head, dual cameras | ✅ Synthetic image |
-| Depth | ◐ Test scenes can provide it, but `vision.depth` is not advertised | ◐ With camera enabled | ◐ With camera enabled | ✅ Waist RGBD | ✅ Declares `vision.depth`; ray-cast |
-| Open-vocabulary detection | ✅ Test/simulation path | ◐ Camera plus detector service | ◐ Camera plus detector service | ◐ Camera plus detector service | ✅ Name match on the synthetic scene; no detector service |
-| Active search | — | — | — | ✅ `vision.search` + `search_target` (check head/waist cameras at the current heading and report bearing) | ✅ `vision.search` + `search_target` |
-| Camera mounting | Synthetic scene | Eye-in-hand | Eye-to-hand | Eye-to-hand (waist + moving head) | Synthetic forward RGB-D fixed to the base |
-| Hand-eye transform | Test geometry | `T_base_flange(live) @ T_flange_cam` | Fixed `T_base_cam` | Live `T_base_cam` (TF lookup with static-calibration fallback; head computed from live joints) | Test geometry |
-| Reachability (URDF) | — | — | — | ✅ `planning.reachability` (dual-arm + adaptive-lift judge) | — |
-| HTTP detector service | — | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` | — |
-| Owned local detector subprocess (sidecar) | — | ◐ Only `mode: local` | ◐ Only `mode: local` | ◐ Only `mode: local` | — |
-| Main optional dependency | `dev` for tests | `piper`; HTTP client `remote`; RealSense `camera` | Python 3.12 + `so101`; HTTP client `remote`; RealSense `camera` | `cruzr`; HTTP client `remote`; source the ROS workspace at runtime | Core install |
-| Configuration directory | Tests or examples | `configs/piper/` | `configs/so101/` | `configs/cruzr/` | Constructed in code; no YAML adapter |
+| Feature | MockArm | Piper | SO-101 | Cruzr |
+|---|---|---|---|---|
+| Positioning | In-memory 4-DoF simulated arm | AgileX Piper 6-DoF CAN arm | LeRobot SO-101 underactuated 5-DoF arm | Cruzr mobile dual-arm (base + lift + waist) |
+| Session entry | `MockArmEnv` + Mock Api/Model | `build_piper_session` | `build_so101_session` | `build_cruzr_session` |
+| Cartesian motion | ✅ In-memory pose | ✅ `goto_xyzr` (tool-tip XYZ/R, calibrated tilt) | ✅ XYZ plus best-effort orientation IK | — |
+| Joint motion | — | ✅ Six joints | ✅ Five arm joints | ✅ Dual arms (named joint, radians) |
+| Real-time servo | ✅ Simulated sink | ✅ `servo_to_tip`/`servo_to_flange` (driven by fast-path servo ops) | ✅ `servo_to_tip`/`servo_to_flange` (driven by fast-path servo ops) | — |
+| Mobile base | — | — | — | ✅ `navigate_relative`/`rotate_base`/`drive_arc`; continuous `base_servo` |
+| Lift / waist | — | — | — | ✅ `set_lift_pose`/`lift_to_clearance`/`turn_waist` |
+| Target approach | — | — | — | ✅ `approach_for_grasp`/`approach_for_place` (`motion.goal`) |
+| Dual-arm coordination | — | — | — | ✅ `dual_arm_grasp`/`dual_arm_place` (`motion.dual_arm`) |
+| Parallel gripper | ✅ Simulated state | ✅ Two-state operation with configured width/effort | ✅ Two-state percentage control with conservative contact detection | — |
+| Paddle grasp | — | — | — | ✅ `grasp.paddle` (two plates clamp a face each; force-confirmed) |
+| Suction | ✅ `MockSuctionEnv` (tests-only; mutually exclusive with the gripper mock body) | — | — | — |
+| Barrier open/close | ✅ Mock latch only (not hardware) | — | — | — |
+| RGB | ✅ Synthetic image | ◐ Wrist RealSense | ◐ Desktop RealSense D405 | ✅ Waist + head, dual cameras |
+| Depth | ◐ Test scenes can provide it, but `vision.depth` is not advertised | ◐ With camera enabled | ◐ With camera enabled | ✅ Waist RGBD |
+| Open-vocabulary detection | ✅ Test/simulation path | ◐ Camera plus detector service | ◐ Camera plus detector service | ◐ Camera plus detector service |
+| Active search | — | — | — | ✅ `vision.search` + `search_target` (check head/waist cameras at the current heading and report bearing) |
+| Camera mounting | Synthetic scene | Eye-in-hand | Eye-to-hand | Eye-to-hand (waist + moving head) |
+| Hand-eye transform | Test geometry | `T_base_flange(live) @ T_flange_cam` | Fixed `T_base_cam` | Live `T_base_cam` (TF lookup with static-calibration fallback; head computed from live joints) |
+| Reachability (URDF) | — | — | — | ✅ `planning.reachability` (dual-arm + adaptive-lift judge) |
+| HTTP detector service | — | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` |
+| Owned local detector subprocess (sidecar) | — | ◐ Only `mode: local` | ◐ Only `mode: local` | ◐ Only `mode: local` |
+| Main optional dependency | `dev` for tests | `piper`; HTTP client `remote`; RealSense `camera` | Python 3.12 + `so101`; HTTP client `remote`; RealSense `camera` | `cruzr`; HTTP client `remote`; source the ROS workspace at runtime |
+| Configuration directory | Tests or examples | `configs/piper/` | `configs/so101/` | `configs/cruzr/` |
+
+### 2.1 Offline mock dual-arm (not a hardware adapter)
+
+`jiuwensymbiosis.env.mock_dual_arm` is an in-memory mobile dual-arm. It is not a
+hardware adapter, so it is not a column of the matrix above. `MockArmEnv` is the
+separate in-memory arm. `build_mock_dual_arm_session`, imported from
+`jiuwensymbiosis.env`, is a plain function, not a Builder (`from_yaml` /
+`from_dict`). It returns an in-memory session with no config, disconnected until
+`connect()` or `with`. Motion and sensing raise until then. `MockDualArmSession`
+is not a supported builder input (no `globals_provider` / `attach_trace_rail`).
+Wrap the pieces as `RobotSession(env, api, name="mock_dual_arm")` before an agent
+uses them. Omitting `name` leaves the default `"robot"`. `describe()` still
+reports `name`, `effective_capabilities`, and `base_motion` for the system prompt.
+`jiuwensymbiosis-actions --mock-dual-arm` lists action contracts and cannot be
+combined with `--config` or `--vocabulary`. This is not an accepted real robot,
+and the Cruzr column is unchanged.
+
+| Feature | Offline mock dual-arm |
+|---|---|
+| Positioning | In-memory mobile dual-arm, no Cruzr / ROS; for planning and regression |
+| Session entry | `build_mock_dual_arm_session`; wrap as `RobotSession(env, api, name="mock_dual_arm")` |
+| Mobile base | ✅ `navigate_relative` / `rotate_base` / `drive_arc` (in-memory pose, no continuous servo) |
+| Lift / waist | ✅ `set_lift_pose` / `lift_to_clearance` / `turn_waist` |
+| Target approach | ✅ `approach_for_grasp` / `approach_for_place` (`motion.goal`) |
+| Dual-arm coordination | ✅ `dual_arm_grasp` / `dual_arm_place` (`motion.dual_arm`) |
+| Paddle grasp | ✅ `grasp.paddle` (in-memory decision, no measured contact force) |
+| RGB / depth | ✅ Synthetic forward RGB-D on the base; declares `vision.depth` (ray-cast). Name-match detection requires the current view |
+| Active search | ✅ `vision.search` + `search_target` |
+| Configuration | Constructed in code; no YAML adapter. Core install |
 
 Visual capability activation differs:
 
 - Piper's class-level capability set includes vision. With no `camera_serial`, no camera is created; a visual task still requires camera hardware, calibration, and a detector.
 - SO-101 derives instance capabilities from `camera_serial`. With no configured camera it does not advertise vision, and a connected Driver can narrow capabilities further when it reports no camera. A configured camera that fails to start makes connection fail closed.
 - Cruzr declares waist + head cameras and depth and shares `detector.mode` and the HTTP client with the other official adapters.
-- The offline mock dual-arm covers `vision.depth` / `vision.detection` / `vision.search` with a synthetic forward RGB-D camera. It does not declare `vision.camera` and does not call an HTTP detector. It can run `motion.base` / `motion.lift` / `motion.waist` / `motion.goal` / `motion.dual_arm` / `grasp.paddle` for planning and regression when Cruzr and ROS are absent. Import the function from `jiuwensymbiosis.env`. `jiuwensymbiosis-actions --mock-dual-arm` lists its action contracts and cannot be combined with `--config` or `--vocabulary`. This is not an accepted real-robot adapter, and the Cruzr column is unchanged.
+- The offline mock dual-arm is §2.1, not a column of the hardware matrix. It covers `vision.depth` / `vision.detection` / `vision.search` with a synthetic forward RGB-D camera, and `motion.base` includes `drive_arc`. It does not declare `vision.camera` and does not call an HTTP detector.
 
 Detector configuration defaults to `disabled` for all three adapters. `local` means
 an owned local subprocess (sidecar) managed by Session. `remote` means an externally

@@ -162,11 +162,12 @@ Tool Layer        build_robot_tools(api) | RobotControlTool(api) | InProcessCode
 Skill Layer       SKILL.md docs (visual_pick, visual_place, transport) — SkillUseRail (tool path) / plan_task (fast path)
 API Layer         ActionSpec vocabulary (api/actions.py) + mixins implementing it (@implements)
 Env Layer         BaseRobotEnv — the hardware contract (connect/disconnect/observe).
-                  Also one hardware-free offline body: env/mock_dual_arm.py.
+                  Also the hardware-free mobile dual-arm body: env/mock_dual_arm.py.
+                  MockArmEnv is the separate in-memory arm.
 Hardware Layer    XxxDriver — adapter author's main work (serial/CAN/socket)
 ```
 
-`env/` remains the hardware contract (`BaseRobotEnv`, driver protocols). This repository also allows a hardware-free offline body to live there. The only one is `env/mock_dual_arm.py`. That module depends on the env base classes and on `api` (the action vocabulary and `BaseRobotApi`). The reverse dependency stops at this module: `mock_dual_arm.py` may import `api`, and no other `env` module may. No `env` module, including `mock_dual_arm.py`, may import an adapter or `agent`. `build_mock_dual_arm_session` in `jiuwensymbiosis.env` is a plain function, not a Builder with `from_yaml` / `from_dict`. It returns an in-memory session with no config. The session is disconnected until `connect()` or `with`. `MockDualArmSession` is not `RobotSession`. `describe()` supplies `name`, `effective_capabilities`, and `base_motion` for the `build_robot_agent` system prompt, but `MockDualArmSession` is not a supported builder input (no `globals_provider` or `attach_trace_rail`). Wrap the env and api in `RobotSession` before an agent uses them.
+`env/` remains the hardware contract (`BaseRobotEnv`, driver protocols). `MockArmEnv` is the in-memory arm used by `--mock`. The hardware-free mobile dual-arm body is `env/mock_dual_arm.py`. That module depends on the env base classes, on `api` (the action vocabulary and `BaseRobotApi`), on `perception.frame` (`CameraFrame`), and on `utils.geometry` (`make_transform`). The reverse dependency stops at this module: `mock_dual_arm.py` may import `api`, and no other `env` module may. No `env` module, including `mock_dual_arm.py`, may import an adapter or `agent`. `build_mock_dual_arm_session` in `jiuwensymbiosis.env` is a plain function, not a Builder with `from_yaml` / `from_dict`. It returns an in-memory session with no config. The session is disconnected until `connect()` or `with`; motion and sensing before that raise. `MockDualArmSession` is not `RobotSession`. `describe()` supplies `name`, `effective_capabilities`, and `base_motion`, which `build_robot_agent` reads from a `RobotSession`. `MockDualArmSession` is not a supported builder input (no `globals_provider` or `attach_trace_rail`). Wrap the pieces as `RobotSession(env, api, name="mock_dual_arm")` before an agent uses them.
 
 ### Key Architectural Patterns
 
@@ -356,7 +357,9 @@ jiuwensymbiosis/          # Main package
                           #   decorators.py (ActionSpec + ToolMeta), @implements,
                           #   defaults.py (generic forwarders), reachability.py (planning-time judge),
                           #   state.py (state vocabulary), memory.py (ExecutionMemory), world_state.py
-  env/                    # BaseRobotEnv, MockArmEnv, MockDualArmEnv (offline mobile dual-arm),
+  env/                    # BaseRobotEnv, MockArmEnv,
+                          #   MockDualArmEnv, MockDualArmApi, MockDualArmSession,
+                          #   build_mock_dual_arm_session (offline mobile dual-arm),
                           #   KNOWN_CAPABILITIES, protocol.py (driver Protocols)
   tools/                  # build_robot_tools, RobotControlTool, InProcessCodeTool
   rails/                  # SafetyRail, RecoveryRail, VisualFeedbackRail, DiagnosisRail

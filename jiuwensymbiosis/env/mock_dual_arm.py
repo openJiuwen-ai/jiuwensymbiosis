@@ -37,6 +37,7 @@ from jiuwensymbiosis.api.actions import (
     ANALYZE_SCENE,
     APPROACH_FOR_GRASP,
     APPROACH_FOR_PLACE,
+    DRIVE_ARC,
     DUAL_ARM_GRASP,
     DUAL_ARM_PLACE,
     LIFT_TO_CLEARANCE,
@@ -50,7 +51,7 @@ from jiuwensymbiosis.api.actions import (
     implements,
 )
 from jiuwensymbiosis.api.base import BaseRobotApi
-from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
+from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation, describe_body
 from jiuwensymbiosis.perception.frame import CameraFrame
 from jiuwensymbiosis.utils.geometry import make_transform
 
@@ -83,6 +84,13 @@ def _rot_z(yaw: float) -> np.ndarray:
 def _rot_y(pitch: float) -> np.ndarray:
     c, s = math.cos(pitch), math.sin(pitch)
     return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float64)
+
+
+def _given_record(value: dict | None, cached: Any) -> Any:
+    """A caller-supplied record. An empty dict is absence, so the cache is used."""
+    if isinstance(value, dict) and len(value) > 0:
+        return value
+    return cached
 
 
 class MockDualArmEnv(BaseRobotEnv):
@@ -140,12 +148,21 @@ class MockDualArmEnv(BaseRobotEnv):
     # --- lifecycle ---
 
     def connect(self) -> None:
+        """Mark this in-memory body live. A second call leaves it live."""
         self._connected = True
 
     def disconnect(self) -> None:
+        """Mark this in-memory body offline. A second call leaves it offline."""
         self._connected = False
 
+    def _require_connected(self) -> None:
+        """Motion and sensing are refused until ``connect``."""
+        if self._connected:
+            return
+        raise RuntimeError("mock_dual_arm is disconnected; call connect() before using it")
+
     def get_observation(self) -> RobotObservation:
+        self._require_connected()
         return RobotObservation(
             pose={"x": float(self.base_xy_mm[0]), "y": float(self.base_xy_mm[1]), "yaw": self.base_yaw_rad},
             joints=[self.waist_rad],
@@ -163,6 +180,7 @@ class MockDualArmEnv(BaseRobotEnv):
 
         the order the approach planner assumes ("face the object, then advance").
         """
+        self._require_connected()
         self.base_yaw_rad += float(dyaw_rad)
         dx_mm, dy_mm = float(dx_m) * 1000.0, float(dy_m) * 1000.0
         self.base_xy_mm += (_rot_z(self.base_yaw_rad) @ np.array([dx_mm, dy_mm, 0.0]))[:2]
@@ -172,6 +190,7 @@ class MockDualArmEnv(BaseRobotEnv):
 
     def navigate_arc(self, radius_m: float, dyaw_rad: float) -> dict:
         """One constant-curvature arc; the turn centre sits on the side ``dyaw_rad`` points to."""
+        self._require_connected()
         side = 1.0 if dyaw_rad >= 0 else -1.0
         r_mm, theta = abs(float(radius_m)) * 1000.0, float(dyaw_rad)
         chord = np.array([side * r_mm * math.sin(theta), side * r_mm * (1.0 - math.cos(theta)), 0.0])
@@ -182,26 +201,38 @@ class MockDualArmEnv(BaseRobotEnv):
         return move
 
     def set_lifter(self, q_lifter: dict) -> dict:
+        self._require_connected()
         self.lifter_q = dict(q_lifter)
         return {"ok": True, "q_lifter": dict(self.lifter_q)}
 
     def turn_waist(self, delta_rad: float) -> dict:
+        self._require_connected()
         self.waist_rad += float(delta_rad)
         return {"ok": True, "waist_rad": self.waist_rad}
 
     def home(self) -> None:
+        self._require_connected()
         self.lifter_q = {}
         self.waist_rad = 0.0
 
     # --- camera ---
 
     def grab_calibrated_frame(self, camera: str | None = None) -> CameraFrame:
+        self._require_connected()
         rgb, depth_m, _owner = self._render()
         return CameraFrame(rgb=rgb, depth_m=depth_m, intrinsics=self.intrinsics, tf_base_cam=self.tf_base_cam)
 
     def segment(self, image: Any, text_prompt: str = "") -> list[dict]:
-        """Open-vocabulary detector contract: name-matched masks over the current view."""
-        _rgb, _depth, owner = self._render()
+        """Open-vocabulary detector contract: name-matched masks for ``image``.
+
+        Masks come from the ray-cast owner map of the current view. ``image`` is
+        that view: ``None`` means the current render, and any other array is not
+        this picture, so it yields no detection.
+        """
+        self._require_connected()
+        rgb, _depth, owner = self._render()
+        if not self._image_is_current_view(image, rgb):
+            return []
         prompt = (text_prompt or "").strip().lower()
         out: list[dict] = []
         for i, box in enumerate(self.boxes):
@@ -222,6 +253,17 @@ class MockDualArmEnv(BaseRobotEnv):
                 }
             )
         return out
+
+    @staticmethod
+    def _image_is_current_view(image: Any, rgb: np.ndarray) -> bool:
+        """``None`` asks for the current render. Any other value must be that render."""
+        if image is None:
+            return True
+        if not isinstance(image, np.ndarray):
+            return False
+        if image.shape != rgb.shape or image.dtype != rgb.dtype:
+            return False
+        return bool(np.array_equal(image, rgb))
 
     def _camera_rays(self) -> tuple[np.ndarray, np.ndarray]:
         """Ray origin (world mm) and per-pixel direction whose z component is the camera depth."""
@@ -320,6 +362,10 @@ class MockDualArmApi(BaseRobotApi):
     def rotate_base(self, dyaw_rad: float) -> dict:
         return defaults.rotate_base(self, dyaw_rad)
 
+    @implements(DRIVE_ARC)
+    def drive_arc(self, radius_m: float, dyaw_rad: float) -> dict:
+        return defaults.drive_arc(self, radius_m, dyaw_rad)
+
     @implements(SET_LIFT_POSE)
     def set_lift_pose(self, q_lifter: dict) -> dict:
         return defaults.set_lift_pose(self, q_lifter)
@@ -339,8 +385,8 @@ class MockDualArmApi(BaseRobotApi):
     @implements(DUAL_ARM_GRASP)
     def dual_arm_grasp(self, target: dict | None = None) -> dict:
         self.calls.append("dual_arm_grasp")
-        det = target if isinstance(target, dict) else self._last_detection
-        if not det or not det.get("ok"):
+        det = _given_record(target, self._last_detection)
+        if not isinstance(det, dict) or not det.get("ok"):
             return {"ok": False, "reason": "no_detection"}
         front_x = float(det["front_x_mm"])
         if front_x > _GRASP_REACH_MM:
@@ -351,10 +397,10 @@ class MockDualArmApi(BaseRobotApi):
     @implements(DUAL_ARM_PLACE)
     def dual_arm_place(self, target: dict | None = None, surface: dict | None = None) -> dict:
         self.calls.append("dual_arm_place")
-        surf = surface if isinstance(surface, dict) else self._last_surface
+        surf = _given_record(surface, self._last_surface)
         if not self.env.holding_payload:
             return {"ok": False, "reason": "no_payload"}
-        if not surf or not surf.get("ok"):
+        if not isinstance(surf, dict) or not surf.get("ok"):
             return {"ok": False, "reason": "no_surface"}
         self.env.holding_payload = False
         return {"ok": True, "surface_z_mm": float(surf["surface_z_mm"])}
@@ -372,21 +418,19 @@ class MockDualArmSession:
         self.name = "mock_dual_arm"
         self.env = MockDualArmEnv(boxes, **env_kwargs)
         self.api = MockDualArmApi(self.env)
-        self._connected = False
+
+    @property
+    def _connected(self) -> bool:
+        """Connection state. The env flag is the only copy."""
+        return self.env._connected  # noqa: SLF001 - the env flag is the only copy
 
     def connect(self) -> None:
         """Mark the in-memory env connected. A second call does nothing."""
-        if self._connected:
-            return
         self.env.connect()
-        self._connected = True
 
     def disconnect(self) -> None:
         """Mark the in-memory env disconnected. A second call does nothing."""
-        if not self._connected:
-            return
         self.env.disconnect()
-        self._connected = False
 
     def __enter__(self) -> MockDualArmSession:
         """Connect and return this session."""
@@ -398,24 +442,15 @@ class MockDualArmSession:
         self.disconnect()
 
     def describe(self) -> dict[str, Any]:
-        """JSON-able summary. ``build_robot_agent`` reads three keys for its system prompt.
+        """JSON-able summary shared with ``RobotSession.describe``.
 
-        Those keys are ``name``, ``effective_capabilities``, and ``base_motion``.
-        ``effective_capabilities`` is env ∩ api. This session is not a ``RobotSession``.
-        ``MockDualArmSession`` is not a supported ``build_robot_agent`` input:
-        it has no ``globals_provider`` or ``attach_trace_rail``. Wrap this env
-        and api in ``RobotSession`` before an agent uses them.
+        ``build_robot_agent`` reads ``name``, ``effective_capabilities``, and
+        ``base_motion`` from a ``RobotSession``. This object is not that session:
+        it has no ``globals_provider`` or ``attach_trace_rail``. Wrap the pieces
+        as ``RobotSession(env, api, name="mock_dual_arm")`` so the prompt keeps
+        this body's name. Omitting ``name`` leaves the default ``"robot"``.
         """
-        env_caps = set(getattr(self.env, "effective_capabilities", None) or self.env.capabilities)
-        api_caps = set(self.api.capabilities)
-        return {
-            "name": self.name,
-            "env": getattr(self.env, "name", type(self.env).__name__),
-            "env_capabilities": sorted(env_caps),
-            "api_capabilities": sorted(api_caps),
-            "effective_capabilities": sorted(env_caps & api_caps),
-            "base_motion": {"supports_lateral": getattr(self.env, "supports_lateral", None)},
-        }
+        return describe_body(self.name, self.env, self.api)
 
 
 def build_mock_dual_arm_session(
