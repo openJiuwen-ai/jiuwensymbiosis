@@ -16,6 +16,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -219,6 +221,62 @@ def test_machine_output_flushes_diagnostics_before_restoring_stdout():
     assert result.returncode == 0, result.stderr
     assert result.stdout == '{"ok": true}\nafter\n'
     assert result.stderr == "buffered noise\n"
+
+
+def test_mock_dual_arm_actions_json_is_parseable():
+    result = _run_entry("actions_main", "--mock-dual-arm", "--json")
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert isinstance(payload, list) and payload
+    names = {item["name"] for item in payload}
+    assert {"dual_arm_grasp", "navigate_relative", "drive_arc", "lift_to_clearance"} <= names
+    assert "activate_suction" not in names
+    assert "| INFO |" not in result.stdout
+
+
+def test_mock_dual_arm_actions_table_is_not_json():
+    result = _run_entry("actions_main", "--mock-dual-arm")
+    assert result.returncode == 0, result.stderr
+    marker = "# 可用动作"
+    assert marker in result.stdout
+    table = result.stdout[result.stdout.index(marker) :]
+    assert "drive_arc" in table
+    assert "dual_arm_grasp" in table
+    assert not table.lstrip().startswith(("[", "{"))
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(table)
+
+
+def test_mock_dual_arm_build_failure_writes_nothing_and_exits():
+    result = _run_script(
+        """
+        import sys
+        import jiuwensymbiosis.env as env
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("offline body unavailable")
+
+        env.build_mock_dual_arm_session = boom
+        sys.argv = ["jiuwensymbiosis-actions", "--mock-dual-arm", "--json"]
+        from jiuwensymbiosis.cli import actions_main
+
+        raise SystemExit(actions_main())
+        """
+    )
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "offline body unavailable" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_mock_dual_arm_refuses_vocabulary_and_config():
+    vocabulary = _run_entry("actions_main", "--mock-dual-arm", "--vocabulary")
+    assert vocabulary.returncode == 1
+    assert "--mock-dual-arm cannot be combined with --vocabulary" in vocabulary.stderr
+
+    config = _run_entry("actions_main", "--mock-dual-arm", "--config", "configs/cruzr/cruzr.yaml")
+    assert config.returncode == 1
+    assert "--mock-dual-arm does not take --config" in config.stderr
 
 
 def test_public_names_and_submodules_are_lazily_resolvable():

@@ -242,6 +242,7 @@ def replay_main() -> int:
 #
 #   jiuwensymbiosis-actions --config <yaml> [--json]
 #   jiuwensymbiosis-actions --vocabulary [--json]     (no config: the shared vocabulary)
+#   jiuwensymbiosis-actions --mock-dual-arm [--json]  (offline dual-arm body, no hardware)
 #   jiuwensymbiosis-skills  [--json]
 #   jiuwensymbiosis-skills  --recall TASK [--recall-k N] [--config YAML] [--json]
 #   jiuwensymbiosis-state   --config <yaml> [--json]
@@ -312,16 +313,41 @@ def actions_main() -> int:
         help="Print the framework-wide action vocabulary (no robot needed) instead of one body's subset. "
         "This is what to read when writing a skill that must run on more than one body.",
     )
+    parser.add_argument(
+        "--mock-dual-arm",
+        action="store_true",
+        help="List action contracts for the offline mock dual-arm body. No config and no hardware.",
+    )
     args = parser.parse_args()
     with _machine_output(args.json) as out:
         from jiuwensymbiosis import introspect
 
+        if args.mock_dual_arm and args.vocabulary:
+            logger.error("--mock-dual-arm cannot be combined with --vocabulary")
+            return 1
+        if args.mock_dual_arm:
+            if args.config:
+                logger.error("--mock-dual-arm does not take --config; it builds the offline body directly")
+                return 1
+            try:
+                from jiuwensymbiosis.env import build_mock_dual_arm_session
+
+                session = build_mock_dual_arm_session()
+                contracts = introspect.action_contracts(session)
+            except Exception as exc:  # noqa: BLE001 - a broken offline body is a user error, not a crash
+                logger.error("could not list offline dual-arm actions: %s", exc)
+                return 1
+            introspect.emit(contracts, introspect.render_actions(contracts), as_json=args.json, stream=out)
+            return 0
         if args.vocabulary:
             specs = introspect.action_vocabulary()
             introspect.emit(specs, introspect.render_vocabulary(specs), as_json=args.json, stream=out)
             return 0
         if not args.config:
-            logger.error("--config is required (or pass --vocabulary for the body-independent action list)")
+            logger.error(
+                "--config is required (or pass --vocabulary for the body-independent action list, "
+                "or --mock-dual-arm for the offline dual-arm contracts)"
+            )
             return 1
         try:
             session = introspect.build_session(args.config)

@@ -5,10 +5,11 @@
 
 The claim being tested is that the mobile-manipulation layer is generic. The only
 way to show that is to build a body that has never met the adapter it was extracted
-from — ``tests.mocks.mock_dual_arm`` mixes the framework mixins, supplies the three
-genuinely body-specific pieces (frame, detector, dual-arm actuation), and inherits
-everything else. If 支 B compiles against its action index and then drives its base
-to the crate, the search / squaring / approach algorithms are body-agnostic in fact.
+from. The canonical implementation is ``jiuwensymbiosis/env/mock_dual_arm.py``;
+``tests.mocks.mock_dual_arm`` only re-exports it. The body supplies the three
+genuinely body-specific pieces (frame, detector, dual-arm actuation) and reuses
+the shared sensing and approach code. If 支 B compiles against its action index
+and then drives its base to the crate, those algorithms are body-agnostic in fact.
 
 ``planner._chat`` is patched, so what runs is the skill's own workflow, not a model's
 improvisation — and the physics under it is a rendered world, so the approach loop has
@@ -18,7 +19,6 @@ to genuinely converge rather than be told that it did.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from jiuwensymbiosis.agent.fast import DEFAULT_REGISTRY, planner
 from jiuwensymbiosis.agent.fast.planner import _filter_skills_md_by_capability
@@ -26,7 +26,6 @@ from jiuwensymbiosis.agent.fast.runner import run_sequence
 from jiuwensymbiosis.agent.fast.sequence import parse_sequence
 from jiuwensymbiosis.motion import approach
 from jiuwensymbiosis.tools.robot_control_tool import _build_action_index
-from tests.mocks import mock_dual_arm
 from tests.mocks.mock_dual_arm import MockDualArmSession, WorldBox
 
 _CRATE = WorldBox("crate", (1400.0, 0.0, 300.0), (400.0, 500.0, 600.0))
@@ -42,7 +41,9 @@ _PICK_B = [
 
 
 def _session() -> MockDualArmSession:
-    return MockDualArmSession([_CRATE])
+    session = MockDualArmSession([_CRATE])
+    session.connect()
+    return session
 
 
 def _skill_text(caps: list[str]) -> str:
@@ -52,7 +53,6 @@ def _skill_text(caps: list[str]) -> str:
 
 def test_the_body_borrows_nothing_from_an_adapter():
     s = _session()
-    assert "adapters" not in Path(mock_dual_arm.__file__).read_text(encoding="utf-8")
     origins = {c.__module__ for c in (*type(s.api).__mro__, *type(s.env).__mro__)}
     assert not [m for m in origins if m.startswith("jiuwensymbiosis.adapters")]
 
@@ -131,11 +131,11 @@ def test_one_rgbd_camera_bolted_to_the_base_is_enough_to_search():
     """
     s = _session()
     assert "vision.search" in s.env.capabilities
-    assert s.env.cameras == (None,)              # the plain single-camera default
+    assert s.env.cameras == (None,)  # the plain single-camera default
 
     out = s.api.search_target("crate")
     assert out["found"] is True
-    assert "bearing_rad" in out                  # a direction, which is all searching promises
+    assert "bearing_rad" in out  # a direction, which is all searching promises
     assert "search_target" in _build_action_index(s.api, env=s.env, planner_only=True)
 
 
@@ -160,21 +160,23 @@ def test_a_body_with_no_aimable_camera_searches_by_turning_itself():
 
     behind = WorldBox("crate", (-1500.0, 0.0, 300.0), (400.0, 500.0, 600.0))
     s = MockDualArmSession([behind])
+    s.connect()
 
-    assert s.api.locate_for_grasp("crate")["ok"] is False   # nothing in the current view
+    assert s.api.locate_for_grasp("crate")["ok"] is False  # nothing in the current view
 
     out = approach._sweep_for_bearing(s.api, "crate")
 
     assert out["found"] is True
-    assert out["exhaustive"] is True                        # the whole circle was covered
-    assert out["turned_rad"] > math.pi / 2                  # it really did turn to find it
-    assert abs(out["total_bearing"]) < 0.5                  # and ended up roughly facing it
+    assert out["exhaustive"] is True  # the whole circle was covered
+    assert out["turned_rad"] > math.pi / 2  # it really did turn to find it
+    assert abs(out["total_bearing"]) < 0.5  # and ended up roughly facing it
 
 
 def test_a_sweep_that_covered_the_circle_is_not_asked_to_turn_round_again():
     """``face_by_sweep`` adds a 180° re-scan for bodies whose look-around only covers their
     own facing. A body that already swept the full circle must not pay for it twice."""
     s = MockDualArmSession([WorldBox("crate", (1400.0, 0.0, 300.0), (400.0, 500.0, 600.0))])
+    s.connect()
     out = approach._sweep_for_bearing(s.api, "nothing_like_this")
 
     assert out["found"] is False
@@ -193,10 +195,14 @@ def test_finding_the_target_ends_the_search_and_hands_over_a_measurement():
 
     behind = WorldBox("crate", (-1500.0, 0.0, 300.0), (400.0, 500.0, 600.0))
     s = MockDualArmSession([behind])
+    s.connect()
 
     out = approach.face_by_sweep(
-        s.api, s.api.locate_for_grasp, "crate",
-        result_key="detection", not_found_reason="object_not_found",
+        s.api,
+        s.api.locate_for_grasp,
+        "crate",
+        result_key="detection",
+        not_found_reason="object_not_found",
     )
 
     assert out["ok"] is True and out["status"] == "acquired"

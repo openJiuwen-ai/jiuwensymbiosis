@@ -83,6 +83,7 @@ The GUI's 「工具 → 手眼标定」 wizard drives these same workflows and a
 ```bash
 jiuwensymbiosis-actions --vocabulary [--json]                       # shared action vocabulary (no robot)
 jiuwensymbiosis-actions --config configs/cruzr/cruzr.yaml [--json]  # that vocabulary gated to one body
+jiuwensymbiosis-actions --mock-dual-arm [--json]                    # offline mock dual-arm contracts (no hardware, no config)
 jiuwensymbiosis-skills  [--json]                                    # skill library + contracts
 jiuwensymbiosis-skills  --recall "task text" [--recall-k N] [--config YAML] [--json]  # lexical skill shortlist with scores
 jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world state (connects!)
@@ -91,6 +92,8 @@ jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world
 These three are the machine-readable views a planner / coding agent reads (see [Architecture: two-tier planning](../explanation/architecture.md#two-tier-planning)): what an action is, what a skill's pre-conditions are, and where the current world stands. `--recall` does not call a model. It scores registered skills against the task text and prints the selected names with their scores. The text form is tab-separated `name`, `score`, `description` under a `# recalled skills (n)` header. `--json` prints a JSON array of objects with those three fields. Success exits 0, including when the array is empty.
 
 Without `--config`, `--recall` ranks the whole registry with the default floor and `k` (`execution.fastagent.recall`, default `k` 8 and `min_score` 0.005) and does not apply the capability gate. It always truncates: a small registry is not passed through whole. `--recall-k` overrides `k` and must be an integer ≥ 1; a smaller value exits 2. With `--config`, the command uses that file's `recall.k` and `recall.min_score` unless `--recall-k` overrides `k`, and it applies the same capability gate as the planner. `recall.enabled: false` only stops the planner from cutting; `--recall` still prints. `--config` without `--recall` is ignored. The planner, by contrast, sees the library after the capability gate and does not cut it when recall is disabled or the gated library is no larger than `k`.
+
+`--mock-dual-arm` is a controlled exception on `jiuwensymbiosis-actions` for this one offline dual-arm body. It cannot be combined with `--config` or `--vocabulary`; either combination exits 1. Use it to read that body's action contracts when no hardware is attached. The command builds an in-memory session and does not connect it. If another offline body of this kind is added, fold the choice into a generic body selector instead of adding another boolean flag.
 
 With `--json`, stdout contains only the JSON document; import/runtime logs and session-managed child process output go to stderr, so `jiuwensymbiosis-skills --json | jq` works. Without `--json`, third-party terminal logs may share stdout with the table; use `--json` when a program parses the output.
 

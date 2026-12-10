@@ -44,11 +44,41 @@ Support means that a code path and interface exist; it does not certify every ro
 | Main optional dependency | `dev` for tests | `piper`; HTTP client `remote`; RealSense `camera` | Python 3.12 + `so101`; HTTP client `remote`; RealSense `camera` | `cruzr`; HTTP client `remote`; source the ROS workspace at runtime |
 | Configuration directory | Tests or examples | `configs/piper/` | `configs/so101/` | `configs/cruzr/` |
 
+### 2.1 Offline mock dual-arm (not a hardware adapter)
+
+`jiuwensymbiosis.env.mock_dual_arm` is an in-memory mobile dual-arm. It is not a
+hardware adapter, so it is not a column of the matrix above. `MockArmEnv` is the
+separate in-memory arm. `build_mock_dual_arm_session`, imported from
+`jiuwensymbiosis.env`, is a plain function, not a Builder (`from_yaml` /
+`from_dict`). It returns an in-memory session with no config, disconnected until
+`connect()` or `with`. Motion and sensing raise until then. `MockDualArmSession`
+is not a supported builder input (no `globals_provider` / `attach_trace_rail`).
+Wrap the pieces as `RobotSession(env, api, name="mock_dual_arm")` before an agent
+uses them. Omitting `name` leaves the default `"robot"`. `describe()` still
+reports `name`, `effective_capabilities`, and `base_motion` for the system prompt.
+`jiuwensymbiosis-actions --mock-dual-arm` lists action contracts and cannot be
+combined with `--config` or `--vocabulary`. This is not an accepted real robot,
+and the Cruzr column is unchanged.
+
+| Feature | Offline mock dual-arm |
+|---|---|
+| Positioning | In-memory mobile dual-arm, no Cruzr / ROS; for planning and regression |
+| Session entry | `build_mock_dual_arm_session`; wrap as `RobotSession(env, api, name="mock_dual_arm")` |
+| Mobile base | ✅ `navigate_relative` / `rotate_base` / `drive_arc` (in-memory pose, no continuous servo) |
+| Lift / waist | ✅ `set_lift_pose` / `lift_to_clearance` / `turn_waist` |
+| Target approach | ✅ `approach_for_grasp` / `approach_for_place` (`motion.goal`) |
+| Dual-arm coordination | ✅ `dual_arm_grasp` / `dual_arm_place` (`motion.dual_arm`) |
+| Paddle grasp | ✅ `grasp.paddle` (in-memory decision, no measured contact force) |
+| RGB / depth | ✅ Synthetic forward RGB-D on the base; declares `vision.depth` (ray-cast). Name-match detection requires the current view |
+| Active search | ✅ `vision.search` + `search_target` |
+| Configuration | Constructed in code; no YAML adapter. Core install |
+
 Visual capability activation differs:
 
 - Piper's class-level capability set includes vision. With no `camera_serial`, no camera is created; a visual task still requires camera hardware, calibration, and a detector.
 - SO-101 derives instance capabilities from `camera_serial`. With no configured camera it does not advertise vision, and a connected Driver can narrow capabilities further when it reports no camera. A configured camera that fails to start makes connection fail closed.
 - Cruzr declares waist + head cameras and depth and shares `detector.mode` and the HTTP client with the other official adapters.
+- The offline mock dual-arm is §2.1, not a column of the hardware matrix. It covers `vision.depth` / `vision.detection` / `vision.search` with a synthetic forward RGB-D camera, and `motion.base` includes `drive_arc`. It does not declare `vision.camera` and does not call an HTTP detector.
 
 Detector configuration defaults to `disabled` for all three adapters. `local` means
 an owned local subprocess (sidecar) managed by Session. `remote` means an externally
@@ -68,31 +98,31 @@ found no target.
 
 Capability axes are **orthogonal and freely combinable**: motion (cartesian/joint/servo/base/base_servo/lift/waist/goal/dual_arm), sensing (camera/depth/detection/search/eye_to_hand), end effector (parallel/suction/paddle), access (manipulation.access), and planning (reachability) each stand alone. End-effector axes (`grasp.parallel` / `grasp.suction` / paddle) are orthogonal as framework capabilities, but a single Env body cannot advertise both `grasp.parallel` and `grasp.suction` at once (`set_end_effector` dispatches with if/elif). The Mock column below covers two mutually exclusive test bodies: `MockArmEnv` (parallel) and `MockSuctionEnv` (suction).
 
-| Capability | Framework interface | Actions (`ActionSpec`) | MockArm[^mock-bodies] | Piper | SO-101 | Cruzr |
-|---|---|---|---|---|---|---|
-| `motion.cartesian` | `CartesianDriver` | `goto_xyzr`, `goto_pose`, `move_direction`, `get_pose`, `get_home_pose` | ✅ | ✅ | ✅ | — |
-| `motion.joint` | `JointDriver`/`NamedJointDriver` | `move_joint`, `move_named_joint`, `get_joint_positions` | — | ✅ | ✅ | ✅ |
-| `motion.tool_pose` | Genesis planner | `move_tool_poses` | — | — | — | — |
-| `motion.servo` | `ServoDriver` + fast-controller hook | — (no standalone public action; driven by fast-path real-time servo ops) | ✅ | ✅ | ✅ | — |
-| `motion.base` | Env verbs `navigate_relative`/`navigate_arc` | `navigate_relative`, `rotate_base`, `drive_arc` | — | — | — | ✅ |
-| `motion.base_servo` | Env verbs `start_base_drive` etc. | — (continuous base-drive primitive) | — | — | — | ✅ |
-| `motion.lift` | Env verb `set_lifter` | `set_lift_pose`, `lift_to_clearance` | — | — | — | ✅ |
-| `motion.waist` | Env verb `turn_waist` | `turn_waist` | — | — | — | ✅ |
-| `motion.goal` | `motion/approach`, `motion/target_approach`; navigation contracts | `approach_for_grasp`, `approach_for_place`, `approach_target`, `navigate_to_pose`, `navigate_to_entity` | — | — | — | ✅ |
-| `motion.dual_arm` | `motion/dual_arm` | `dual_arm_grasp`, `dual_arm_place` | — | — | — | ✅ |
-| `grasp.parallel` | `GripperDriver` | `open_gripper`, `close_gripper` | ✅ | ✅ | ✅ | — |
-| `grasp.paddle` | Body `dual_arm_grasp` | — (implemented via `dual_arm_grasp`) | — | — | — | ✅ |
-| `grasp.suction` | `SuctionDriver` | `activate_suction`, `deactivate_suction` | ✅ | — | — | — |
-| `manipulation.access` | No driver. Generic default fails closed (`reason="no mechanism"`); a real body must override. The mock latch is test-only | `open_access`, `close_access` | ✅ | — | — | — |
-| `vision.camera` | `grab_rgb`/`grab_calibrated_frame` | `get_image`, `pixel_to_base_xyz` | ✅ | ◐ | ◐ | ✅ |
-| `vision.depth` | `grab_calibrated_frame` | — (no standalone action) | — | ◐ | ◐ | ✅ |
-| `vision.detection` | Calibrated `CameraFrame` + detector hook + `perception/scene3d` | `get_grasp_info_simple`, `locate_for_grasp`, `locate_for_place`, `analyze_scene`, `locate_target` | ✅ | ◐ | ◐ | ◐ |
-| `vision.eye_to_hand` | Camera-mount marker | — (no standalone action) | — | — | ◐ | — |
-| `vision.search` | `motion/approach.search_target` | `search_target` | — | — | — | ✅ |
-| `planning.reachability` | `Reachability` (derived) | — (planning-time judge) | — | — | — | ✅ |
-| `sorting.command` | Vocabulary and adapter extension point | — (no built-in generic tool) | — | — | — | — |
-| `speech.tts` | Vocabulary marker; voice front end provides TTS separately | — (no built-in robot action) | — | — | — | — |
-| `simulation.truth` | Explicit simulator snapshot contracts | `sim_list_entities`, `sim_get_robot_state`, `sim_get_entity_state` | ◐¹ | — | — | — |
+| Capability | Framework interface | Actions (`ActionSpec`) | MockArm[^mock-bodies] | Piper | SO-101 | Cruzr | Offline Mock dual-arm |
+|---|---|---|---|---|---|---|---|
+| `motion.cartesian` | `CartesianDriver` | `goto_xyzr`, `goto_pose`, `move_direction`, `get_pose`, `get_home_pose` | ✅ | ✅ | ✅ | — | — |
+| `motion.joint` | `JointDriver`/`NamedJointDriver` | `move_joint`, `move_named_joint`, `get_joint_positions` | — | ✅ | ✅ | ✅ | — |
+| `motion.tool_pose` | Genesis planner | `move_tool_poses` | — | — | — | — | — |
+| `motion.servo` | `ServoDriver` + fast-controller hook | — (no standalone public action; driven by fast-path real-time servo ops) | ✅ | ✅ | ✅ | — | — |
+| `motion.base` | Env verbs `navigate_relative`/`navigate_arc` | `navigate_relative`, `rotate_base`, `drive_arc` | — | — | — | ✅ | ✅ |
+| `motion.base_servo` | Env verbs `start_base_drive` etc. | — (continuous base-drive primitive) | — | — | — | ✅ | — |
+| `motion.lift` | Env verb `set_lifter` | `set_lift_pose`, `lift_to_clearance` | — | — | — | ✅ | ✅ |
+| `motion.waist` | Env verb `turn_waist` | `turn_waist` | — | — | — | ✅ | ✅ |
+| `motion.goal` | `motion/approach`, `motion/target_approach`; navigation contracts | `approach_for_grasp`, `approach_for_place`, `approach_target`, `navigate_to_pose`, `navigate_to_entity` | — | — | — | ✅ | ✅ |
+| `motion.dual_arm` | `motion/dual_arm` | `dual_arm_grasp`, `dual_arm_place` | — | — | — | ✅ | ✅ |
+| `grasp.parallel` | `GripperDriver` | `open_gripper`, `close_gripper` | ✅ | ✅ | ✅ | — | — |
+| `grasp.paddle` | Body `dual_arm_grasp` | — (implemented via `dual_arm_grasp`) | — | — | — | ✅ | ✅ |
+| `grasp.suction` | `SuctionDriver` | `activate_suction`, `deactivate_suction` | ✅ | — | — | — | — |
+| `manipulation.access` | No driver. Generic default fails closed (`reason="no mechanism"`); a real body must override. The mock latch is test-only | `open_access`, `close_access` | ✅ | — | — | — | — |
+| `vision.camera` | `grab_rgb`/`grab_calibrated_frame` | `get_image`, `pixel_to_base_xyz` | ✅ | ◐ | ◐ | ✅ | — |
+| `vision.depth` | `grab_calibrated_frame` | — (no standalone action) | — | ◐ | ◐ | ✅ | ✅ |
+| `vision.detection` | Calibrated `CameraFrame` + detector hook + `perception/scene3d` | `get_grasp_info_simple`, `locate_for_grasp`, `locate_for_place`, `analyze_scene`, `locate_target` | ✅ | ◐ | ◐ | ◐ | ✅ |
+| `vision.eye_to_hand` | Camera-mount marker | — (no standalone action) | — | — | ◐ | — | — |
+| `vision.search` | `motion/approach.search_target` | `search_target` | — | — | — | ✅ | ✅ |
+| `planning.reachability` | `Reachability` (derived) | — (planning-time judge) | — | — | — | ✅ | — |
+| `sorting.command` | Vocabulary and adapter extension point | — (no built-in generic tool) | — | — | — | — | — |
+| `speech.tts` | Vocabulary marker; voice front end provides TTS separately | — (no built-in robot action) | — | — | — | — | — |
+| `simulation.truth` | Explicit simulator snapshot contracts | `sim_list_entities`, `sim_get_robot_state`, `sim_get_entity_state` | ◐¹ | — | — | — | — |
 
 ¹ MockArm only, and tests only. `MockSceneTruthApi` (`tests.mocks.mock_api`) pairs with
 `MockArmEnv` when the scene exposes `objects` (for example `tests.mocks.mock_scene.MockScene`).
@@ -192,7 +222,7 @@ Built-in skills include `visual_pick`, `visual_place`, and `transport`. See the 
 | Browser GUI | ◐ | `pip install -e ".[gui]"`; `jiuwensymbiosis-gui --gui workbench`, default `127.0.0.1:8770`; `--list-guis` lists installed plugins |
 | Voice front end | ◐ | Remote uses `.[remote,voice-io]`; ASR defaults to disabled, TTS to null; local FunASR/ChatTTS are explicit options |
 | Hand-eye calibration | ◐ | `pip install -e ".[calib,piper]"` or `.[calib,so101]` |
-| Actions/skills/state introspection | ✅ | `jiuwensymbiosis-actions` / `-skills` / `-state` |
+| Actions/skills/state introspection | ✅ | `jiuwensymbiosis-actions` / `-skills` / `-state`; `--mock-dual-arm` lists the offline dual-arm contracts |
 | Skill canary | ✅ | `jiuwensymbiosis-canary` |
 | Trace replay | ✅ | `jiuwensymbiosis-replay` |
 | Core tests | ✅ | `pip install -e ".[dev]"`; `make test-core` |
@@ -209,5 +239,6 @@ When maintaining this matrix, check these sources of truth together:
 - [`api/actions.py`](../../../jiuwensymbiosis/api/actions.py): action vocabulary (`ActionSpec`);
 - [`adapters/_common/capability_spec.py`](../../../jiuwensymbiosis/adapters/_common/capability_spec.py): capability→action mapping;
 - [Piper Env](../../../jiuwensymbiosis/adapters/piper/env.py), [SO-101 Env](../../../jiuwensymbiosis/adapters/so101/env.py), [Cruzr Env](../../../jiuwensymbiosis/adapters/cruzr/env.py): adapter declarations;
+- [Offline mock dual-arm](../../../jiuwensymbiosis/env/mock_dual_arm.py): hardware-free mobile dual-arm; not selected by a YAML adapter name;
 - [`agent/config.py`](../../../jiuwensymbiosis/agent/config.py) and [`agent/builder.py`](../../../jiuwensymbiosis/agent/builder.py): execution and Rail switches;
 - [`pyproject.toml`](../../../pyproject.toml): Python requirements, optional dependencies, and CLI entry points.

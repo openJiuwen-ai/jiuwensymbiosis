@@ -59,9 +59,16 @@ jiuwensymbiosis-run --config configs/piper/piper.yaml --mock --query "<任务>"
 # instead of adapter source or SKILL.md prose (see the architecture guide's two-tier planning section, docs/zh/explanation/architecture.md)
 jiuwensymbiosis-actions --vocabulary [--json]                       # the SHARED action vocabulary (no robot)
 jiuwensymbiosis-actions --config configs/cruzr/cruzr.yaml [--json]  # that vocabulary, gated to one body
+jiuwensymbiosis-actions --mock-dual-arm [--json]                    # offline mock dual-arm contracts (no hardware)
 jiuwensymbiosis-skills  [--json]                                    # skill library + contracts
 jiuwensymbiosis-skills  --recall "task" [--recall-k N] [--config YAML] [--json]  # lexical shortlist; k defaults to execution.fastagent.recall.k
 jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world state (connects!)
+# `--mock-dual-arm` is a controlled exception for this one offline dual-arm body.
+# It cannot be combined with `--config` or `--vocabulary`. Use it to read that
+# body's action contracts when no hardware is attached; the command builds an
+# in-memory session and does not connect it. If another offline body of this
+# kind is added, fold the choice into a generic body selector. Do not add
+# another boolean flag.
 
 # Skill canary — promotion gate, no model.
 # Exit 0 pass, 2 a gate failed, 1 usage. Invalid UTF-8 is a gate failure (2).
@@ -154,9 +161,13 @@ Safety Rails      SafetyRail / RecoveryRail / VisualFeedbackRail / SkillUseRail 
 Tool Layer        build_robot_tools(api) | RobotControlTool(api) | InProcessCodeTool
 Skill Layer       SKILL.md docs (visual_pick, visual_place, transport) — SkillUseRail (tool path) / plan_task (fast path)
 API Layer         ActionSpec vocabulary (api/actions.py) + mixins implementing it (@implements)
-Env Layer         BaseRobotEnv — the SINGLE hardware contract (connect/disconnect/observe)
+Env Layer         BaseRobotEnv — the hardware contract (connect/disconnect/observe).
+                  Also the hardware-free mobile dual-arm body: env/mock_dual_arm.py.
+                  MockArmEnv is the separate in-memory arm.
 Hardware Layer    XxxDriver — adapter author's main work (serial/CAN/socket)
 ```
+
+`env/` remains the hardware contract (`BaseRobotEnv`, driver protocols). `MockArmEnv` is the in-memory arm used by `--mock`. The hardware-free mobile dual-arm body is `env/mock_dual_arm.py`. That module depends on the env base classes, on `api` (the action vocabulary and `BaseRobotApi`), on `perception.frame` (`CameraFrame`), and on `utils.geometry` (`make_transform`). The reverse dependency stops at this module: `mock_dual_arm.py` may import `api`, and no other `env` module may. No `env` module, including `mock_dual_arm.py`, may import an adapter or `agent`. `build_mock_dual_arm_session` in `jiuwensymbiosis.env` is a plain function, not a Builder with `from_yaml` / `from_dict`. It returns an in-memory session with no config. The session is disconnected until `connect()` or `with`; motion and sensing before that raise. `MockDualArmSession` is not `RobotSession`. `describe()` supplies `name`, `effective_capabilities`, and `base_motion`, which `build_robot_agent` reads from a `RobotSession`. `MockDualArmSession` is not a supported builder input (no `globals_provider` or `attach_trace_rail`). Wrap the pieces as `RobotSession(env, api, name="mock_dual_arm")` before an agent uses them.
 
 ### Key Architectural Patterns
 
@@ -348,7 +359,10 @@ jiuwensymbiosis/          # Main package
                           #   decorators.py (ActionSpec + ToolMeta), @implements,
                           #   defaults.py (generic forwarders), reachability.py (planning-time judge),
                           #   state.py (state vocabulary), memory.py (ExecutionMemory), world_state.py
-  env/                    # BaseRobotEnv, MockArmEnv, KNOWN_CAPABILITIES, protocol.py (driver Protocols)
+  env/                    # BaseRobotEnv, MockArmEnv,
+                          #   MockDualArmEnv, MockDualArmApi, MockDualArmSession,
+                          #   build_mock_dual_arm_session (offline mobile dual-arm),
+                          #   KNOWN_CAPABILITIES, protocol.py (driver Protocols)
   tools/                  # build_robot_tools, RobotControlTool, InProcessCodeTool
   rails/                  # SafetyRail, RecoveryRail, VisualFeedbackRail, DiagnosisRail
   skills/                 # Built-in SKILL.md files (visual_pick, visual_place, transport)
@@ -388,7 +402,8 @@ templates/xxx_adapter/    # Adapter skeleton for new hardware
 tests/
   unit_tests/             # Core/domain tests; mirrors jiuwensymbiosis package structure
   gui/                    # Launcher and workbench GUI tests (requires .[gui] for page collection)
-  mocks/                  # API, dual-arm, detector and scene test doubles
+  mocks/                  # API, detector, and scene test doubles. Dual-arm Env/Session
+                          #   is only a re-export of jiuwensymbiosis/env/mock_dual_arm.py
   integration/            # Hardware/GPU-dependent tests
 scripts/spatial/             # Capture, replay and inspect survey evidence
 tests/unit_tests/spatial_memory/  # Evidence, reconstruction and capture contracts
