@@ -103,6 +103,31 @@ def test_track_grasp_contributes_special_op_capabilities():
     assert "excludes_capabilities" not in meta
 
 
+def test_distill_rejects_sequence_that_both_requires_and_excludes_eye_to_hand():
+    sequence = [
+        {"op": "track_detect", "params": {"object_name": "cup"}, "bind": "obj"},
+        {"op": "track_grasp", "params": {"object_name": "cup", "approach_mm": 50}, "bind": "obj"},
+    ]
+    with pytest.raises(DistillError, match="both list"):
+        distill_sequence("see the cup and then grasp it", sequence)
+
+
+def test_registry_rejects_requires_and_excludes_overlap(tmp_path):
+    skill_dir = tmp_path / "overlap"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: overlap\n"
+        "description: x\n"
+        "requires_capabilities: [vision.eye_to_hand]\n"
+        "excludes_capabilities: [vision.eye_to_hand]\n"
+        "---\n\n# overlap\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="both list"):
+        SkillRegistry().register_dir(tmp_path)
+
+
 def test_track_grasp_keeps_action_capabilities():
     skill = distill_sequence(
         "track grasp then close",

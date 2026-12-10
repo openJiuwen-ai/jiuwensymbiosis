@@ -620,6 +620,12 @@ def _derive_contract(raw: list[Any], ops: Mapping[str, Any]) -> _DerivedContract
     may_require = validate_tokens(conditional, field="may_require", owner="distilled")
     provides = validate_tokens(sorted(guaranteed - required), field="provides", owner="distilled")
     invalidates = validate_tokens(sorted(dropped), field="invalidates", owner="distilled")
+    overlap = sorted(set(facts.requires_capabilities) & set(facts.excludes_capabilities))
+    if overlap:
+        raise DistillError(
+            "requires_capabilities and excludes_capabilities both list "
+            + ", ".join(overlap)
+        )
     return _DerivedContract(
         requires=requires,
         may_require=may_require,

@@ -72,6 +72,14 @@ class SkillSpec:
     invalidates: tuple[str, ...] = ()
     invalidates_locations: bool = False
 
+    def __post_init__(self) -> None:
+        overlap = sorted(self.requires_capabilities & self.excludes_capabilities)
+        if overlap:
+            raise ValueError(
+                f"skill {self.name} requires_capabilities and excludes_capabilities "
+                f"both list {overlap}"
+            )
+
     def markdown(self) -> str:
         """Full SKILL.md text (frontmatter + workflow body)."""
         return self.md_path.read_text(encoding="utf-8")
