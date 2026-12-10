@@ -126,3 +126,5 @@ python examples/run_task.py \
 本项目基于 [Apache License 2.0](LICENSE) 开源。
 
 本产品仅作为流程编排工具，不包含 AI 模型能力；用户在连接 AI 模型用于特定业务场景时，需自行承担欧盟 AI 法案等相关合规义务。
+
+离线空间证据工具使用 `.[spatial-memory]`，本地外观特征另装 `.[spatial-memory-appearance]`。[用法](docs/zh/how-to/spatial-memory.md)

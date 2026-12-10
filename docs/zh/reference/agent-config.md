@@ -251,7 +251,7 @@ agent:
 - `tracking.enabled=false` 禁用跟踪特殊动作，普通动作仍能执行。`settle_grip_s` 仍作用于普通夹爪动作。
 - `max_replans` 当前只限制重规划次数；预算用完后 runner 仍会派发待执行步骤，由现有执行检查处理。它不是最大步骤数或总时长上限。
 - tracing 记录离散动作及其事件，不保证覆盖每个跟踪控制周期，也不覆盖 fast 规划之前尚未建立轨迹的阶段。
-- 空间记忆和上下文增强尚未实现；`modules.spatial_memory`、`modules.context` 当前均会作为未知字段被拒绝。基础执行记忆不受这些未来开关控制。
+- 离线证据 CLI 已提供，参见[空间观测证据](../how-to/spatial-memory.md)。Agent 配置中的空间记忆和上下文增强仍为预留模块；`modules.spatial_memory`、`modules.context` 当前均会作为未知字段被拒绝。基础执行记忆不受这些未来开关控制。
 
 ## 覆盖优先级和路径
 
