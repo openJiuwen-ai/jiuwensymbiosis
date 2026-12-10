@@ -259,3 +259,16 @@ def _failed_evidence(
         before_context=[],
         after_context=[],
     )
+
+
+def test_entry_step_and_tool_name_boundaries() -> None:
+    from jiuwensymbiosis.trace_feedback.analysis import entry_step, entry_tool_name
+
+    assert entry_step({}) == 0
+    assert entry_step({"step": None}) == 0
+    assert entry_step({"step": "x"}) == 0
+    assert entry_step({"step": 3}) == 3
+    assert entry_step({"step": "4"}) == 4
+    assert entry_tool_name({}) == ""
+    assert entry_tool_name({"tool_name": None}) == "None"
+    assert entry_tool_name({"tool_name": "grasp"}) == "grasp"
