@@ -118,6 +118,7 @@ def load_trace_log(data: Any, *, source: str = "") -> list[dict[str, Any]]:
         events.append(item)
     return events
 
+
 def _reject_json_constant(name: str) -> None:
     """Refuse NaN/Infinity tokens so corpus load stays RFC 8259-strict."""
     raise ValueError(f"non-finite JSON constant: {name}")
