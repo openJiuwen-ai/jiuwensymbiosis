@@ -10,12 +10,13 @@ group repeated failures into ``FailureCluster``.
 
 Two non-obvious invariants:
 
-- **Failure detection uses a defensive default**: ``entry.get("success", True)
-  is False or bool(entry.get("error"))``. Missing ``success`` defaults to True
-  so a stale/hand-written trace without the field is not misread as all-failed.
-  ``success`` is normally a trustworthy backfilled field (``trace.py`` after
-  ``on_tool_exception``), but the offline tool eats historical and hand-written
-  fixtures, so it cannot assume the field is present.
+- **Failure detection uses a defensive default** (``trace_io.is_failed_entry``):
+  ``entry.get("success", True) is False or bool(entry.get("error"))``. Missing
+  ``success`` defaults to True so a stale/hand-written trace without the field
+  is not misread as all-failed. ``success`` is normally a trustworthy
+  backfilled field (``trace.py`` after ``on_tool_exception``), but the offline
+  tool eats historical and hand-written fixtures, so it cannot assume the field
+  is present. ``--compare`` uses the same predicate.
 - **``FailureSignature`` is the only frozen dataclass**: it is a cluster key and
   must hash. Other records stay mutable and keep their ``list``/``set`` fields
   as-is (matching the design doc) — no tuple/frozenset contortions elsewhere.
@@ -29,10 +30,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from jiuwensymbiosis.trace_io import read_trace_json_strict
+from jiuwensymbiosis.trace_io import is_failed_entry, read_trace_json_strict
 from jiuwensymbiosis.utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+# Failure rule lives in trace_io so --compare and this corpus loader cannot drift.
 
 _NUM_RE = re.compile(r"[-+]?\d+\.?\d*")
 
@@ -154,16 +157,6 @@ def extract_failure_evidence(
             after = [e for e in entries[i + 1: i + 1 + context_steps] if isinstance(e, dict)]  # fmt: skip
             out.append(_to_evidence(rec, entry, cid, before, after))
     return out
-
-
-def is_failed_entry(entry: dict) -> bool:
-    """Whether a trace entry is a failed step.
-
-    Missing ``success`` defaults to True so a stale or hand-written trace
-    without the field is not misread as all-failed. A present ``error`` is
-    still a failure, including a blank string (``bool("   ")`` is True).
-    """
-    return entry.get("success", True) is False or bool(entry.get("error"))
 
 
 def entry_step(entry: dict) -> int:
