@@ -46,6 +46,7 @@ _MOCK_BLOCK_SIZE_MM = (40.0, 40.0, 40.0)
 _SPEC_KEYS = frozenset({"name", "require_tokens", "forbid_tokens", "sequence_ok", "entity", "checks"})
 _BODY_KEYS = frozenset({"require_tokens", "forbid_tokens", "sequence_ok", "entity"})
 _WRAPPER_KEYS = frozenset({"checks", "name"})
+_DEFAULT_CENTER_TOLERANCE_MM = 5.0
 _ENTITY_KEYS = frozenset({"name", "kind", "exists", "z_min_mm", "z_max_mm", "center_mm", "center", "tolerance_mm"})
 _ENTITY_PAGE = 20
 _ENTITY_PAGE_CAP = 64
@@ -477,7 +478,7 @@ def _canonical_entity(item: Any, *, where: str) -> dict[str, Any]:
         "z_min_mm": z_min,
         "z_max_mm": z_max,
         "center_mm": center,
-        "tolerance_mm": 5.0 if center is not None and tolerance is None else tolerance,
+        "tolerance_mm": _DEFAULT_CENTER_TOLERANCE_MM if center is not None and tolerance is None else tolerance,
     }
 
 

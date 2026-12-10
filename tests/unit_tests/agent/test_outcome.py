@@ -289,6 +289,31 @@ def test_entity_listing_pages_and_reuses_snapshot() -> None:
     assert any("expected absent" in line for line in hidden.failed)
 
 
+def test_center_default_tolerance_is_named_constant() -> None:
+    from jiuwensymbiosis.agent import outcome as outcome_mod
+
+    checks = load_checks({"entity": {"name": "cup", "center_mm": [100.0, 0.0, 50.0]}})
+    assert checks[0]["entity"][0]["tolerance_mm"] == outcome_mod._DEFAULT_CENTER_TOLERANCE_MM
+    assert outcome_mod._DEFAULT_CENTER_TOLERANCE_MM == 5.0
+
+
+def test_packaged_truth_session_attaches_mock_scene_truth() -> None:
+    """with_truth uses scene.objects so MockArmEnv advertises truth and query_truth works."""
+    from jiuwensymbiosis.testing.outcome_session import build_outcome_mock_session
+
+    session = build_outcome_mock_session(with_truth=True)
+    assert "simulation.truth" in session.env.capabilities
+    assert "simulation.truth" not in type(session.env).capabilities
+    listed = session.env.query_truth("list_entities", {"query": "block", "limit": 20, "offset": 0})
+    assert listed["total"] >= 1
+    entity_id = listed["entities"][0]["entity_id"]
+    state = session.env.query_truth("entity_state", {"entity_id": entity_id, "frame": "world"})
+    assert state["entity"]["name"] == "block"
+    # API entity checks still use the fixed table (entity_id == name).
+    api_listed = session.api.sim_list_entities(query="block")
+    assert any(row["entity_id"] == "block" for row in api_listed["entities"])
+
+
 def test_entity_check_fails_without_simulation_truth() -> None:
     session = _session()
     report = evaluate_outcome(session, {"entity": {"name": "cup", "exists": True}})

@@ -16,13 +16,28 @@ from packaging.requirements import Requirement
 
 
 def _last_json_object(text: str) -> str:
-    marker = text.rfind("\n{")
-    if marker >= 0:
-        return text[marker + 1 :]
-    start = text.find("{")
-    if start < 0:
+    """Return the last top-level JSON object in ``text``.
+
+    Scans with ``JSONDecoder.raw_decode`` from each ``{`` so a log line that
+    merely contains ``\n{`` cannot steal a later real payload.
+    """
+    decoder = json.JSONDecoder()
+    last: str | None = None
+    index = 0
+    while True:
+        start = text.find("{", index)
+        if start < 0:
+            break
+        try:
+            _obj, end = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            index = start + 1
+            continue
+        last = text[start:end]
+        index = end
+    if last is None:
         raise AssertionError("no JSON object in output: " + text)
-    return text[start:]
+    return last
 
 
 def test_installed_wheel_entries_and_workbench_resources(tmp_path):

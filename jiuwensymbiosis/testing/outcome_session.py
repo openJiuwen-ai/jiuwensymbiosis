@@ -49,18 +49,13 @@ def _access_name(object_name: Any) -> str | dict[str, Any]:
     return name
 
 
-class _MockTruthEnv(MockArmEnv):
-    """Mock arm whose scene is allowed to answer ``simulation.truth`` queries."""
-
-    capabilities = frozenset(set(MockArmEnv.capabilities) | {"simulation.truth"})
-
-
 class _BlockScene:
     """One cube on the table, for ``MockArmEnv.get_observation``.
 
     The footprint is the cube's size around the image center, shifted by its
-    base XY. Truth coordinates stay on the api; this only keeps the rendered
-    frame from being an empty stand-in.
+    base XY. ``objects`` exposes this cube so ``MockArmEnv`` can attach
+    ``MockSceneTruth`` and advertise ``simulation.truth`` at the instance.
+    The outcome api still serves the fixed entity table used by checkers.
     """
 
     def __init__(
@@ -79,6 +74,8 @@ class _BlockScene:
         self.color = color
         self.image_hw = image_hw
         self.camera_height_mm = camera_height_mm
+        # MockSceneTruth reads name/base_xy_mm/size_mm off each entry.
+        self.objects = [self]
 
     def _rect(self) -> tuple[int, int, int, int]:
         height, width = self.image_hw
@@ -294,7 +291,9 @@ def build_outcome_mock_session(
         size_mm=size_mm,
         color=(200, 80, 40),
     )
-    env = _MockTruthEnv(scene=scene)
+    # objects on the scene lets MockArmEnv attach MockSceneTruth and set
+    # instance-level simulation.truth; no class-level capability override.
+    env = MockArmEnv(scene=scene)
     env.connect()
     api = _OutcomeTruthApi(env, [_block_entity(block_name, center_mm, size_mm)])
     return RobotSession(env=env, api=api, name="outcome-mock")
