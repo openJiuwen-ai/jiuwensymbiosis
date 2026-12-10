@@ -17,22 +17,25 @@ A malformed spec is a :class:`ValueError` (the spec never ran).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
+import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
 import yaml
 
-from jiuwensymbiosis.api.state import ruled_out_by, validate_tokens
+from jiuwensymbiosis.api.state import EXCLUDES, ruled_out_by, validate_tokens
 from jiuwensymbiosis.api.world_state import current_tokens
 
 EXIT_OK = 0
 EXIT_USAGE = 1
 EXIT_FAILED = 2
+EXIT_INTERNAL = 3
 
 # The inline ``--mock`` scene: a 40 mm cube on the table (Z = 0). Geometric
 # center is 20 mm up. Truth coordinates are metres, matching ``simulation.truth``.
@@ -48,33 +51,83 @@ _ENTITY_PAGE = 20
 _ENTITY_PAGE_CAP = 64
 
 
-class _UsageError(Exception):
+class UsageError(Exception):
     """CLI arguments are missing or inconsistent. Exit code 1, not a failed judgment."""
 
 
-class _Parser(argparse.ArgumentParser):
-    """Argument errors raise :class:`_UsageError` instead of exiting the process."""
+class UsageParser(argparse.ArgumentParser):
+    """Argument errors raise :class:`UsageError` instead of exiting the process."""
+
+    def __init__(self, *args: Any, err_file: TextIO | None = None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._err_file = sys.stderr if err_file is None else err_file
 
     def error(self, message: str) -> None:
-        self.print_usage(sys.stderr)
-        raise _UsageError(message)
+        self.print_usage(self._err_file)
+        raise UsageError(message)
 
 
-@dataclass
+@contextlib.contextmanager
+def machine_output(as_json: bool) -> Iterator[TextIO]:
+    """Keep third-party logs on stderr while ``--json`` writes the payload to stdout.
+
+    Import-time console handlers bind to the current stdout. A real process
+    stdout is redirected at the file descriptor so child writes cannot pollute
+    the JSON. Captured streams fall back to a Python redirect.
+    """
+    out = sys.stdout
+    if not as_json:
+        yield out
+        return
+    err = sys.stderr
+    use_real_stdout = out is sys.__stdout__
+    with contextlib.redirect_stdout(err):
+        if not use_real_stdout:
+            yield out
+            return
+        try:
+            fd, err_fd = out.fileno(), err.fileno()
+        except (AttributeError, OSError, ValueError):
+            yield out
+            return
+        out.flush()
+        saved_fd = os.dup(fd)
+        try:
+            os.dup2(err_fd, fd)
+            try:
+                with os.fdopen(saved_fd, "w", encoding="utf-8", closefd=False) as payload:
+                    yield payload
+            finally:
+                try:
+                    out.flush()
+                finally:
+                    os.dup2(saved_fd, fd)
+        finally:
+            os.close(saved_fd)
+
+
+@dataclass(frozen=True)
 class OutcomeReport:
     """Result of one outcome evaluation.
 
     ``ok`` is true only when ``failed`` is empty. ``passed`` and ``failed`` are
-    short, human-readable reasons.
+    short, human-readable reasons. Skipped checks (for example ``sequence_ok``
+    with no run result) are listed separately and do not count as passes.
     """
 
     ok: bool
-    failed: list[str]
-    passed: list[str]
+    failed: tuple[str, ...]
+    passed: tuple[str, ...]
+    skipped: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         """JSON-able view of the report."""
-        return {"ok": self.ok, "failed": list(self.failed), "passed": list(self.passed)}
+        return {
+            "ok": self.ok,
+            "failed": list(self.failed),
+            "passed": list(self.passed),
+            "skipped": list(self.skipped),
+        }
 
 
 def evaluate_outcome(session: Any, checks: Any, *, run_result: Any = None) -> OutcomeReport:
@@ -97,17 +150,18 @@ def evaluate_outcome(session: Any, checks: Any, *, run_result: Any = None) -> Ou
     specs = load_checks(checks)
     problem = _session_problem(session)
     if problem is not None:
-        return OutcomeReport(ok=False, failed=[problem], passed=[])
+        return OutcomeReport(ok=False, failed=(problem,), passed=(), skipped=())
 
     passed: list[str] = []
     failed: list[str] = []
+    skipped: list[str] = []
     for index, spec in enumerate(specs):
         prefix = _prefix(spec, index, len(specs))
         _eval_tokens(session, spec, prefix, passed, failed)
-        _eval_sequence(spec, run_result, prefix, passed, failed)
+        _eval_sequence(spec, run_result, prefix, passed, failed, skipped)
         for entity in spec["entity"]:
             _eval_entity(session, entity, prefix, passed, failed)
-    return OutcomeReport(ok=not failed, failed=failed, passed=passed)
+    return OutcomeReport(ok=not failed, failed=tuple(failed), passed=tuple(passed), skipped=tuple(skipped))
 
 
 def load_checks(source: Any) -> list[dict[str, Any]]:
@@ -168,27 +222,26 @@ def build_mock_session(*, with_truth: bool = False) -> Any:
         ) from exc
 
 
-def outcome_main(argv: list[str] | None = None, out: TextIO | None = None) -> int:
+def outcome_main(argv: list[str] | None = None, *, out: TextIO | None = None) -> int:
     """Console-script entry: ``jiuwensymbiosis-outcome``.
 
-    Exit ``0`` when the spec holds, ``2`` when it does not, ``1`` on usage errors.
-    ``--mock`` is required: this entry evaluates an in-memory arm, not a live robot.
+    Exit ``0`` when the spec holds, ``2`` when it does not, ``1`` on usage errors,
+    ``3`` on an unexpected internal error. ``--mock`` is required: this entry
+    evaluates an in-memory arm, not a live robot.
     """
     if out is None:
         out = sys.stderr
-    parser = _parser()
+    parser = _parser(out)
     try:
         args = parser.parse_args(argv)
-    except _UsageError as exc:
+    except UsageError as exc:
         out.write(f"error: {exc}\n")
         return EXIT_USAGE
-    if not args.mock:
-        out.write("error: pass --mock to evaluate against an in-memory MockArm session\n")
+    if args.live:
+        out.write("error: live robots are not supported; pass --mock\n")
         return EXIT_USAGE
 
-    from jiuwensymbiosis.cli import _machine_output
-
-    with _machine_output(args.json) as report_out:
+    with machine_output(args.json) as report_out:
         try:
             specs = load_checks(args.checks)
             run_result = _load_run_result(args.run_result) if args.run_result else None
@@ -197,24 +250,34 @@ def outcome_main(argv: list[str] | None = None, out: TextIO | None = None) -> in
         except (MockSessionUnavailable, OSError, ValueError, yaml.YAMLError) as exc:
             out.write(f"error: {exc}\n")
             return EXIT_USAGE
+        except Exception as exc:
+            out.write(f"error: internal: {type(exc).__name__}: {exc}\n")
+            return EXIT_INTERNAL
         _emit_report(report, as_json=args.json, out=report_out)
         return EXIT_OK if report.ok else EXIT_FAILED
 
 
-def _parser() -> argparse.ArgumentParser:
-    parser = _Parser(
+def _parser(err_file: TextIO) -> argparse.ArgumentParser:
+    parser = UsageParser(
         prog="jiuwensymbiosis-outcome",
         description=(
             "Judge a declarative task-success spec against an in-memory mock world. "
             f"With entity checks, the mock scene contains one object named {_MOCK_BLOCK_NAME!r} "
             f"whose center is {_MOCK_BLOCK_CENTER_MM} mm."
         ),
+        err_file=err_file,
     )
     parser.add_argument("--checks", required=True, help="YAML or JSON check spec.")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
         "--mock",
         action="store_true",
         help="Build an in-memory MockArm session. Required; entity checks attach simulation.truth.",
+    )
+    mode.add_argument(
+        "--live",
+        action="store_true",
+        help="Not supported. This command only judges the in-memory mock.",
     )
     parser.add_argument(
         "--run-result",
@@ -274,14 +337,15 @@ def _peel_checks(item: Any, where: str) -> Any:
         prefix = "" if where == "checks" else f"{where}: "
         extra = sorted(set(item) - _WRAPPER_KEYS)
         if extra:
-            combined = []
-            for key in extra:
-                if key in _BODY_KEYS:
-                    combined.append(key)
+            combined = [key for key in extra if key in _BODY_KEYS]
+            unknown_keys = [key for key in extra if key not in _BODY_KEYS]
+            parts: list[str] = []
             if combined:
                 listed = ", ".join(combined)
-                raise ValueError(f"{prefix}checks cannot be combined with {listed}")
-            raise ValueError(f"{prefix}checks wrapper has unknown field(s) {extra}")
+                parts.append(f"checks cannot be combined with {listed}")
+            if unknown_keys:
+                parts.append(f"unknown field(s) {unknown_keys}")
+            raise ValueError(f"{prefix}{'; '.join(parts)}")
         inner = item.get("checks")
         wrapper_name = item.get("name")
         if wrapper_name is not None and isinstance(inner, list):
@@ -316,6 +380,8 @@ def _canonical_spec(item: Any, *, index: int) -> dict[str, Any]:
     unknown = sorted(set(item) - _SPEC_KEYS)
     if unknown:
         raise ValueError(f"{where} has unknown field(s) {unknown}")
+    if not (_BODY_KEYS & set(item)):
+        raise ValueError(f"{where} is empty; set require_tokens, forbid_tokens, sequence_ok, or entity")
     name = item.get("name")
     if name is not None and not isinstance(name, str):
         raise ValueError(f"{where}.name must be a string")
@@ -325,6 +391,12 @@ def _canonical_spec(item: Any, *, index: int) -> dict[str, Any]:
     overlap = sorted(set(require) & set(forbid))
     if overlap:
         raise ValueError(f"{where} lists {overlap} in both require_tokens and forbid_tokens")
+    forbidable = _forbidable_tokens()
+    unprovable = [token for token in forbid if token not in forbidable]
+    if unprovable:
+        raise ValueError(
+            f"{where} forbid_tokens cannot prove {unprovable} absent; forbid only tokens that another token excludes"
+        )
     if "sequence_ok" in item and not isinstance(item.get("sequence_ok"), bool):
         raise ValueError(f"{where}.sequence_ok must be a boolean")
     spec: dict[str, Any] = {
@@ -344,11 +416,16 @@ def _token_list(raw: Any, *, field: str, owner: str) -> list[str]:
     if isinstance(raw, str) or not isinstance(raw, list) or not all(isinstance(token, str) for token in raw):
         raise ValueError(f"{owner}.{field} must be a list of strings")
     validated = validate_tokens(raw, field=field, owner=owner)
-    seen: list[str] = []
-    for token in validated:
-        if token not in seen:
-            seen.append(token)
-    return seen
+    if len(validated) != len(set(validated)):
+        raise ValueError(f"{owner}.{field} lists a token more than once")
+    return list(validated)
+
+
+def _forbidable_tokens() -> frozenset[str]:
+    tokens: set[str] = set()
+    for excluded in EXCLUDES.values():
+        tokens.update(excluded)
+    return frozenset(tokens)
 
 
 def _canonical_entities(raw: Any, *, where: str) -> list[dict[str, Any]]:
@@ -405,7 +482,16 @@ def _canonical_entity(item: Any, *, where: str) -> dict[str, Any]:
 
 
 def _center_mm(item: Mapping[str, Any], where: str) -> list[float] | None:
-    raw = item.get("center_mm", item.get("center"))
+    has_mm = "center_mm" in item
+    has_alias = "center" in item
+    if has_mm and has_alias:
+        raise ValueError(f"{where} has both center_mm and center; use one")
+    if has_mm:
+        raw = item.get("center_mm")
+    elif has_alias:
+        raw = item.get("center")
+    else:
+        return None
     if raw is None:
         return None
     if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence) or len(raw) != 3:
@@ -449,6 +535,9 @@ def _session_problem(session: Any) -> str | None:
     missing = [name for name in ("env", "api") if getattr(session, name, None) is None]
     if missing:
         return "session is missing " + " and ".join(missing)
+    env = getattr(session, "env", None)
+    if getattr(env, "_connected", True) is False:
+        return "session is not connected"
     return None
 
 
@@ -470,14 +559,21 @@ def _eval_tokens(session: Any, spec: Mapping[str, Any], prefix: str, passed: lis
             failed.append(f"{prefix}forbid token {token} unknown; have {have}")
 
 
-def _eval_sequence(spec: Mapping[str, Any], run_result: Any, prefix: str, passed: list[str], failed: list[str]) -> None:
+def _eval_sequence(
+    spec: Mapping[str, Any],
+    run_result: Any,
+    prefix: str,
+    passed: list[str],
+    failed: list[str],
+    skipped: list[str],
+) -> None:
     # Default sequence_ok is true, but with no run result there is nothing to judge:
     # the caller asked to score the world alone.
     if not spec["sequence_ok"]:
         passed.append(f"{prefix}sequence_ok disabled")
         return
     if run_result is None:
-        passed.append(f"{prefix}sequence_ok skipped; no run result")
+        skipped.append(f"{prefix}sequence_ok skipped; no run result")
         return
     ok = isinstance(run_result, Mapping) and run_result.get("ok") is True
     if ok:
@@ -488,7 +584,7 @@ def _eval_sequence(spec: Mapping[str, Any], run_result: Any, prefix: str, passed
 
 def _eval_entity(session: Any, entity: Mapping[str, Any], prefix: str, passed: list[str], failed: list[str]) -> None:
     label = entity.get("name") or entity.get("kind") or "entity"
-    reason = _truth_unavailable(session)
+    reason = _truth_unavailable(session, entity)
     if reason is not None:
         failed.append(f"{prefix}entity {label}: {reason}")
         return
@@ -541,19 +637,24 @@ def _wants_pose(entity: Mapping[str, Any]) -> bool:
     return entity["z_min_mm"] is not None or entity["z_max_mm"] is not None or entity["center_mm"] is not None
 
 
-def _truth_unavailable(session: Any) -> str | None:
-    declared: set[str] = set()
-    for side in (getattr(session, "env", None), getattr(session, "api", None)):
-        caps, error = _read_capabilities(side)
-        if error is not None:
-            return f"could not read capabilities: {error}"
-        declared |= caps
+def _truth_unavailable(session: Any, entity: Mapping[str, Any]) -> str | None:
+    env_caps, env_error = _read_capabilities(getattr(session, "env", None))
+    if env_error is not None:
+        return f"could not read capabilities: {env_error}"
+    api_caps, api_error = _read_capabilities(getattr(session, "api", None))
+    if api_error is not None:
+        return f"could not read capabilities: {api_error}"
+    declared = env_caps & api_caps
     if "simulation.truth" not in declared:
         return "requires capability simulation.truth, which this session does not provide"
     list_fn = getattr(session.api, "sim_list_entities", None)
+    if not callable(list_fn):
+        return "simulation.truth is declared but sim_list_entities is missing"
+    if not _wants_pose(entity):
+        return None
     get_fn = getattr(session.api, "sim_get_entity_state", None)
-    if not callable(list_fn) or not callable(get_fn):
-        return "simulation.truth is declared but sim_list_entities/sim_get_entity_state is missing"
+    if not callable(get_fn):
+        return "simulation.truth is declared but sim_get_entity_state is missing"
     return None
 
 
@@ -576,6 +677,7 @@ def _list_entity_pages(api: Any, entity: Mapping[str, Any]) -> dict[str, Any]:
     snapshot_id = ""
     offset = 0
     rows: list[Mapping[str, Any]] = []
+    seen_ids: set[str] = set()
     for _ in range(_ENTITY_PAGE_CAP):
         listed = api.sim_list_entities(
             query=query,
@@ -584,20 +686,45 @@ def _list_entity_pages(api: Any, entity: Mapping[str, Any]) -> dict[str, Any]:
             offset=offset,
             snapshot_id=snapshot_id,
         )
-        rows.extend(_entity_rows(listed))
-        nxt = None
-        if isinstance(listed, Mapping):
-            if not snapshot_id:
-                raw = listed.get("snapshot_id")
-                if isinstance(raw, str) and raw:
-                    snapshot_id = raw
-            nxt = listed.get("next_offset")
+        page_rows = _entity_rows(listed)
+        snapshot_id = _same_snapshot(listed, snapshot_id)
+        _reject_duplicate_ids(page_rows, seen_ids)
+        rows.extend(page_rows)
+        nxt = listed.get("next_offset") if isinstance(listed, Mapping) else None
         if nxt is None:
             return {"rows": rows, "snapshot_id": snapshot_id}
-        if type(nxt) is not int or nxt <= offset:
+        if type(nxt) is not int:
             raise ValueError("sim_list_entities next_offset did not advance")
+        if nxt <= offset:
+            raise ValueError("sim_list_entities next_offset did not advance")
+        expected = offset + len(page_rows)
+        if nxt != expected:
+            raise ValueError("sim_list_entities next_offset skipped rows")
         offset = nxt
     raise ValueError("sim_list_entities pagination exceeded the page limit")
+
+
+def _same_snapshot(listed: Any, snapshot_id: str) -> str:
+    page_snap = ""
+    if isinstance(listed, Mapping):
+        raw = listed.get("snapshot_id")
+        if isinstance(raw, str):
+            page_snap = raw
+    if not snapshot_id:
+        return page_snap
+    if page_snap != snapshot_id:
+        raise ValueError("sim_list_entities snapshot_id changed across pages")
+    return snapshot_id
+
+
+def _reject_duplicate_ids(page_rows: Sequence[Mapping[str, Any]], seen_ids: set[str]) -> None:
+    for row in page_rows:
+        entity_id = row.get("entity_id")
+        if not isinstance(entity_id, str) or not entity_id:
+            continue
+        if entity_id in seen_ids:
+            raise ValueError("sim_list_entities repeated entity_id")
+        seen_ids.add(entity_id)
 
 
 def _entity_rows(payload: Any) -> list[Mapping[str, Any]]:
@@ -706,12 +833,16 @@ def _compare_pose(
 
 __all__ = [
     "EXIT_FAILED",
+    "EXIT_INTERNAL",
     "EXIT_OK",
     "EXIT_USAGE",
     "MockSessionUnavailable",
     "OutcomeReport",
+    "UsageError",
+    "UsageParser",
     "build_mock_session",
     "evaluate_outcome",
     "load_checks",
+    "machine_output",
     "outcome_main",
 ]

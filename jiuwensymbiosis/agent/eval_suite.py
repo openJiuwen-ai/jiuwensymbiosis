@@ -21,14 +21,16 @@ import yaml
 
 from jiuwensymbiosis.agent.outcome import (
     EXIT_FAILED,
+    EXIT_INTERNAL,
     EXIT_OK,
     EXIT_USAGE,
     MockSessionUnavailable,
-    _Parser,
-    _UsageError,
+    UsageError,
+    UsageParser,
     build_mock_session,
     evaluate_outcome,
     load_checks,
+    machine_output,
 )
 from jiuwensymbiosis.utils.logging import get_logger
 
@@ -38,14 +40,14 @@ _CASE_KEYS = frozenset({"name", "checks", "setup", "sequence"})
 _SETUP_KEYS = frozenset({"gripper"})
 
 
-@dataclass
+@dataclass(frozen=True)
 class EvalReport:
     """Pass/fail counts for one suite run."""
 
     ok: bool
     passed: int
     failed: int
-    cases: list[dict[str, Any]]
+    cases: tuple[dict[str, Any], ...]
 
     def as_dict(self) -> dict[str, Any]:
         """JSON-able view of the suite."""
@@ -86,36 +88,44 @@ def run_suite(source: Any) -> EvalReport:
     cases = load_suite(source)
     results = [_run_case(case) for case in cases]
     failed = sum(1 for item in results if not item["ok"])
-    return EvalReport(ok=failed == 0, passed=len(results) - failed, failed=failed, cases=results)
+    return EvalReport(
+        ok=failed == 0,
+        passed=len(results) - failed,
+        failed=failed,
+        cases=tuple(results),
+    )
 
 
-def eval_main(argv: list[str] | None = None, out: TextIO | None = None) -> int:
+def eval_main(argv: list[str] | None = None, *, out: TextIO | None = None) -> int:
     """Console-script entry: ``jiuwensymbiosis-eval``.
 
-    Exit ``0`` when every case passes, ``2`` when any case fails, ``1`` on usage errors.
+    Exit ``0`` when every case passes, ``2`` when any case fails, ``1`` on usage
+    errors, ``3`` on an unexpected internal error.
     """
     if out is None:
         out = sys.stderr
-    parser = _Parser(
+    parser = UsageParser(
         prog="jiuwensymbiosis-eval",
         description="Run declarative outcome checks against deterministic mock sequences (no model).",
+        err_file=out,
     )
     parser.add_argument("--suite", required=True, help="YAML or JSON list of cases.")
     parser.add_argument("--json", action="store_true", help="Emit the summary as JSON.")
     try:
         args = parser.parse_args(argv)
-    except _UsageError as exc:
+    except UsageError as exc:
         out.write(f"error: {exc}\n")
         return EXIT_USAGE
 
-    from jiuwensymbiosis.cli import _machine_output
-
-    with _machine_output(args.json) as report_out:
+    with machine_output(args.json) as report_out:
         try:
             report = run_suite(args.suite)
         except (MockSessionUnavailable, OSError, ValueError, yaml.YAMLError) as exc:
             out.write(f"error: {exc}\n")
             return EXIT_USAGE
+        except Exception as exc:
+            out.write(f"error: internal: {type(exc).__name__}: {exc}\n")
+            return EXIT_INTERNAL
         _emit(report, as_json=args.json, out=report_out)
         return EXIT_OK if report.ok else EXIT_FAILED
 
@@ -190,7 +200,12 @@ def _run_case(case: Mapping[str, Any]) -> dict[str, Any]:
             raise
         logger.warning("[eval] case %s failed: %s", name, exc)
         return {"name": name, "ok": False, "failed": [f"{type(exc).__name__}: {exc}"], "passed": []}
-    return {"name": name, "ok": report.ok, "failed": report.failed, "passed": report.passed}
+    return {
+        "name": name,
+        "ok": report.ok,
+        "failed": list(report.failed),
+        "passed": list(report.passed),
+    }
 
 
 def _apply_setup(session: Any, setup: Mapping[str, Any]) -> None:
@@ -211,9 +226,9 @@ def _run_sequence(session: Any, sequence: Any) -> dict[str, Any] | None:
     from jiuwensymbiosis.agent.fast.runner import run_sequence
     from jiuwensymbiosis.agent.fast.sequence import parse_sequence
     from jiuwensymbiosis.api.world_state import current_tokens
-    from jiuwensymbiosis.tools.robot_control_tool import _build_action_index
+    from jiuwensymbiosis.tools.robot_control_tool import build_action_index
 
-    index = _build_action_index(session.api, env=session.env)
+    index = build_action_index(session.api, env=session.env)
     tokens = current_tokens(session)
     # An empty token set means the mock has not reported payload state yet.
     # Passing it as the initial state would reject a close that the run itself records.

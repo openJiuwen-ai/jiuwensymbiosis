@@ -27,16 +27,7 @@ from jiuwensymbiosis.api.actions import (
 )
 from jiuwensymbiosis.api.base import BaseRobotApi
 from jiuwensymbiosis.env.mock import MockArmEnv
-
-
-def _access_name(object_name: Any) -> str | dict:
-    """A barrier name, or a failure result. Non-strings are not coerced."""
-    if not isinstance(object_name, str):
-        return {"ok": False, "object_name": "", "state": "closed", "reason": "bad object_name"}
-    name = object_name.strip()
-    if not name:
-        return {"ok": False, "object_name": "", "state": "closed", "reason": "missing object_name"}
-    return name
+from jiuwensymbiosis.testing.outcome_session import _access_name
 
 
 class _MockArmApi(BaseRobotApi):

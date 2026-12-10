@@ -5,12 +5,14 @@
 
 from __future__ import annotations
 
+import io
 import json
 
 import pytest
 
 from jiuwensymbiosis.agent import eval_suite as eval_suite_mod
 from jiuwensymbiosis.agent.eval_suite import eval_main, load_suite, run_suite
+from jiuwensymbiosis.agent.outcome import EXIT_INTERNAL
 
 
 def test_setup_and_sequence_are_judged_on_the_mock() -> None:
@@ -136,7 +138,7 @@ def test_eval_mock_import_failure_is_a_usage_error(monkeypatch, tmp_path, capsys
 
     monkeypatch.setattr("jiuwensymbiosis.agent.outcome._import_mock_builder", broken)
     suite = tmp_path / "suite.yaml"
-    suite.write_text("- name: one\n  checks: {}\n", encoding="utf-8")
+    suite.write_text("- name: one\n  checks:\n    sequence_ok: false\n", encoding="utf-8")
     code = eval_main(["--suite", str(suite)])
     captured = capsys.readouterr()
     assert code == 1
@@ -164,7 +166,7 @@ def test_illegal_suite_raises() -> None:
     with pytest.raises(ValueError):
         load_suite([{"checks": {"require_tokens": ["payload.clear"]}}])
     with pytest.raises(ValueError, match="gripper"):
-        load_suite([{"name": "bad", "setup": {"gripper": "maybe"}, "checks": {}}])
+        load_suite([{"name": "bad", "setup": {"gripper": "maybe"}, "checks": {"sequence_ok": False}}])
     with pytest.raises(ValueError):
         load_suite([])
 
@@ -192,4 +194,21 @@ def test_cli_suite_exit_codes(tmp_path, capsys) -> None:
     )
     assert eval_main(["--suite", str(bad)]) == 2
     assert eval_main([]) == 1
-    assert eval_main(["--suite", str(tmp_path / "missing.yaml")]) == 1
+    missing = io.StringIO()
+    assert eval_main(["--suite", str(tmp_path / "missing.yaml")], out=missing) == 1
+    assert "error:" in missing.getvalue()
+
+
+def test_eval_internal_error_uses_exit_3(monkeypatch, tmp_path) -> None:
+    def boom(_source):
+        raise RuntimeError("suite exploded")
+
+    monkeypatch.setattr(eval_suite_mod, "run_suite", boom)
+    suite = tmp_path / "suite.yaml"
+    suite.write_text(
+        "- name: clear\n  checks:\n    sequence_ok: false\n",
+        encoding="utf-8",
+    )
+    buf = io.StringIO()
+    assert eval_main(["--suite", str(suite)], out=buf) == EXIT_INTERNAL
+    assert "internal" in buf.getvalue()

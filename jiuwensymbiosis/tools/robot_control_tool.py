@@ -194,6 +194,11 @@ def _build_action_index(api: Any, env: Any = None, *, planner_only: bool = False
     return index
 
 
+def build_action_index(api: Any, env: Any = None, *, planner_only: bool = False) -> dict[str, Callable[..., Any]]:
+    """Public alias of the action-index scan used by eval and the runner."""
+    return _build_action_index(api, env=env, planner_only=planner_only)
+
+
 def _default_description() -> str:
     """Return the default tool description for RobotControlTool."""
     return (

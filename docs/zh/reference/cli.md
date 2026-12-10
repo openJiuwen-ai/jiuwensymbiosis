@@ -119,7 +119,7 @@ jiuwensymbiosis-outcome --checks checks.yaml --mock [--run-result run.json] [--j
 jiuwensymbiosis-eval --suite suite.yaml [--json]
 ```
 
-这两条命令都只评 **内存里的 MockArm 会话**，不是真机路径。`jiuwensymbiosis-outcome` 必须带 `--mock`；eval 的每条用例都会自己建一份 mock。会话构造在随包的 `jiuwensymbiosis.testing.outcome_session` 里；导入失败时进程退出码 `1`，给出可读原因，不打 traceback。
+这两条命令都只评 **内存里的 MockArm 会话**，不是真机路径。`jiuwensymbiosis-outcome` 必须带 `--mock`（`--live` 会当成用法错误拒绝）。eval 的每条用例都会建一份已 connect 的 mock env。会话构造在随包的 `jiuwensymbiosis.testing.outcome_session` 里；导入失败时进程退出码 `1`，给出可读原因，不打 traceback。
 
 ### jiuwensymbiosis-outcome
 
@@ -128,28 +128,28 @@ jiuwensymbiosis-eval --suite suite.yaml [--json]
 | 字段 | 含义 |
 |---|---|
 | `name` | 可选，会出现在报告行前缀里。 |
-| `require_tokens` | 必须已经为真的自身状态 token（`payload.held`、`payload.clear`、`payload.stowed`、`body.home`）。缺失或 unknown 都算判定失败。 |
-| `forbid_tokens` | 必须已经能证明不成立的 token。观测到该 token 会失败；**unknown 也失败**——空观测不能当成「不存在」。只有观测到互斥 token（例如 `payload.clear`）时，才能认定 `payload.held` 不在。 |
-| `sequence_ok` | 默认 `true`。只有给了 `--run-result` 才会检查；没有 run result 时跳过。 |
-| `entity` | 一个映射或列表。需要能力 `simulation.truth`。 |
+| `require_tokens` | 必须已经为真的自身状态 token（`payload.held`、`payload.clear`、`payload.stowed`、`body.home`）。缺失或 unknown 都算判定失败。列表里出现重复 token 是用法错误。 |
+| `forbid_tokens` | 必须已经能证明不成立的 token。观测到该 token 会失败；**unknown 也失败**——空观测不能当成「不存在」。只有能被其它 token 排除的项才能 forbid（payload 这一组）。`forbid_tokens: [body.home]` 是用法错误，因为没有任何互斥证据能证明它不在。 |
+| `sequence_ok` | 写了该键时默认 `true`。只有给了 `--run-result` 才会检查；没有 run result 时跳过，记在 `skipped` 里，不进 `passed`。 |
+| `entity` | 一个映射或列表。需要 env 和 api **两侧**都声明 `simulation.truth`。只查存在性时需要 `sim_list_entities`；查位姿时还需要 `sim_get_entity_state`。 |
 
 `entity` 字段：
 
 | 字段 | 含义 |
 |---|---|
-| `name` / `kind` | 至少要有一个。列举时按 `next_offset` 翻页（每页 20 条，最多 64 页 / 1280 行），并把列表返回的 `snapshot_id` 传给 `sim_get_entity_state`。 |
+| `name` / `kind` | 至少要有一个。列举时按 `next_offset` 翻页（每页 20 条，最多 64 页 / 1280 行），并把列表返回的 `snapshot_id` 传给 `sim_get_entity_state`。后续页必须沿用同一 snapshot、不能跳 offset、不能重复 `entity_id`。超过页数上限记为判定失败（退出码 `2`），不是用法错误。 |
 | `exists` | 默认 `true`。 |
 | `z_min_mm` / `z_max_mm` | 几何中心高度闭区间，单位毫米。 |
-| `center_mm`（别名 `center`） | 期望几何中心 `[x, y, z]`，单位毫米，必须是有限值。 |
+| `center_mm`（别名 `center`） | 期望几何中心 `[x, y, z]`，单位毫米，必须是有限值。不要同时写 `center_mm` 和 `center`。 |
 | `tolerance_mm` | 相对 `center_mm` 的允许距离。写了中心时默认 `5`。必须为正，且依赖 `center_mm`。位姿约束要求 `exists: true`。 |
 
-位姿只读 `center_m`（米）或测试假数据上的 `center_mm`。没有 `center_m` 就判无法判定；不会用作者坐标系里的 `position_m` 顶替。真值里的 NaN、Inf 或非数值记为判定失败（退出码 `2`），不是用法错误。规格本身不合法（未知字段、非法 token、文件里的 `center_mm` 非有限）才是用法错误，退出码 `1`。
+位姿只读 `center_m`（米）或测试假数据上的 `center_mm`。没有 `center_m` 就判无法判定；不会用作者坐标系里的 `position_m` 顶替。真值里的 NaN、Inf 或非数值记为判定失败（退出码 `2`），不是用法错误。规格本身不合法（空映射、未知字段、非法或重复 token、同时写两个中心别名、文件里的 `center_mm` 非有限）才是用法错误，退出码 `1`。会话的 env 必须已经 connect；随包 mock 在构造时会 connect env。
 
-`--run-result` 是 JSON 文件，内容至少含 `{ok: bool}`。把 `run_sequence` 的返回值写成这个文件即可，不能把返回值对象直接当参数传入。`--json` 时 stdout 只打 `OutcomeReport`：`{ok, failed, passed}`；日志在 stderr。判定失败时仍然输出这份 JSON，退出码 `2`。
+`--run-result` 接收 JSON 文件路径。把 `run_sequence` 的返回值写进这个文件，不要在命令行里内联对象。文件内容至少含 `{ok: bool}`。`--json` 时 stdout 只打 `OutcomeReport`：`{ok, failed, passed, skipped}`；日志在 stderr。判定失败时仍然输出这份 JSON，退出码 `2`。
 
 mock 真值场景里只有一个名为 `block` 的物体，几何中心在桌面上方 20 mm（边长 40 mm 的立方体）。
 
-退出码：`0` 规格成立，`2` 判定失败，`1` 用法错误（规格不合法、缺少 `--mock`、文件不存在、随包 mock 不可用）。`--help` 退出码 `0`。
+退出码：`0` 规格成立，`2` 判定失败，`1` 用法错误（规格不合法、缺少 `--mock`、使用 `--live`、文件不存在、随包 mock 不可用），`3` 未预期的内部错误。`--help` 退出码 `0`。
 
 ### jiuwensymbiosis-eval
 
@@ -162,7 +162,7 @@ mock 真值场景里只有一个名为 `block` 的物体，几何中心在桌面
 | `setup.gripper` | 可选，`held` 或 `clear`。 |
 | `sequence` | 可选动作列表，走 `parse_sequence` / `run_sequence`（不调模型，recovery 关闭）。 |
 
-`--json` 时 stdout 是 `EvalReport`：`{ok, passed, failed, cases}`，每条 case 为 `{name, ok, failed, passed}`。某条用例在构造会话、setup、跑序列或判定时抛错，只记该条失败，其余继续，进程退出码 `2`。非法套件/checks 规格是加载阶段的用法错误，退出码 `1`，后面的用例不会跑。随包 mock 导入失败仍是整条命令退出码 `1`。
+`--json` 时 stdout 是 `EvalReport`：`{ok, passed, failed, cases}`，每条 case 为 `{name, ok, failed, passed}`。某条用例在构造会话、setup、跑序列或判定时抛错，只记该条失败，其余继续，进程退出码 `2`。非法套件/checks 规格是加载阶段的用法错误，退出码 `1`，所有用例都不跑。随包 mock 导入失败仍是整条命令退出码 `1`。未预期的内部错误退出码 `3`。
 
 ## jiuwensymbiosis-memory
 

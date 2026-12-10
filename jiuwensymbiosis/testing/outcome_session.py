@@ -198,6 +198,11 @@ class _OutcomeMockApi(BaseRobotApi):
         self.env.set_suction(False)
         return {"ok": True, "state": "open"}
 
+    @property
+    def access_open(self) -> dict[str, bool]:
+        """The env's test latch. Cleared when the env homes or resets."""
+        return self.env.access_open
+
     @implements(OPEN_ACCESS)
     def open_access(self, object_name: str) -> dict[str, Any]:
         self._call_log.append(f"open_access({object_name!r})")
@@ -280,6 +285,7 @@ def build_outcome_mock_session(
 
     if not with_truth:
         env = MockArmEnv()
+        env.connect()
         return RobotSession(env=env, api=_OutcomeMockApi(env), name="outcome-mock")
 
     scene = _BlockScene(
@@ -289,6 +295,7 @@ def build_outcome_mock_session(
         color=(200, 80, 40),
     )
     env = _MockTruthEnv(scene=scene)
+    env.connect()
     api = _OutcomeTruthApi(env, [_block_entity(block_name, center_mm, size_mm)])
     return RobotSession(env=env, api=api, name="outcome-mock")
 

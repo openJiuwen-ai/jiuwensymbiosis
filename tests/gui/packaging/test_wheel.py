@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -12,6 +13,16 @@ from zipfile import ZipFile
 
 from packaging.markers import default_environment
 from packaging.requirements import Requirement
+
+
+def _last_json_object(text: str) -> str:
+    marker = text.rfind("\n{")
+    if marker >= 0:
+        return text[marker + 1 :]
+    start = text.find("{")
+    if start < 0:
+        raise AssertionError("no JSON object in output: " + text)
+    return text[start:]
 
 
 def test_installed_wheel_entries_and_workbench_resources(tmp_path):
@@ -139,22 +150,18 @@ entry.load()()
     # --help returns before build_mock_session; a real --mock run must import
     # the packaged helper or the probe would still pass with it missing.
     checks = tmp_path / "wheel-outcome.yaml"
-    checks.write_text("sequence_ok: false
-", encoding="utf-8")
+    checks.write_text(
+        "sequence_ok: false\nentity:\n  name: block\n  center_mm: [0, 0, 20]\n  tolerance_mm: 1\n",
+        encoding="utf-8",
+    )
     outcome_run = """
 import importlib.metadata
 import sys
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-root = Path(sys.argv[1])
-user_dir = root.parent / "user"
-Path.home = classmethod(lambda cls: user_dir)
-import jiuwensymbiosis
-assert Path(jiuwensymbiosis.__file__).is_relative_to(root)
+installed, checks = sys.argv[1], sys.argv[2]
+sys.path.insert(0, installed)
 dist = importlib.metadata.distribution("jiuwensymbiosis")
 entry = next(e for e in dist.entry_points if e.name == "jiuwensymbiosis-outcome")
-sys.argv = [entry.name, "--checks", sys.argv[2], "--mock"]
-raise SystemExit(entry.load()())
+raise SystemExit(entry.load()(["--checks", checks, "--mock", "--json"]))
 """
     outcome = subprocess.run(
         [sys.executable, "-I", "-c", outcome_run, str(installed), str(checks)],
@@ -165,8 +172,36 @@ raise SystemExit(entry.load()())
         timeout=120,
     )
     combined = outcome.stdout + outcome.stderr
-    assert outcome.returncode in (0, 2), combined
-    assert "ModuleNotFoundError" not in combined
+    assert outcome.returncode == 0, combined
+    payload = json.loads(_last_json_object(outcome.stdout))
+    assert payload["ok"] is True
+    suite = tmp_path / "wheel-eval.yaml"
+    suite.write_text(
+        "- name: skip-seq\n  checks:\n    sequence_ok: false\n",
+        encoding="utf-8",
+    )
+    eval_run = """
+import importlib.metadata
+import sys
+installed, suite = sys.argv[1], sys.argv[2]
+sys.path.insert(0, installed)
+dist = importlib.metadata.distribution("jiuwensymbiosis")
+entry = next(e for e in dist.entry_points if e.name == "jiuwensymbiosis-eval")
+raise SystemExit(entry.load()(["--suite", suite, "--json"]))
+"""
+    evaluated = subprocess.run(
+        [sys.executable, "-I", "-c", eval_run, str(installed), str(suite)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    eval_out = evaluated.stdout + evaluated.stderr
+    assert evaluated.returncode == 0, eval_out
+    eval_payload = json.loads(_last_json_object(evaluated.stdout))
+    assert eval_payload["ok"] is True
+    assert eval_payload["passed"] == 1
     env["PYTHONPATH"] = str(installed)
     assert "--gui" in run([sys.executable, "-m", "jiuwensymbiosis.gui", "--help"])
 
