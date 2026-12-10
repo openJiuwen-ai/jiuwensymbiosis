@@ -6,16 +6,15 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import logging
-import os
 import runpy
 import sys
 import webbrowser
-from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any
+
+from jiuwensymbiosis.utils.machine_output import _machine_output
 
 _PILImage: Any = None
 try:
@@ -245,6 +244,9 @@ def replay_main() -> int:
 #   jiuwensymbiosis-skills  [--json]
 #   jiuwensymbiosis-skills  --recall TASK [--recall-k N] [--config YAML] [--json]
 #   jiuwensymbiosis-state   --config <yaml> [--json]
+#
+# Distill is a separate entry point, not one of the introspection views:
+#   jiuwensymbiosis-distill SEQUENCE.json --query TEXT [--name NAME] [--write DIR] [--overwrite] [--json]
 # ---------------------------------------------------------------------------
 def _introspect_parser(prog: str, description: str, *, needs_config: bool) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog, description=description)
@@ -252,53 +254,6 @@ def _introspect_parser(prog: str, description: str, *, needs_config: bool) -> ar
         parser.add_argument("--config", help="Robot config YAML (its adapter: field picks the body).")
     parser.add_argument("--json", action="store_true", help="Emit JSON instead of the readable table.")
     return parser
-
-
-@contextlib.contextmanager
-def _machine_output(as_json: bool) -> Iterator[TextIO]:
-    """Keep third-party logs on stderr while ``--json`` builds its payload.
-
-    Importing the agent stack writes openjiuwen's console log to whatever
-    ``sys.stdout`` is at handler-creation time. Redirecting before those imports
-    means a fresh CLI process binds its console sink to stderr; the payload is
-    then written to the saved stream, so stdout stays valid JSON (#18).
-
-    This is a process-global, console-script boundary. When stdout is the real
-    process stream, the file descriptor itself is redirected so child processes
-    and C extensions (for example a local detector sidecar) cannot inherit fd 1
-    and pollute the JSON. Captured or wrapped streams fall back to the Python
-    object redirect.
-    """
-    out = sys.stdout
-    if not as_json:
-        yield out
-        return
-    err = sys.stderr
-    use_real_stdout = out is sys.__stdout__
-    with contextlib.redirect_stdout(err):
-        if not use_real_stdout:
-            yield out
-            return
-        try:
-            fd, err_fd = out.fileno(), err.fileno()
-        except (AttributeError, OSError, ValueError):
-            yield out
-            return
-
-        out.flush()
-        saved_fd = os.dup(fd)
-        try:
-            os.dup2(err_fd, fd)
-            try:
-                with os.fdopen(saved_fd, "w", encoding="utf-8", closefd=False) as payload:
-                    yield payload
-            finally:
-                try:
-                    out.flush()
-                finally:
-                    os.dup2(saved_fd, fd)
-        finally:
-            os.close(saved_fd)
 
 
 def actions_main() -> int:
@@ -405,3 +360,10 @@ def state_main(*, resource_manager=None) -> int:
             state = WorldState.snapshot(session).describe()
         introspect.emit(state, introspect.render_state(state), as_json=args.json, stream=out)
         return 0
+
+
+def distill_main() -> int:
+    """Console-script entry: distill a validated sequence into a SKILL.md."""
+    from jiuwensymbiosis.agent.fast.distill import main
+
+    return main()

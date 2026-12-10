@@ -61,6 +61,27 @@ class XxxApi(BaseRobotApi):
     # calibration constants), declare them here. The session builder passes them
     # via ``api_kwargs_from_cfg``.
 
+    # Marker capabilities: real things this body can do that no ACTION advertises, so the
+    # class attr is the only way to declare them (see BaseRobotApi.capabilities). Leaving one
+    # out is not cosmetic. The planner filters on ``api.capabilities``. Tools use
+    # ``api.capabilities & env.capabilities``. Runtime special-op authorization reads that
+    # same intersection: an env-only marker does not keep a distilled skill and does not
+    # authorize track_*. Declare the SAME strings on ``XxxEnv.capabilities``.
+    #   motion.servo        — servo_to_tip streams non-blocking tip targets, which is what lets
+    #                         the fast path FOLLOW a target that keeps moving instead of aiming once.
+    #   vision.eye_in_hand  — the camera rides the wrist/flange. A detection is a base-frame
+    #                         point. Tracking adds the target's displacement since entry onto
+    #                         the entry pose. Not a desk-fixed camera (that marker is
+    #                         vision.eye_to_hand). This marker is not a track_detect gate.
+    #   vision.eye_to_hand  — the camera is bolted to the desk, not the wrist. A detection is
+    #                         a base-frame point, and tracking uses that point directly.
+    #                         track_detect needs motion.servo and vision.detection, and it does
+    #                         not run when this marker is declared. Distillation publishes that
+    #                         same all-of list and this none-of list.
+    # Uncomment the one mount this body actually has, and the same set on the Env.
+    # capability = {"motion.servo", "vision.eye_in_hand"}
+    # capability = {"motion.servo", "vision.eye_to_hand"}
+
     # ================================================================ Motion
     # ``home`` comes from BaseRobotApi (delegates to env.home()). Override it only
     # if returning safely takes more than that — e.g. straightening a torso first.

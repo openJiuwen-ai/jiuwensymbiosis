@@ -42,6 +42,7 @@ import math
 import operator
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
 
 from jiuwensymbiosis.api.decorators import ToolMeta
@@ -65,28 +66,54 @@ class SpecialOpCaps:
     ``none_of`` must be absent. This is a necessary condition only: a live servo
     binding (``get_pose`` plus ``servo_to_tip`` or ``servo_to_flange``) and the
     tracking switch are not capabilities. The runner applies those afterwards.
+
+    ``moves_body`` means the op servos, so locations go stale.
+    ``prescan_tokens`` are held for the pre-scan and then dropped. ``track_detect``
+    homes first (``body.home``). ``track_grasp`` does not pre-scan; it drops
+    ``body.home`` only when that token was already held.
     """
 
     all_of: frozenset[str]
     any_of: frozenset[str]
     none_of: frozenset[str]
+    moves_body: bool = False
+    prescan_tokens: frozenset[str] = frozenset()
 
 
 # Eye-to-hand bodies never run track_detect. track_grasp is the only special op
 # on that mount, and only together with a grasp capability.
-SPECIAL_OP_CAPS: dict[str, SpecialOpCaps] = {
+SPECIAL_OP_CAPS: Mapping[str, SpecialOpCaps] = MappingProxyType({
     TRACK_DETECT: SpecialOpCaps(
         all_of=frozenset({"motion.servo", "vision.detection"}),
         any_of=frozenset(),
         none_of=frozenset({"vision.eye_to_hand"}),
+        moves_body=True,
+        prescan_tokens=frozenset({"body.home"}),
     ),
     TRACK_GRASP: SpecialOpCaps(
         all_of=frozenset({"motion.servo", "vision.detection", "vision.eye_to_hand"}),
         any_of=frozenset({"grasp.parallel", "grasp.suction"}),
         none_of=frozenset(),
+        moves_body=True,
     ),
-}
+})
 KNOWN_SPECIAL_OPS = frozenset(SPECIAL_OP_CAPS)
+
+
+_CAMERA_MOUNTS = frozenset({"vision.eye_in_hand", "vision.eye_to_hand"})
+
+
+def reject_conflicting_camera_mounts(caps: Iterable[str]) -> None:
+    """Reject a capability set that names both camera mounts.
+
+    ``vision.eye_in_hand`` and ``vision.eye_to_hand`` describe one camera.
+    A set that carries both used to authorize ``track_grasp`` and hide
+    ``track_detect``, with no error. Callers that only filter skills should
+    surface this ``ValueError`` instead of picking a mount.
+    """
+    present = frozenset(str(cap) for cap in caps)
+    if _CAMERA_MOUNTS <= present:
+        raise ValueError("vision.eye_in_hand and vision.eye_to_hand are mutually exclusive camera mounts")
 
 
 def special_ops_for_capabilities(caps: Iterable[str]) -> frozenset[str]:
@@ -94,8 +121,10 @@ def special_ops_for_capabilities(caps: Iterable[str]) -> frozenset[str]:
 
     Necessary, not sufficient. Callers that also need a servo binding or the
     tracking switch must apply those after this filter. An eye-to-hand set
-    yields ``track_grasp`` or nothing, never ``track_detect``.
+    yields ``track_grasp`` or nothing, never ``track_detect``. Both camera
+    mounts together raise ``ValueError`` rather than selecting one op.
     """
+    reject_conflicting_camera_mounts(caps)
     present = frozenset(str(cap) for cap in caps)
     allowed: set[str] = set()
     for op, rule in SPECIAL_OP_CAPS.items():
@@ -108,6 +137,23 @@ def special_ops_for_capabilities(caps: Iterable[str]) -> frozenset[str]:
         allowed.add(op)
     return frozenset(allowed)
 
+
+# Requires-all list distillation publishes for these runner ops. It is
+# ``SPECIAL_OP_CAPS[op].all_of``, sorted so the frontmatter does not depend on
+# set order. ``none_of`` is published as ``excludes_capabilities``, not here.
+# ``vision.eye_in_hand`` is a wrist-camera marker and is not part of the rule.
+# track_grasp also needs a grasp capability, but that gate is OR
+# (``TRACK_GRASP_ANY_CAPABILITIES``). It is published on ``capabilities``
+# (requires-any), not here.
+SPECIAL_OP_CAPABILITIES: Mapping[str, tuple[str, ...]] = MappingProxyType({
+    op: tuple(sorted(rule.all_of)) for op, rule in SPECIAL_OP_CAPS.items()
+})
+
+# Requires-any list distillation publishes for ``track_grasp``. It is
+# ``SPECIAL_OP_CAPS[TRACK_GRASP].any_of``, sorted so the frontmatter does not
+# depend on set order. ``special_ops_for_capabilities`` reads that frozenset
+# directly; this tuple is the stable published form.
+TRACK_GRASP_ANY_CAPABILITIES: tuple[str, ...] = tuple(sorted(SPECIAL_OP_CAPS[TRACK_GRASP].any_of))
 
 # Fields ``normalize_detection`` synthesises on top of whatever the action returned.
 # They are always addressable, so field checking must not reject them.
@@ -491,6 +537,17 @@ _SPECIAL_OP_VALIDATORS = {
 }
 
 
+def _require_max_iters(step_i: int, raw: Any) -> int | None:
+    """A positive int, or null. A boolean is rejected because ``bool`` is an ``int``."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise SequenceError(f"step {step_i}: loop.max_iters must be a positive int or null")
+    if isinstance(raw, int) and raw > 0:
+        return raw
+    raise SequenceError(f"step {step_i}: loop.max_iters must be a positive int or null")
+
+
 def _parse_loop(
     loop: Any,
     step_i: int,
@@ -553,15 +610,13 @@ def _parse_loop(
     )
     if any(isinstance(s, LoopStep) for s in body):
         raise SequenceError(f"step {step_i}: nested loops are not supported")
-    max_iters = loop.get("max_iters")
-    if max_iters is not None and not (isinstance(max_iters, int) and max_iters > 0):
-        raise SequenceError(f"step {step_i}: loop.max_iters must be a positive int or null")
+    max_iters = _require_max_iters(step_i, loop.get("max_iters"))
     return LoopStep(
         detect_op=detect_op,
         detect_params=dict(detect_params),
         bind=bind,
         body=body,
-        max_iters=max_iters,  # type: ignore[arg-type]
+        max_iters=max_iters,
     )
 
 

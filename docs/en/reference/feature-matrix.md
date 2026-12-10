@@ -66,7 +66,7 @@ found no target.
 
 ## 3. Framework Capability matrix
 
-Capability axes are **orthogonal and freely combinable**: motion (cartesian/joint/servo/base/base_servo/lift/waist/goal/dual_arm), sensing (camera/depth/detection/search/eye_to_hand), end effector (parallel/suction/paddle), access (manipulation.access), and planning (reachability) each stand alone. End-effector axes (`grasp.parallel` / `grasp.suction` / paddle) are orthogonal as framework capabilities, but a single Env body cannot advertise both `grasp.parallel` and `grasp.suction` at once (`set_end_effector` dispatches with if/elif). The Mock column below covers two mutually exclusive test bodies: `MockArmEnv` (parallel) and `MockSuctionEnv` (suction).
+Capability axes are **orthogonal and freely combinable**, except the two camera mounts: motion (cartesian/joint/servo/base/base_servo/lift/waist/goal/dual_arm), sensing (camera/depth/detection/search/eye_to_hand/eye_in_hand), end effector (parallel/suction/paddle), access (manipulation.access), and planning (reachability) each stand alone. `vision.eye_in_hand` and `vision.eye_to_hand` are mutually exclusive: one body declares only one camera mount. End-effector axes (`grasp.parallel` / `grasp.suction` / paddle) are orthogonal as framework capabilities, but a single Env body cannot advertise both `grasp.parallel` and `grasp.suction` at once (`set_end_effector` dispatches with if/elif). The Mock column below covers two mutually exclusive test bodies: `MockArmEnv` (parallel) and `MockSuctionEnv` (suction).
 
 | Capability | Framework interface | Actions (`ActionSpec`) | MockArm[^mock-bodies] | Piper | SO-101 | Cruzr |
 |---|---|---|---|---|---|---|
@@ -88,6 +88,7 @@ Capability axes are **orthogonal and freely combinable**: motion (cartesian/join
 | `vision.depth` | `grab_calibrated_frame` | — (no standalone action) | — | ◐ | ◐ | ✅ |
 | `vision.detection` | Calibrated `CameraFrame` + detector hook + `perception/scene3d` | `get_grasp_info_simple`, `locate_for_grasp`, `locate_for_place`, `analyze_scene`, `locate_target` | ✅ | ◐ | ◐ | ◐ |
 | `vision.eye_to_hand` | Camera-mount marker | — (no standalone action) | — | — | ◐ | — |
+| `vision.eye_in_hand` | Camera-mount marker | — (no standalone action) | — | ✅ | — | — |
 | `vision.search` | `motion/approach.search_target` | `search_target` | — | — | — | ✅ |
 | `planning.reachability` | `Reachability` (derived) | — (planning-time judge) | — | — | — | ✅ |
 | `sorting.command` | Vocabulary and adapter extension point | — (no built-in generic tool) | — | — | — | — |
@@ -194,6 +195,7 @@ Built-in skills include `visual_pick`, `visual_place`, and `transport`. See the 
 | Hand-eye calibration | ◐ | `pip install -e ".[calib,piper]"` or `.[calib,so101]` |
 | Actions/skills/state introspection | ✅ | `jiuwensymbiosis-actions` / `-skills` / `-state` |
 | Skill canary | ✅ | `jiuwensymbiosis-canary` |
+| Skill distill | ✅ | CLI, offline: `jiuwensymbiosis-distill` |
 | Trace replay | ✅ | `jiuwensymbiosis-replay` |
 | Core tests | ✅ | `pip install -e ".[dev]"`; `make test-core` |
 | GUI tests | ◐ | `pip install -e ".[dev,gui]"`; `make test-gui` |

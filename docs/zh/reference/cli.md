@@ -92,6 +92,23 @@ jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # 实时世�
 
 带 `--json` 时 stdout 只有 JSON 文档，导入期、运行期日志以及会话托管子进程的输出都写到 stderr，因此 `jiuwensymbiosis-skills --json | jq` 可直接使用。不带 `--json` 时第三方终端日志可能与表格共用 stdout；需要被程序解析时请用 `--json`。
 
+## jiuwensymbiosis-distill
+
+把一条已经校验过的动作序列写成 SKILL.md。任务成功之后不会自动调用，需要自己跑。序列来自 `plan_task` 的 `PlanResult.sequence`，或 `run_fast_task` 返回结果里的 `sequence`。
+
+```bash
+jiuwensymbiosis-distill SEQUENCE.json --query "<任务>" [--name NAME] [--write DIR] [--overwrite] [--json]
+jiuwensymbiosis-distill - --query "<任务>"    # 同样的 JSON 从 stdin 读
+```
+
+`SEQUENCE.json` 可以是步骤组成的 JSON 数组，也可以是对象 `{"query": "...", "sequence": [...]}`。两边都给了 query 时，以 `--query` 为准。`-` 表示从 stdin 读同一份 JSON。
+
+`--name` 是技能目录名，必须是小写标识符，不能是路径；省略时按 query 生成一个小写名字。`--write DIR` 会写入 `DIR/<name>/SKILL.md`，并把路径打到 stdout。目标已存在时保留原文件，除非带了 `--overwrite`。`SKILL.md` 如果是符号链接，直接拒绝。写盘不会把技能注册进规划库；要让下次规划看得到，得再调用 `register_skill_dir(DIR)`。不带 `--write` 时，stdout 就是 markdown。
+
+`--json` 往 stdout 打一个 JSON 对象，字段有 `name`、`description`、`requires`、`may_require`、`provides`、`invalidates`、`invalidates_locations`、`capabilities`（未使用 `track_grasp` 时为空；使用时为 `grasp.parallel` 与 `grasp.suction`，有其中任一即可）、`requires_capabilities`（这条固定序列需要全部具备的能力）、`excludes_capabilities`（机器人具备其中任一项就丢掉该技能；名单为空时 markdown 不写这个字段）、`sequence`、`markdown`；带了 `--write` 时还有 `path`。手写技能的 `capabilities` 仍表示有其中任一即可。蒸馏只在序列使用了 `track_grasp` 时占用这个字段，用来表达夹持能力的 OR，不把它写进 `requires_capabilities`。特殊动作按运行门发布：`requires_capabilities` 是该动作必须全部具备的能力，`excludes_capabilities` 是排除项。因此 `track_detect` 需要 `motion.servo` 和 `vision.detection`，并排除 `vision.eye_to_hand`。`vision.eye_in_hand` 是腕部相机标记，不在这两份名单里。
+
+退出码：`0` 已经生成技能，`1` query、序列或写盘失败，`2` 命令行解析失败。
+
 ## 技能金丝雀（jiuwensymbiosis-canary）
 
 ```bash
@@ -108,7 +125,7 @@ jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--speci
 
 **重解析。** 同一序列从声明的前置条件再交给 `parse_sequence`。工作流里出现的每个 effector，载荷 token 还会以 `payload.*:effector` 的形式种进初始状态，与 `parse_sequence` 的查找方式一致。已知特殊动作（`track_detect`、`track_grasp`）默认不授权。不传 `--special-ops` 时，契约和重解析都失败，不会被当成一份空契约通过。workflow 里只有这些特殊动作、且每一个都列在 `--special-ops` 中时，四个字段的契约比较被跳过，重解析只做 schema 检查。混合 workflow 里，特殊步骤不参与这四个字段，但 `home` 这类普通步骤仍会派生 `requires`、`provides`、`invalidates`、`invalidates_locations`，并必须与声明一致。普通 workflow 即使带了 `--special-ops` 也仍然做契约比较。`--special-ops` 里出现 `track_detect` 和 `track_grasp` 以外的名称是用法错误（退出码 1），即使当前 workflow 没有调用它。派生或重解析抛出的 `ValueError`、`TypeError`、`AttributeError`、`KeyError` 记为这两门失败，不打印 traceback。
 
-**能力。** frontmatter 声明的 `capabilities` 是独立的 requires-any 门，有没有工作流都生效：机器人至少要具备其中一项。声明为空表示通用。工作流不会替换这组声明。工作流另外加一道 all-of 门，读的是它实际调用的动作能力：每一项都必须在机器人上，失败时列出缺的那些。`track_detect` 往这道 all-of 里加上 `motion.servo` 和 `vision.detection`；机器人带 `vision.eye_to_hand` 时这个动作不可用。eye-to-hand 只能走 `track_grasp`。`track_grasp` 的 all-of 是 `motion.servo`、`vision.detection`、`vision.eye_to_hand`，并且还要具备 `grasp.parallel` 或 `grasp.suction` 之一。能力门是必要条件：caps 过了，不表示技能一定能执行。伺服绑定（`get_pose` 再加一个 servo sink）和 tracking 开关无法从 caps 推出，runner 在同一条能力规则上再判断这两项。空的 frontmatter 列表不能让只具备 `vision.detection` 的机器人通过 `close_gripper`。工作流和机器人只有部分交集时，也不能放过声明能力里缺项的技能。两道规则都要通过。省略 `--capabilities` 则不做机器人过滤。
+**能力。** frontmatter 声明的 `capabilities` 是独立的 requires-any 门，有没有工作流都生效：机器人至少要具备其中一项。声明为空表示通用。工作流不会替换这组声明。工作流另外加一道 all-of 门，读的是它实际调用的动作能力：每一项都必须在机器人上，失败时列出缺的那些。`track_detect` 往这道 all-of 里加上 `motion.servo` 和 `vision.detection`；机器人带 `vision.eye_to_hand` 时这个动作不可用。eye-to-hand 只能走 `track_grasp`。frontmatter 的 `excludes_capabilities` 同样会丢掉技能：机器人具备其中任一项即不通过，没有工作流时也生效。工作流已经报过同一项排除时，这道门不再重复说一遍。`track_grasp` 的 all-of 是 `motion.servo`、`vision.detection`、`vision.eye_to_hand`，并且还要具备 `grasp.parallel` 或 `grasp.suction` 之一。能力门是必要条件：caps 过了，不表示技能一定能执行。伺服绑定（`get_pose` 再加一个 servo sink）和 tracking 开关无法从 caps 推出，runner 在同一条能力规则上再判断这两项。空的 frontmatter 列表不能让只具备 `vision.detection` 的机器人通过 `close_gripper`。工作流和机器人只有部分交集时，也不能放过声明能力里缺项的技能。两道规则都要通过。省略 `--capabilities` 则不做机器人过滤。
 
 **`--json`。** stdout 是一个 JSON 对象：`{"ok": true|false, "checks": [{"name", "ok", "detail"}, ...]}`，顺序与上面的门禁一致。用法错误是 stderr 上的文本，不是这个对象。不加 `--json` 时，stdout 是 `PASS` 或 `FAIL`，再加每门一行。
 

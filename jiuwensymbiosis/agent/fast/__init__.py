@@ -12,10 +12,18 @@ the first, a second only when it declines. A gated library larger than the
 recall cap is cut to a lexical shortlist before that first call; see
 ``RecallPolicy`` and ``planner``.
 
-Add a skill = add a ``SKILL.md`` directory (auto-discovered by the registry) or
-``register_skill_dir(path)``. No Python executor per skill.
+Add a skill = add a ``SKILL.md`` directory (auto-discovered by the registry),
+``register_skill_dir(path)``, or distill a validated sequence with
+``distill_sequence`` / ``jiuwensymbiosis-distill``. No Python executor per skill.
 """
 
+from jiuwensymbiosis.agent.fast.distill import (
+    BUILTIN_SKILL_NAMES,
+    DistilledSkill,
+    DistillError,
+    distill_sequence,
+    write_skill,
+)
 from jiuwensymbiosis.agent.fast.planner import (
     CAPABILITY_GATE_EMPTY,
     LIBRARY_EMPTY,
@@ -43,8 +51,10 @@ from jiuwensymbiosis.agent.fast.registry import (
 from jiuwensymbiosis.agent.fast.runner import TrackingConfig, run_sequence
 from jiuwensymbiosis.agent.fast.sequence import (
     KNOWN_SPECIAL_OPS,
+    SPECIAL_OP_CAPABILITIES,
     TRACK_DETECT,
     TRACK_GRASP,
+    TRACK_GRASP_ANY_CAPABILITIES,
     ActionStep,
     SequenceError,
     parse_sequence,
@@ -68,6 +78,8 @@ __all__ = [
     "TRACK_DETECT",
     "TRACK_GRASP",
     "KNOWN_SPECIAL_OPS",
+    "SPECIAL_OP_CAPABILITIES",
+    "TRACK_GRASP_ANY_CAPABILITIES",
     # planning tiers (plan_task drives both; exposed for tests and distillation)
     "compile_sequence",
     "compose_actions",
@@ -82,4 +94,9 @@ __all__ = [
     "DEFAULT_REGISTRY",
     "register_skill",
     "register_skill_dir",
+    "distill_sequence",
+    "write_skill",
+    "DistilledSkill",
+    "DistillError",
+    "BUILTIN_SKILL_NAMES",
 ]

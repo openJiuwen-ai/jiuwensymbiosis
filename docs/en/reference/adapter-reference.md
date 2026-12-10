@@ -55,6 +55,8 @@ The `ActionSpec` contract class is defined in `api/decorators.py`, while shared 
 | `grasp.paddle` | (implemented via `dual_arm_grasp`) |
 | `vision.camera` | `get_image`, `pixel_to_base_xyz` |
 | `vision.detection` | `get_grasp_info_simple`, `locate_for_grasp`, `locate_for_place`, `analyze_scene`, `locate_target` |
+| `vision.eye_in_hand` | (marker, no public action. Wrist or flange camera. Not a `track_detect` runtime condition) |
+| `vision.eye_to_hand` | (marker, no public action. Camera fixed in the base or world frame. Declare it on both Env and Api. `track_grasp` needs it together with `motion.servo` and `vision.detection`. `track_detect` does not run when this marker is present) |
 | `vision.search` | `search_target` |
 | `simulation.truth` | `sim_list_entities`, `sim_get_robot_state`, `sim_get_entity_state` |
 
@@ -63,7 +65,9 @@ Declaring `manipulation.access` declares that the body has a real open/close mec
 New RGB-D/goal/simulation contracts do not automatically bind existing adapters.
 See [target approach binding prerequisites](robot-api.md#rgb-d-target-location-and-approach).
 
-The Env manually declares hardware capabilities; the Api **derives** its own from the specs of the actions it implements (plus declared marker-capability class attributes); the effective tool set is their intersection. An Env may declare marker capabilities with no corresponding action; an Api capability absent from the Env never becomes a tool. `MockSuctionEnv` is a **tests-only** suction body (in `tests/mocks/`): it keeps the same five capability axes as `MockArmEnv`, but among `grasp.*` it declares only `grasp.suction` (not `grasp.parallel`). Pair it with `MockSuctionApi` / `make_suction_session`; it is not exported from the installed package and `--mock` still builds `MockArmEnv`. Piper, SO-101, and Cruzr still do not implement suction. The Tutorial SCARA-with-suction example remains educational.
+The Env manually declares hardware capabilities; the Api **derives** its own from the specs of the actions it implements (plus declared marker-capability class attributes); the effective tool set is their intersection. An Env may declare marker capabilities with no corresponding action; an Api capability absent from the Env never becomes a tool. `vision.eye_in_hand`, `vision.eye_to_hand`, and `motion.servo` have no action of their own, but they are not env-only: declare each on both Env and Api. `track_detect` needs `motion.servo` and `vision.detection`, and it does not run when `vision.eye_to_hand` is declared. `vision.eye_in_hand` marks a wrist camera; it is not that gate. Distillation publishes the same all-of list as `requires_capabilities` and the same none-of list as `excludes_capabilities` (the latter is omitted when empty). Runtime authorization reads the env. The planner keeps a distilled skill when the api satisfies that all-of list and does not carry a name from the none-of list.
+
+`MockSuctionEnv` is a **tests-only** suction body (in `tests/mocks/`): it keeps the same five capability axes as `MockArmEnv`, but among `grasp.*` it declares only `grasp.suction` (not `grasp.parallel`). Pair it with `MockSuctionApi` / `make_suction_session`; it is not exported from the installed package and `--mock` still builds `MockArmEnv`. Piper, SO-101, and Cruzr still do not implement suction. The Tutorial SCARA-with-suction example remains educational.
 
 `adapters/_common/capability_spec.py` provides capability→action and capability→driver-member maps (`CAPABILITY_ACTIONS`, `CAPABILITY_DRIVER_MEMBERS`), shared by the validator and generator, mirroring `api/defaults.py` and `env/protocol.py`.
 
@@ -367,6 +371,7 @@ Common validation outcomes (the validator prints numbered Chinese messages; thes
 |---|---|
 | Unknown capability (for example E-04) | Env string not in the vocabulary |
 | Api capability missing from `Env.capabilities` (A-08) | Tool filtered by the capability intersection |
+| Env-only `vision.eye_in_hand`, `vision.eye_to_hand`, or `motion.servo` (A-09) | These markers must be declared on both Env and Api. Env-only is not treated as harmless |
 | Driver missing members required by a capability (for example D-14) | Declared capability disagrees with a Driver Protocol |
 
 ## 10. Built-in adapter implementation locations

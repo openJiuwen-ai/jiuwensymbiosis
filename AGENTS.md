@@ -62,6 +62,7 @@ jiuwensymbiosis-actions --config configs/cruzr/cruzr.yaml [--json]  # that vocab
 jiuwensymbiosis-skills  [--json]                                    # skill library + contracts
 jiuwensymbiosis-skills  --recall "task" [--recall-k N] [--config YAML] [--json]  # lexical shortlist; k defaults to execution.fastagent.recall.k
 jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world state (connects!)
+jiuwensymbiosis-distill SEQUENCE.json --query "<任务>" [--name NAME] [--write DIR] [--overwrite] [--json]  # distill a validated sequence into SKILL.md
 
 # Skill canary — promotion gate, no model.
 # Exit 0 pass, 2 a gate failed, 1 usage. Invalid UTF-8 is a gate failure (2).
@@ -77,8 +78,10 @@ jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--speci
 #   hide close_gripper. track_detect adds motion.servo and vision.detection to that all-of
 #   gate, and is unavailable when the robot has vision.eye_to_hand. Eye-to-hand bodies can
 #   only use track_grasp, which also adds vision.eye_to_hand and requires grasp.parallel or
-#   grasp.suction. The caps gate is necessary only: servo binding and the tracking switch
-#   cannot be inferred from capabilities.
+#   grasp.suction. Frontmatter excludes_capabilities drops the skill when the robot has any
+#   listed capability, including with no workflow. The same exclusion already reported by
+#   the workflow is not repeated. The caps gate is necessary only: servo binding and the
+#   tracking switch cannot be inferred from capabilities.
 #   --special-ops authorizes track_detect / track_grasp. A workflow of only those ops skips
 #   the four-field contract comparison and reparse schema-checks only. Ordinary steps in a
 #   mixed workflow are still compared on requires / provides / invalidates /
@@ -186,7 +189,7 @@ There is no second decorator for "a tool only this body has". Both agent paths b
 - mobile manipulator — `motion.base`, `motion.base_servo`, `motion.lift`, `motion.waist`, `motion.goal`
 - end effector — `grasp.suction`, `grasp.parallel`, `grasp.paddle` (two flat plates clamping a face on each side)
 - manipulation — `manipulation.access` (open or close a door, drawer, or lid). Declaring it declares a real mechanism; the generic default fails closed and must be overridden.
-- sensing / planning — `vision.camera`, `vision.depth`, `vision.detection`, `vision.eye_to_hand`, `vision.search`, `planning.reachability`
+- sensing / planning — `vision.camera`, `vision.depth`, `vision.detection`, `vision.eye_to_hand`, `vision.eye_in_hand`, `vision.search`, `planning.reachability`
 - misc — `sorting.command`, `speech.tts`
 - simulation — `simulation.truth` (explicit ground-truth snapshots; never sensor evidence)
 
@@ -226,7 +229,7 @@ Full fields and mode restrictions: [Agent configuration](docs/zh/reference/agent
 - **`parse_sequence`** (`agent/fast/sequence.py`) is the safety net between them: it simulates the state forward, checks `requires ⊆ state`, validates every `<bind>.field` against the producing op's `returns`, and names *which action would produce* a missing pre-condition so the compiler's retry loop can self-correct. It rejects unmet pre-conditions, **not** orderings — any permutation that type-checks is accepted.
 - **Runtime re-planning** (`runner.py`): before each step the runner re-measures `WorldState` and re-plans (capped by `max_replans`) when the world *contradicts* the next step's pre-conditions. Contradiction, not absence — a body that cannot report a token is ignorant, not falsified, and treating ignorance as falsehood would re-plan forever. The model query includes the interruption note; recall scores the original task text only.
 
-Distilling a successful Tier 2 sequence back into a SKILL.md is **not implemented**; today a new skill is authored by hand (see the architecture guide's two-tier planning section).
+Distilling a successful Tier 2 sequence back into a SKILL.md is available via `jiuwensymbiosis-distill` / `agent/fast/distill.py` (derives `requires` / `provides` / `invalidates` / `invalidates_locations` from the sequence; writes only on explicit `--write`, and the directory enters the planner only after `register_skill_dir`). Frontmatter keeps root tokens; the re-check passes effector-scoped preconditions. A loop ends on the first detect, on a later detect, or when `max_iters` / the runner hard cap stops after the body. `provides` is the intersection of those end states and `invalidates` is the union of what any of them drops. A body precondition the detect does not establish is `may_require`, not `requires` (zero iterations can still succeed). Distilled skills publish `requires_capabilities` (requires-all) from `SPECIAL_OP_CAPS` all-of, and `excludes_capabilities` from none-of when that set is non-empty (any listed capability drops the skill). `track_detect` requires `motion.servo` and `vision.detection`, and excludes `vision.eye_to_hand`. `vision.eye_in_hand` is a wrist-camera marker, not that gate. Hand-written `capabilities` stays requires-any. A distilled `track_grasp` skill is the exception on the OR: it sets `capabilities` to `grasp.parallel` and `grasp.suction` (either grasp capability is enough) and does not put that OR into `requires_capabilities`. Skill names are lowercase identifiers; path-like names and a `SKILL.md` symlink are refused. The fast path does not auto-save skills after a successful run. See the architecture guide's two-tier planning section.
 
 ### Execution Trace & Replay
 
@@ -343,7 +346,7 @@ Spatial evidence CLI: `jiuwensymbiosis-memory --help` (scripts/spatial). Run `py
 jiuwensymbiosis/          # Main package
   agent/                  # RobotSession, build_robot_agent, RobotAgentConfig, ModelSpec,
                           #   mock_model.py (build_mock_model, --mock)
-    fast/                 # Two-tier planner (plan_task), sequence validator, runner, skill registry
+    fast/                 # Two-tier planner (plan_task), sequence validator, runner, skill registry, distill
   api/                    # BaseRobotApi, actions.py (shared ActionSpec vocabulary),
                           #   decorators.py (ActionSpec + ToolMeta), @implements,
                           #   defaults.py (generic forwarders), reachability.py (planning-time judge),

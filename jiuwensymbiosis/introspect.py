@@ -138,7 +138,12 @@ def _param_sig(schema: dict[str, Any]) -> str:
 def _effects(entry: dict[str, Any]) -> str:
     """Render the pre-conditions / effects of an action or skill as one line."""
     bits = []
-    for key, label in (("requires", "需要"), ("provides", "产生"), ("invalidates", "作废")):
+    for key, label in (
+        ("requires", "需要"),
+        ("may_require", "可能需要"),
+        ("provides", "产生"),
+        ("invalidates", "作废"),
+    ):
         if entry.get(key):
             bits.append(f"{label}{entry[key]}")
     if entry.get("produces_location"):
@@ -264,6 +269,10 @@ def render_skills(skills: list[dict[str, Any]]) -> str:
         lines.append(f"    {s['description']}")
         if s.get("capabilities"):
             lines.append(f"    能力门: {s['capabilities']}")
+        if s.get("requires_capabilities"):
+            lines.append(f"    能力门（须全部具备）: {s['requires_capabilities']}")
+        if s.get("excludes_capabilities"):
+            lines.append(f"    能力门（具备其中任一项则不可用）: {s['excludes_capabilities']}")
         eff = _effects(s)
         if eff:
             lines.append(f"    {eff}")
