@@ -4,8 +4,8 @@
 
 The simulation workbench shares video streaming, Agent tools, control leases and cancellation.
 Choose **Genesis** or **MuJoCo** in the backend selector. Genesis remains the default;
-Jumper and Microduck use MuJoCo. An engine change ends control, closes the old worker and
-creates a fresh world. Requests bound to the old world cannot control the replacement.
+Jumper and Microduck use MuJoCo. Finish the active motion task and let pending capture, scene query and picking requests complete
+before switching engines. The accepted switch closes the old worker and creates a fresh world. Requests bound to the old world cannot control the replacement.
 Changing video quality within an engine retains the world. USD/MJCF conversion is outside this integration.
 
 - [Install](#install)
@@ -236,8 +236,8 @@ USD-to-URDF conversion is not provided. Scanning never downloads assets or execu
 
 Choose the backend before choosing a compatible scene. Genesis indoor scenes can attach a MOZ1;
 MuJoCo policy scenes select Jumper/Microduck's controller automatically. Generic MJCF inspection
-exposes no robot actuation. Changing engines ends the old control session and waits for the old
-worker to exit before constructing the new world; stale scene requests cannot cross the switch.
+exposes no robot actuation. A busy engine rejects a configuration change (HTTP 409) and keeps the current world, control lease
+and video session. An accepted engine change waits for the old worker to exit before creating the new world.
 Changing scenes reloads them. Adjusting resolution within an engine retains physical poses.
 
 The top toolbar selects backend, scene, attached robot and render settings. The bottom toolbar
@@ -516,7 +516,7 @@ reports are in the state directory’s `robot-models/<robot_model_instance_id>/l
 
 `jiuwensymbiosis.simulators.common` owns hosting, IPC, video, camera interfaces and the Agent bridge.
 Genesis-specific USD/material/collision code stays in `simulators.genesis`; native MJCF and policy
-runtimes stay in `simulators.mujoco`. `PreviewSettings.backend` selects `genesis` (default) or
+runtimes stay in `simulators.mujoco`. The two engine packages use shared contracts in `common` and do not import each other. `PreviewSettings.backend` selects `genesis` (default) or
 `mujoco`; `robot_mode` selects a controller and the indexed asset supplies body identity.
 Only the selected engine is imported by the worker.
 
@@ -532,8 +532,12 @@ Only the selected engine is imported by the worker.
 
 `genesis.preview.GenesisPreview` and `/genesis` remain compatibility forwards; new callers use
 neutral interfaces and `/simulation`. Disconnecting video retains the world; the owning host
-must call `stop()` and confirm worker exit. Failed dependency checks retain the old world;
-a real engine change ends control and waits for the old worker before creating the replacement.
+must call `stop()` and confirm worker exit. Failed dependency checks retain the old world.
+An accepted engine change replaces the worker and ends its video session. The status response and
+WebRTC answer identify the worker with `worker_id`. A viewer with an active or negotiating connection
+closes the old peer and sends a fresh offer once the replacement is ready, even when another window
+requested the change. Disconnecting cancels recovery. If startup takes over three minutes, reconnect
+manually once the backend is ready.
 Scene/body/render changes within one backend reconfigure in place; recoverable failures keep the old world
 and settings, while an unconfirmed cleanup or old-world release never publishes ready.
 

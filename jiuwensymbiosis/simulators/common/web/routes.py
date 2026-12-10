@@ -168,6 +168,8 @@ def install_simulation_routes(app: Any, service: PreviewStream | None = None) ->
         guard(request, "start")
         try:
             return await service.start(body.model_dump() if body is not None else None)
+        except StreamError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from exc
         except (ValueError, RuntimeError, TimeoutError) as exc:
             raise HTTPException(409, str(exc)) from exc
 

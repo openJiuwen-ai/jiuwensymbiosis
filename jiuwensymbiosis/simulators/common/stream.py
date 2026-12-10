@@ -103,6 +103,7 @@ class PreviewStream:
         self._peer: Any = None
         self._track: Any = None
         self._session: str | None = None
+        self._session_worker: str | None = None
         self._manual_cancel: threading.Event | None = None
         self._watchdog: asyncio.Task | None = None
         self._last_seen = 0.0
@@ -116,25 +117,14 @@ class PreviewStream:
 
     async def start(self, options: dict | None = None) -> dict[str, Any]:
         async with self._lock:
-            if options is not None:
-                width, height = map(int, options["resolution"].split("x"))
-                await asyncio.to_thread(
-                    self.preview.configure,
-                    width=width,
-                    height=height,
-                    fps=options["fps"],
-                    scene_id=options.get("scene_id", "demo"),
-                    backend=options.get("backend", "genesis"),
-                    robot_mode=options.get("robot_mode", "inspection"),
-                    robot_id=options.get("robot_id", ""),
-                    render_quality=options.get("render_quality", "reference"),
-                    camera_name=options.get("camera_name", "observer"),
-                )
+            configured = await self._configure(options) if options is not None else {}
+            if configured.get("worker_restarted"):
+                return configured
             return await asyncio.to_thread(self.preview.start)
 
     async def stop(self) -> dict[str, Any]:
         async with self._lock:
-            await self._close_peer()
+            await self._retire_peer()
             return await asyncio.to_thread(self.preview.stop)
 
     async def close(self) -> None:
@@ -153,37 +143,53 @@ class PreviewStream:
                 raise StreamError(str(exc), 409) from exc
 
     async def configure(self, options: dict) -> dict[str, Any]:
-        """Keep the peer and RTP clock; the worker resumes with a new IDR/SPS."""
+        """Hot configuration keeps the peer. A replaced encoder needs a new offer."""
         async with self._lock:
+            return await self._configure(options)
+
+    async def _configure(self, options: dict) -> dict[str, Any]:
+        try:
             width, height = map(int, options["resolution"].split("x"))
-            try:
-                return await asyncio.to_thread(
-                    self.preview.configure,
-                    width=width,
-                    height=height,
-                    fps=options["fps"],
-                    scene_id=options.get("scene_id", "demo"),
-                    backend=options.get("backend", "genesis"),
-                    robot_mode=options.get("robot_mode", "inspection"),
-                    robot_id=options.get("robot_id", ""),
-                    render_quality=options.get("render_quality", "reference"),
-                    camera_name=options.get("camera_name", "observer"),
-                )
-            except (ValueError, RuntimeError, TimeoutError) as exc:
-                raise StreamError(str(exc), 409) from exc
+            result = await asyncio.to_thread(
+                self.preview.configure,
+                width=width,
+                height=height,
+                fps=options["fps"],
+                scene_id=options.get("scene_id", "demo"),
+                backend=options.get("backend", "genesis"),
+                robot_mode=options.get("robot_mode", "inspection"),
+                robot_id=options.get("robot_id", ""),
+                render_quality=options.get("render_quality", "reference"),
+                camera_name=options.get("camera_name", "observer"),
+            )
+        except (ValueError, RuntimeError, TimeoutError) as exc:
+            raise StreamError(str(exc), 409) from exc
+        if result.get("worker_restarted") and self._peer is not None:
+            await self._retire_peer()
+        return result
+
+    async def _retire_peer(self) -> None:
+        try:
+            await self._close_peer()
+        except Exception:
+            # The session has been revoked. Report media errors independently of the backend operation.
+            logger.warning("Failed to clean up the revoked video session", exc_info=True)
 
     async def offer(self, sdp: str) -> dict[str, str]:
         """Answer a browser receive-only offer; release failed negotiations immediately."""
         async with self._lock:
-            if (await asyncio.to_thread(self.preview.status))["state"] != "ready":
+            status = await asyncio.to_thread(self.preview.status)
+            if status["state"] != "ready":
                 raise StreamError("请先启动 Genesis，等待后台就绪。")
             if self._peer is not None:
-                raise StreamError("已有视频连接，请先断开原窗口；关闭窗口后最多等待 20 秒。")
+                if self._session_worker == status["worker_id"]:
+                    raise StreamError("已有视频连接，请先断开原窗口；关闭窗口后最多等待 20 秒。")
+                await self._retire_peer()
             from aiortc import RTCConfiguration, RTCPeerConnection, RTCRtpSender, RTCSessionDescription
 
             peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
             session = uuid.uuid4().hex
-            self._peer, self._session = peer, session
+            self._peer, self._session, self._session_worker = peer, session, status["worker_id"]
             self._last_seen = self._offered_at = time.monotonic()
             succeeded = False
 
@@ -224,9 +230,17 @@ class PreviewStream:
                                 codec.parameters["profile-level-id"] = profile[:4] + "33"
                     await peer.setLocalDescription(RTCSessionDescription(sdp=str(answer), type="answer"))
                 await asyncio.to_thread(self.preview.set_streaming, True)
-                self._watchdog = asyncio.create_task(self._watch(session))
+                current = await asyncio.to_thread(self.preview.status)
+                if current.get("worker_id") != status["worker_id"]:
+                    raise StreamError("仿真后台已切换，请重新协商视频。")
+                self._watchdog = asyncio.create_task(self._watch(session, status["worker_id"]))
                 succeeded = True
-                return {"sdp": peer.localDescription.sdp, "type": "answer", "session_id": session}
+                return {
+                    "sdp": peer.localDescription.sdp,
+                    "type": "answer",
+                    "session_id": session,
+                    "worker_id": status["worker_id"],
+                }
             except StreamError:
                 raise
             except Exception as exc:
@@ -234,7 +248,7 @@ class PreviewStream:
                 raise StreamError("视频协商失败，请重新连接。", 400) from exc
             finally:
                 if not succeeded:
-                    await self._close_peer()
+                    await self._retire_peer()
 
     def heartbeat(self, session: str) -> None:
         self._require_session(session)
@@ -324,9 +338,9 @@ class PreviewStream:
         """An old page's late disconnect must never close its replacement connection."""
         async with self._lock:
             if session == self._session:
-                await self._close_peer()
+                await self._retire_peer()
 
-    async def _watch(self, session: str) -> None:
+    async def _watch(self, session: str, worker_id: str) -> None:
         while session == self._session:
             await asyncio.sleep(2)
             status = await asyncio.to_thread(self.preview.status)
@@ -336,7 +350,8 @@ class PreviewStream:
                 and time.monotonic() - self._offered_at > 15
             )
             preview_stale = (
-                status["state"] not in {"ready", "reconfiguring", "resetting"}
+                status.get("worker_id") != worker_id
+                or status["state"] not in {"ready", "reconfiguring", "resetting"}
                 or (status["state"] == "ready" and status.get("frame_age_ms", 0) > 10000)
                 or status.get("switch_elapsed_s", 0) > 180
             )
@@ -349,19 +364,16 @@ class PreviewStream:
         if self._manual_cancel is not None:
             self._manual_cancel.set()
         peer, track, watcher = self._peer, self._track, self._watchdog
-        self._peer = self._track = self._watchdog = self._session = None
-        error = None
-        try:
-            await asyncio.to_thread(self.preview.set_streaming, False)
-        except (RuntimeError, OSError) as exc:
-            error = exc
-        if watcher is not None and watcher is not asyncio.current_task():
-            watcher.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await watcher
-        if track is not None:
-            track.stop()
-        if peer is not None:
-            await peer.close()
-        if error is not None:
-            raise error
+        self._peer = self._track = self._watchdog = self._session = self._session_worker = None
+        async with contextlib.AsyncExitStack() as cleanup:
+            # Attempt every release even when an earlier resident or media call fails.
+            if peer is not None:
+                cleanup.push_async_callback(peer.close)
+            if track is not None:
+                cleanup.callback(track.stop)
+            cleanup.push_async_callback(asyncio.to_thread, self.preview.set_streaming, False)
+            if watcher is not None and watcher is not asyncio.current_task():
+                watcher.cancel()
+                await asyncio.wait({watcher})
+                if not watcher.cancelled():
+                    watcher.result()

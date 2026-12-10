@@ -88,7 +88,7 @@
   </div>
   <p id="quality-description">Reference：64 采样，呈现间接光与反射；实际刷新率取决于场景。</p>
   <div class="settings-performance"><span>请求档位</span><strong id="requested-profile">—</strong><span>实际表现</span><strong id="actual-performance">等待有效测量</strong></div>
-  <p class="muted">修改后立即应用，视频自动恢复。FPS 是上限；实际呈现、解码帧率和物理实时率在画面右上角。调整画质设置保留机器人位姿。</p>
+  <p class="muted">空闲时可应用修改。运动任务、采集、场景查询或点选进行中时，请待其结束后再试。FPS 是上限；实际呈现、解码帧率和物理实时率在画面右上角。调整画质设置保留机器人位姿。</p>
   <p class="muted">仅使用 Reference 渲染，固定 64 采样。可调整观察分辨率和 FPS 上限。</p>
   <p class="muted">机器人相机使用模型标定的分辨率与镜头参数；视角随机器人运动。只更新正在观看或请求取图的相机。</p>
 </dialog>
@@ -100,7 +100,7 @@
   <label class="navigation-speed">移动速度 <select id="navigation-speed" aria-label="移动速度"><option value="0.25">精细 · 0.25×</option><option value="1" selected>标准 · 1×</option><option value="4">快速 · 4×</option></select></label>
   <p><strong>点选与聚焦：</strong>左键单击物体，黄色包围框表示已选；F 将对象完整纳入画面，之后 Alt + 左键围绕对象旋转。单击空白或 Esc 取消选择；未选择时按 F 显示整个场景。触屏轻点也可选择。</p>
   <p class="muted">移动速度随场景大小调整。USD 按模型选择，名称来自资产节点；黄色框为三维包围盒。相机可以穿过背景几何。</p>
-  <p>场景、画质和帧率可在运行中切换，视频自动恢复。切换场景会重置场景状态。</p>
+  <p>后台空闲时可切换场景、画质和帧率。跨引擎切换获准后，原视频窗口会在新后台就绪后自动重连，主动断开可取消。切换场景会重置场景状态。</p>
   <p>渲染质量：均衡使用 32 次光追采样，适合室内机器人实时控制；精细使用 64 次采样，保留更多光照细节。两者均开启降噪，模型、贴图和碰撞相同。演示场景使用 8 次采样。切换渲染质量保留机器人位姿。</p>
   <p>MOZ1 移动：选择 MOZ1 资产和“MOZ1 底盘物理”，连接视频后使用底盘按钮。方向以机器人自身为准，单击最多运行 1 秒；断开视频会停止轮速指令。此模式通过关节位置控制保持上身姿态，使用 URDF 滚子碰撞代理与地面接触，尚不支持机械臂或避障。</p>
   <p>断开视频后，仿真后台继续运行；“关闭仿真”才会结束仿真。</p>

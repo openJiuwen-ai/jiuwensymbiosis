@@ -15,6 +15,7 @@ let decodedFps = null, presentedFps = null;
 let observedConfig = -1;
 let sceneCatalog = [];
 let configGeneration = 0;
+let observedWorker = null, videoWorker = null, reconnectDeadline = 0;
 let viewState = null, selection = null, selecting = false, selectionGeneration = 0;
 let rasterRendering = false;
 let selectionTask = Promise.resolve(), cameraRequest = Promise.resolve();
@@ -40,11 +41,11 @@ function buttons() {
   byId('start').disabled = busy || ['starting', 'ready', 'reconfiguring', 'resetting', 'stopping'].includes(backendState);
   byId('stop').disabled = busy || ['stopping', 'stopped', 'unknown', 'unavailable'].includes(backendState);
   byId('connect').disabled = busy || backendState !== 'ready' || !!peer || connecting;
-  byId('disconnect').disabled = !peer && !connecting;
+  byId('disconnect').disabled = !peer && !connecting && !reconnectDeadline;
   byId('start').hidden = !['stopped', 'failed'].includes(backendState);
   byId('stop').hidden = ['stopped', 'unknown', 'unavailable'].includes(backendState);
   byId('connect').hidden = backendState !== 'ready' || !!peer || connecting;
-  byId('disconnect').hidden = !peer && !connecting;
+  byId('disconnect').hidden = byId('disconnect').disabled;
   const controlsUnavailable = busy || backendState !== 'ready' || !session || peer?.connectionState !== 'connected';
   byId('camera-source').disabled = busy || backendState !== 'ready';
   byId('resolution').disabled ||= !observing();
@@ -81,7 +82,7 @@ function showLoading(state) {
   if (progress.value === null) byId('loading-progress').removeAttribute('value');
   else byId('loading-progress').value = progress.value;
 }
-async function disconnect(keepalive = false) {
+async function closePeer(keepalive = false) {
   navigation.stop();
   generation += 1;
   const oldSession = session, oldPeer = peer;
@@ -107,6 +108,7 @@ function waitIce(pc) {
 }
 async function connect() {
   if (peer || connecting) return;
+  videoWorker = observedWorker;
   const token = ++generation;
   connecting = true;
   byId('notice').textContent = '';
@@ -128,7 +130,7 @@ async function connect() {
     byId('connection').textContent = ({connected: '视频已连接', connecting: '视频协商中…'})[pc.connectionState] || pc.connectionState;
     buttons();
     if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) {
-      disconnect().catch(showError);
+      closePeer().catch(showError);
       showError(new Error('视频连接已结束，可以重新连接。'));
     }
   };
@@ -141,11 +143,43 @@ async function connect() {
       await post('disconnect', 'disconnect', {session_id: answer.session_id});
       return;
     }
+    videoWorker = answer.worker_id;
     session = answer.session_id;
     await pc.setRemoteDescription({sdp: answer.sdp, type: answer.type});
   } catch (error) {
-    if (token === generation) { await disconnect().catch(showError); showError(error); }
+    if (token === generation) { await closePeer().catch(showError); showError(error); }
   } finally { if (token === generation) connecting = false; buttons(); }
+}
+function disconnect(keepalive = false) {
+  videoWorker = null;
+  reconnectDeadline = 0;
+  return closePeer(keepalive);
+}
+// A negotiation belongs to the worker named by signaling, including while ICE
+// is pending. Polling also sees switches initiated by another page or GUI.
+async function syncVideo(state) {
+  observedWorker = state.worker_id;
+  if (!videoWorker) return;
+  if (['failed', 'stopping', 'stopped'].includes(state.state)) {
+    await disconnect();
+    return;
+  }
+  if (observedWorker && observedWorker !== videoWorker) {
+    videoWorker = observedWorker;
+    reconnectDeadline = Date.now() + 180000;
+    await closePeer();
+  }
+  if (!reconnectDeadline) {
+    if (!peer && state.state === 'ready') videoWorker = null;
+    return;
+  }
+  if (Date.now() >= reconnectDeadline) {
+    await disconnect();
+    showError(new Error('等待新仿真后台超时，请在就绪后重新连接视频。'));
+  } else if (state.state === 'ready') {
+    reconnectDeadline = 0;
+    await connect();
+  }
 }
 async function backendAction(action) {
   configGeneration += 1;
@@ -335,6 +369,7 @@ window.addEventListener('message', (event) => {
 async function poll() {
   if (polling) return;
   polling = true;
+  const videoToken = generation;
   const configToken = configGeneration;
   const selectionToken = selectionGeneration;
   try {
@@ -342,10 +377,12 @@ async function poll() {
     if (!response.ok) throw new Error('无法读取后台状态。');
     const state = await response.json();
     showLoading(state);
+    if (configToken !== configGeneration) return;
+    if (videoToken === generation) await syncVideo(state);
     if (busy || configToken !== configGeneration) return;
     backendState = state.state;
     if (state.state === 'ready') {
-      const sameScene = viewState?.scene?.instance_id === state.scene?.instance_id;
+      const sameScene = viewState !== null && viewState.scene?.instance_id === state.scene?.instance_id;
       const camera = sameScene && viewState.camera?.revision > state.camera?.revision ? viewState.camera : state.camera;
       viewState = {...state, camera};
       if (!sameScene || (!selecting && selectionToken === selectionGeneration)) selection = state.selection;
@@ -394,8 +431,9 @@ async function poll() {
     byId('details').textContent = JSON.stringify(state, null, 2);
     if (session && Date.now() - lastHeartbeat > 2000) {
       lastHeartbeat = Date.now();
-      try { await post('heartbeat', 'heartbeat', {session_id: session}); }
-      catch (error) { await disconnect(); throw error; }
+      const id = session;
+      try { await post('heartbeat', 'heartbeat', {session_id: id}); }
+      catch (error) { if (id === session) { await closePeer(); throw error; } }
     }
   } catch (error) {
     backendState = 'unavailable';
