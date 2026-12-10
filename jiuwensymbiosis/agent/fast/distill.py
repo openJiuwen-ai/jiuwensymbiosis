@@ -72,6 +72,20 @@ class DistillError(ValueError):
     """The sequence, query, or write target cannot become a skill."""
 
 
+def _reject_capability_overlap(
+    name: str,
+    requires_capabilities: Sequence[str],
+    excludes_capabilities: Sequence[str],
+) -> None:
+    """Refuse a skill that both requires and excludes the same capability."""
+    overlap = sorted(set(requires_capabilities) & set(excludes_capabilities))
+    if overlap:
+        raise DistillError(
+            f"skill {name} requires_capabilities and excludes_capabilities "
+            f"both list {overlap}"
+        )
+
+
 @dataclass(frozen=True)
 class DistilledSkill:
     """A derived skill: planning contract plus the sequence it was distilled from."""
@@ -94,6 +108,11 @@ class DistilledSkill:
     # Omitted from frontmatter when empty. ``track_detect`` lists
     # ``vision.eye_to_hand``; ``track_grasp`` has no ``none_of``.
     excludes_capabilities: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _reject_capability_overlap(
+            self.name, self.requires_capabilities, self.excludes_capabilities
+        )
 
     def markdown(self) -> str:
         """SKILL.md text the registry loader can parse (frontmatter + workflow)."""
@@ -202,6 +221,9 @@ def write_skill(skill: DistilledSkill, directory: Path | str, *, overwrite: bool
     A new file is mode ``0o644``. Overwrite keeps the mode already on the file,
     so a private catalogue is not opened up and a shared one is not narrowed.
     """
+    _reject_capability_overlap(
+        skill.name, skill.requires_capabilities, skill.excludes_capabilities
+    )
     catalogue = Path(directory)
     skill_dir = _protected_skill_dir(catalogue, skill.name)
     md_path = skill_dir / "SKILL.md"

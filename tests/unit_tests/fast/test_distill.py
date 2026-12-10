@@ -128,6 +128,26 @@ def test_registry_rejects_requires_and_excludes_overlap(tmp_path):
         SkillRegistry().register_dir(tmp_path)
 
 
+def test_distilled_skill_rejects_requires_and_excludes_overlap():
+    with pytest.raises(DistillError, match="both list"):
+        DistilledSkill(
+            name="overlap",
+            description="x",
+            sequence=[{"op": "home"}],
+            requires_capabilities=("vision.eye_to_hand",),
+            excludes_capabilities=("vision.eye_to_hand",),
+        )
+
+
+def test_write_skill_rejects_requires_and_excludes_overlap(tmp_path):
+    skill = DistilledSkill(name="overlap", description="x", sequence=[{"op": "home"}])
+    object.__setattr__(skill, "requires_capabilities", ("vision.eye_to_hand",))
+    object.__setattr__(skill, "excludes_capabilities", ("vision.eye_to_hand",))
+    with pytest.raises(DistillError, match="both list"):
+        write_skill(skill, tmp_path)
+    assert list(tmp_path.rglob("SKILL.md")) == []
+
+
 def test_track_grasp_keeps_action_capabilities():
     skill = distill_sequence(
         "track grasp then close",
