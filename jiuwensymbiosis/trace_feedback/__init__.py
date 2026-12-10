@@ -16,10 +16,14 @@ from jiuwensymbiosis.trace_feedback.analysis import (
     TraceRecord,
     build_failure_signature,
     cluster_failures,
+    entry_step,
+    entry_tool_name,
     extract_failure_evidence,
+    is_failed_entry,
     load_trace_corpus,
 )
 from jiuwensymbiosis.trace_feedback.patches import SkillPatchProposal, propose_skill_patches
+from jiuwensymbiosis.trace_feedback.skill_match import apply_skill_matches
 
 __all__ = [
     "TraceRecord",
@@ -32,5 +36,9 @@ __all__ = [
     "extract_failure_evidence",
     "build_failure_signature",
     "cluster_failures",
+    "is_failed_entry",
+    "entry_step",
+    "entry_tool_name",
     "propose_skill_patches",
+    "apply_skill_matches",
 ]

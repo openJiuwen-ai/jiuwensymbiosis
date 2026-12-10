@@ -22,6 +22,13 @@
   - ``failure_report.md`` — 人读的失败报告
   - ``skill_patch_proposals.md`` — 人审用 SKILL.md 补丁建议
 
+``--match-skills`` 默认关闭。打开后才填写建议的 target_skill。轨迹 JSON 没有
+单独的 current-skill 字段；成功的 ``skill_tool`` 若带 ``input_params.skill_name``，
+用这个精确名字，并与 summary 里的目录尾段或 frontmatter name 对照，对不上就不当
+证据；没有这个参数时才回退到 summary。该 cluster 全部失败都同意同一个唯一技能
+才写入，否则仍是 ``<unresolved>``。传入的是全量 evidence。不修改 SKILL.md，
+也不写 ``skill_hint``。
+
 退出码:
 
   - 0: 正常完成。包括「有合法 trace 但没有失败 step」——输出空报告，不是错误。
@@ -61,11 +68,17 @@ def run(
     out_dir: Path = _DEFAULT_OUT,
     min_cluster_size: int = 3,
     context_steps: int = 2,
+    match_skills: bool = False,
 ) -> int:
     """Run the full P2+P3 analysis pipeline and write reports.
 
     Returns a process exit code (0 success, 1 no valid traces). Pure I/O at the
     edges (read JSON, write reports); analysis is delegated to ``trace_feedback``.
+    ``match_skills`` defaults off. When set, a successful ``skill_tool`` prefers
+    ``input_params.skill_name`` and checks it against the summary directory tail
+    or frontmatter name; a mismatch is not evidence, and a missing parameter
+    falls back to the summary. The full evidence list is passed, not
+    report-capped cluster examples.
     """
     if not trace_paths:
         logger.error("未提供任何 trace 路径")
@@ -77,6 +90,10 @@ def run(
     evidence = extract_failure_evidence(corpus, context_steps=context_steps)
     clusters = cluster_failures(evidence, min_size=min_cluster_size)
     proposals = propose_skill_patches(clusters)
+    if match_skills:
+        from jiuwensymbiosis.trace_feedback.skill_match import apply_skill_matches
+
+        proposals = apply_skill_matches(proposals, clusters, corpus, evidence)
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -104,7 +121,7 @@ def _resolve_paths(args: argparse.Namespace) -> list[Path]:
     return []
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="analyze_traces",
         description="离线分析 jiuwensymbiosis trace，产出失败聚类报告和 skill 补丁建议。",
@@ -115,7 +132,15 @@ def main() -> int:
     parser.add_argument("--out", default=str(_DEFAULT_OUT), help=f"输出目录（默认 {_DEFAULT_OUT}）")
     parser.add_argument("--min-cluster-size", type=int, default=3, help="聚类最小样本数（默认 3）")
     parser.add_argument("--context-steps", type=int, default=2, help="失败 step 前后保留的上下文步数（默认 2）")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--match-skills",
+        action="store_true",
+        help=(
+            "用成功 skill_tool 的加载记录填写 target_skill（默认关闭；"
+            "skill_name 与 summary 对照；全量 evidence；不唯一则保持 <unresolved>）"
+        ),
+    )
+    args = parser.parse_args(argv)
 
     paths = _resolve_paths(args)
     if not paths:
@@ -129,6 +154,7 @@ def main() -> int:
         out_dir=Path(args.out),
         min_cluster_size=args.min_cluster_size,
         context_steps=args.context_steps,
+        match_skills=args.match_skills,
     )
 
 

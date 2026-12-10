@@ -138,6 +138,7 @@ Output lands in the `--out` directory (default `reports/trace_feedback/latest`).
 | `--out <DIR>` | `reports/trace_feedback/latest` | Output directory |
 | `--min-cluster-size <N>` | `3` | Minimum cluster size; anything smaller is not reported |
 | `--context-steps <N>` | `2` | Context steps kept around a failed step (evidence `before/after_context`) |
+| `--match-skills` | off | Fill `target_skill` from successful `skill_tool` load records (`skill_name` checked against the summary). Uses the full evidence list, not the at-most-three report examples. Only when every failure in the cluster agrees on one unique skill; otherwise keep `<unresolved>` and list candidates on `risks`. |
 
 ### 3.4 Exit codes
 
@@ -180,7 +181,9 @@ Each cluster produces one proposal, with the template chosen by failure pattern:
 
 **Global post-process**: whenever a `RecoveryRail/recover` event appears among any cluster's examples, append "suggest adding to '## Failure handling': after an action fails, re-run `get_observation` to confirm the end effector is empty and the pose is right before continuing".
 
-`target_skill` is always `<unresolved>` in the first version — traces do not record the active skill name, and a tool_name→skill mapping is unreliable (`goto_xyzr` is shared by many skills); a wrong match is worse than a blank. The skill is decided during human review.
+`target_skill` stays `<unresolved>` unless you pass `--match-skills` to `scripts/analyze_traces.py`. Trace JSON has no separate current-skill field, and guessing from `tool_name` is unreliable (`goto_xyzr` is shared by several skills). On a **successful** `skill_tool` step, `input_params.skill_name` is the exact name when it is present and usable, checked against the directory tail or frontmatter `name:` in the summary; if both sides yield a name and they disagree, the step is not evidence. Without that parameter (or when it is not a usable string), the summary is the fallback: the last segment of structured `data.skill_directory` (JSON-decoded, including Windows / `\uXXXX` paths), then a frontmatter `name:` inside a `---` block (optional quotes allowed). `skill_name` / `name:` / `skill_directory` on any other tool is not a load. It fills the skill only when **every** failure in the cluster (not just the at-most-three report examples) agrees on one unique skill. Missing evidence on some samples, different skills across samples, or several skills loaded before one failure all stay `<unresolved>`, with risk text that matches the reason — a single candidate is not described as "more than one skill". The switch is off by default and never edits SKILL.md.
+
+`FailureSignature.skill_hint` stays empty: clustering remains skill-blind. `--match-skills` writes `SkillPatchProposal.target_skill` and the managed risk lines (unique load, candidates, truncation); it does not write `skill_hint`. `failure_clusters.json` and `skill_patch_proposals.md` are not the same field.
 
 ### 3.7 Report shape
 
@@ -230,6 +233,12 @@ Suggest a pre-check, or raising z and retrying after a failure.
 ```
 
 `confidence`: count≥5 high, 3-4 medium, 2 low.
+
+### 3.8 Non-finite values
+
+Feedback corpus loading uses the strict reader. When a trace contains a JSON constant that RFC 8259 does not allow — `NaN`, `Infinity`, or `-Infinity` — `load_trace_corpus` skips that file and logs a warning. The other files in the batch still load. Compare and replay use the lenient reader, so the same constants do not reject the whole trace.
+
+On disk, a non-finite float is written as a marker such as `{"__float__": "NaN"}` (`"Infinity"` and `"-Infinity"` for the two infinities). Readers do not turn the marker back into a float: it stays a dict, the same as an ordinary object that happens to have that shape.
 
 ---
 
@@ -294,6 +303,7 @@ from jiuwensymbiosis.trace_feedback import (
     extract_failure_evidence,
     cluster_failures,
     propose_skill_patches,
+    apply_skill_matches,
 )
 from jiuwensymbiosis.trace_feedback.report import (
     render_failure_report,
@@ -302,10 +312,11 @@ from jiuwensymbiosis.trace_feedback.report import (
 )
 
 paths = sorted(Path("~/.jiuwensymbiosis/piper_workspace/traces").expanduser().glob("*.json"))
-corpus = load_trace_corpus(paths)                       # load (bad JSON is skipped, never raised)
+corpus = load_trace_corpus(paths)                       # strict reader: skip bad JSON and NaN/Infinity
 evidence = extract_failure_evidence(corpus, context_steps=2)  # extract failed steps
 clusters = cluster_failures(evidence, min_size=2)       # cluster
-proposals = propose_skill_patches(clusters)             # generate suggestions
+proposals = propose_skill_patches(clusters)             # generate suggestions (target still <unresolved>)
+proposals = apply_skill_matches(proposals, clusters, corpus, evidence)  # optional: fill target_skill
 
 print(render_failure_report(clusters, corpus=corpus))
 print(render_patch_proposals(proposals))
@@ -319,7 +330,7 @@ print(render_patch_proposals(proposals))
 - Does **not** hard-code a repair strategy inside DiagnosisRail — it only enriches the evidence the LLM can see.
 - Does **not** write back to production SKILL.md automatically — offline only writes reports.
 - Does **not** read env/config for semantic bucketing (z floor / workspace bounds / joint limits) — the first offline version only does order-of-magnitude buckets decidable from within the trace.
-- Does **not** parse SKILL.md frontmatter — `target_skill` stays `<unresolved>`; skill matching is left for later.
+- Does **not** open SKILL.md on disk and does **not** write it back. `target_skill` stays `<unresolved>` unless `--match-skills` is passed (off by default). On a successful `skill_tool` step that switch uses `input_params.skill_name` when the exact name is usable, checked against the summary directory tail or frontmatter `name`; a mismatch is not evidence. Without that parameter it falls back to `skill_directory` or a `---` frontmatter `name`. It fills the skill only when every failure in the cluster agrees on one unique name, otherwise the proposal stays `<unresolved>` and lists candidates by reason. Truncated clusters stay unresolved and still list candidates seen in the slice. It writes managed risk lines, not `skill_hint`.
 - Does **not** bring in an LLM/VLM — the first offline version is purely deterministic.
 - Does **not** add a dependency — YAML parsing and Markdown string building both use the stdlib.
 
@@ -333,6 +344,7 @@ print(render_patch_proposals(proposals))
 | `jiuwensymbiosis/trace_feedback/analysis.py` | Offline load/extract/signature/cluster |
 | `jiuwensymbiosis/trace_feedback/report.py` | Offline json/markdown rendering |
 | `jiuwensymbiosis/trace_feedback/patches.py` | Offline SkillPatchProposal |
+| `jiuwensymbiosis/trace_feedback/skill_match.py` | Optional: fill target_skill from skill-load text already in the trace |
 | `scripts/analyze_traces.py` | Offline CLI |
 | [Tracing reference](../reference/tracing.md) | Collection-layer (TraceRail) manual |
 | [Trace Feedback Loop design](../../../design/trace-feedback-loop.md) | Design rationale |

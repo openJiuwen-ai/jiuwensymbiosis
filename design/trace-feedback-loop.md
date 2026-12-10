@@ -42,7 +42,8 @@ flowchart TD
     L --> S[失败签名归一化]
     S --> C[重复失败聚类]
     C --> P[SkillPatchProposal]
-    P --> H[人工评审与验证]
+    P --> M[可选 apply_skill_matches]
+    M --> H[人工评审与验证]
     H -.批准后手工修改.-> K[SKILL.md]
 ```
 
@@ -70,23 +71,28 @@ finally 回调时重复诊断。
 
 ### 3.3 离线分析分为确定性流水线
 
-离线分析依次执行：加载 → 提取 → 归一化 → 聚类 → 建议 → 渲染。各阶段使用显式数据结构连接，
+离线分析依次执行：加载 → 提取 → 归一化 → 聚类 → 建议 → 可选技能归属 → 渲染。各阶段使用显式数据结构连接，
 避免报告渲染器重新读取文件或重复分析。
 
 - 加载阶段跳过损坏、非 UTF-8 或非字典 JSON，单个坏文件不终止批处理。
 - 缺失 `success` 默认为成功，防止旧版或手写 Trace 被误判为全部失败；存在 `error` 仍视为失败。
 - SafetyRail 的拒绝是根因候选；Recovery 是失败后的补救，不能被错误标成聚类根因。
 - 原因字符串中的数字替换为 `<num>`；运动参数按符号和数量级分桶；长文本使用稳定 SHA-256 摘要。
-- 聚类只输出达到 `min_cluster_size` 的重复模式，示例最多保留 3 个控制报告体量。
+- 聚类只输出达到 `min_cluster_size` 的重复模式，示例最多保留 3 个控制报告体量。报告截断不影响可选技能归属：`--match-skills` 使用聚类前的完整 evidence 列表。
 
-### 3.4 补丁建议只表达规则，不定位文件
+### 3.4 补丁建议只表达规则；技能名是可选后处理
 
-第一阶段不解析 SKILL.md，也没有从 Trace 可靠推断“当前使用了哪个技能”的字段。因此
-`target_skill` 固定为 `<unresolved>`，建议只给出约束模板、证据、置信度、风险和验证方式。
-置信度只由样本数决定，不等价于真机安全置信度。
+`propose_skill_patches` 不解析 SKILL.md，也不从 `tool_name` 反推技能。`target_skill` 默认
+`<unresolved>`，建议只给出约束模板、证据、置信度、风险和验证方式。置信度只由样本数决定，
+不等价于真机安全置信度。
 
-该封装策略让分析库保持只读和确定性；未来如增加技能匹配，应作为独立解析/映射模块增强，而不是
-让 `patches.py` 直接扫描和改写技能目录。
+可选的 `apply_skill_matches`（CLI `--match-skills`，默认关闭）是 **`target_skill` 的唯一写入方**。
+轨迹 JSON 没有单独的 current-skill 字段。成功的 `skill_tool` 若带 `input_params.skill_name`，用这个精确名字，并与 summary 里的目录尾段或 frontmatter `name` 对照；对不上就不当证据；没有这个参数时才回退到 summary 的 `skill_directory` / frontmatter `name`。该 cluster 的全部失败
+样本都指向同一个唯一加载技能时才填写，否则保持 `<unresolved>` 并在风险里列出候选。按 signature 取到的 evidence 条数若不等于 `cluster.count`，视为截断，不填 target，风险里仍列出截断样本中的候选。
+`FailureSignature.skill_hint` 不参与此次匹配，保持 `None`，因此 `failure_clusters.json` 仍是
+skill-blind 的失败模式，与 `skill_patch_proposals.md` 上的 `target_skill` 不是同一字段。
+
+该封装策略让分析库保持只读和确定性；技能归属是独立模块，而不是让 `patches.py` 扫描或改写技能目录。
 
 ## 4. 核心数据结构
 
@@ -168,14 +174,19 @@ builder 只有在 `enable_tracing=True` 且 `enable_diagnosis=True` 时安装该
 ```python
 def load_trace_corpus(paths: list[Path], *, frames_root=None) -> TraceCorpus: ...
 def extract_failure_evidence(corpus: TraceCorpus, *, context_steps=2) -> list[FailureEvidence]: ...
+def is_failed_entry(entry: dict) -> bool: ...
+def entry_step(entry: dict) -> int: ...
+def entry_tool_name(entry: dict) -> str: ...
 def build_failure_signature(evidence: FailureEvidence) -> FailureSignature: ...
 def cluster_failures(evidence: list[FailureEvidence], *, min_size=2) -> list[FailureCluster]: ...
 def propose_skill_patches(clusters: list[FailureCluster]) -> list[SkillPatchProposal]: ...
+def apply_skill_matches(proposals, clusters, corpus, evidence=None) -> list[SkillPatchProposal]: ...
 def render_clusters_json(clusters: list[FailureCluster]) -> str: ...
 def render_failure_report(clusters: list[FailureCluster], *, corpus=None) -> str: ...
 ```
 
 `scripts/analyze_traces.py` 只负责解析路径和参数、调用这些接口、写报告及返回退出码，不承载新的分析规则。
+`--match-skills` 打开时调用 `apply_skill_matches`，并把聚类用过的完整 evidence 交进去。
 
 ## 6. 一致性校验
 
@@ -183,10 +194,10 @@ def render_failure_report(clusters: list[FailureCluster], *, corpus=None) -> str
 - **失败通道完备性**：返回失败与异常失败都暂存一次；成功步骤不产生诊断。
 - **消息时序**：只能在 `before_model_call` 注入；invoke 结束清理未消费诊断。
 - **分析稳定性**：相同文本和参数跨进程生成相同签名；坏文件不影响其余语料。
-- **层次一致性**：分析库不读取或写入 SKILL.md，报告层不重新分析，CLI 不下发机器人动作。
-- **安全性**：所有建议声明真机未验证、目标技能未确定，并要求人工评审。
+- **层次一致性**：分析库不读取或写入 SKILL.md，报告层不重新分析，CLI 不下发机器人动作。失败判定与 step/tool 解析只属于 `analysis`；可选技能归属只属于 `skill_match`，改 `target_skill` 和提案 `risks`，不改 `FailureSignature.skill_hint`。`skill_match` 不导入 openjiuwen，与 `requirements.txt` 的 0.1.13 钉扎无关。
+- **安全性**：所有建议声明真机未验证，并要求人工评审。`target_skill` 默认未确定；仅当显式 `--match-skills` 且该 cluster 全部失败样本同意同一个唯一加载技能时才填写。
 - **测试证据**：`tests/unit_tests/rails/test_diagnosis.py` 覆盖在线通道、去重、截断和降级；
-  `tests/unit_tests/trace_feedback/` 覆盖加载、签名、聚类、建议和报告；
+  `tests/unit_tests/trace_feedback/` 覆盖加载、签名、聚类、建议、可选技能归属和报告；
   `tests/unit_tests/scripts/test_analyze_traces.py` 覆盖 CLI 编排和退出码。
 
 ## 7. 变更历史
@@ -194,3 +205,5 @@ def render_failure_report(clusters: list[FailureCluster], *, corpus=None) -> str
 | 日期 | 变更内容 | 原因 |
 | --- | --- | --- |
 | 2026-08-10 | 新增 Trace Feedback Loop 模块设计文档 | 记录反馈通道、人工门禁、接口与一致性约束 |
+| 2026-12-09 | 离线流水线增加可选 `apply_skill_matches`；明确 `skill_hint` 与 `target_skill` 的 owner | `--match-skills` 填写提案目标，聚类签名仍 skill-blind |
+| 2026-12-10 | 截断 cluster 风险列出候选；离线接口补 failure helpers | 对齐 `--match-skills` 文档与检视 nit |

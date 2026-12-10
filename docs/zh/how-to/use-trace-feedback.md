@@ -136,6 +136,7 @@ python scripts/analyze_traces.py --trace path/to/one_trace.json --out /tmp/out
 | `--out <DIR>` | `reports/trace_feedback/latest` | 输出目录 |
 | `--min-cluster-size <N>` | `3` | 聚类最小样本数，低于此不报告 |
 | `--context-steps <N>` | `2` | 失败 step 前后保留的上下文步数（evidence 的 before/after_context） |
+| `--match-skills` | 关闭 | 用成功的 `skill_tool` 加载记录填写 `target_skill`（`skill_name` 与 summary 对照）。使用全量 evidence，不是报告里最多 3 条 example。该 cluster 全部失败都同意同一个唯一技能才写入，否则保持 `<unresolved>` 并在 `risks` 列出候选 |
 
 ### 3.4 退出码
 
@@ -178,7 +179,9 @@ python scripts/analyze_traces.py --trace path/to/one_trace.json --out /tmp/out
 
 **全局 post-process**：任何 cluster 的 examples 里出现 `RecoveryRail/recover` 事件，都追加「建议在『## 失败处理』补『动作失败后重新 `get_observation` 确认末端空载与位姿再继续』」。
 
-`target_skill` 第一版恒为 `<unresolved>`——trace 不记录激活的 skill 名，且 tool_name→skill 映射不可靠（`goto_xyzr` 多 skill 共用），错配比留空更有害。人审时定 skill。
+`target_skill` 默认仍是 `<unresolved>`。轨迹 JSON 没有单独的 current-skill 字段，也不能凭工具名去猜（`goto_xyzr` 好几个技能都会用，猜错比留空更糟）。只有给 `scripts/analyze_traces.py` 加上 `--match-skills` 时，才读取**成功**的 `skill_tool` 步骤：若带 `input_params.skill_name`，用这个精确名字，并与 summary 里的目录尾段或 frontmatter `name` 对照，对不上就不当证据；没有这个参数（或它不是可用字符串）时，才回退到 summary——先用结构化 `data.skill_directory` 的最后一段（JSON 解码，含 Windows/`\\uXXXX` 路径），再看 `---` frontmatter 块里的 `name:`（允许可选引号）。其它工具的 `input_params` 或输出不算已加载。该 cluster 的**全部**失败样本（不是报告里最多 3 条 example）都指向同一个唯一技能才写入；有的样本缺证据、有的指向别的技能、或同一次失败前加载过多个技能，都保持 `<unresolved>`，风险文案按原因分开写，不把“只有一个候选”说成“不止一个技能”。开关默认关闭，也不改 SKILL.md。
+
+`FailureSignature.skill_hint` 保持为空：聚类仍按失败模式，不按技能。`--match-skills` 改 `SkillPatchProposal.target_skill` 和托管风险行（唯一加载、候选、截断），不写 `skill_hint`。`failure_clusters.json` 和 `skill_patch_proposals.md` 不是同一字段。
 
 ### 3.7 报告长什么样
 
@@ -228,6 +231,12 @@ python scripts/analyze_traces.py --trace path/to/one_trace.json --out /tmp/out
 ```
 
 `confidence`：count≥5 high，3-4 medium，2 low。
+
+### 3.8 非有限数值
+
+离线 feedback 加载语料走严格读取。某份 trace 里如果出现 JSON 不允许的 `NaN`、`Infinity` 或 `-Infinity`，`load_trace_corpus` 会跳过这一份并记下警告，同一批里的其他文件照常读入。compare 和 replay 走宽松读取，遇到同样的常量不会把整份 trace 拒掉。
+
+持久化时，非有限浮点写成 `{"__float__": "NaN"}` 这类标记（正无穷、负无穷对应 `"Infinity"` 和 `"-Infinity"`）。读取端不把标记还原成 float：它和碰巧同形的普通对象一样，读进来仍是字典。
 
 ---
 
@@ -292,6 +301,7 @@ from jiuwensymbiosis.trace_feedback import (
     extract_failure_evidence,
     cluster_failures,
     propose_skill_patches,
+    apply_skill_matches,
 )
 from jiuwensymbiosis.trace_feedback.report import (
     render_failure_report,
@@ -300,10 +310,11 @@ from jiuwensymbiosis.trace_feedback.report import (
 )
 
 paths = sorted(Path("~/.jiuwensymbiosis/piper_workspace/traces").expanduser().glob("*.json"))
-corpus = load_trace_corpus(paths)                       # 加载（坏 JSON 跳过不抛）
+corpus = load_trace_corpus(paths)                       # 严格读取：坏 JSON 与 NaN/Infinity 都跳过
 evidence = extract_failure_evidence(corpus, context_steps=2)  # 抽失败 step
 clusters = cluster_failures(evidence, min_size=2)       # 聚类
-proposals = propose_skill_patches(clusters)             # 生成建议
+proposals = propose_skill_patches(clusters)             # 生成建议（target 仍是 <unresolved>）
+proposals = apply_skill_matches(proposals, clusters, corpus, evidence)  # 可选：填写 target_skill
 
 print(render_failure_report(clusters, corpus=corpus))
 print(render_patch_proposals(proposals))
@@ -317,7 +328,7 @@ print(render_patch_proposals(proposals))
 - **不**在 DiagnosisRail 内硬编码修复策略——它只增强 LLM 可见证据。
 - **不**自动写回生产 SKILL.md——离线只写 reports。
 - **不**读 env/config 做语义分桶（z floor / workspace bounds / joint limits）——离线第一版只做 trace 内可定的数量级桶。
-- **不**解析 SKILL.md frontmatter——`target_skill` 恒 `<unresolved>`，skill 匹配留后续。
+- **不**打开磁盘上的 SKILL.md，也**不**写回。`target_skill` 默认是 `<unresolved>`。`--match-skills`（默认关闭）只读成功 `skill_tool`：有可用的 `input_params.skill_name` 时用这个精确名字，并与 summary 里的目录尾段或 frontmatter `name` 对照，对不上就不当证据；没有该参数时才回退到 summary 的 `skill_directory` 或 `---` 块中的 frontmatter `name`。该 cluster 全部失败都同意同一个唯一技能才填上，否则保持 `<unresolved>` 并按原因列出候选。截断 cluster 仍不填 target，但会列出截断样本中的候选。改托管风险行，不写 `skill_hint`。
 - **不**引 LLM/VLM——离线第一版纯确定性。
 - **不**引新依赖——yaml 解析 / markdown 拼字符串都用 stdlib。
 
@@ -331,6 +342,7 @@ print(render_patch_proposals(proposals))
 | `jiuwensymbiosis/trace_feedback/analysis.py` | 离线 load/extract/signature/cluster |
 | `jiuwensymbiosis/trace_feedback/report.py` | 离线 json/markdown 渲染 |
 | `jiuwensymbiosis/trace_feedback/patches.py` | 离线 SkillPatchProposal |
+| `jiuwensymbiosis/trace_feedback/skill_match.py` | 可选：用 trace 里的技能加载记录填写 target_skill |
 | `scripts/analyze_traces.py` | 离线 CLI |
 | [执行轨迹参考](../reference/tracing.md) | 采集层（TraceRail）手册 |
 | [Trace Feedback Loop 设计](../../../design/trace-feedback-loop.md) | 设计原理 |

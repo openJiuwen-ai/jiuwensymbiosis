@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from jiuwensymbiosis.trace_feedback import (
     build_failure_signature,
     cluster_failures,
     extract_failure_evidence,
     load_trace_corpus,
 )
+from jiuwensymbiosis.trace_feedback.analysis import is_failed_entry
 from tests.unit_tests.trace_feedback.conftest import (
     make_entry,
     make_trace,
@@ -54,6 +57,21 @@ class TestLoadCorpus:
         corpus = load_trace_corpus([p])
         assert corpus.traces == []
 
+    @pytest.mark.parametrize("body", ['{"conversation_id": "c", "z": NaN}', '{"conversation_id": "c", "z": Infinity}'])
+    def test_nonfinite_json_extension_skipped(self, tmp_path, body):
+        p = tmp_path / "nan.json"
+        p.write_text(body, encoding="utf-8")
+        corpus = load_trace_corpus([p])
+        assert corpus.traces == []
+
+    def test_nan_trace_in_corpus_skipped(self, tmp_path, write_trace):
+        # Strict reader rejects a NaN token. That file drops out; the rest of the corpus stays.
+        nan = tmp_path / "nan.json"
+        nan.write_text('{"conversation_id": "nan-conv", "entries": [], "z": NaN}\n', encoding="utf-8")
+        good = write_trace(make_trace([make_entry(1)]), "good.json")
+        corpus = load_trace_corpus([nan, good])
+        assert [record.path for record in corpus.traces] == [good]
+
 
 # ------------------------------------------------------------------------ extract
 class TestExtractEvidence:
@@ -79,6 +97,12 @@ class TestExtractEvidence:
         p = write_trace(make_trace([make_entry(1, success=True, error="weird")]))
         evs = extract_failure_evidence(load_trace_corpus([p]))
         assert len(evs) == 1
+
+    def test_blank_error_counts_as_failed(self, write_trace):
+        p = write_trace(make_trace([make_entry(1, success=True, error="   ")]))
+        evs = extract_failure_evidence(load_trace_corpus([p]))
+        assert len(evs) == 1
+        assert is_failed_entry({"success": True, "error": "   "})
 
     def test_missing_success_defaults_true_not_failed(self, write_trace):
         # A stale/hand-written trace without `success` must not be misread as failed.
@@ -187,6 +211,7 @@ class TestBuildSignature:
         assert dict(sig.param_bucket)["object_name"] == "long/sha=46222d86"
 
     def test_skill_hint_none_first_pass(self):
+        # Optional --match-skills writes SkillPatchProposal.target_skill, not skill_hint.
         ev = _failed_evidence()
         assert build_failure_signature(ev).skill_hint is None
 
@@ -259,3 +284,16 @@ def _failed_evidence(
         before_context=[],
         after_context=[],
     )
+
+
+def test_entry_step_and_tool_name_boundaries() -> None:
+    from jiuwensymbiosis.trace_feedback.analysis import entry_step, entry_tool_name
+
+    assert entry_step({}) == 0
+    assert entry_step({"step": None}) == 0
+    assert entry_step({"step": "x"}) == 0
+    assert entry_step({"step": 3}) == 3
+    assert entry_step({"step": "4"}) == 4
+    assert entry_tool_name({}) == ""
+    assert entry_tool_name({"tool_name": None}) == "None"
+    assert entry_tool_name({"tool_name": "grasp"}) == "grasp"
