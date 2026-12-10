@@ -117,3 +117,14 @@ class TestLoadTraceLog:
     def test_non_dict_event(self):
         with pytest.raises(TraceFormatError, match=r"trace_log\[0\] must be an object"):
             load_trace_log({"entries": [], "trace_log": ["x"]})
+
+
+def test_read_trace_json_strict_rejects_nan(tmp_path):
+    from jiuwensymbiosis.trace_io import read_trace_json_strict
+    path = tmp_path / 'bad.json'
+    path.write_text('{"z": NaN}', encoding='utf-8')
+    try:
+        read_trace_json_strict(path)
+    except ValueError:
+        return
+    raise AssertionError('expected ValueError')
