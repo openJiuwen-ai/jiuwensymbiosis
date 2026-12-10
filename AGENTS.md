@@ -238,7 +238,7 @@ Distilling a successful Tier 2 sequence back into a SKILL.md is **not implemente
 
 The trace JSON is persisted to `<workspace>/traces/{conversation_id}_{timestamp}_{pid}.json` on invoke completion (one write per run); JPEG frames go to `<workspace>/traces/frames/{run_token}/` (one subdir per invoke, so `step_NNN.jpg` never collides across runs) when `modules.tracing.save_frames=True`. Override the output dir with `modules.tracing.dir` (default `<workspace>/traces`). Cap with `modules.tracing.max_entries` / `modules.tracing.max_frames`. Full config: `modules.tracing.enabled` / `modules.tracing.max_entries` / `modules.tracing.max_frames` / `modules.tracing.save_frames` / `modules.tracing.console` / `modules.tracing.dir` / `modules.tracing.capture_loggers`.
 
-`jiuwensymbiosis-replay <trace.json>` prints a text timeline of steps, rail events, log events, and frame paths. Set `modules.tracing.console=True` for a live one-line-per-step dashboard during the run.
+`jiuwensymbiosis-replay <trace.json>` writes a self-contained HTML replay by default (`--text` for a terminal timeline, `--open` to launch the HTML). `jiuwensymbiosis-replay A.json --compare B.json` aligns two traces (`--json` for the machine-readable report; implementation in `jiuwensymbiosis/trace_diff.py`). Set `modules.tracing.console=True` for a live one-line-per-step dashboard during the run.
 
 ### Hardware Adapter Pattern (7 files)
 
@@ -379,6 +379,8 @@ jiuwensymbiosis/          # Main package
                           #   (api/ promises them, perception/ + motion/ build them) and imports
                           #   nothing, so neither side depends on the other. Keep it dependency-free.
   introspect.py           # Machine-readable actions / skills / state views (the CLI's backend)
+  trace_diff.py           # Two-trace alignment for jiuwensymbiosis-replay --compare
+  trace_io.py             # Shared UTF-8 JSON reader + failed-step predicate (no agent import)
   utils/                  # proxy hygiene (proxy.py), centralised logging (logging.py), geometry
 jiuwensymbiosis_gui/      # GUI launcher, plugin contract, and existing workbench
   __main__.py / launcher.py / plugin.py / startup.py

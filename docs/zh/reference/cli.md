@@ -41,9 +41,51 @@ piper-pick-demo --config PATH [--query TEXT | --voice ...] [--mock]
 
 ```bash
 jiuwensymbiosis-replay TRACE_JSON [--open] [--text]
+jiuwensymbiosis-replay TRACE_JSON --compare OTHER.json [--json]
 ```
 
 默认生成自包含 HTML 回放并打印路径；`--open` 生成后自动用默认浏览器打开；`--text` 输出终端时间线。
+
+`--compare OTHER.json` 不生成回放。不能和 `--text` / `--open` 一起用（argparse 以 2 退出并打印用法）。`--json` 只能配 `--compare`；单独使用会打错误日志并以 1 退出（不是 argparse 的 2）。
+
+对齐是两遍最长公共子序列。第一遍配对 `tool_name`、`success`、`error`、`input_params` 都相同的步骤；第二遍再在每一段未配对的空隙里按工具名把剩下的同名步骤配成 `changed`。因此重复的 `goto_xyzr` 会先对上内容相同的那一次，而不会把后面那个同名步骤硬配过来。插入或重排仍可能同时出现 `only_left` 和 `only_right`。
+
+比较哪些字段：
+
+| 参与比较 | 忽略 |
+|---|---|
+| `query`、`robot_name`（元数据；不同即不一致，退出 2） | `duration_s`、`observation`、`output_summary` |
+| 对齐后的每一步：`success`、`error`、`input_params` | `rail_events`、`log_events`、`frame_path`、`started_at`、`conversation_id`、`workspace`、`trace_log` |
+
+整数按精确值比较（大于 `2**53` 的整数不会先转成 float）。`True` 不等于 `1`。JSON 对象键顺序不影响结果。`1` 和 `1.0` 视为相同。非有限浮点数只与相同的非有限值相等（`NaN` 等于 `NaN`，`Infinity` 等于 `Infinity`，`-Infinity` 等于 `-Infinity`）。浮点 `NaN` 不等于字符串 `"nan"`。
+
+`--json` 写出 RFC 8259 JSON（`allow_nan=False`）。非有限浮点数写成 `{"__float__": "NaN"}`、`{"__float__": "Infinity"}` 或 `{"__float__": "-Infinity"}`，与字符串 `"nan"` / `"inf"` / `"NaN"` 可区分。TraceRail 落盘时用同一套编码。
+
+一份文件算 trace，当且仅当顶层 JSON 是对象，并且带 `entries` 数组，或者带 `conversation_id` / `started_at`（此时缺 `entries` 当作空列表）。`{}` 和无关对象都不是 trace。文件不存在、读不了、非法 UTF-8、JSON 损坏、顶层不是对象、`entries` 不是数组、某一条 entry 不是对象，或步数超出比较预算（每边 4096 步或 1,000,000 个 LCS 格子；常量见 `jiuwensymbiosis/trace_diff.py` 的 `MAX_TRACE_DIFF_*`）都退出 1。
+
+`--compare` 退出码：
+
+| 退出码 | 含义 | stdout | stderr |
+|---|---|---|---|
+| 0 | 元数据和对齐后的步骤都一致 | 报告（文本或 JSON） | 导入 / 运行日志 |
+| 2 | 有差异（只改 query / 机器人名也算） | 报告（文本或 JSON） | 导入 / 运行日志 |
+| 1 | 缺文件 / 读不了 / 不是 trace / 太大 | 空 | 错误信息 |
+| argparse 2 | 参数写错，或 `--compare` 搭配了 `--text` / `--open` | 空 | 用法说明 |
+
+`--json` 时 stdout 只有报告对象；导入和运行日志走 stderr（与自省 CLI 同一套 fd 隔离）。输出契约由 CLI（`cli.py`）负责；比较库是 `jiuwensymbiosis.trace_diff`，不导入 agent 包。
+
+`--json` 字段：`left` / `right`（`path`、`query`、`robot_name`、`steps`、`failures`）、`identical`、`metadata_fields`、`first_divergence`、`differences`。每条差异有 `kind`（`changed` / `only_left` / `only_right`）、`tool_name`、`left_step`、`right_step`、`fields`，以及可选的 `left` / `right` 步骤视图。只有元数据不同时 `kind` 为 `metadata`，步骤号为 `null`。示例：
+
+```json
+{
+  "identical": false,
+  "metadata_fields": [],
+  "first_divergence": {"kind": "changed", "tool_name": "goto_xyzr", "left_step": 1, "right_step": 1, "fields": ["input_params"]},
+  "differences": [{"kind": "changed", "tool_name": "goto_xyzr", "left_step": 1, "right_step": 1, "fields": ["input_params"]}]
+}
+```
+
+单条回放成功仍是 0。命令行参数写错时 argparse 也会以 2 退出，那时打印的是用法说明，不是对比报告。
 
 ## jiuwensymbiosis-gui
 

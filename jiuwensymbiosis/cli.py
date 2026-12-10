@@ -57,8 +57,10 @@ def piper_pick_demo() -> None:
 # paths only, no popup).
 # ---------------------------------------------------------------------------
 def _fmt_params(params: Any) -> str:
+    from jiuwensymbiosis.trace_io import json_ready
+
     try:
-        s = json.dumps(params, ensure_ascii=False)
+        s = json.dumps(json_ready(params), ensure_ascii=False, allow_nan=False)
     except (TypeError, ValueError):
         s = repr(params)
     return s if len(s) <= 120 else s[:117] + "..."
@@ -70,14 +72,21 @@ def _load_trace(trace_path: str) -> tuple[dict, Path] | None:
     Shared by the text and HTML replay paths so both surface the same
     "missing / invalid" diagnostics. Errors are logged via the module logger.
     """
+    from jiuwensymbiosis.trace_io import TraceFormatError, load_trace_entries, load_trace_log, read_trace_json
+
     path = Path(trace_path)
     if not path.is_file():
         logger.error("trace not found: %s", path)
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
+        data = read_trace_json(path)
+        load_trace_entries(data, source=str(path))
+        load_trace_log(data, source=str(path))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
         logger.error("invalid trace JSON: %s", exc)
+        return None
+    except TraceFormatError as exc:
+        logger.error("%s", exc)
         return None
     return data, path
 
@@ -97,11 +106,13 @@ def replay(trace_path: str, *, out=sys.stdout) -> int:
         return 1
     data, path = loaded
 
+    from jiuwensymbiosis.trace_io import load_trace_entries, load_trace_log
+
     cid = data.get("conversation_id", "?")
     robot = data.get("robot_name", "?")
     query = data.get("query")
-    entries = data.get("entries", [])
-    trace_log = data.get("trace_log", [])
+    entries = load_trace_entries(data, source=str(path))
+    trace_log = load_trace_log(data, source=str(path))
 
     print(f"=== Execution Trace: {path.name} ===", file=out)
     print(f"robot={robot}  conversation={cid}", file=out)
@@ -207,17 +218,52 @@ def replay_html(trace_path: str, *, out=sys.stdout, open_browser: bool = False) 
     return 0
 
 
-def replay_main() -> int:
+def _emit_compare(left: str, right: str, *, as_json: bool, target: TextIO) -> int:
+    from jiuwensymbiosis.trace_diff import TraceDiffError, compare_traces, render_text
+
+    try:
+        report = compare_traces(left, right)
+    except TraceDiffError as exc:
+        logger.error("%s", exc)
+        return 1
+    if as_json:
+        target.write(json.dumps(report.to_dict(), ensure_ascii=False, indent=2, allow_nan=False) + "\n")
+    else:
+        target.write(render_text(report))
+    return 0 if report.identical else 2
+
+
+def _compare_traces_cli(left: str, right: str, *, as_json: bool, out: TextIO | None = None) -> int:
+    """Compare two traces. See ``jiuwensymbiosis.trace_diff`` for exit codes.
+
+    CLI owns stdout: ``--json`` goes through ``_machine_output`` only when
+    ``out`` is omitted (fd-level when stdout is the real process stream).
+    Passing ``out`` writes to that stream and does not redirect fds. The
+    compare library does not import ``jiuwensymbiosis.agent``. A single-trace
+    replay does not call this function.
+    """
+    if out is not None:
+        return _emit_compare(left, right, as_json=as_json, target=out)
+    with _machine_output(as_json) as stream:
+        return _emit_compare(left, right, as_json=as_json, target=stream)
+
+
+def replay_main(argv: list[str] | None = None) -> int:
     """Console-script entry: ``jiuwensymbiosis replay <trace_path>``.
 
-    Returns a process exit code (0 success, 1 missing/invalid trace) rather
-    than raising ``SystemExit`` — the auto-generated console-script wrapper
-    is the main process entry and owns ``sys.exit(replay_main())``. Any
-    function reachable from library/imports must not trigger process exit.
+    Returns a process exit code rather than raising ``SystemExit`` — the
+    auto-generated console-script wrapper owns ``sys.exit(replay_main())``.
+    Any function reachable from library/imports must not trigger process exit.
+
+    A single trace still exits 0 on success and 1 when the file is missing or
+    invalid. ``--compare OTHER.json`` exits 0 when the traces agree, 2 when
+    they differ, and 1 when a file cannot be read or is not a trace. argparse
+    still uses status 2 for a bad flag, including ``--compare`` combined with
+    ``--text`` or ``--open``; that overlap is documented on ``trace_diff``.
     """
     parser = argparse.ArgumentParser(
         prog="jiuwensymbiosis-replay",
-        description="Replay a recorded jiuwensymbiosis execution trace.",
+        description="Replay a recorded jiuwensymbiosis execution trace, or compare two traces.",
     )
     parser.add_argument("trace_path", help="Path to a traces/*.json file")
     parser.add_argument(
@@ -230,7 +276,24 @@ def replay_main() -> int:
         action="store_true",
         help="After generating the HTML, open it in the default browser.",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--compare",
+        metavar="OTHER.json",
+        help="Compare trace_path with another trace. Cannot be combined with --text or --open.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="With --compare, write the machine-readable report to stdout. Invalid without --compare.",
+    )
+    args = parser.parse_args(argv)
+    if args.compare:
+        if args.text or args.open:
+            parser.error("--compare cannot be combined with --text or --open")
+        return _compare_traces_cli(args.trace_path, args.compare, as_json=args.json)
+    if args.json:
+        logger.error("--json is only valid together with --compare")
+        return 1
     if args.text:
         return replay(args.trace_path)
     return replay_html(args.trace_path, open_browser=args.open)

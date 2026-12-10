@@ -41,10 +41,72 @@ Back-compat alias pointing at the same generic `run_task.py` (`jiuwensymbiosis-r
 
 ```bash
 jiuwensymbiosis-replay TRACE_JSON [--open] [--text]
+jiuwensymbiosis-replay TRACE_JSON --compare OTHER.json [--json]
 ```
 
 Renders a self-contained HTML replay by default and prints its path; `--open` additionally launches the HTML in the
 default browser; `--text` outputs a terminal timeline.
+
+`--compare OTHER.json` does not render a replay. `--text` and `--open` cannot be combined with `--compare` (argparse
+exits 2 with usage text). `--json` is only valid with `--compare`; used alone it logs an error and exits 1 (not
+argparse's 2).
+
+Alignment is a two-pass longest common subsequence. Pass 1 pairs steps whose `tool_name`, `success`, `error`, and
+`input_params` are equal. Pass 2 then pairs leftover same-name steps inside each unmatched gap, so a parameter change is
+still `changed` rather than delete-plus-insert. Repeated names such as `goto_xyzr` therefore keep content-identical
+calls together. An inserted or reordered call can still produce both `only_left` and `only_right`.
+
+Compared fields:
+
+| Compared | Ignored |
+|---|---|
+| `query`, `robot_name` (metadata; a difference is not identical and exits 2) | `duration_s`, `observation`, `output_summary` |
+| per aligned step: `success`, `error`, `input_params` | `rail_events`, `log_events`, `frame_path`, `started_at`, `conversation_id`, `workspace`, `trace_log` |
+
+Integers are compared exactly (values above `2**53` are not coerced to float). `True` is not equal to `1`. JSON object
+key order does not matter. `1` and `1.0` compare equal. A non-finite float equals only the same non-finite value
+(`NaN` equals `NaN`; `Infinity` equals `Infinity`; `-Infinity` equals `-Infinity`). A float `NaN` is not equal to the
+string `"nan"`.
+
+`--json` writes RFC 8259 JSON (`allow_nan=False`). A non-finite float becomes `{"__float__": "NaN"}`,
+`{"__float__": "Infinity"}`, or `{"__float__": "-Infinity"}`, which are distinct from the strings `"nan"` / `"inf"` /
+`"NaN"`. TraceRail uses the same encoding when it writes a trace file.
+
+A file is a trace when its top-level JSON is an object that has an `entries` array, or that has `conversation_id` or
+`started_at` (missing `entries` is then an empty list). `{}` and unrelated objects are not traces. Missing files,
+unreadable / non-UTF-8 bytes, invalid JSON, a non-object top level, a non-array `entries`, a non-object entry, or a pair
+that exceeds the comparison budget (4096 steps per side or 1,000,000 LCS cells; see `MAX_TRACE_DIFF_*` in
+`jiuwensymbiosis/trace_diff.py`) exit 1.
+
+Exit codes for `--compare`:
+
+| Code | Meaning | stdout | stderr |
+|---|---|---|---|
+| 0 | metadata and aligned steps agree | report (text or JSON) | import / runtime logs |
+| 2 | they differ (including metadata-only) | report (text or JSON) | import / runtime logs |
+| 1 | missing / unreadable / not a trace / too large | empty | error message |
+| argparse 2 | malformed flags, or `--compare` with `--text` / `--open` | empty | usage text |
+
+`--json` writes only the report object to stdout; import and runtime logs go to stderr (the same fd isolation as the
+introspection CLIs). The CLI (`cli.py`) owns that output; the library is `jiuwensymbiosis.trace_diff` and does not import
+the agent package.
+
+`--json` object fields: `left` / `right` (`path`, `query`, `robot_name`, `steps`, `failures`), `identical`,
+`metadata_fields`, `first_divergence`, `differences`. Each difference has `kind` (`changed` / `only_left` /
+`only_right`), `tool_name`, `left_step`, `right_step`, `fields`, and optional `left` / `right` step views. Metadata-only
+divergence uses `kind: metadata` and the same step keys (steps are `null`). Example:
+
+```json
+{
+  "identical": false,
+  "metadata_fields": [],
+  "first_divergence": {"kind": "changed", "tool_name": "goto_xyzr", "left_step": 1, "right_step": 1, "fields": ["input_params"]},
+  "differences": [{"kind": "changed", "tool_name": "goto_xyzr", "left_step": 1, "right_step": 1, "fields": ["input_params"]}]
+}
+```
+
+A single-trace replay still exits 0 on success. A malformed flag still makes argparse exit 2; that prints usage text, not
+a diff report.
 
 ## jiuwensymbiosis-gui
 

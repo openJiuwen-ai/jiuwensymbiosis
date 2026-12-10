@@ -136,9 +136,11 @@ class TraceRail(AgentRail):
     {"logger": "jiuwensymbiosis.detector", "level": "WARNING", "msg": "unreachable", "ts": 0.0}
   ],
   "workspace": "/home/user/.jiuwensymbiosis/piper_workspace",
-  "initial_frame_path": "/path/traces/frames/conv-1_20260624_105551_693633_149333/step_000.jpg"
+    "initial_frame_path": "/path/traces/frames/conv-1_20260624_105551_693633_149333/step_000.jpg"
 }
 ```
+
+落盘是 RFC 8259 JSON（`allow_nan=False`）。非有限浮点数写成 `{"__float__": "NaN"}`、`{"__float__": "Infinity"}` 或 `{"__float__": "-Infinity"}`，不是裸的 `NaN` / `Infinity` 记号，也不是字符串 `"nan"` / `"inf"`。
 
 ---
 
@@ -153,5 +155,7 @@ class TraceRail(AgentRail):
 | [jiuwensymbiosis/agent/session.py](../../../jiuwensymbiosis/agent/session.py) | `disconnect` 调 `close()` |
 | [jiuwensymbiosis/rails/safety.py](../../../jiuwensymbiosis/rails/safety.py) / [recovery.py](../../../jiuwensymbiosis/rails/recovery.py) / [visual_feedback.py](../../../jiuwensymbiosis/rails/visual_feedback.py) | 接收 `trace_sink`，推送 Rail 事件 |
 | [jiuwensymbiosis/utils/logging.py](../../../jiuwensymbiosis/utils/logging.py) | `TraceLogHandler`（见[日志指南](../how-to/configure-logging.md)） |
-| [jiuwensymbiosis/cli.py](../../../jiuwensymbiosis/cli.py) | `replay` / `replay_html` / `replay_main`（默认 HTML + 打印可点击路径；`--text` 纯文本） |
+| [jiuwensymbiosis/cli.py](../../../jiuwensymbiosis/cli.py) | `replay` / `replay_html` / `replay_main`（默认 HTML + 打印可点击路径；`--text` 纯文本；`--compare` 对比两条） |
+| [jiuwensymbiosis/trace_diff.py](../../../jiuwensymbiosis/trace_diff.py) | `--compare` 用的两条 trace 对齐（不导入 agent / openjiuwen） |
+| [jiuwensymbiosis/trace_io.py](../../../jiuwensymbiosis/trace_io.py) | 共享的 UTF-8 JSON 读取、RFC 8259 非有限值编码、entries/`trace_log` 校验和失败步判定 |
 | [tests/unit_tests/rails/test_trace.py](../../../tests/unit_tests/rails/test_trace.py) | 单元测试 |
