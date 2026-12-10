@@ -339,6 +339,8 @@ optional SO-101 LeRobot dependency still does. See
 
 Priority: explicit `workspace` arg > `$JIUWENSYMBIOSIS_WORKSPACE` env var > `~/.jiuwensymbiosis/settings.json` > `~/.jiuwensymbiosis/{session.name}_workspace/`
 
+Spatial evidence CLI: `jiuwensymbiosis-memory --help` (scripts/spatial). Run `pytest tests/unit_tests/spatial_memory` for the evidence contracts and Genesis capture adapter.
+
 ## Source Tree Layout
 
 ```
@@ -356,11 +358,13 @@ jiuwensymbiosis/          # Main package
   tools/                  # build_robot_tools, RobotControlTool, InProcessCodeTool
   rails/                  # SafetyRail, RecoveryRail, VisualFeedbackRail, DiagnosisRail
   skills/                 # Built-in SKILL.md files (visual_pick, visual_place, transport)
+  spatial/                # Immutable survey evidence, offline reconstruction and inspection
   perception/             # Body-agnostic vision: frame, calibration, object_geometry, scene3d
   motion/                 # Body-agnostic motion: base_goal, approach, diff_drive, dual_arm, lift
   simulators/             # Genesis/Nyx simulator: assets index, scene runtime + worker,
                           #   material repair/baking (rules declared per root in assets.yaml), occupancy export,
                           #   generic robot-model preparation and loaded-collision admission
+    genesis/exploration/  # Head-camera RGB-D evidence capture
     common/protocol.py    # Parent/worker request/reply contract (standard library only)
     common/reconfigurator.py  # One preview switch: precheck, replace, commit or roll back
   adapters/
@@ -394,6 +398,8 @@ tests/
   gui/                    # Launcher and workbench GUI tests (requires .[gui] for page collection)
   mocks/                  # API, dual-arm, detector and scene test doubles
   integration/            # Hardware/GPU-dependent tests
+scripts/spatial/             # Capture, replay and inspect survey evidence
+tests/unit_tests/spatial_memory/  # Evidence, reconstruction and capture contracts
 scripts/validate_adapter.py  # Static compatibility checker for new adapters
 scripts/smoke_test_adapter.py # Runtime smoke test: drive each action with a stub driver
 examples/                 # Runnable demo (run_task — generic runner)

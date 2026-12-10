@@ -34,7 +34,7 @@ function viewer() {
     render_mode: 'fast', spp: 32, robot_mode: 'moz1_wheels', robot_id: 'moz1', scene_id: 'room'};
   const noop = () => {};
   const context = vm.createContext({
-    byId, Option, settings, sceneCatalog: [], document: {createElement() {return {children: [], append(option) {this.children.push(option);}}}}, polling: false, busy: false, configGeneration: 0, selectionGeneration: 0,
+    byId, Option, settings, sceneCatalog: [], document: {createElement() {return {children: [], append(option) {this.children.push(option);}}}}, generation: 0, observedWorker: null, videoWorker: null, reconnectDeadline: 0, polling: false, busy: false, configGeneration: 0, selectionGeneration: 0,
     backendState: 'ready', viewState: null, peer: null, session: null, selection: null, selecting: false,
     observedConfig: -1, decodedFps: null, presentedFps: null, performance,
     backendMetrics: {update: noop, reset: noop}, decodedRate: {reset: noop}, presentedRate: {reset: noop},
@@ -44,7 +44,7 @@ function viewer() {
     post: async (path, action, options) => { context.sent = options; return {state: 'starting'}; },
   });
   vm.runInContext(source.slice(source.indexOf('async function poll()'), source.indexOf('poll(); setInterval')), context);
-  vm.runInContext(source.slice(source.indexOf('async function backendAction('), source.indexOf('const clamp =')), context);
+  vm.runInContext(source.slice(source.indexOf('function disconnect('), source.indexOf('const clamp =')), context);
   vm.runInContext(source.slice(source.indexOf('function fillSceneOptions('), source.indexOf("byId('scene-search').onclick")), context);
   vm.runInContext(source.slice(source.indexOf('function availableScenes()')), context);
   return context;
@@ -110,6 +110,67 @@ test('a ready scene replaces the camera catalog and restores the accepted select
   await ui.poll();
   assert.deepEqual(ui.byId('camera-source').options.map(option => option.value), ['observer']);
   assert.equal(ui.byId('camera-source').value, 'observer');
+});
+
+test('rejected engine switch retains the existing viewer', async () => {
+  const ui = viewer();
+  const original = ui.peer = {connectionState: 'connected'};
+  ui.videoWorker = 'old';
+  ui.session = 'old-session';
+  ui.post = async () => { throw new Error('busy'); };
+  ui.showError = () => {};
+  await ui.backendAction('configure');
+  await ui.syncVideo({state: 'ready', worker_id: 'old'});
+  assert.equal(ui.peer, original);
+  assert.equal(ui.session, 'old-session');
+  assert.equal(ui.reconnectDeadline, 0);
+});
+
+for (const phase of ['connected', 'connecting']) {
+  test(`a ${phase} viewer follows the latest worker without a configure response`, async () => {
+    const ui = viewer();
+    ui.peer = {connectionState: phase};
+    ui.videoWorker = 'old';
+    const offers = [];
+    ui.closePeer = async () => { ui.session = ui.peer = null; };
+    ui.connect = async () => { offers.push(ui.observedWorker); ui.peer = {}; };
+    ui.busy = true;
+    ui.state = {state: 'starting', worker_id: 'replacement'};
+    await ui.poll();
+    assert.equal(ui.peer, null);
+    assert.deepEqual(offers, []);
+    ui.busy = false;
+    ui.state = {state: 'ready', worker_id: 'latest', requested_config_revision: 7,
+      config_revision: 7, scene: {instance_id: 'new'}, camera: {}, settings: ui.settings};
+    await ui.poll();
+    await ui.poll();
+    assert.deepEqual(offers, ['latest']);
+  });
+}
+
+test('leaving during replacement cancels the pending offer', async () => {
+  const ui = viewer();
+  ui.videoWorker = 'old';
+  ui.closePeer = async () => { ui.peer = null; };
+  await ui.syncVideo({state: 'starting', worker_id: 'new'});
+  assert.ok(ui.reconnectDeadline > 0);
+  await ui.disconnect();
+  await ui.syncVideo({state: 'ready', worker_id: 'new'});
+  assert.equal(ui.videoWorker, null);
+  assert.equal(ui.reconnectDeadline, 0);
+});
+
+test('a replacement that never becomes ready times out', async () => {
+  const ui = viewer();
+  ui.videoWorker = 'old';
+  ui.closePeer = async () => {};
+  let notice;
+  ui.showError = e => { notice = e.message; };
+  await ui.syncVideo({state: 'starting', worker_id: 'new'});
+  ui.reconnectDeadline = Date.now() - 1;
+  await ui.syncVideo({state: 'starting', worker_id: 'new'});
+  assert.match(notice, /超时/);
+  assert.equal(ui.videoWorker, null);
 });
 
 test('engine selection filters scenes and clears the previous controller and camera', () => {

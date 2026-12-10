@@ -165,3 +165,19 @@ Exit codes: `0` the spec holds, `2` the judgment failed, `1` usage (bad spec, mi
 | `sequence` | Optional action list run with `parse_sequence` / `run_sequence` (no model, recovery off). |
 
 `--json` prints `EvalReport` `{ok, passed, failed, cases}` where each case is `{name, ok, failed, passed}`. A case that raises while its mock session is built, set up, run, or judged is a failure of that case; the rest of the suite still runs and the process exits `2`. A malformed suite or check spec is a usage error at suite load (exit `1`); later cases do not run. Import failure of the packaged mock is still exit `1` for the whole command.
+
+## jiuwensymbiosis-memory
+
+Capture, replay and inspect spatial evidence. [Spatial survey evidence](../how-to/spatial-memory.md)
+
+| Subcommand | Behavior |
+| --- | --- |
+| `capture OUTPUT --map-frame NAME` | Record 10 stationary frames by default, at 0.5 s intervals and depth stride 4. |
+| `replay SEQUENCE OUTPUT --detections DIR` | Read frozen masks into a fresh result directory. By default, the sequence frames must be under the parent of `OUTPUT`. For a sequence elsewhere, pass a common ancestor as `--evidence-root`, or use `--inline-payload` if each frame contains its own RGB-D data. Reports are enabled by default. |
+| `status DATABASE` | Read database counts and scope. |
+| `query DATABASE [--label LABEL] [--near X Y Z]` | Filter entities. The default search radius is 1 m. |
+| `entity DATABASE ENTITY_ID` | Read an entity record. |
+| `visualize DATABASE OUTPUT` | Write an HTML viewer. Use --snapshot to add a PNG. |
+| `evaluate SUMMARY ANNOTATIONS` | Evaluate separately annotated labels and pairs. |
+
+Successful commands write JSON and exit 0. Invalid command-line arguments exit 2. Unhandled runtime failures exit 1. Use `COMMAND --help` for all options.

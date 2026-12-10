@@ -4,8 +4,8 @@
 
 The simulation workbench shares video streaming, Agent tools, control leases and cancellation.
 Choose **Genesis** or **MuJoCo** in the backend selector. Genesis remains the default;
-Jumper and Microduck use MuJoCo. An engine change ends control, closes the old worker and
-creates a fresh world. Requests bound to the old world cannot control the replacement.
+Jumper and Microduck use MuJoCo. Finish the active motion task and let pending capture, scene query and picking requests complete
+before switching engines. The accepted switch closes the old worker and creates a fresh world. Requests bound to the old world cannot control the replacement.
 Changing video quality within an engine retains the world. USD/MJCF conversion is outside this integration.
 
 - [Install](#install)
@@ -120,6 +120,36 @@ Registration appends to the local asset configuration and rebuilds the index wit
 Use `--home` to select a simulator data root. Without `--source`, the destination is
 `outputs/vendor/jumper` or `outputs/vendor/microduck_rl` under that data root. Startup never downloads assets.
 
+Git downloads issued by `--fetch` are bounded by `JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT`, 120 seconds by default:
+
+```bash
+# Raise to 600 seconds on a slow network or for a large repository
+JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT=600 .venv-sim4/bin/python -m jiuwensymbiosis.simulators.assets register-robot jumper --fetch
+```
+
+- The value caps **each git command** (`init`, `remote add`, `sparse-checkout`, `fetch`, `checkout`,
+  `rev-parse` — six in total). It is not a deadline for the whole `--fetch`; the worst case for the git
+  phase is about six times it.
+- The value must be a positive number of seconds. `120s`, `2m`, `0`, negative values and non-finite values
+  fail immediately with an error naming the variable; nothing is downloaded and no empty directory is left behind.
+  `0` does **not** mean "no limit" — `subprocess` treats it as already expired.
+- **Policy completion goes over HTTP and is not governed by this variable.** Two paths download missing
+  policy files, each passing its own 120 s value to `urlopen`, independent of the git budget above. That
+  value is a **socket timeout for each individual socket operation**, not a deadline for one connection or
+  one file, so a slow download that keeps making progress can exceed 120 s in total:
+  - `register-robot <robot> --complete`: Jumper and Microduck behave identically — missing targets are
+    fetched over HTTP, and only when every target file already exists does it degrade to pure verification.
+    It runs **no git command at all**. For Jumper the targets are the export files; for Microduck they are
+    the factory policies under `policies/` (weights and manifest) plus the Arena reference bundles.
+  - `--fetch microduck`: completing the factory policies is part of the fetch, so this fetch also downloads.
+    Its git phase is still the same six commands and is still bounded by about six times the variable;
+    what the six-times bound does not cover is the total wall-clock time of the fetch, which adds the
+    policy HTTP downloads on top.
+
+  By contrast, `--fetch jumper` runs only the six git commands above and issues no HTTP download of its own.
+  The "about six times" worst case therefore describes the git phase only — it does not cover `--complete`
+  or the policy download that `--fetch microduck` performs.
+
 Refresh the workbench, select MuJoCo and the robot, choose RGB-only observation, configure a
 model and enable Agent control. The [Jumper](#jumper-control) and [Microduck](#microduck-control)
 sections below describe the supported commands and control limits.
@@ -206,8 +236,8 @@ USD-to-URDF conversion is not provided. Scanning never downloads assets or execu
 
 Choose the backend before choosing a compatible scene. Genesis indoor scenes can attach a MOZ1;
 MuJoCo policy scenes select Jumper/Microduck's controller automatically. Generic MJCF inspection
-exposes no robot actuation. Changing engines ends the old control session and waits for the old
-worker to exit before constructing the new world; stale scene requests cannot cross the switch.
+exposes no robot actuation. A busy engine rejects a configuration change (HTTP 409) and keeps the current world, control lease
+and video session. An accepted engine change waits for the old worker to exit before creating the new world.
 Changing scenes reloads them. Adjusting resolution within an engine retains physical poses.
 
 The top toolbar selects backend, scene, attached robot and render settings. The bottom toolbar
@@ -486,7 +516,7 @@ reports are in the state directory’s `robot-models/<robot_model_instance_id>/l
 
 `jiuwensymbiosis.simulators.common` owns hosting, IPC, video, camera interfaces and the Agent bridge.
 Genesis-specific USD/material/collision code stays in `simulators.genesis`; native MJCF and policy
-runtimes stay in `simulators.mujoco`. `PreviewSettings.backend` selects `genesis` (default) or
+runtimes stay in `simulators.mujoco`. The two engine packages use shared contracts in `common` and do not import each other. `PreviewSettings.backend` selects `genesis` (default) or
 `mujoco`; `robot_mode` selects a controller and the indexed asset supplies body identity.
 Only the selected engine is imported by the worker.
 
@@ -502,8 +532,12 @@ Only the selected engine is imported by the worker.
 
 `genesis.preview.GenesisPreview` and `/genesis` remain compatibility forwards; new callers use
 neutral interfaces and `/simulation`. Disconnecting video retains the world; the owning host
-must call `stop()` and confirm worker exit. Failed dependency checks retain the old world;
-a real engine change ends control and waits for the old worker before creating the replacement.
+must call `stop()` and confirm worker exit. Failed dependency checks retain the old world.
+An accepted engine change replaces the worker and ends its video session. The status response and
+WebRTC answer identify the worker with `worker_id`. A viewer with an active or negotiating connection
+closes the old peer and sends a fresh offer once the replacement is ready, even when another window
+requested the change. Disconnecting cancels recovery. If startup takes over three minutes, reconnect
+manually once the backend is ready.
 Scene/body/render changes within one backend reconfigure in place; recoverable failures keep the old world
 and settings, while an unconfirmed cleanup or old-world release never publishes ready.
 

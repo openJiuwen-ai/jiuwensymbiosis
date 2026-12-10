@@ -30,7 +30,7 @@
 | 双臂协同 | — | — | — | ✅ `dual_arm_grasp`/`dual_arm_place`（`motion.dual_arm`） |
 | 平行夹爪 | ✅ 仿真状态 | ✅ 两态开合，宽度/力由配置控制 | ✅ 百分比两态，带保守接触判断 | — |
 | 夹板夹取 | — | — | — | ✅ `grasp.paddle`（双夹板各夹一面，接触力确认） |
-| 吸盘 | — | — | — | — |
+| 吸盘 | ✅ `MockSuctionEnv`（仅测试；与夹爪 Mock 本体互斥） | — | — | — |
 | 开合屏障 | ✅ 仅 Mock 闩，不是真机机构 | — | — | — |
 | RGB | ✅ 合成图像 | ◐ 腕部 RealSense | ◐ 桌面 RealSense D405 | ✅ 腰部 + 头部双路 |
 | 深度 | ◐ 测试场景可生成，但不声明 `vision.depth` | ◐ 相机启用时 | ◐ 相机启用时 | ✅ 腰部 RGBD |
@@ -62,9 +62,9 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 
 ## 3. 框架 Capability 矩阵
 
-能力轴**正交、可自由组合**：运动（cartesian/joint/servo/base/base_servo/lift/waist/goal/dual_arm）、传感（camera/depth/detection/search/eye_to_hand）、末端（parallel/suction/paddle）、通路（manipulation.access）、规划（reachability）各是各的。
+能力轴**正交、可自由组合**：运动（cartesian/joint/servo/base/base_servo/lift/waist/goal/dual_arm）、传感（camera/depth/detection/search/eye_to_hand）、末端（parallel/suction/paddle）、通路（manipulation.access）、规划（reachability）各是各的。末端轴（`grasp.parallel` / `grasp.suction` / paddle）作为框架能力彼此正交，但单个 Env 本体不能同时声明 `grasp.parallel` 与 `grasp.suction`（`set_end_effector` 用 if/elif 分发）。下表 Mock 列覆盖两个互斥测试本体：`MockArmEnv`（夹爪）与 `MockSuctionEnv`（吸盘）。
 
-| Capability | 框架接口 | 动作（`ActionSpec`） | MockArm | Piper | SO-101 | Cruzr |
+| Capability | 框架接口 | 动作（`ActionSpec`） | MockArm[^mock-bodies] | Piper | SO-101 | Cruzr |
 |---|---|---|---|---|---|---|
 | `motion.cartesian` | `CartesianDriver` | `goto_xyzr`、`goto_pose`、`move_direction`、`get_pose`、`get_home_pose` | ✅ | ✅ | ✅ | — |
 | `motion.joint` | `JointDriver`/`NamedJointDriver` | `move_joint`、`move_named_joint`、`get_joint_positions` | — | ✅ | ✅ | ✅ |
@@ -78,7 +78,7 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 | `motion.dual_arm` | `motion/dual_arm` | `dual_arm_grasp`、`dual_arm_place` | — | — | — | ✅ |
 | `grasp.parallel` | `GripperDriver` | `open_gripper`、`close_gripper` | ✅ | ✅ | ✅ | — |
 | `grasp.paddle` | 本体 `dual_arm_grasp` | —（经 `dual_arm_grasp` 实现） | — | — | — | ✅ |
-| `grasp.suction` | `SuctionDriver` | `activate_suction`、`deactivate_suction` | — | — | — | — |
+| `grasp.suction` | `SuctionDriver` | `activate_suction`、`deactivate_suction` | ✅ | — | — | — |
 | `manipulation.access` | 无 Driver。泛型默认 fail-closed（`reason="no mechanism"`），真机必须覆盖；测试闩只在 Mock | `open_access`、`close_access` | ✅ | — | — | — |
 | `vision.camera` | `grab_rgb`/`grab_calibrated_frame` | `get_image`、`pixel_to_base_xyz` | ✅ | ◐ | ◐ | ✅ |
 | `vision.depth` | `grab_calibrated_frame` | —（不单独生成动作） | — | ◐ | ◐ | ✅ |
@@ -88,14 +88,34 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 | `planning.reachability` | `Reachability`（派生） | —（规划期判据） | — | — | — | ✅ |
 | `sorting.command` | 词表和适配器扩展点 | —（无内置通用工具） | — | — | — | — |
 | `speech.tts` | 词表标记；语音前端独立提供 TTS | —（无内置机器人动作） | — | — | — | — |
-| `simulation.truth` | 显式仿真快照契约 | `sim_list_entities`、`sim_get_robot_state`、`sim_get_entity_state` | — | — | — | — |
+| `simulation.truth` | 显式仿真快照契约 | `sim_list_entities`、`sim_get_robot_state`、`sim_get_entity_state` | ◐¹ | — | — | — |
+
+¹ 仅 MockArm，且只在测试中。`MockSceneTruthApi`（`tests.mocks.mock_api`）与场景暴露了 `objects` 的
+`MockArmEnv` 配对，例如 `tests.mocks.mock_scene.MockScene`。它不随安装包分发。生产 `--mock`
+构造的是不带场景的 `MockArmEnv()`，没有真值入口。
 
 新增目标感知/接近和导航动作目前提供契约及共享算法，生产绑定后续接入；现有本体标记
 不代表已支持这些新动作，详见 [RGB-D 绑定前提](robot-api.md#rgb-d-目标定位与接近)。
 
 能力列的 ✅ 表示提供该能力下的动作，不表示实现动作列中的全部动作。Piper 的笛卡尔动作包括 `goto_xyzr`、`move_direction`、`get_pose` 和 `get_home_pose`，其中 `goto_xyzr` 使用标定倾角；完整姿态动作 `goto_pose` 当前由 SO-101 实现。
 
-`grasp.suction` 已有完整框架契约，但当前仓库没有内置吸盘真机适配器；Tutorial 中的 SCARA + 吸盘是教学实现，不应视为经过真机验收的内置硬件支持。
+`grasp.suction` 已有完整框架契约。`MockSuctionEnv`（仅测试）在其五项能力中声明该能力，与 `MockSuctionApi` 配对后规划器可以调用 `activate_suction` / `deactivate_suction`。在 `grasp.*` 中，夹爪 `MockArmEnv` 只声明 `grasp.parallel`。Piper / SO-101 / Cruzr 没有内置吸盘真机适配器。Tutorial 中的 SCARA + 吸盘是教学实现，不应视为经过真机验收的内置硬件支持。
+
+
+[^mock-bodies]: MockArm 列汇总两个互斥的内存本体：`MockArmEnv`（`grasp.parallel`）与 `MockSuctionEnv`（`grasp.suction`）。同一个 Env 不能同时声明两者。
+
+只有场景暴露 `objects` 时，Mock 臂才声明 `simulation.truth`。调用方可以按名称或种类分页查询物体，
+并在同一 `snapshot_id` 下把固定臂基座（authored root，原点、yaw 为 0，基座与世界重合）与实体的
+authored origin（`position_m` 在桌面平面，`position_reference` 为 `authored_origin`）以及几何中心
+（`center_m`）对照。`frame="base"` 会绕该基座旋转四元数，并重算包围盒和尺寸。快照最多保留 16 份、
+60 秒内有效，`reset` 后立即失效。Mock 没有积分器。`step` 是命令次数：每次 `move`、`home`，以及每次
+`env.servo_to_flange` 调用，都记一步。`sim_time` 的单位是秒（`units.time` 为 `"s"`），`advance` 把该次
+调用的 `dt` 累加进去。默认 `dt` 是 1 秒，只有这时 `step` 和 `sim_time` 的数值才相同。查询不推进这两项，
+`reset` 把它们清零。实时路径里，没有 target、位姿已在容差内（含 settle 和 reached）、以及 target-lost
+的 tick 不会调用 `env.servo_to_flange`。warm-up（`progress_pose is None`）只跳过进度预算；只要 target
+已经存在且误差仍超出容差，这一 tick 仍会下发并记一步。这两项都不是墙钟，也不是 ServoController 的 tick 数。
+这三条动作就是上面脚注里的、仅测试使用的 `MockSceneTruthApi`。
+Piper、SO-101、Cruzr 不提供该能力。
 
 ## 4. 执行与工具策略矩阵
 

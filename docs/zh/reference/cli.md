@@ -163,3 +163,19 @@ mock 真值场景里只有一个名为 `block` 的物体，几何中心在桌面
 | `sequence` | 可选动作列表，走 `parse_sequence` / `run_sequence`（不调模型，recovery 关闭）。 |
 
 `--json` 时 stdout 是 `EvalReport`：`{ok, passed, failed, cases}`，每条 case 为 `{name, ok, failed, passed}`。某条用例在构造会话、setup、跑序列或判定时抛错，只记该条失败，其余继续，进程退出码 `2`。非法套件/checks 规格是加载阶段的用法错误，退出码 `1`，后面的用例不会跑。随包 mock 导入失败仍是整条命令退出码 `1`。
+
+## jiuwensymbiosis-memory
+
+采集、回放和检查空间证据。 [空间观测证据](../how-to/spatial-memory.md)
+
+| 子命令 | 行为 |
+| --- | --- |
+| `capture OUTPUT --map-frame NAME` | 默认采集 10 帧静止观测，间隔 0.5 秒，深度步长 4。 |
+| `replay SEQUENCE OUTPUT --detections DIR` | 将冻结掩码回放到新的结果目录。默认要求序列的帧目录位于 `OUTPUT` 的父目录内。若序列在其他位置，用 `--evidence-root` 指定共同上级目录；若每帧自带 RGB-D 数据，也可用 `--inline-payload`。默认生成报告。 |
+| `status DATABASE` | 查询数据库计数和范围。 |
+| `query DATABASE [--label LABEL] [--near X Y Z]` | 筛选实体。邻近查询默认半径为 1 米。 |
+| `entity DATABASE ENTITY_ID` | 读取实体记录。 |
+| `visualize DATABASE OUTPUT` | 导出 HTML 查看页，使用 --snapshot 可附加 PNG。 |
+| `evaluate SUMMARY ANNOTATIONS` | 评估独立标注的标签和实体对。 |
+
+成功时输出 JSON 并返回 0。命令行参数解析错误返回 2，未处理的运行错误返回 1。用 `子命令 --help` 查看全部选项。

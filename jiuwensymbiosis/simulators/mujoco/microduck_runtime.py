@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from ..assets.policy_files import MICRODUCK_ARENA, MICRODUCK_FILES
-from ..common.base_motion import MotionTuning, RelativeMotion
+from ..common.base_motion import MotionTuning, RelativeMotion, validate_twist
 from ..common.camera import OrbitCamera
 from ..common.scene_catalog import resolve_scene
 from .microduck_motion import ROLLER_SEATED_PHASE, MicroduckMotion
@@ -383,8 +383,6 @@ class MicroduckRuntime(MujocoPolicyRuntime):
         return False
 
     def command(self, vx, vy, wz, duration):
-        from ..genesis.omni_base import validate_twist
-
         validate_twist(vx, vy, wz, max_linear=self.max_linear_rate, max_angular=self.max_yaw_rate)
         if not math.isfinite(duration) or not 0 < duration <= 1:
             raise ValueError("Invalid Microduck command duration")

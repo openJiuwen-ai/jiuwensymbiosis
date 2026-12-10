@@ -78,6 +78,19 @@ def test_capture_roundtrip_supports_jpeg_rgb_and_depth_without_pickle(service):
         client.close()
 
 
+def test_recorder_connects_to_existing_world_without_starting_or_stopping_it(service):
+    client = ResidentPreview(state_dir=service.root)
+    try:
+        assert client.connect()["scene"]["instance_id"] == "same-world"
+        client.capture_image("head_cam", include_depth=True, capture_mode="spatial_memory")
+        assert service.preview.capture_image.call_args.kwargs["capture_mode"] == "spatial_memory"
+    finally:
+        client.close()
+    service.preview.start.assert_not_called()
+    service.preview.stop.assert_not_called()
+    service.preview.configure.assert_not_called()
+
+
 def dispatch(host, client, method, **params):
     return host.dispatch({"client_id": client, "id": uuid.uuid4().hex, "method": method, "params": params})
 
@@ -329,3 +342,31 @@ def test_slow_lifecycle_call_does_not_block_heartbeat(service, operation):
         finally:
             release.set()
             pending.result(timeout=1)
+
+
+@pytest.mark.parametrize("change", [{"protocol": -1}, {"fingerprint": "incompatible"}])
+def test_recorder_rejects_incompatible_backend_before_attach(service, monkeypatch, change):
+    client = ResidentPreview(state_dir=service.root)
+    health = client._ping()
+    monkeypatch.setattr(client, "_ping", lambda: health | change)
+    with pytest.raises(RuntimeError, match="版本"):
+        client.connect()
+    assert not client._attached
+    service.preview.start.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [{"protocol": -1}, {"fingerprint": "incompatible"}])
+def test_explicit_stop_releases_incompatible_resident(service, monkeypatch, change):
+    client = ResidentPreview(state_dir=service.root)
+    health = client._ping()
+    monkeypatch.setattr(client, "_ping", lambda: health | change)
+    service.preview.stop.side_effect = RuntimeError("busy")
+    with pytest.raises(RuntimeError, match="busy"):
+        client.stop()
+    assert not service.host.clients
+    with pytest.raises(RuntimeError, match="版本"):
+        client.connect()
+    service.preview.stop.side_effect = None
+    service.preview.stop.return_value = {"state": "stopped"}
+    assert client.stop()["state"] == "stopped"
+    service.preview.start.assert_not_called()

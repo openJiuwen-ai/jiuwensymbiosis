@@ -116,6 +116,30 @@ Genesis 的已验证依赖以 [`pyproject.toml`](../../../pyproject.toml) 为准
 `outputs/vendor/jumper` 或 `outputs/vendor/microduck_rl`；可用 `--home` 指定本机仿真数据根。
 导入模块、启动工作台和加载场景都不会自动下载资产。
 
+`--fetch` 的 git 下载受 `JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT` 约束，默认 `120` 秒：
+
+```bash
+# 弱网或大仓库时放宽到 600 秒
+JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT=600 .venv-sim4/bin/python -m jiuwensymbiosis.simulators.assets register-robot jumper --fetch
+```
+
+- 该值只约束 **git 命令**（`init`、`remote add`、`sparse-checkout`、`fetch`、`checkout`、
+  `rev-parse` 共 6 条），不是整个 `--fetch` 的总预算；这 6 条全部超时才是约 6 倍该值。
+- 取值须为正数秒数；写成 `120s`、`2m`、`0`、负数或非有限值时命令立即失败并报出变量名，
+  不会开始下载，也不会留下空目录。`0` **不表示**不限时——`subprocess` 会把它当作已到期。
+- **策略补全走 HTTP，不受该变量控制。** 以下两条路径会下载缺失的策略文件，各自给 `urlopen` 传自己的
+  120 秒，与上面的 git 预算互不相干。该值是**单次 socket 操作的超时**，不是单条连接或单个文件的
+  总时限——只要数据持续流动，慢速下载的总耗时可超过 120 秒：
+  - `register-robot <robot> --complete`：`jumper` 与 `microduck` 行为一致，为缺失的目标发起 HTTP 下载；
+    只有目标文件**都已存在**时才退化为纯校验。它**一条 git 命令都不跑**。`jumper` 下载的是导出文件，
+    `microduck` 下载的是 `policies/` 下的出厂策略（权重与清单）以及 Arena 参考包。
+  - `--fetch microduck`：下载完成后会自动补全出厂策略，所以这一条 fetch 也会联网下载。
+    它的 git 阶段仍是同样的 6 条命令、仍受约 6 倍该值约束；6 倍上界覆盖不到的是整个 fetch 的总耗时，
+    那部分还要再加上策略的 HTTP 下载。
+
+  反之，`--fetch jumper` 只跑上面那 6 条 git 命令，自身不发起任何 HTTP 下载。
+  所以“约 6 倍该值”只对 git 阶段成立，对 `--complete` 以及 `--fetch microduck` 的策略下载不成立。
+
 | 来源 | 固定版本 | 校验与许可 |
 |---|---|---|
 | [KingKongRobotics/jumper](https://github.com/KingKongRobotics/jumper) | `198686eac0d188815d0943e9fee50de415edc80a` | 校验 bundle 和所引用文件的 SHA256；保留 LICENSE/NOTICE。 |
@@ -271,7 +295,7 @@ Genesis 机器人物理加载需提供上述 export manifest 或匹配 URDF；Mu
 
 也可在页面点「释放后台资源」。之后在启动终端按 Ctrl+C，或点工作台顶部「退出」，关闭工作台。
 「停止机器人」只取消动作；「断开视频」只断开画面。若后台未运行，关闭命令会明确报告未运行。
-切换后端会结束旧控制、关闭旧 worker 后再创建新世界；旧任务不能继续控制新场景。
+请先结束持有控制权的运动任务，等待采集、场景查询和点选完成。获准切换后，系统等待旧 worker 退出，再创建新世界。旧任务的控制权随旧世界结束，绑定旧场景的请求不能控制新世界。
 
 ## 选择场景与机器人
 
@@ -494,7 +518,7 @@ Z 向上，原点位于机器人 authored root；不包含机身倾斜的 roll/p
 | 释放后台资源 | 结束所有 GUI 共享的物理仿真和渲染，释放 GPU 资源。结束使用时选择这一项。 |
 
 同一用户的多个 GUI 共享一个后台，视频控制连接同一时间只允许一个 GUI 持有。
-Agent 运动任务同一时间只有一个所有者；持有期间不能调整同一后端的配置或复位。切换物理后端会结束旧控制、关闭旧 worker，再建立新世界。
+同一时间只有一个 Agent 运动任务可以持有控制权。任务持有控制权，或采集、场景查询、点选仍在进行时，切换后端或更改配置会返回 HTTP 409。原世界、控制权和视频会话继续有效。请在任务释放控制权或请求完成后重试。持有运动控制权期间，复位也会返回 HTTP 409。
 后台通过本用户私有 Unix socket 连接，WebUI 仍通过现有本机 HTTP/WebRTC 路由访问。
 
 - **没有画面**：先确认后台就绪，再点「连接视频」；视频断开不等于仿真已关闭。
@@ -759,7 +783,7 @@ MOZ1 示例策略在 [collision/](../../../configs/simulators/collision/README.m
 宿主、进程管理、IPC、视频、相机接口与 Agent 桥接位于 `jiuwensymbiosis.simulators.common`；
 Genesis 的 USD、材质和碰撞准备留在 `simulators.genesis`，原生 MJCF 与策略机器人留在 `simulators.mujoco`。
 `PreviewSettings.backend` 为 `genesis` 或 `mujoco`，缺省 `genesis`；`robot_mode` 选择控制器，
-机器人身份来自索引。只有被选中的引擎在 worker 中按需导入。
+机器人身份来自索引。worker 按需导入选中的引擎。两个引擎包通过 common 使用共享契约，禁止相互导入。
 
 | 入口 | 用途 |
 |---|---|
@@ -773,7 +797,10 @@ Genesis 的 USD、材质和碰撞准备留在 `simulators.genesis`，原生 MJCF
 
 公开 `genesis.preview.GenesisPreview` 与旧 `/genesis` 地址保留兼容转发；新调用使用中立入口与
 `/simulation`。断开视频保留世界；宿主最终调用 `stop()` 并确认 worker 已退出。
-目标依赖检查失败时保留原世界。切换物理后端时会取消控制、等旧 worker 退出后再创建新世界；同一后端内切换场景/机器人/渲染由 worker 原地重配置，可恢复的失败会恢复原世界与配置，清理或旧世界释放未确认时不会上报 ready。
+目标依赖检查失败时保留原世界。获准切换物理后端后，旧 worker 和对应的视频会话关闭。状态接口和 WebRTC 应答中的 `worker_id` 标识视频所属的 worker。
+正在观看或协商视频的窗口会在新 worker 就绪后重新连接，其他窗口发起切换时同样适用。主动断开会取消恢复。若等待超过三分钟，请在后台就绪后手动连接。
+
+同一后端内切换场景/机器人/渲染由 worker 原地重配置，可恢复的失败会恢复原世界与配置，清理或旧世界释放未确认时不会上报 ready。
 
 ### 接入机器人控制器
 

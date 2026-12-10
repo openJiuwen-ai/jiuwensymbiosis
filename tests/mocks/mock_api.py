@@ -20,6 +20,9 @@ from jiuwensymbiosis.api.actions import (
     OPEN_ACCESS,
     OPEN_GRIPPER,
     PIXEL_TO_BASE_XYZ,
+    SIM_GET_ENTITY_STATE,
+    SIM_GET_ROBOT_STATE,
+    SIM_LIST_ENTITIES,
     implements,
 )
 from jiuwensymbiosis.api.base import BaseRobotApi
@@ -36,19 +39,29 @@ def _access_name(object_name: Any) -> str | dict:
     return name
 
 
-class MockApi(BaseRobotApi):
-    """In-memory mock of a Piper-like API for tests."""
+class _MockArmApi(BaseRobotApi):
+    """Motion and vision for an in-memory arm, with no end-effector actions.
 
-    # Tests always construct MockApi with a MockArmEnv, which exposes the
-    # simplified move()/set_suction() helpers used below. Narrow the base's
-    # BaseRobotEnv annotation so those calls type-check.
+    Gripper and suction doubles subclass this and add only their own verbs.
+    Inheriting ``MockApi`` would keep ``close_gripper`` / ``open_gripper`` on
+    the MRO and advertise ``grasp.parallel`` on a cup.
+    """
+
+    # Tests construct this with a MockArmEnv (or a suction subclass), which
+    # exposes the simplified move()/set_suction() helpers used below.
     env: MockArmEnv
 
     # A mock has no physics to measure a close against; declaring trust keeps its pick
     # flows on the same command-success semantics piper uses.
     trust_command_grasp = True
 
-    def __init__(self, env, *, detection_result: dict | None = None, pixel_result: dict | None = None) -> None:
+    def __init__(
+        self,
+        env: MockArmEnv,
+        *,
+        detection_result: dict | None = None,
+        pixel_result: dict | None = None,
+    ) -> None:
         super().__init__(env)
         self._call_log: list[str] = []
         self._detection_result = detection_result or {
@@ -95,29 +108,23 @@ class MockApi(BaseRobotApi):
         self._call_log.append(f"goto_xyzr({x},{y},{z},{r})")
         self.env.move(x, y, z, r)
 
-    # -- gripper --
-    # -- suction --
-    def activate_suction(self) -> dict:
-        self._call_log.append("activate_suction")
-        self.env.set_suction(True)
-        return {"ok": True, "state": "on"}
+    # -- vision --
+    @implements(GET_GRASP_INFO_SIMPLE)
+    def get_grasp_info_simple(self, object_name: str) -> dict:
+        self._call_log.append(f"get_grasp_info_simple({object_name!r})")
+        return dict(self._detection_result)
 
-    def deactivate_suction(self) -> dict:
-        self._call_log.append("deactivate_suction")
-        self.env.set_suction(False)
-        return {"ok": True, "state": "off"}
+    @implements(PIXEL_TO_BASE_XYZ)
+    def pixel_to_base_xyz(self, u: float, v: float, depth_m: float) -> dict:
+        return dict(self._pixel_result)
 
-    @implements(CLOSE_GRIPPER)
-    def close_gripper(self, force_n: float | None = None) -> dict:
-        self._call_log.append("close_gripper")
-        self.env.set_suction(True)
-        return {"ok": True, "state": "closed"}
+    @implements(GET_IMAGE)
+    def get_image(self) -> Any:
+        return self.env.get_observation().rgb
 
-    @implements(OPEN_GRIPPER)
-    def open_gripper(self, width_mm: float = 70.0) -> dict:
-        self._call_log.append("open_gripper")
-        self.env.set_suction(False)
-        return {"ok": True, "state": "open"}
+    @implements(ANALYZE_SCENE)
+    def analyze_scene(self, object_name: str | None = None) -> dict:
+        return {"ok": True, "objects": []}
 
     @property
     def access_open(self) -> dict[str, bool]:
@@ -144,21 +151,64 @@ class MockApi(BaseRobotApi):
         self.env.access_open[named] = False
         return {"ok": True, "object_name": named, "state": "closed"}
 
-    # -- vision --
-    @implements(GET_GRASP_INFO_SIMPLE)
-    def get_grasp_info_simple(self, object_name: str) -> dict:
-        self._call_log.append(f"get_grasp_info_simple({object_name!r})")
-        return dict(self._detection_result)
 
-    @implements(PIXEL_TO_BASE_XYZ)
-    def pixel_to_base_xyz(self, u: float, v: float, depth_m: float) -> dict:
-        return dict(self._pixel_result)
+class MockApi(_MockArmApi):
+    """In-memory mock of a Piper-like API for tests."""
 
-    @implements(GET_IMAGE)
-    def get_image(self) -> Any:
-        obs = self.env.get_observation()
-        return obs.rgb
+    # -- gripper --
+    # Undecorated suction helpers stay on the gripper double so RecoveryRail can
+    # release through ``deactivate_suction`` before ``open_gripper``. They are not
+    # ``@implements`` bindings, so they do not advertise ``grasp.suction``.
+    def activate_suction(self) -> dict:
+        self._call_log.append("activate_suction")
+        self.env.set_suction(True)
+        return {"ok": True, "state": "on"}
 
-    @implements(ANALYZE_SCENE)
-    def analyze_scene(self, object_name: str | None = None) -> dict:
-        return {"ok": True, "objects": []}
+    def deactivate_suction(self) -> dict:
+        self._call_log.append("deactivate_suction")
+        self.env.set_suction(False)
+        return {"ok": True, "state": "off"}
+
+    @implements(CLOSE_GRIPPER)
+    def close_gripper(self, force_n: float | None = None) -> dict:
+        self._call_log.append("close_gripper")
+        self.env.set_suction(True)
+        return {"ok": True, "state": "closed"}
+
+    @implements(OPEN_GRIPPER)
+    def open_gripper(self, width_mm: float = 70.0) -> dict:
+        self._call_log.append("open_gripper")
+        self.env.set_suction(False)
+        return {"ok": True, "state": "open"}
+
+
+class MockSceneTruthApi(MockApi):
+    """Tests-only pairing for ``simulation.truth`` on a Mock arm.
+
+    Not used by production ``--mock``, which builds a bare ``MockArmEnv``.
+    Tools stay gated by the env. Truth is declared only when the scene
+    exposes ``objects``.
+    """
+
+    @implements(SIM_LIST_ENTITIES)
+    def sim_list_entities(
+        self, query: str = "", kind: str = "", limit: int = 20, offset: int = 0, snapshot_id: str = ""
+    ) -> dict:
+        self._call_log.append("sim_list_entities")
+        return self.env.query_truth(
+            "list_entities",
+            {"query": query, "kind": kind, "limit": limit, "offset": offset, "snapshot_id": snapshot_id},
+        )
+
+    @implements(SIM_GET_ROBOT_STATE)
+    def sim_get_robot_state(self, snapshot_id: str = "") -> dict:
+        self._call_log.append("sim_get_robot_state")
+        return self.env.query_truth("robot_state", {"snapshot_id": snapshot_id})
+
+    @implements(SIM_GET_ENTITY_STATE)
+    def sim_get_entity_state(self, entity_id: str, frame: str = "world", snapshot_id: str = "") -> dict:
+        self._call_log.append("sim_get_entity_state")
+        return self.env.query_truth(
+            "entity_state",
+            {"entity_id": entity_id, "frame": frame, "snapshot_id": snapshot_id},
+        )

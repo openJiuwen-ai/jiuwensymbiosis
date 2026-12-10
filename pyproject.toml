@@ -21,6 +21,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Offline report and snapshot export; follows the project-wide Pillow 13 floor.
+spatial-memory = ["pillow>=13.0.0", "matplotlib>=3.10"]
+# Local CLIP or DINOv3 descriptors. Select PyTorch wheels for the host.
+spatial-memory-appearance = ["pillow>=13.0.0", "torch==2.11.0", "torchvision==0.26.0", "transformers==5.17.0"]
 remote = [
     # Agent-side HTTP inference clients and image codecs; no model runtime.
     "httpx>=0.28",
@@ -197,6 +201,7 @@ calib = [
 ]
 
 [project.scripts]
+jiuwensymbiosis-memory = "scripts.spatial.cli:main"
 jiuwensymbiosis-run = "jiuwensymbiosis.cli:run_task"
 piper-pick-demo = "jiuwensymbiosis.cli:piper_pick_demo"  # 向后兼容别名 → run_task
 jiuwensymbiosis-replay = "jiuwensymbiosis.cli:replay_main"
@@ -225,6 +230,7 @@ include = [
     "jiuwensymbiosis.*",
     "jiuwensymbiosis_gui",
     "jiuwensymbiosis_gui.*",
+    "scripts.spatial",
     "scripts.calibrate",
     "scripts.calibrate.*",
     "examples",  # cli.run_task's installed console wrapper loads run_task.py here
@@ -239,6 +245,7 @@ jiuwensymbiosis = [
     "simulators/assets/data/*.yaml",
     "simulators/genesis/data/*.yaml",
     "simulators/common/web/assets/*",
+    "spatial/inspection/viewer.html",
 ]
 jiuwensymbiosis_gui = [
     "workbench/data/*.yaml",
