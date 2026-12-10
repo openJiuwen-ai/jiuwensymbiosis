@@ -24,6 +24,7 @@ pages follow the same paths and user tasks.
 - [Calibrate an SO-101 with a Fixed Camera](how-to/calibrate-so101-eye-to-hand.md)
 - [Configure the GUI](how-to/configure-gui.md)
 - [Simulation Guide: Assets and Running Simulations](how-to/simulaiton-guide.md)
+- [Spatial survey evidence](how-to/spatial-memory.md)
 - [Use Remote HTTP Vision and Speech](how-to/remote-inference.md)
 - [Add a GUI Plugin](how-to/add-gui.md)
 - [Configure and Use Logging](how-to/configure-logging.md)

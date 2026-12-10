@@ -113,3 +113,19 @@ Gates, in order: `load`, `contract_consistency`, `reparse`, `capability_gate`, `
 **Capabilities.** Declared frontmatter `capabilities` are an independent requires-any gate, with or without a workflow: the robot must have at least one of them. Empty declared capabilities fit every robot. A workflow does not replace that set. It adds an all-of gate on the capabilities of the actions it calls: every one of those capabilities must be on the robot, and a failure lists the missing ones. `track_detect` adds `motion.servo` and `vision.detection` to that all-of set, and is unavailable when the robot has `vision.eye_to_hand`. Eye-to-hand can only use `track_grasp`. `track_grasp` adds `motion.servo`, `vision.detection`, and `vision.eye_to_hand`, and requires any of `grasp.parallel` or `grasp.suction`. The capability gate is a necessary condition: passing caps do not mean the skill can run. Servo binding (`get_pose` plus a servo sink) and the tracking switch cannot be inferred from capabilities; the runner applies both on top of the same capability rule. An empty frontmatter list does not admit `close_gripper` on a robot that only has `vision.detection`. A workflow that merely overlaps the robot does not admit a skill whose declared capabilities are absent. Both rules must pass. Omitting `--capabilities` applies no robot filter.
 
 **`--json`.** Stdout is one JSON object, `{"ok": true|false, "checks": [{"name", "ok", "detail"}, ...]}`, in the gate order above. Usage errors are text on stderr and are not that object. Without `--json`, stdout is `PASS` or `FAIL` plus one line per gate.
+
+## jiuwensymbiosis-memory
+
+Capture, replay and inspect spatial evidence. [Spatial survey evidence](../how-to/spatial-memory.md)
+
+| Subcommand | Behavior |
+| --- | --- |
+| `capture OUTPUT --map-frame NAME` | Record 10 stationary frames by default, at 0.5 s intervals and depth stride 4. |
+| `replay SEQUENCE OUTPUT --detections DIR` | Read frozen masks into a fresh result directory. By default, the sequence frames must be under the parent of `OUTPUT`. For a sequence elsewhere, pass a common ancestor as `--evidence-root`, or use `--inline-payload` if each frame contains its own RGB-D data. Reports are enabled by default. |
+| `status DATABASE` | Read database counts and scope. |
+| `query DATABASE [--label LABEL] [--near X Y Z]` | Filter entities. The default search radius is 1 m. |
+| `entity DATABASE ENTITY_ID` | Read an entity record. |
+| `visualize DATABASE OUTPUT` | Write an HTML viewer. Use --snapshot to add a PNG. |
+| `evaluate SUMMARY ANNOTATIONS` | Evaluate separately annotated labels and pairs. |
+
+Successful commands write JSON and exit 0. Invalid command-line arguments exit 2. Unhandled runtime failures exit 1. Use `COMMAND --help` for all options.

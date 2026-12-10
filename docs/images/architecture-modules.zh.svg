@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="1600" viewBox="0 0 1360 1600" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="1680" viewBox="0 0 1360 1680" role="img" aria-labelledby="title desc">
   <title id="title">模块归属与跨层关系</title>
   <desc id="desc">沿用原图的六层泳道与侧栏。任务编排、Rails、工具、API、Env 和驱动列出对应模块；技能库提供流程，WorldState 汇总状态，ExecutionMemory 记录成功结果，共享感知、运动与运动学算法由 API 使用。底部独立展示 Session 装配和共享结果类型。</desc>
   <defs>
@@ -7,7 +7,7 @@
     <filter id="shadow" x="-10%" y="-15%" width="120%" height="140%"><feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#19324d" flood-opacity="0.12"/></filter>
     <style>text { font-family: "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", sans-serif; } path, line { stroke-linejoin: round; stroke-linecap: round; }</style>
   </defs>
-  <rect x="0" y="0" width="1360" height="1600" rx="24" fill="#f4f7fc"/>
+  <rect x="0" y="0" width="1360" height="1680" rx="24" fill="#f4f7fc"/>
   <text id="text-1" x="40" y="52" font-size="32" font-weight="700" fill="#172033" text-anchor="start" data-max-width="1280">模块归属与跨层关系</text>
   <text id="text-2" x="40" y="91" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="1280">按职责定位代码；实线表示关键调用，虚线表示规划输入或动作结果，不表示固定的逐层执行顺序。</text>
   <rect x="40" y="132" width="888" height="204" rx="16" fill="#eaf3ff" stroke="#aac9f3" stroke-width="1.5"/>
@@ -150,4 +150,6 @@
   <text id="text-82" x="492" y="1573" font-size="19" font-weight="400" fill="#526174" text-anchor="start" data-max-width="250">关键调用</text>
   <path d="M816 1566 L862 1566" fill="none" stroke="#b45309" stroke-width="2.3" stroke-dasharray="7 5" marker-end="url(#input-arrow)"/>
   <text id="text-83" x="878" y="1573" font-size="19" font-weight="400" fill="#526174" text-anchor="start" data-max-width="442">规划输入 / 动作结果</text>
+  <rect x="42" y="1602" width="1276" height="54" rx="12" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="680" y="1637" text-anchor="middle" font-size="21" fill="#172033">Genesis 头部相机 → spatial/evidence → 离线重建 → SQLite → 证据查看</text>
 </svg>
