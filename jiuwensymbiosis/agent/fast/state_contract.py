@@ -209,7 +209,7 @@ def _explicit_max_iters(raw_cap: Any) -> int | None:
     other non-positive values stay "no explicit cap", which is the runner's
     hard-cap ending, not a one-iteration loop.
     """
-    if type(raw_cap) is bool:
+    if isinstance(raw_cap, bool):
         return 1
     if isinstance(raw_cap, int) and raw_cap > 0:
         return raw_cap

@@ -538,7 +538,7 @@ def _require_max_iters(step_i: int, raw: Any) -> int | None:
     """A positive int, or null. A boolean is rejected because ``bool`` is an ``int``."""
     if raw is None:
         return None
-    if type(raw) is bool:
+    if isinstance(raw, bool):
         raise SequenceError(f"step {step_i}: loop.max_iters must be a positive int or null")
     if isinstance(raw, int) and raw > 0:
         return raw
