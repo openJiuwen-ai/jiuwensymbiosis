@@ -67,8 +67,11 @@ def __getattr__(name: str) -> Any:
     }
     globals().update(exports)
     # ``name`` was checked against ``_DUAL_ARM_EXPORTS`` before the import.
-    # Those names are exactly the keys of ``exports``.
-    return exports[name]
+    # A missing key is not a valid export, so surface the same AttributeError.
+    value = exports.get(name)
+    if value is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return value
 
 
 def __dir__() -> list[str]:

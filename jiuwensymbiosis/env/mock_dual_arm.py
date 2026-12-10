@@ -155,6 +155,11 @@ class MockDualArmEnv(BaseRobotEnv):
         """Mark this in-memory body offline. A second call leaves it offline."""
         self._connected = False
 
+    @property
+    def connected(self) -> bool:
+        """Whether this in-memory body is live. ``_connected`` is the only copy."""
+        return self._connected
+
     def _require_connected(self) -> None:
         """Motion and sensing are refused until ``connect``."""
         if self._connected:
@@ -422,7 +427,7 @@ class MockDualArmSession:
     @property
     def _connected(self) -> bool:
         """Connection state. The env flag is the only copy."""
-        return self.env._connected  # noqa: SLF001 - the env flag is the only copy
+        return self.env.connected
 
     def connect(self) -> None:
         """Mark the in-memory env connected. A second call does nothing."""
