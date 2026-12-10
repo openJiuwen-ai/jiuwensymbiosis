@@ -64,6 +64,14 @@ class TestLoadCorpus:
         corpus = load_trace_corpus([p])
         assert corpus.traces == []
 
+    def test_nan_trace_in_corpus_skipped(self, tmp_path, write_trace):
+        # Strict reader rejects a NaN token. That file drops out; the rest of the corpus stays.
+        nan = tmp_path / "nan.json"
+        nan.write_text('{"conversation_id": "nan-conv", "entries": [], "z": NaN}\n', encoding="utf-8")
+        good = write_trace(make_trace([make_entry(1)]), "good.json")
+        corpus = load_trace_corpus([nan, good])
+        assert [record.path for record in corpus.traces] == [good]
+
 
 # ------------------------------------------------------------------------ extract
 class TestExtractEvidence:

@@ -234,6 +234,12 @@ Suggest a pre-check, or raising z and retrying after a failure.
 
 `confidence`: count≥5 high, 3-4 medium, 2 low.
 
+### 3.8 Non-finite values
+
+Feedback corpus loading uses the strict reader. When a trace contains a JSON constant that RFC 8259 does not allow — `NaN`, `Infinity`, or `-Infinity` — `load_trace_corpus` skips that file and logs a warning. The other files in the batch still load. Compare and replay use the lenient reader, so the same constants do not reject the whole trace.
+
+On disk, a non-finite float is written as a marker such as `{"__float__": "NaN"}` (`"Infinity"` and `"-Infinity"` for the two infinities). Readers do not turn the marker back into a float: it stays a dict, the same as an ordinary object that happens to have that shape.
+
 ---
 
 ## 4. Typical workflows
@@ -306,7 +312,7 @@ from jiuwensymbiosis.trace_feedback.report import (
 )
 
 paths = sorted(Path("~/.jiuwensymbiosis/piper_workspace/traces").expanduser().glob("*.json"))
-corpus = load_trace_corpus(paths)                       # load (bad JSON is skipped, never raised)
+corpus = load_trace_corpus(paths)                       # strict reader: skip bad JSON and NaN/Infinity
 evidence = extract_failure_evidence(corpus, context_steps=2)  # extract failed steps
 clusters = cluster_failures(evidence, min_size=2)       # cluster
 proposals = propose_skill_patches(clusters)             # generate suggestions (target still <unresolved>)

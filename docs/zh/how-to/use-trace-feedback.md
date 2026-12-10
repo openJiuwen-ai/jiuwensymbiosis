@@ -232,6 +232,12 @@ python scripts/analyze_traces.py --trace path/to/one_trace.json --out /tmp/out
 
 `confidence`：count≥5 high，3-4 medium，2 low。
 
+### 3.8 非有限数值
+
+离线 feedback 加载语料走严格读取。某份 trace 里如果出现 JSON 不允许的 `NaN`、`Infinity` 或 `-Infinity`，`load_trace_corpus` 会跳过这一份并记下警告，同一批里的其他文件照常读入。compare 和 replay 走宽松读取，遇到同样的常量不会把整份 trace 拒掉。
+
+持久化时，非有限浮点写成 `{"__float__": "NaN"}` 这类标记（正无穷、负无穷对应 `"Infinity"` 和 `"-Infinity"`）。读取端不把标记还原成 float：它和碰巧同形的普通对象一样，读进来仍是字典。
+
 ---
 
 ## 四、典型工作流
@@ -304,7 +310,7 @@ from jiuwensymbiosis.trace_feedback.report import (
 )
 
 paths = sorted(Path("~/.jiuwensymbiosis/piper_workspace/traces").expanduser().glob("*.json"))
-corpus = load_trace_corpus(paths)                       # 加载（坏 JSON 跳过不抛）
+corpus = load_trace_corpus(paths)                       # 严格读取：坏 JSON 与 NaN/Infinity 都跳过
 evidence = extract_failure_evidence(corpus, context_steps=2)  # 抽失败 step
 clusters = cluster_failures(evidence, min_size=2)       # 聚类
 proposals = propose_skill_patches(clusters)             # 生成建议（target 仍是 <unresolved>）
