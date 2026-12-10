@@ -98,7 +98,7 @@ def test_out_of_envelope_request_never_reaches_policy(robot, command):
 
 
 def test_native_yaw_envelope_does_not_expand_generic_manual_limits(robot):
-    from jiuwensymbiosis.simulators.genesis.omni_base import validate_twist
+    from jiuwensymbiosis.simulators.common.base_motion import validate_twist
 
     with pytest.raises(ValueError, match="0.6"):
         validate_twist(0, 0, 1.5)
