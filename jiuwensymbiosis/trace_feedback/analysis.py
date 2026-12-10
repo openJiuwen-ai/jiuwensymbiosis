@@ -24,20 +24,17 @@ Two non-obvious invariants:
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from jiuwensymbiosis.utils.logging import get_logger
 from jiuwensymbiosis.trace_io import read_trace_json_strict
+from jiuwensymbiosis.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
 _NUM_RE = re.compile(r"[-+]?\d+\.?\d*")
-
-
 
 
 @dataclass
@@ -122,7 +119,7 @@ def load_trace_corpus(paths: list[Path], *, frames_root: Path | None = None) -> 
         p = Path(p)
         try:
             data = read_trace_json_strict(p)
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError, RecursionError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             logger.warning("trace_feedback: skipping unreadable trace %s: %s", p, exc)
             continue
         if not isinstance(data, dict):
