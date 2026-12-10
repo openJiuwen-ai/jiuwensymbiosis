@@ -116,6 +116,7 @@ class MockDualArmEnv(BaseRobotEnv):
         }
     )
     name = "mock_dual_arm"
+    supports_lateral = True
 
     def __init__(
         self,

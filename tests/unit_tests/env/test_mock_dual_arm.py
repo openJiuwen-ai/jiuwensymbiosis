@@ -99,7 +99,7 @@ def test_session_starts_disconnected_and_can_drive_after_connect():
     described = session.describe()
     assert described["name"] == "mock_dual_arm"
     assert described["effective_capabilities"] == sorted(_COVERED)
-    assert described["base_motion"] == {"supports_lateral": session.env.supports_lateral}
+    assert described["base_motion"] == {"supports_lateral": True}
     session.connect()
     session.connect()
     assert session.env._connected is True

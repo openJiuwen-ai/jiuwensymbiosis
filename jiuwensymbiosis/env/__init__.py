@@ -66,12 +66,7 @@ def __getattr__(name: str) -> Any:
         "build_mock_dual_arm_session": build_mock_dual_arm_session,
     }
     globals().update(exports)
-    # ``name`` was checked against ``_DUAL_ARM_EXPORTS`` before the import.
-    # A missing key is not a valid export, so surface the same AttributeError.
-    value = exports.get(name)
-    if value is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    return value
+    return exports[name]
 
 
 def __dir__() -> list[str]:
