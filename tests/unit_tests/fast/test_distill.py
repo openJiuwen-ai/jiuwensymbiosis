@@ -94,12 +94,14 @@ def test_track_grasp_contributes_special_op_capabilities():
         "track and grasp the cup",
         [{"op": "track_grasp", "params": {"object_name": "cup", "approach_mm": 50}, "bind": "obj"}],
     )
+    from jiuwensymbiosis.agent.fast import TRACK_GRASP_ANY_CAPABILITIES
+
     # Grasp is OR (parallel or suction), so it lives on requires-any ``capabilities``.
-    assert skill.capabilities == ("grasp.parallel", "grasp.suction")
+    assert skill.capabilities == TRACK_GRASP_ANY_CAPABILITIES
     assert skill.requires_capabilities == ("motion.servo", "vision.detection", "vision.eye_to_hand")
     assert skill.excludes_capabilities == ()
     meta = _frontmatter(skill)
-    assert meta["capabilities"] == ["grasp.parallel", "grasp.suction"]
+    assert meta["capabilities"] == list(TRACK_GRASP_ANY_CAPABILITIES)
     assert "excludes_capabilities" not in meta
 
 
@@ -156,7 +158,9 @@ def test_track_grasp_keeps_action_capabilities():
             {"op": "close_gripper"},
         ],
     )
-    assert skill.capabilities == ("grasp.parallel", "grasp.suction")
+    from jiuwensymbiosis.agent.fast import TRACK_GRASP_ANY_CAPABILITIES
+
+    assert skill.capabilities == TRACK_GRASP_ANY_CAPABILITIES
     assert skill.requires_capabilities == (
         "motion.servo",
         "vision.detection",
@@ -383,11 +387,23 @@ def test_default_mock_authorizes_track_detect_and_keeps_the_distilled_skill():
     assert _kept_names([_skill_md(skill)], both) == [skill.name]
 
 
-def _run_eye_in_hand_track_detect(monkeypatch, api, env, *, before_follow=None):
+def _run_eye_in_hand_track_detect(
+    monkeypatch,
+    api,
+    env,
+    *,
+    before_follow=None,
+    stale_first=False,
+    live=True,
+    thread_error=None,
+):
     """Run ``track_detect`` against the wrist-camera fixture with a synchronous tracker.
 
     The tracker calls the real detect function. ``before_follow`` runs once,
     after the entry detection is locked and before the servo samples again.
+    ``stale_first`` reports a hit whose sample is already gone. ``live=False``
+    drops the target on the first servo tick. ``thread_error`` is raised from
+    ``raise_if_failed`` after a successful follow.
     """
     from types import SimpleNamespace
 
@@ -400,14 +416,23 @@ def _run_eye_in_hand_track_detect(monkeypatch, api, env, *, before_follow=None):
             self._detect_fn = detect_fn
             self._locks = 0
             self._before_follow = before_follow
+            self._stale_first = stale_first
+            self._saw_first = False
+            self._live = live
+            self._thread_error = thread_error
 
         def start(self):
             return self
 
         def wait_first(self, timeout_s, *, cancel_token=None):
+            if self._stale_first:
+                return True
             return self._detect_fn() is not None
 
         def latest_target(self):
+            if self._stale_first and not self._saw_first:
+                self._saw_first = True
+                return None
             if self._locks == 1 and self._before_follow is not None:
                 self._before_follow()
                 self._before_follow = None
@@ -416,13 +441,14 @@ def _run_eye_in_hand_track_detect(monkeypatch, api, env, *, before_follow=None):
             return None if sample is None else dict(sample)
 
         def target_is_live(self, **kwargs):
-            return True
+            return self._live
 
         def stop(self):
             return None
 
         def raise_if_failed(self):
-            return None
+            if self._thread_error is not None:
+                raise self._thread_error
 
     monkeypatch.setattr(runner, "BackgroundTracker", _Tracker)
     cfg = TrackingConfig(
@@ -959,3 +985,299 @@ def test_distilled_gates_show_up_in_the_planner_header(tmp_path):
     assert "须全部具备" in block
     assert "vision.detection" in block and "grasp.parallel" in block
     assert "有其中任一即可用" not in block
+
+
+def test_special_op_tables_are_read_only():
+    from jiuwensymbiosis.agent.fast import SPECIAL_OP_CAPABILITIES, TRACK_GRASP_ANY_CAPABILITIES
+    from jiuwensymbiosis.agent.fast.sequence import SPECIAL_OP_CAPS
+
+    assert set(TRACK_GRASP_ANY_CAPABILITIES) == {"grasp.parallel", "grasp.suction"}
+    with pytest.raises(TypeError):
+        SPECIAL_OP_CAPABILITIES["track_detect"] = ()
+    with pytest.raises(TypeError):
+        SPECIAL_OP_CAPS["extra"] = SPECIAL_OP_CAPS["track_detect"]
+
+
+def test_max_iters_true_is_rejected_and_models_one_pass():
+    from jiuwensymbiosis.agent.fast.distill import _ops_with_contracts
+    from jiuwensymbiosis.agent.fast.sequence import SequenceError, parse_sequence
+    from jiuwensymbiosis.agent.fast.state_contract import derive_state_contract
+
+    raw = _loop([{"op": "close_gripper"}], detect={"op": "open_gripper"}, max_iters=True)
+    with pytest.raises(SequenceError, match="max_iters"):
+        parse_sequence(raw, allowed_ops={"open_gripper", "close_gripper"})
+    with pytest.raises(DistillError, match="max_iters"):
+        distill_sequence("grip", raw)
+    contract = derive_state_contract(raw, _ops_with_contracts(None))
+    assert "payload.held" not in contract.invalidates
+
+
+def test_max_iters_two_models_the_later_detect():
+    twice = distill_sequence(
+        "grip twice",
+        _loop([{"op": "close_gripper"}], detect={"op": "open_gripper"}, max_iters=2),
+    )
+    assert "payload.held" in twice.invalidates
+    once = distill_sequence(
+        "grip once more",
+        _loop([{"op": "close_gripper"}], detect={"op": "open_gripper"}, max_iters=1),
+    )
+    assert "payload.held" not in once.invalidates
+
+
+def test_many_stateless_loops_do_not_explode():
+    sequence: list = []
+    for _ in range(20):
+        sequence.extend(_loop([{"op": "get_pose"}]))
+    skill = distill_sequence("look often", sequence)
+    assert skill.requires == ()
+
+
+def test_custom_callable_without_tool_meta_is_rejected():
+    with pytest.raises(DistillError, match="ToolMeta"):
+        distill_sequence("spin", [{"op": "spin"}], allowed_ops={"spin": lambda **_kwargs: None})
+    with pytest.raises(DistillError, match="ToolMeta"):
+        distill_sequence("spin", [{"op": "spin"}], allowed_ops=["spin"])
+
+
+def test_later_detect_records_a_precondition_the_body_dropped():
+    skill = distill_sequence(
+        "lift then open",
+        [{"op": "close_gripper"}, *_loop([{"op": "open_gripper"}], detect={"op": "lift_to_clearance"})],
+    )
+    assert "payload.held" in skill.may_require
+    once = distill_sequence(
+        "lift then open once",
+        [
+            {"op": "close_gripper"},
+            *_loop([{"op": "open_gripper"}], detect={"op": "lift_to_clearance"}, max_iters=1),
+        ],
+    )
+    assert "payload.held" not in once.may_require
+
+
+def test_track_detect_invalidates_home_and_locations():
+    skill = distill_sequence(
+        "watch the cup",
+        [{"op": "track_detect", "params": {"object_name": "cup"}, "bind": "obj"}],
+    )
+    assert "body.home" in skill.invalidates
+    assert "body.home" not in skill.provides
+    assert skill.invalidates_locations is True
+
+
+def test_home_then_track_detect_drops_home():
+    skill = distill_sequence(
+        "home then watch",
+        [
+            {"op": "home"},
+            {"op": "track_detect", "params": {"object_name": "cup"}, "bind": "obj"},
+        ],
+    )
+    assert "body.home" not in skill.provides
+    assert "body.home" in skill.invalidates
+    assert skill.invalidates_locations is True
+
+
+def test_track_detect_then_home_still_provides_home():
+    skill = distill_sequence(
+        "watch then home",
+        [
+            {"op": "track_detect", "params": {"object_name": "cup"}, "bind": "obj"},
+            {"op": "home"},
+        ],
+    )
+    assert "body.home" in skill.provides
+    assert "body.home" not in skill.invalidates
+    assert skill.invalidates_locations is True
+
+
+def test_track_grasp_invalidates_locations_without_inventing_home():
+    skill = distill_sequence(
+        "grasp the cup",
+        [{"op": "track_grasp", "params": {"object_name": "cup", "approach_mm": 40}, "bind": "obj"}],
+    )
+    assert skill.invalidates_locations is True
+    assert "body.home" not in skill.invalidates
+    assert "body.home" not in skill.provides
+
+
+def test_loop_body_consumption_does_not_change_the_outer_require():
+    """A loop is not folded into the outer state, matching parse_sequence."""
+    skill = distill_sequence(
+        "close again after a loop",
+        [
+            {"op": "open_gripper"},
+            *_loop([{"op": "close_gripper"}], detect={"op": "get_pose"}),
+            {"op": "close_gripper"},
+        ],
+    )
+    assert skill.requires == ()
+    assert "payload.clear" not in skill.may_require
+
+
+def test_capabilities_covered_by_excludes_are_rejected(tmp_path):
+    with pytest.raises(DistillError, match="covered by excludes"):
+        DistilledSkill(
+            name="dead",
+            description="x",
+            sequence=[{"op": "home"}],
+            capabilities=("vision.eye_to_hand",),
+            excludes_capabilities=("vision.eye_to_hand",),
+        )
+    skill = DistilledSkill(name="dead", description="x", sequence=[{"op": "home"}])
+    object.__setattr__(skill, "capabilities", ("vision.eye_to_hand",))
+    object.__setattr__(skill, "excludes_capabilities", ("vision.eye_to_hand",))
+    with pytest.raises(DistillError, match="covered by excludes"):
+        write_skill(skill, tmp_path)
+    assert list(tmp_path.rglob("SKILL.md")) == []
+
+    kept = DistilledSkill(
+        name="partial",
+        description="x",
+        sequence=[{"op": "home"}],
+        capabilities=("vision.camera", "vision.detection"),
+        excludes_capabilities=("vision.camera",),
+    )
+    assert set(kept.capabilities) == {"vision.camera", "vision.detection"}
+
+    skill_dir = tmp_path / "dead_md" / "dead_md"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: dead_md\n"
+        "description: x\n"
+        "capabilities: [vision.eye_to_hand]\n"
+        "excludes_capabilities: [vision.eye_to_hand]\n"
+        "---\n\n# dead_md\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="covered by excludes"):
+        SkillRegistry().register_dir(tmp_path / "dead_md")
+
+
+def test_write_skill_refuses_a_directory_symlink(tmp_path):
+    skill = distill_sequence("pick the red cup", _PICK, name="alias")
+    catalogue = tmp_path / "catalogue"
+    target = catalogue / "real_skill"
+    target.mkdir(parents=True)
+    (target / "SKILL.md").write_text("keep", encoding="utf-8")
+    (catalogue / skill.name).symlink_to(target, target_is_directory=True)
+    with pytest.raises(DistillError, match="symlink"):
+        write_skill(skill, catalogue, overwrite=True)
+    assert (target / "SKILL.md").read_text(encoding="utf-8") == "keep"
+
+
+def test_write_skill_chmods_when_fchmod_is_missing(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    skill = distill_sequence("pick the red cup", _PICK, name="distilled_nofchmod")
+    md_path = write_skill(skill, tmp_path)
+    assert md_path.stat().st_mode & 0o777 == 0o644
+
+
+def test_overwrite_without_write_is_an_error(tmp_path, caplog):
+    seq_path = tmp_path / "seq.json"
+    seq_path.write_text(json.dumps([{"op": "home"}]), encoding="utf-8")
+    assert main([str(seq_path), "--query", "go home", "--overwrite"]) == 1
+    assert "overwrite" in caplog.text
+
+
+def test_write_skill_keeps_a_file_the_exists_check_missed(tmp_path, monkeypatch):
+    skill = distill_sequence("pick the red cup", _PICK, name="raced")
+    skill_dir = tmp_path / skill.name
+    skill_dir.mkdir()
+    md_path = skill_dir / "SKILL.md"
+    md_path.write_text("keep", encoding="utf-8")
+    real_exists = Path.exists
+
+    def fake_exists(self):
+        if self.name == "SKILL.md":
+            return False
+        return real_exists(self)
+
+    monkeypatch.setattr(Path, "exists", fake_exists)
+    with pytest.raises(DistillError, match="skill file already exists"):
+        write_skill(skill, tmp_path, overwrite=False)
+    assert md_path.read_text(encoding="utf-8") == "keep"
+
+
+def test_long_description_round_trips_through_the_registry(tmp_path):
+    query = 'pick the cup: say "go" now ' + ("detail " * 30)
+    skill = distill_sequence(query, [{"op": "home"}], name="long_desc")
+    write_skill(skill, tmp_path)
+    catalogue = SkillRegistry()
+    assert catalogue.register_dir(tmp_path) == 1
+    loaded = catalogue.get("long_desc")
+    assert loaded is not None
+    assert loaded.description == skill.description
+    assert ":" in loaded.description
+    assert '"' in loaded.description
+
+
+def test_distill_imports_machine_output_not_the_cli():
+    import jiuwensymbiosis.agent.fast.distill as distill_mod
+
+    source = Path(distill_mod.__file__).read_text(encoding="utf-8")
+    assert "jiuwensymbiosis.cli" not in source
+    assert "utils.machine_output" in source
+
+
+def test_eye_in_hand_keeps_an_explicit_detection_failure():
+    from jiuwensymbiosis.env.mock import EyeInHandMockArmEnv
+    from tests.mocks.mock_api import EyeInHandMockApi
+
+    env = EyeInHandMockArmEnv()
+    detection = {"ok": False, "position": [1.0, 2.0, 3.0], "reason": "no_camera"}
+    api = EyeInHandMockApi(env, detection_result=detection)
+    result = api.get_grasp_info_simple("cup")
+    assert result["ok"] is False
+    assert detection["position"] == [1.0, 2.0, 3.0]
+
+
+def test_set_object_xyz_does_not_mutate_the_caller_dict():
+    from jiuwensymbiosis.env.mock import EyeInHandMockArmEnv
+    from tests.mocks.mock_api import EyeInHandMockApi
+
+    env = EyeInHandMockArmEnv()
+    detection = {"ok": True, "position": [1.0, 2.0, 3.0]}
+    api = EyeInHandMockApi(env, detection_result=detection)
+    api.set_object_xyz(9.0, 8.0, 7.0)
+    assert detection["position"] == [1.0, 2.0, 3.0]
+    assert api.get_grasp_info_simple("cup")["position"] == pytest.approx([9.0, 8.0, 7.0])
+
+
+def test_track_detect_rejects_a_stale_first_sample(monkeypatch):
+    from jiuwensymbiosis.env.mock import EyeInHandMockArmEnv
+    from tests.mocks.mock_api import EyeInHandMockApi
+
+    env = EyeInHandMockArmEnv()
+    api = EyeInHandMockApi(env)
+    with pytest.raises(RuntimeError, match="already stale"):
+        _run_eye_in_hand_track_detect(monkeypatch, api, env, stale_first=True)
+
+
+def test_track_detect_stops_when_the_target_is_lost(monkeypatch):
+    from jiuwensymbiosis.env.mock import EyeInHandMockArmEnv
+    from tests.mocks.mock_api import EyeInHandMockApi
+
+    env = EyeInHandMockArmEnv()
+    api = EyeInHandMockApi(env)
+    with pytest.raises(Exception, match="target_lost"):
+        _run_eye_in_hand_track_detect(monkeypatch, api, env, live=False)
+
+
+def test_track_detect_surfaces_a_tracker_thread_failure(monkeypatch):
+    from jiuwensymbiosis.env.mock import EyeInHandMockArmEnv
+    from tests.mocks.mock_api import EyeInHandMockApi
+
+    env = EyeInHandMockArmEnv()
+    api = EyeInHandMockApi(env)
+    with pytest.raises(RuntimeError, match="tracker thread failed"):
+        _run_eye_in_hand_track_detect(
+            monkeypatch,
+            api,
+            env,
+            thread_error=RuntimeError("tracker thread failed"),
+        )

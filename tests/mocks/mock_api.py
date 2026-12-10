@@ -161,6 +161,8 @@ class MockApi(_MockArmApi):
     # That marker is not the track_detect gate. Servo plus detection authorizes
     # the op unless vision.eye_to_hand is set. Wrist-camera tests use
     # EyeInHandMockApi. The suction double does not inherit this marker.
+    # ``motion.servo`` is a skill-filter marker. This mock has no ``servo_to_tip``;
+    # ServoBinding falls back to the env sink.
     capability = {"motion.servo"}
 
     # -- gripper --
@@ -217,7 +219,13 @@ class EyeInHandMockApi(MockApi):
                 "EyeInHandMockApi is the wrist-camera test double and requires an env that "
                 "declares vision.eye_in_hand (EyeInHandMockArmEnv)"
             )
-        super().__init__(env, detection_result=detection_result, pixel_result=pixel_result)
+        stored = detection_result
+        if detection_result is not None:
+            stored = dict(detection_result)
+            position = stored.get("position")
+            if position is not None:
+                stored["position"] = list(position)
+        super().__init__(env, detection_result=stored, pixel_result=pixel_result)
         raw = self._detection_result.get("position") or [230.0, 0.0, 50.0]
         self.set_object_xyz(
             float(raw[0]),
@@ -241,7 +249,7 @@ class EyeInHandMockApi(MockApi):
         self._call_log.append(f"get_grasp_info_simple({object_name!r})")
         ox, oy, oz = self._scene_xyz
         result = dict(self._detection_result)
-        result["ok"] = True
+        result.setdefault("ok", True)
         result["position"] = [ox, oy, oz]
         return result
 

@@ -1017,3 +1017,12 @@ def test_broken_fence_fails_when_no_workflow_list_follows() -> None:
     assert not checks["contract_consistency"]["ok"]
     assert not checks["reparse"]["ok"]
     assert "did not parse" in checks["contract_consistency"]["detail"]
+
+
+def test_canary_does_not_import_distill_or_the_cli() -> None:
+    import jiuwensymbiosis.agent.fast.canary as canary_mod
+    from pathlib import Path
+
+    source = Path(canary_mod.__file__).read_text(encoding="utf-8")
+    assert "agent.fast.distill" not in source
+    assert "jiuwensymbiosis.cli" not in source

@@ -29,6 +29,17 @@ from jiuwensymbiosis.skills import SKILLS_DIR
 logger = logging.getLogger(__name__)
 
 
+def _reject_capabilities_covered(name: str, capabilities: frozenset[str], excludes: frozenset[str]) -> None:
+    """Refuse a requires-any gate that excludes every capability it lists."""
+    if not capabilities:
+        return
+    if not capabilities <= excludes:
+        return
+    raise ValueError(
+        f"skill {name} capabilities {sorted(capabilities)} are covered by excludes_capabilities"
+    )
+
+
 @dataclass(frozen=True)
 class SkillSpec:
     """One skill: name, one-line description, gates, planning contract, and the SKILL.md.
@@ -79,6 +90,7 @@ class SkillSpec:
                 f"skill {self.name} requires_capabilities and excludes_capabilities "
                 f"both list {overlap}"
             )
+        _reject_capabilities_covered(self.name, self.capabilities, self.excludes_capabilities)
 
     def markdown(self) -> str:
         """Full SKILL.md text (frontmatter + workflow body)."""

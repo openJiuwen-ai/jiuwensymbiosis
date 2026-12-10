@@ -23,7 +23,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
-from jiuwensymbiosis.agent.fast.distill import derive_state_contract
 from jiuwensymbiosis.agent.fast.registry import (
     SkillSpec,
     _frontmatter_capability_set,
@@ -31,6 +30,7 @@ from jiuwensymbiosis.agent.fast.registry import (
     _frontmatter_tokens,
     _parse_frontmatter,
 )
+from jiuwensymbiosis.agent.fast.state_contract import derive_state_contract
 from jiuwensymbiosis.agent.fast.sequence import (
     KNOWN_SPECIAL_OPS,
     SPECIAL_OP_CAPS,
@@ -49,7 +49,7 @@ from jiuwensymbiosis.api.state import (
     scoped_payload,
     validate_tokens,
 )
-from jiuwensymbiosis.skills import SKILLS_DIR
+from jiuwensymbiosis.skills import BUILTIN_SKILL_NAMES, SKILLS_DIR
 from jiuwensymbiosis.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -58,9 +58,6 @@ EXIT_OK = 0
 EXIT_USAGE = 1
 EXIT_FAILED = 2
 
-# Catalogue names shipped under ``jiuwensymbiosis/skills``. A user skill may not take one
-# unless the caller opts in, or the directory is the packaged original.
-BUILTIN_SKILL_NAMES: frozenset[str] = frozenset({"visual_pick", "visual_place", "transport"})
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 _FENCE_RE = re.compile(r"```json\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 
@@ -203,7 +200,7 @@ def canary_main(argv: list[str] | None = None, out: TextIO | None = None) -> int
     parser.add_argument(
         "--allow-builtin",
         action="store_true",
-        help="Allow a skill outside the packaged catalogue to use visual_pick, visual_place, or transport.",
+        help="Allow a skill outside the packaged catalogue to reuse a built-in skill name.",
     )
     parser.add_argument(
         "--special-ops",
@@ -226,7 +223,7 @@ def canary_main(argv: list[str] | None = None, out: TextIO | None = None) -> int
         out.write(f"error: not found: {path}\n")
         return EXIT_USAGE
 
-    from jiuwensymbiosis.cli import _machine_output
+    from jiuwensymbiosis.utils.machine_output import _machine_output
 
     with _machine_output(args.json) as report_out:
         try:
@@ -545,8 +542,8 @@ def _compare_contract(spec: SkillSpec, derived: _Derived, special_ops: frozenset
         if not derived.has_ordinary:
             # A pure special workflow has no four-field contract. Authorization is schema only.
             return True, f"special ops [{shown}] authorized; contract skipped, schema only"
-        # Mixed workflow: special steps stay out of the four fields. The derived
-        # contract is the ordinary steps, and it must still match the declaration.
+        # Mixed workflow: ordinary steps and special-op motion both feed the four
+        # fields. The declaration has to match that simulation.
     declared = {
         "requires": set(spec.requires),
         "provides": set(spec.provides),
@@ -782,7 +779,8 @@ def _derive_contract(raw: Sequence[Any], ops: Mapping[str, Any], special_ops: fr
     Known special ops are recorded and are not treated as an empty contract.
     Their capability rule is ``SPECIAL_OP_CAPS``: all-of caps join the workflow
     gate, grasp stays an any-of group, and ``track_detect`` excludes
-    ``vision.eye_to_hand``. They do not contribute the four contract fields.
+    ``vision.eye_to_hand``. State effects of those ops (pre-scan, dropping
+    ``body.home``, stale locations) come from ``derive_state_contract``.
     """
     parsed = _parsed_steps(raw, ops, special_ops)
     pairs = _steps_as_pairs(parsed) if parsed is not None else _iter_ops(raw)

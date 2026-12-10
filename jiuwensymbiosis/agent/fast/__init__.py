@@ -54,6 +54,7 @@ from jiuwensymbiosis.agent.fast.sequence import (
     SPECIAL_OP_CAPABILITIES,
     TRACK_DETECT,
     TRACK_GRASP,
+    TRACK_GRASP_ANY_CAPABILITIES,
     ActionStep,
     SequenceError,
     parse_sequence,
@@ -78,6 +79,7 @@ __all__ = [
     "TRACK_GRASP",
     "KNOWN_SPECIAL_OPS",
     "SPECIAL_OP_CAPABILITIES",
+    "TRACK_GRASP_ANY_CAPABILITIES",
     # planning tiers (plan_task drives both; exposed for tests and distillation)
     "compile_sequence",
     "compose_actions",

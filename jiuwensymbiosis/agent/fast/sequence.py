@@ -42,6 +42,7 @@ import math
 import operator
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
 
 from jiuwensymbiosis.api.decorators import ToolMeta
@@ -65,27 +66,37 @@ class SpecialOpCaps:
     ``none_of`` must be absent. This is a necessary condition only: a live servo
     binding (``get_pose`` plus ``servo_to_tip`` or ``servo_to_flange``) and the
     tracking switch are not capabilities. The runner applies those afterwards.
+
+    ``moves_body`` means the op servos, so locations go stale.
+    ``prescan_tokens`` are held for the pre-scan and then dropped. ``track_detect``
+    homes first (``body.home``). ``track_grasp`` does not pre-scan; it drops
+    ``body.home`` only when that token was already held.
     """
 
     all_of: frozenset[str]
     any_of: frozenset[str]
     none_of: frozenset[str]
+    moves_body: bool = False
+    prescan_tokens: frozenset[str] = frozenset()
 
 
 # Eye-to-hand bodies never run track_detect. track_grasp is the only special op
 # on that mount, and only together with a grasp capability.
-SPECIAL_OP_CAPS: dict[str, SpecialOpCaps] = {
+SPECIAL_OP_CAPS: Mapping[str, SpecialOpCaps] = MappingProxyType({
     TRACK_DETECT: SpecialOpCaps(
         all_of=frozenset({"motion.servo", "vision.detection"}),
         any_of=frozenset(),
         none_of=frozenset({"vision.eye_to_hand"}),
+        moves_body=True,
+        prescan_tokens=frozenset({"body.home"}),
     ),
     TRACK_GRASP: SpecialOpCaps(
         all_of=frozenset({"motion.servo", "vision.detection", "vision.eye_to_hand"}),
         any_of=frozenset({"grasp.parallel", "grasp.suction"}),
         none_of=frozenset(),
+        moves_body=True,
     ),
-}
+})
 KNOWN_SPECIAL_OPS = frozenset(SPECIAL_OP_CAPS)
 
 
@@ -134,9 +145,9 @@ def special_ops_for_capabilities(caps: Iterable[str]) -> frozenset[str]:
 # track_grasp also needs a grasp capability, but that gate is OR
 # (``TRACK_GRASP_ANY_CAPABILITIES``). It is published on ``capabilities``
 # (requires-any), not here.
-SPECIAL_OP_CAPABILITIES: dict[str, tuple[str, ...]] = {
+SPECIAL_OP_CAPABILITIES: Mapping[str, tuple[str, ...]] = MappingProxyType({
     op: tuple(sorted(rule.all_of)) for op, rule in SPECIAL_OP_CAPS.items()
-}
+})
 
 # Same OR set ``_resolve_fast_special_ops`` intersects with the session caps.
 TRACK_GRASP_ANY_CAPABILITIES: tuple[str, ...] = ("grasp.parallel", "grasp.suction")
@@ -523,6 +534,17 @@ _SPECIAL_OP_VALIDATORS = {
 }
 
 
+def _require_max_iters(step_i: int, raw: Any) -> int | None:
+    """A positive int, or null. A boolean is rejected because ``bool`` is an ``int``."""
+    if raw is None:
+        return None
+    if type(raw) is bool:
+        raise SequenceError(f"step {step_i}: loop.max_iters must be a positive int or null")
+    if isinstance(raw, int) and raw > 0:
+        return raw
+    raise SequenceError(f"step {step_i}: loop.max_iters must be a positive int or null")
+
+
 def _parse_loop(
     loop: Any,
     step_i: int,
@@ -585,15 +607,13 @@ def _parse_loop(
     )
     if any(isinstance(s, LoopStep) for s in body):
         raise SequenceError(f"step {step_i}: nested loops are not supported")
-    max_iters = loop.get("max_iters")
-    if max_iters is not None and not (isinstance(max_iters, int) and max_iters > 0):
-        raise SequenceError(f"step {step_i}: loop.max_iters must be a positive int or null")
+    max_iters = _require_max_iters(step_i, loop.get("max_iters"))
     return LoopStep(
         detect_op=detect_op,
         detect_params=dict(detect_params),
         bind=bind,
         body=body,
-        max_iters=max_iters,  # type: ignore[arg-type]
+        max_iters=max_iters,
     )
 
 

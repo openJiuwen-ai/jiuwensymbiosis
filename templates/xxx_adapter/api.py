@@ -63,10 +63,10 @@ class XxxApi(BaseRobotApi):
 
     # Marker capabilities: real things this body can do that no ACTION advertises, so the
     # class attr is the only way to declare them (see BaseRobotApi.capabilities). Leaving one
-    # out is not cosmetic — the agent gates on ``api.capabilities & env.capabilities``, so an
-    # ability the hardware has and the api forgets to claim is silently switched off.
-    # Declare the SAME strings on ``XxxEnv.capabilities``. Runtime authorization reads the env;
-    # the planner filters on the intersection. Env-only does not keep a distilled skill.
+    # out is not cosmetic. The planner filters on ``api.capabilities``. Tools use
+    # ``api.capabilities & env.capabilities``. Runtime special-op authorization reads that
+    # same intersection: an env-only marker does not keep a distilled skill and does not
+    # authorize track_*. Declare the SAME strings on ``XxxEnv.capabilities``.
     #   motion.servo        — servo_to_tip streams non-blocking tip targets, which is what lets
     #                         the fast path FOLLOW a target that keeps moving instead of aiming once.
     #   vision.eye_in_hand  — the camera rides the wrist/flange. A detection is a base-frame
