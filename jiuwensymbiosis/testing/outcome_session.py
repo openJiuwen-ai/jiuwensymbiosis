@@ -30,6 +30,7 @@ from jiuwensymbiosis.api.actions import (
     OPEN_GRIPPER,
     PIXEL_TO_BASE_XYZ,
     SIM_GET_ENTITY_STATE,
+    SIM_GET_ROBOT_STATE,
     SIM_LIST_ENTITIES,
     implements,
 )
@@ -265,6 +266,12 @@ class _OutcomeTruthApi(_OutcomeMockApi):
             snapshot_id=snapshot_id,
         )
 
+    @implements(SIM_GET_ROBOT_STATE)
+    def sim_get_robot_state(self, snapshot_id: str = "") -> dict[str, Any]:
+        # Same fixed envelope as list/entity. Do not call env.query_truth:
+        # that mints a new snapshot_id and would not line up with this table.
+        return {**_truth_envelope(snapshot_id), "robot": _fixed_robot_state()}
+
     @implements(SIM_GET_ENTITY_STATE)
     def sim_get_entity_state(self, entity_id: str, frame: str = "world", snapshot_id: str = "") -> dict[str, Any]:
         return _get_truth(self._truth_entities, entity_id, frame=frame, snapshot_id=snapshot_id)
@@ -321,6 +328,17 @@ def _block_entity(
         "center_m": [cx, cy, cz],
         "bounds_m": [[cx - sx / 2, cy - sy / 2, 0.0], [cx + sx / 2, cy + sy / 2, sz]],
         "frame": "world",
+    }
+
+
+def _fixed_robot_state() -> dict[str, Any]:
+    """Fixed-arm authored root, matching MockSceneTruth._robot."""
+    return {
+        "position_m": [0.0, 0.0, 0.0],
+        "body_yaw_rad": 0.0,
+        "linear_velocity_m_s": [0.0, 0.0, 0.0],
+        "angular_velocity_rad_s": [0.0, 0.0, 0.0],
+        "position_reference": "authored_root",
     }
 
 

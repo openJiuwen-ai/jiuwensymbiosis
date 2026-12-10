@@ -297,6 +297,24 @@ def test_center_default_tolerance_is_named_constant() -> None:
     assert outcome_mod._DEFAULT_CENTER_TOLERANCE_MM == 5.0
 
 
+def test_packaged_truth_api_robot_state_shares_list_snapshot() -> None:
+    from jiuwensymbiosis.testing.outcome_session import build_outcome_mock_session
+
+    session = build_outcome_mock_session(with_truth=True)
+    robot = session.api.sim_get_robot_state()
+    listed = session.api.sim_list_entities(query="block")
+    assert robot["robot"] == {
+        "position_m": [0.0, 0.0, 0.0],
+        "body_yaw_rad": 0.0,
+        "linear_velocity_m_s": [0.0, 0.0, 0.0],
+        "angular_velocity_rad_s": [0.0, 0.0, 0.0],
+        "position_reference": "authored_root",
+    }
+    assert robot["snapshot_id"] == "outcome-mock"
+    assert listed["snapshot_id"] == robot["snapshot_id"]
+    assert robot["source"] == listed["source"] == "simulation_ground_truth"
+
+
 def test_packaged_truth_session_attaches_mock_scene_truth() -> None:
     """with_truth uses scene.objects so MockArmEnv advertises truth and query_truth works."""
     from jiuwensymbiosis.testing.outcome_session import build_outcome_mock_session
