@@ -66,7 +66,10 @@ def __getattr__(name: str) -> Any:
         "build_mock_dual_arm_session": build_mock_dual_arm_session,
     }
     globals().update(exports)
-    return exports[name]
+    try:
+        return exports[name]
+    except KeyError:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from None
 
 
 def __dir__() -> list[str]:
