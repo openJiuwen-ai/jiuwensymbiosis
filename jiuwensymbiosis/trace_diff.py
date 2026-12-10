@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from jiuwensymbiosis.trace_io import is_failed_entry, read_trace_json
+from jiuwensymbiosis.trace_io import TraceFormatError, is_failed_entry, json_ready, load_trace_entries, read_trace_json
 from jiuwensymbiosis.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -71,7 +71,7 @@ class TraceDiffReport:
     differences: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return _json_ready(
+        return json_ready(
             {
                 "left": {
                     "path": self.left_path,
@@ -202,23 +202,10 @@ def _require_trace_document(data: Any, *, source: str) -> dict[str, Any]:
 
 
 def _entries(data: Any, *, source: str = "") -> list[dict[str, Any]]:
-    where = f": {source}" if source else ""
-    if not isinstance(data, dict):
-        raise TraceDiffError(f"trace top level must be an object{where}")
-    if "entries" in data:
-        raw = data["entries"]
-        if not isinstance(raw, list):
-            raise TraceDiffError(f"trace entries must be an array{where}")
-    elif "conversation_id" in data or "started_at" in data:
-        raw = []
-    else:
-        raise TraceDiffError(f"not a trace object{where}")
-    entries: list[dict[str, Any]] = []
-    for index, item in enumerate(raw):
-        if not isinstance(item, dict):
-            raise TraceDiffError(f"trace entries[{index}] must be an object{where}")
-        entries.append(item)
-    return entries
+    try:
+        return load_trace_entries(data, source=source)
+    except TraceFormatError as exc:
+        raise TraceDiffError(str(exc)) from exc
 
 
 def _text_field(data: dict[str, Any], key: str) -> str:
@@ -289,16 +276,6 @@ def _values_equal(left: Any, right: Any) -> bool:
                 return math.isnan(left) and math.isnan(right)
             return left == right
     return left == right
-
-
-def _json_ready(value: Any) -> Any:
-    if isinstance(value, float) and not math.isfinite(value):
-        return str(value)
-    if isinstance(value, dict):
-        return {str(key): _json_ready(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_json_ready(item) for item in value]
-    return value
 
 
 def _metadata_fields(left: dict[str, Any], right: dict[str, Any]) -> list[str]:

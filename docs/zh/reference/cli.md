@@ -57,7 +57,9 @@ jiuwensymbiosis-replay TRACE_JSON --compare OTHER.json [--json]
 | `query`、`robot_name`（元数据；不同即不一致，退出 2） | `duration_s`、`observation`、`output_summary` |
 | 对齐后的每一步：`success`、`error`、`input_params` | `rail_events`、`log_events`、`frame_path`、`started_at`、`conversation_id`、`workspace`、`trace_log` |
 
-整数按精确值比较（大于 `2**53` 的整数不会先转成 float）。`True` 不等于 `1`。JSON 对象键顺序不影响结果。`1` 和 `1.0` 视为相同。非有限浮点数只与相同的非有限值相等（`NaN` 等于 `NaN`，`Infinity` 等于 `Infinity`，`-Infinity` 等于 `-Infinity`）。
+整数按精确值比较（大于 `2**53` 的整数不会先转成 float）。`True` 不等于 `1`。JSON 对象键顺序不影响结果。`1` 和 `1.0` 视为相同。非有限浮点数只与相同的非有限值相等（`NaN` 等于 `NaN`，`Infinity` 等于 `Infinity`，`-Infinity` 等于 `-Infinity`）。浮点 `NaN` 不等于字符串 `"nan"`。
+
+`--json` 写出 RFC 8259 JSON（`allow_nan=False`）。非有限浮点数写成 `{"__float__": "NaN"}`、`{"__float__": "Infinity"}` 或 `{"__float__": "-Infinity"}`，与字符串 `"nan"` / `"inf"` / `"NaN"` 可区分。TraceRail 落盘时用同一套编码。
 
 一份文件算 trace，当且仅当顶层 JSON 是对象，并且带 `entries` 数组，或者带 `conversation_id` / `started_at`（此时缺 `entries` 当作空列表）。`{}` 和无关对象都不是 trace。文件不存在、读不了、非法 UTF-8、JSON 损坏、顶层不是对象、`entries` 不是数组、某一条 entry 不是对象，或步数超出比较预算（每边 4096 步或 1,000,000 个 LCS 格子；常量见 `jiuwensymbiosis/trace_diff.py` 的 `MAX_TRACE_DIFF_*`）都退出 1。
 

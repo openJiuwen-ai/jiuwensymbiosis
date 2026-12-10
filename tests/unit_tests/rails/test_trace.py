@@ -12,11 +12,15 @@ import pytest
 
 from jiuwensymbiosis.agent.abstractions import ToolOutput
 from jiuwensymbiosis.agent.trace import (
+    ExecutionTrace,
     StepAwareTraceEventSink,
+    TraceEntry,
     TraceEventSink,
     TraceRail,
+    _json_safe,
     _unwrap_robot_control,
 )
+from jiuwensymbiosis.trace_io import NONFINITE_FLOAT_KEY, NONFINITE_NAN
 from tests.helpers import FakeCtx as _FakeCtx
 from tests.helpers import FakeInputs as _FakeInputs
 from tests.helpers import make_mock_session
@@ -313,6 +317,14 @@ class TestSerialization:
         assert data["entries"][0]["tool_name"] == "goto_xyzr"
         # round-trip re-serialize
         json.dumps(data)
+
+    def test_to_json_encodes_nonfinite_without_python_extension(self):
+        trace = ExecutionTrace(conversation_id="c", robot_name="r", query="q", started_at=1.0)
+        trace.entries.append(TraceEntry(step=1, tool_name="goto_xyzr", input_params={"x": float("nan")}))
+        text = trace.to_json()
+        payload = json.loads(text, parse_constant=lambda name: (_ for _ in ()).throw(AssertionError(name)))
+        assert payload["entries"][0]["input_params"]["x"] == {NONFINITE_FLOAT_KEY: NONFINITE_NAN}
+        assert _json_safe(float("nan")) == {NONFINITE_FLOAT_KEY: NONFINITE_NAN}
 
     @pytest.mark.asyncio
     async def test_finalize_is_idempotent(self, trace_rail):

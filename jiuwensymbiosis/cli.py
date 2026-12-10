@@ -57,8 +57,10 @@ def piper_pick_demo() -> None:
 # paths only, no popup).
 # ---------------------------------------------------------------------------
 def _fmt_params(params: Any) -> str:
+    from jiuwensymbiosis.trace_io import json_ready
+
     try:
-        s = json.dumps(params, ensure_ascii=False)
+        s = json.dumps(json_ready(params), ensure_ascii=False, allow_nan=False)
     except (TypeError, ValueError):
         s = repr(params)
     return s if len(s) <= 120 else s[:117] + "..."
@@ -70,7 +72,7 @@ def _load_trace(trace_path: str) -> tuple[dict, Path] | None:
     Shared by the text and HTML replay paths so both surface the same
     "missing / invalid" diagnostics. Errors are logged via the module logger.
     """
-    from jiuwensymbiosis.trace_io import read_trace_json
+    from jiuwensymbiosis.trace_io import TraceFormatError, load_trace_entries, load_trace_log, read_trace_json
 
     path = Path(trace_path)
     if not path.is_file():
@@ -78,11 +80,13 @@ def _load_trace(trace_path: str) -> tuple[dict, Path] | None:
         return None
     try:
         data = read_trace_json(path)
+        load_trace_entries(data, source=str(path))
+        load_trace_log(data, source=str(path))
     except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
         logger.error("invalid trace JSON: %s", exc)
         return None
-    if not isinstance(data, dict):
-        logger.error("invalid trace JSON: top level must be an object")
+    except TraceFormatError as exc:
+        logger.error("%s", exc)
         return None
     return data, path
 
@@ -102,11 +106,13 @@ def replay(trace_path: str, *, out=sys.stdout) -> int:
         return 1
     data, path = loaded
 
+    from jiuwensymbiosis.trace_io import load_trace_entries, load_trace_log
+
     cid = data.get("conversation_id", "?")
     robot = data.get("robot_name", "?")
     query = data.get("query")
-    entries = data.get("entries", [])
-    trace_log = data.get("trace_log", [])
+    entries = load_trace_entries(data, source=str(path))
+    trace_log = load_trace_log(data, source=str(path))
 
     print(f"=== Execution Trace: {path.name} ===", file=out)
     print(f"robot={robot}  conversation={cid}", file=out)
@@ -212,27 +218,34 @@ def replay_html(trace_path: str, *, out=sys.stdout, open_browser: bool = False) 
     return 0
 
 
+def _emit_compare(left: str, right: str, *, as_json: bool, target: TextIO) -> int:
+    from jiuwensymbiosis.trace_diff import TraceDiffError, compare_traces, render_text
+
+    try:
+        report = compare_traces(left, right)
+    except TraceDiffError as exc:
+        logger.error("%s", exc)
+        return 1
+    if as_json:
+        target.write(json.dumps(report.to_dict(), ensure_ascii=False, indent=2, allow_nan=False) + "\n")
+    else:
+        target.write(render_text(report))
+    return 0 if report.identical else 2
+
+
 def _compare_traces_cli(left: str, right: str, *, as_json: bool, out: TextIO | None = None) -> int:
     """Compare two traces. See ``jiuwensymbiosis.trace_diff`` for exit codes.
 
-    CLI owns stdout: ``--json`` goes through ``_machine_output`` (fd-level when
-    stdout is the real process stream). The compare library does not import
-    ``jiuwensymbiosis.agent``. A single-trace replay does not call this function.
+    CLI owns stdout: ``--json`` goes through ``_machine_output`` only when
+    ``out`` is omitted (fd-level when stdout is the real process stream).
+    Passing ``out`` writes to that stream and does not redirect fds. The
+    compare library does not import ``jiuwensymbiosis.agent``. A single-trace
+    replay does not call this function.
     """
+    if out is not None:
+        return _emit_compare(left, right, as_json=as_json, target=out)
     with _machine_output(as_json) as stream:
-        target = out if out is not None else stream
-        from jiuwensymbiosis.trace_diff import TraceDiffError, compare_traces, render_text
-
-        try:
-            report = compare_traces(left, right)
-        except TraceDiffError as exc:
-            logger.error("%s", exc)
-            return 1
-        if as_json:
-            target.write(json.dumps(report.to_dict(), ensure_ascii=False, indent=2, allow_nan=False) + "\n")
-        else:
-            target.write(render_text(report))
-        return 0 if report.identical else 2
+        return _emit_compare(left, right, as_json=as_json, target=stream)
 
 
 def replay_main(argv: list[str] | None = None) -> int:

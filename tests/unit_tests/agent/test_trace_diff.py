@@ -15,7 +15,8 @@ from pathlib import Path
 import pytest
 
 from jiuwensymbiosis.cli import _compare_traces_cli, replay_main
-from jiuwensymbiosis.trace_diff import TraceDiffError, compare_traces, diff_loaded, render_text
+from jiuwensymbiosis.trace_diff import TraceDiffError, _values_equal, compare_traces, diff_loaded, render_text
+from jiuwensymbiosis.trace_io import NONFINITE_FLOAT_KEY, NONFINITE_NAN
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -246,6 +247,13 @@ class TestCompareTraces:
         )
         assert compare_traces(positive, positive_again).identical is True
 
+        negative, negative_again = _pair(
+            tmp_path,
+            _trace([_step(1, "goto_xyzr", params={"x": float("-inf")})]),
+            _trace([_step(1, "goto_xyzr", params={"x": float("-inf")})]),
+        )
+        assert compare_traces(negative, negative_again).identical is True
+
         negative, positive = _pair(
             tmp_path,
             _trace([_step(1, "goto_xyzr", params={"x": float("-inf")})]),
@@ -254,6 +262,57 @@ class TestCompareTraces:
         report = compare_traces(negative, positive)
         assert report.identical is False
         assert report.differences[0]["fields"] == ["input_params"]
+
+    def test_one_sided_nan_is_a_param_change(self, tmp_path):
+        left, right = _pair(
+            tmp_path,
+            _trace([_step(1, "goto_xyzr", params={"x": float("nan")})]),
+            _trace([_step(1, "goto_xyzr", params={})]),
+        )
+
+        report = compare_traces(left, right)
+
+        assert report.identical is False
+        assert report.differences[0]["fields"] == ["input_params"]
+
+    def test_nan_error_equals_nan_error(self, tmp_path):
+        left_trace = _trace([_step(1, "goto_xyzr")])
+        right_trace = _trace([_step(1, "goto_xyzr")])
+        left_trace["entries"][0]["error"] = float("nan")
+        right_trace["entries"][0]["error"] = float("nan")
+        left, right = _pair(tmp_path, left_trace, right_trace)
+
+        assert compare_traces(left, right).identical is True
+
+    def test_nan_success_is_not_true(self, tmp_path):
+        left_trace = _trace([_step(1, "goto_xyzr", success=True)])
+        right_trace = _trace([_step(1, "goto_xyzr")])
+        right_trace["entries"][0]["success"] = float("nan")
+        left, right = _pair(tmp_path, left_trace, right_trace)
+
+        report = compare_traces(left, right)
+
+        assert report.identical is False
+        assert "success" in report.differences[0]["fields"]
+
+    def test_nan_is_not_equal_to_the_string_nan(self, tmp_path):
+        left, right = _pair(
+            tmp_path,
+            _trace([_step(1, "goto_xyzr", params={"x": float("nan")})]),
+            _trace([_step(1, "goto_xyzr", params={"x": "nan"})]),
+        )
+
+        report = compare_traces(left, right)
+
+        assert report.identical is False
+        assert report.differences[0]["fields"] == ["input_params"]
+        dumped = json.dumps(report.to_dict(), allow_nan=False)
+        payload = json.loads(dumped)
+        left_x = payload["differences"][0]["left"]["input_params"]["x"]
+        right_x = payload["differences"][0]["right"]["input_params"]["x"]
+        assert left_x == {NONFINITE_FLOAT_KEY: NONFINITE_NAN}
+        assert right_x == "nan"
+        assert left_x != right_x
 
     def test_duration_and_observation_are_ignored(self, tmp_path):
         left_entries = [_step(1, "goto_xyzr", params={"x": 1})]
@@ -351,6 +410,36 @@ class TestCompareTraces:
 
         with pytest.raises(TraceDiffError, match="LCS limit"):
             compare_traces(left, right)
+
+
+class ProbeFloat(float):
+    """float subclass used to lock ``isinstance(..., float)`` in ``_values_equal``."""
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "equal"),
+    [
+        (True, 1, False),
+        (False, 0, False),
+        (True, True, True),
+        (1, 1.0, True),
+        (float("nan"), float("nan"), True),
+        (float("nan"), "nan", False),
+        (float("inf"), float("inf"), True),
+        (float("-inf"), float("-inf"), True),
+        (float("-inf"), float("inf"), False),
+        (float("nan"), 1.0, False),
+        (ProbeFloat("nan"), ProbeFloat("nan"), True),
+        (ProbeFloat("nan"), float("nan"), True),
+        (ProbeFloat("inf"), ProbeFloat("inf"), True),
+        (ProbeFloat("-inf"), ProbeFloat("-inf"), True),
+        (ProbeFloat("inf"), ProbeFloat("-inf"), False),
+        (ProbeFloat("nan"), "nan", False),
+    ],
+)
+def test_values_equal_table(left, right, equal):
+    assert _values_equal(left, right) is equal
+    assert _values_equal(right, left) is equal
 
 
 class TestReplayCompareCli:
@@ -493,6 +582,23 @@ class TestReplayCompareCli:
         payload = json.loads(buf.getvalue())
         assert payload["identical"] is True
         assert capsys.readouterr().out == ""
+
+    def test_explicit_out_does_not_redirect_fds(self, tmp_path, monkeypatch):
+        left, right = _pair(tmp_path, _trace([_step(1, "goto_xyzr")]), _trace([_step(1, "goto_xyzr")]))
+        redirected = []
+
+        def _fail_machine_output(as_json):
+            redirected.append(as_json)
+            raise AssertionError("_machine_output must not run when out is set")
+
+        monkeypatch.setattr("jiuwensymbiosis.cli._machine_output", _fail_machine_output)
+        buf = io.StringIO()
+
+        code = _compare_traces_cli(str(left), str(right), as_json=True, out=buf)
+
+        assert code == 0
+        assert redirected == []
+        assert json.loads(buf.getvalue())["identical"] is True
 
 
 def test_trace_diff_import_does_not_load_agent():

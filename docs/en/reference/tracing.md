@@ -157,6 +157,10 @@ step-aware extension to retain the original step association.
 }
 ```
 
+The file is RFC 8259 JSON (`allow_nan=False`). A non-finite float is stored as `{"__float__": "NaN"}`,
+`{"__float__": "Infinity"}`, or `{"__float__": "-Infinity"}`, not as a bare `NaN` / `Infinity` token and not as the
+strings `"nan"` / `"inf"`.
+
 ## 4. Related files
 
 | File | Role |
@@ -170,5 +174,5 @@ step-aware extension to retain the original step association.
 | [utils/logging.py](../../../jiuwensymbiosis/utils/logging.py) | `TraceLogHandler` (see the [logging guide](../how-to/configure-logging.md)) |
 | [cli.py](../../../jiuwensymbiosis/cli.py) | `replay` / `replay_html` / `replay_main` (HTML by default + a clickable path printed; `--text` for plain text; `--compare` for two traces) |
 | [trace_diff.py](../../../jiuwensymbiosis/trace_diff.py) | Two-trace alignment used by `--compare` (no agent / openjiuwen import) |
-| [trace_io.py](../../../jiuwensymbiosis/trace_io.py) | Shared UTF-8 JSON reader and failed-step predicate |
+| [trace_io.py](../../../jiuwensymbiosis/trace_io.py) | Shared UTF-8 JSON reader, RFC 8259 non-finite encoding, entry/`trace_log` checks, and failed-step predicate |
 | [test_trace.py](../../../tests/unit_tests/rails/test_trace.py) | Unit tests |
