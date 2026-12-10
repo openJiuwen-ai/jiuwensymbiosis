@@ -37,6 +37,11 @@ logger = get_logger(__name__)
 _NUM_RE = re.compile(r"[-+]?\d+\.?\d*")
 
 
+def _reject_json_constant(name: str) -> None:
+    """RFC 8259 has no NaN/Infinity; skip traces that use the Python extension."""
+    raise ValueError(f"non-finite JSON constant {name!r}")
+
+
 @dataclass
 class TraceRecord:
     """One loaded trace file: its source path and parsed JSON dict."""
@@ -118,8 +123,8 @@ def load_trace_corpus(paths: list[Path], *, frames_root: Path | None = None) -> 
     for p in paths:
         p = Path(p)
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            data = json.loads(p.read_text(encoding="utf-8"), parse_constant=_reject_json_constant)
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError, RecursionError) as exc:
             logger.warning("trace_feedback: skipping unreadable trace %s: %s", p, exc)
             continue
         if not isinstance(data, dict):

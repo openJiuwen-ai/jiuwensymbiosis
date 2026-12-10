@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from jiuwensymbiosis.trace_feedback import (
     build_failure_signature,
     cluster_failures,
@@ -52,6 +54,13 @@ class TestLoadCorpus:
     def test_non_dict_skipped(self, tmp_path):
         p = tmp_path / "list.json"
         p.write_text(json.dumps([1, 2, 3]), encoding="utf-8")
+        corpus = load_trace_corpus([p])
+        assert corpus.traces == []
+
+    @pytest.mark.parametrize("body", ['{"conversation_id": "c", "z": NaN}', '{"conversation_id": "c", "z": Infinity}'])
+    def test_nonfinite_json_extension_skipped(self, tmp_path, body):
+        p = tmp_path / "nan.json"
+        p.write_text(body, encoding="utf-8")
         corpus = load_trace_corpus([p])
         assert corpus.traces == []
 

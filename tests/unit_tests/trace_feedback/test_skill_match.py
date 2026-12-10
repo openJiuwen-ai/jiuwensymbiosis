@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import json
+import re
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
-from jiuwensymbiosis.agent.fast.canary import _NAME_RE
 from jiuwensymbiosis.trace_feedback.analysis import (
     cluster_failures,
     extract_failure_evidence,
@@ -18,13 +20,21 @@ from jiuwensymbiosis.trace_feedback.analysis import (
 )
 from jiuwensymbiosis.trace_feedback.patches import propose_skill_patches
 from jiuwensymbiosis.trace_feedback.skill_match import (
+    _REJECTED_NAME_CHARS,
     UNRESOLVED,
+    StepSkillMatch,
+    _match_example,
+    _rejected_skill_char,
+    _valid_skill_name,
     apply_skill_matches,
     extract_loaded_skill,
     match_failures,
 )
 from scripts.analyze_traces import main, run
 from tests.unit_tests.trace_feedback.conftest import make_entry, make_trace
+
+# Canary promotion gate, inlined so this file does not import a private name.
+_CANARY_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 
 
 def _load(step: int, directory: str) -> dict:
@@ -146,12 +156,11 @@ class TestExtractLoadedSkill:
         assert extract_loaded_skill('{"skill_directory": "/skills/.."}') is None
 
     def test_loaded_names_are_wider_than_canary_promotion(self):
-        assert _NAME_RE.pattern == r"^[a-z][a-z0-9_]{0,62}$"
-        assert _NAME_RE.fullmatch("抓取") is None
-        assert _NAME_RE.fullmatch("visual.pick") is None
+        assert _CANARY_NAME_RE.fullmatch("抓取") is None
+        assert _CANARY_NAME_RE.fullmatch("visual.pick") is None
         long_name = "n" + ("a" * 70)
         assert extract_loaded_skill(json.dumps({"skill_directory": f"/skills/{long_name}"})) == long_name
-        assert _NAME_RE.fullmatch(long_name) is None
+        assert _CANARY_NAME_RE.fullmatch(long_name) is None
 
     def test_skill_name_param_preferred_and_cross_checked(self):
         directory = '{"skill_directory": "/skills/visual_pick"}'
@@ -349,7 +358,10 @@ class TestApplySkillMatches:
         assert len(evidence) == 10
         apply_skill_matches(proposals, clusters, corpus, evidence[:3])
         assert proposals[0].target_skill == UNRESOLVED
-        assert any("截断样本" in line for line in proposals[0].risks)
+        joined = " ".join(proposals[0].risks)
+        assert "截断样本" in joined
+        assert "候选技能" in joined
+        assert "visual_pick" in joined
 
     def test_truncated_examples_without_evidence_stay_unresolved(self, tmp_path):
         traces = [
@@ -361,7 +373,10 @@ class TestApplySkillMatches:
         assert len(clusters[0].examples) == 3
         apply_skill_matches(proposals, clusters, corpus)
         assert proposals[0].target_skill == UNRESOLVED
-        assert any("截断样本" in line for line in proposals[0].risks)
+        joined = " ".join(proposals[0].risks)
+        assert "截断样本" in joined
+        assert "候选技能" in joined
+        assert "visual_pick" in joined
 
     def test_length_mismatch_raises(self, tmp_path):
         traces = [
@@ -404,6 +419,50 @@ class TestApplySkillMatches:
         assert "visual_place" in joined
         assert "同一次失败前不止一个技能" in joined
 
+    def test_unique_plus_ambiguous_stays_unresolved(self, tmp_path):
+        traces = [
+            ("a.json", make_trace([_load(1, "/skills/visual_pick"), _fail(2)], conversation_id="a")),
+            (
+                "b.json",
+                make_trace(
+                    [_load(1, "/skills/visual_pick"), _load(2, "/skills/visual_place"), _fail(3)],
+                    conversation_id="b",
+                ),
+            ),
+        ]
+        proposals, clusters, corpus, evidence = self._cluster_from_traces(tmp_path, traces, min_size=2)
+        apply_skill_matches(proposals, clusters, corpus, evidence)
+        assert proposals[0].target_skill == UNRESOLVED
+        joined = " ".join(proposals[0].risks)
+        assert "visual_pick" in joined
+        assert "visual_place" in joined
+        assert "候选技能" in joined
+
+    def test_match_example_falls_back_to_same_step(self):
+        matches = [
+            StepSkillMatch(2, "goto_xyzr", "visual_pick", ("visual_pick",), "unique"),
+        ]
+        hit = _match_example(matches, 2, "close_gripper")
+        assert hit is not None
+        assert hit.target_skill == "visual_pick"
+        assert hit.tool_name == "goto_xyzr"
+        assert _match_example(matches, 2, "goto_xyzr") is hit
+        two_at_step = matches + [
+            StepSkillMatch(2, "open_gripper", "visual_place", ("visual_place",), "unique"),
+        ]
+        assert _match_example(two_at_step, 2, "close_gripper") is None
+
+    def test_signature_mismatch_raises(self, tmp_path):
+        traces = [
+            (f"t{i}.json", make_trace([_load(1, "/skills/visual_pick"), _fail(2)], conversation_id=f"c{i}"))
+            for i in range(2)
+        ]
+        proposals, clusters, corpus, evidence = self._cluster_from_traces(tmp_path, traces, min_size=2)
+        fake = replace(clusters[0].signature, tool_name="other_tool")
+        proposals[0].evidence_signatures = [fake]
+        with pytest.raises(ValueError, match="signatures do not match"):
+            apply_skill_matches(proposals, clusters, corpus, evidence)
+
     def test_annotate_is_idempotent(self, tmp_path):
         traces = [
             (f"t{i}.json", make_trace([_load(1, "/skills/visual_pick"), _fail(2)], conversation_id=f"c{i}"))
@@ -417,37 +476,120 @@ class TestApplySkillMatches:
         assert first.count("target_skill 来自该失败之前唯一的技能加载记录，仍需人审，程序不会改 SKILL.md。") == 1
 
 
+def _guard_skill_md_writes(monkeypatch) -> None:
+    """Fail the test if any write/unlink path targets SKILL.md."""
+    real_write_text = Path.write_text
+    real_write_bytes = Path.write_bytes
+    real_open = Path.open
+    real_unlink = Path.unlink
+
+    def _reject_skill_md(path: Path) -> None:
+        if Path(path).name == "SKILL.md":
+            raise AssertionError(f"pipeline must not write {path}")
+
+    def _write_text(self, data, *args, **kwargs):
+        _reject_skill_md(self)
+        return real_write_text(self, data, *args, **kwargs)
+
+    def _write_bytes(self, data, *args, **kwargs):
+        _reject_skill_md(self)
+        return real_write_bytes(self, data, *args, **kwargs)
+
+    def _open(self, mode="r", *args, **kwargs):
+        if any(flag in str(mode) for flag in ("w", "a", "x", "+")):
+            _reject_skill_md(self)
+        return real_open(self, mode, *args, **kwargs)
+
+    def _unlink(self, *args, **kwargs):
+        _reject_skill_md(self)
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", _write_text)
+    monkeypatch.setattr(Path, "write_bytes", _write_bytes)
+    monkeypatch.setattr(Path, "open", _open)
+    monkeypatch.setattr(Path, "unlink", _unlink)
+
+
+def _seed_skill_md(tmp_path: Path, out: Path) -> list[Path]:
+    traces = tmp_path / "traces"
+    traces.mkdir(exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
+    skills = [
+        tmp_path / "SKILL.md",
+        traces / "SKILL.md",
+        out / "SKILL.md",
+        tmp_path / "skills" / "visual_pick" / "SKILL.md",
+    ]
+    skills[3].parent.mkdir(parents=True, exist_ok=True)
+    for skill in skills:
+        skill.write_text("do not touch\n", encoding="utf-8")
+    return skills
+
+
+class TestRejectedSkillChar:
+    def test_empty_name_does_not_enter_char_check(self):
+        assert _valid_skill_name("") is None
+        assert _valid_skill_name(None) is None
+
+    @pytest.mark.parametrize("char", sorted(_REJECTED_NAME_CHARS))
+    def test_every_rejected_name_char(self, char):
+        assert _rejected_skill_char(char)
+        assert _valid_skill_name(f"visual{char}pick") is None
+
+    @pytest.mark.parametrize("char", ["\x00", "\x1f", "\x07", "\x7f", "\x80", "\x9f", " ", "\t", "\n"])
+    def test_control_whitespace_c0_c1(self, char):
+        assert _rejected_skill_char(char)
+        assert _valid_skill_name(f"visual{char}pick") is None
+
+    @pytest.mark.parametrize("char", ["a", "抓", ".", "_", "-", "\u0301", "\u200b"])
+    def test_combining_zero_width_and_plain_chars_pass(self, char):
+        assert _rejected_skill_char(char) is False
+
+    def test_skill_match_source_does_not_import_openjiuwen(self):
+        from jiuwensymbiosis.trace_feedback import skill_match as mod
+
+        text = Path(mod.__file__).read_text(encoding="utf-8")
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("import ") or stripped.startswith("from "):
+                assert "openjiuwen" not in stripped
+
+
 class TestAnalyzeSwitch:
     def _trace_path(self, tmp_path, entries):
-        path = tmp_path / "t.json"
+        traces = tmp_path / "traces"
+        traces.mkdir(exist_ok=True)
+        path = traces / "t.json"
         _write(path, make_trace(entries, conversation_id="c1"))
         return path
 
-    def test_default_switch_leaves_target_unresolved(self, tmp_path):
+    def test_default_switch_leaves_target_unresolved(self, tmp_path, monkeypatch):
         path = self._trace_path(tmp_path, [_load(1, "/skills/visual_pick"), _fail(2)])
         out = tmp_path / "out"
-        skill = tmp_path / "SKILL.md"
-        skill.write_text("do not touch\n", encoding="utf-8")
+        skills = _seed_skill_md(tmp_path, out)
+        _guard_skill_md_writes(monkeypatch)
 
         assert run([path], out_dir=out, min_cluster_size=1) == 0
 
         text = (out / "skill_patch_proposals.md").read_text(encoding="utf-8")
         assert "target: `<unresolved>`" in text
         assert "target: `visual_pick`" not in text
-        assert skill.read_text(encoding="utf-8") == "do not touch\n"
+        for skill in skills:
+            assert skill.read_text(encoding="utf-8") == "do not touch\n"
 
-    def test_flag_fills_a_unique_skill_and_does_not_edit_skill_md(self, tmp_path):
+    def test_flag_fills_a_unique_skill_and_does_not_edit_skill_md(self, tmp_path, monkeypatch):
         path = self._trace_path(tmp_path, [_load(1, "/skills/visual_pick"), _fail(2)])
         out = tmp_path / "out"
-        skill = tmp_path / "SKILL.md"
-        skill.write_text("do not touch\n", encoding="utf-8")
+        skills = _seed_skill_md(tmp_path, out)
+        _guard_skill_md_writes(monkeypatch)
 
         code = main(["--trace", str(path), "--out", str(out), "--min-cluster-size", "1", "--match-skills"])
 
         assert code == 0
         text = (out / "skill_patch_proposals.md").read_text(encoding="utf-8")
         assert "target: `visual_pick`" in text
-        assert skill.read_text(encoding="utf-8") == "do not touch\n"
+        for skill in skills:
+            assert skill.read_text(encoding="utf-8") == "do not touch\n"
         clusters = json.loads((out / "failure_clusters.json").read_text(encoding="utf-8"))
         assert clusters["clusters"][0]["signature"]["skill_hint"] is None
 
@@ -465,6 +607,14 @@ class TestAnalyzeSwitch:
         assert "visual_pick" in text
         assert "visual_place" in text
         assert "不猜测" in text
+
+    def test_match_skills_help_mentions_success_and_full_evidence(self, capsys):
+        with pytest.raises(SystemExit) as raised:
+            main(["--help"])
+        assert raised.value.code == 0
+        text = capsys.readouterr().out
+        assert "成功 skill_tool" in text
+        assert "全量 evidence" in text
 
     def test_flag_keeps_unresolved_without_evidence(self, tmp_path):
         path = self._trace_path(tmp_path, [_fail(1, tool_name="skill_tool")])

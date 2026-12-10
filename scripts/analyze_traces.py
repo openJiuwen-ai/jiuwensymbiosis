@@ -135,7 +135,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--match-skills",
         action="store_true",
-        help="用 trace 中已有的技能加载记录填写 target_skill（默认关闭；不唯一则保持 <unresolved>）",
+        help=(
+            "用成功 skill_tool 的加载记录填写 target_skill（默认关闭；"
+            "skill_name 与 summary 对照；全量 evidence；不唯一则保持 <unresolved>）"
+        ),
     )
     args = parser.parse_args(argv)
 

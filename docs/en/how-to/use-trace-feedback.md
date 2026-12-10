@@ -138,7 +138,7 @@ Output lands in the `--out` directory (default `reports/trace_feedback/latest`).
 | `--out <DIR>` | `reports/trace_feedback/latest` | Output directory |
 | `--min-cluster-size <N>` | `3` | Minimum cluster size; anything smaller is not reported |
 | `--context-steps <N>` | `2` | Context steps kept around a failed step (evidence `before/after_context`) |
-| `--match-skills` | off | Fill `target_skill` from successful `skill_tool` load records; only when every failure in the cluster agrees on one unique skill, otherwise keep `<unresolved>` |
+| `--match-skills` | off | Fill `target_skill` from successful `skill_tool` load records (`skill_name` checked against the summary). Uses the full evidence list, not the at-most-three report examples. Only when every failure in the cluster agrees on one unique skill; otherwise keep `<unresolved>` and list candidates on `risks`. |
 
 ### 3.4 Exit codes
 
@@ -183,7 +183,7 @@ Each cluster produces one proposal, with the template chosen by failure pattern:
 
 `target_skill` stays `<unresolved>` unless you pass `--match-skills` to `scripts/analyze_traces.py`. Trace JSON has no separate current-skill field, and guessing from `tool_name` is unreliable (`goto_xyzr` is shared by several skills). On a **successful** `skill_tool` step, `input_params.skill_name` is the exact name when it is present and usable, checked against the directory tail or frontmatter `name:` in the summary; if both sides yield a name and they disagree, the step is not evidence. Without that parameter (or when it is not a usable string), the summary is the fallback: the last segment of structured `data.skill_directory` (JSON-decoded, including Windows / `\uXXXX` paths), then a frontmatter `name:` inside a `---` block (optional quotes allowed). `skill_name` / `name:` / `skill_directory` on any other tool is not a load. It fills the skill only when **every** failure in the cluster (not just the at-most-three report examples) agrees on one unique skill. Missing evidence on some samples, different skills across samples, or several skills loaded before one failure all stay `<unresolved>`, with risk text that matches the reason — a single candidate is not described as "more than one skill". The switch is off by default and never edits SKILL.md.
 
-`FailureSignature.skill_hint` stays empty: clustering remains skill-blind. `--match-skills` writes only `SkillPatchProposal.target_skill`, so `failure_clusters.json` and `skill_patch_proposals.md` are not the same field.
+`FailureSignature.skill_hint` stays empty: clustering remains skill-blind. `--match-skills` writes `SkillPatchProposal.target_skill` and the managed risk lines (unique load, candidates, truncation); it does not write `skill_hint`. `failure_clusters.json` and `skill_patch_proposals.md` are not the same field.
 
 ### 3.7 Report shape
 
@@ -324,7 +324,7 @@ print(render_patch_proposals(proposals))
 - Does **not** hard-code a repair strategy inside DiagnosisRail — it only enriches the evidence the LLM can see.
 - Does **not** write back to production SKILL.md automatically — offline only writes reports.
 - Does **not** read env/config for semantic bucketing (z floor / workspace bounds / joint limits) — the first offline version only does order-of-magnitude buckets decidable from within the trace.
-- Does **not** open SKILL.md on disk and does **not** write it back. `target_skill` stays `<unresolved>` unless `--match-skills` is passed (off by default). On a successful `skill_tool` step that switch uses `input_params.skill_name` when the exact name is usable, checked against the summary directory tail or frontmatter `name`; a mismatch is not evidence. Without that parameter it falls back to `skill_directory` or a `---` frontmatter `name`. It fills the skill only when every failure in the cluster agrees on one unique name, otherwise the proposal stays `<unresolved>` and lists candidates by reason. It does not write `skill_hint`.
+- Does **not** open SKILL.md on disk and does **not** write it back. `target_skill` stays `<unresolved>` unless `--match-skills` is passed (off by default). On a successful `skill_tool` step that switch uses `input_params.skill_name` when the exact name is usable, checked against the summary directory tail or frontmatter `name`; a mismatch is not evidence. Without that parameter it falls back to `skill_directory` or a `---` frontmatter `name`. It fills the skill only when every failure in the cluster agrees on one unique name, otherwise the proposal stays `<unresolved>` and lists candidates by reason. Truncated clusters stay unresolved and still list candidates seen in the slice. It writes managed risk lines, not `skill_hint`.
 - Does **not** bring in an LLM/VLM — the first offline version is purely deterministic.
 - Does **not** add a dependency — YAML parsing and Markdown string building both use the stdlib.
 

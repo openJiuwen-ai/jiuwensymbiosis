@@ -12,13 +12,14 @@ is the fallback: ``data.skill_directory`` (last path segment) first, then a
 frontmatter ``name:`` inside a ``---`` block. A rejected parameter does not
 discard a summary that still parses. This module does not open SKILL.md, does
 not write one back, and does not guess from ``tool_name`` or from any other
-tool's ``input_params``.
+tool's ``input_params``. It does not import openjiuwen; matching is independent
+of the ``openjiuwen==0.1.13`` pin in requirements.txt.
 
-For each failed step the candidate set is every distinct skill loaded at or
-before that step, including the step itself. A single name may fill
-``SkillPatchProposal.target_skill``. Two different names stay
-``<unresolved>`` and the names are listed on the proposal. No load record
-stays ``<unresolved>`` as well.
+For each failed step the candidate set is every distinct skill from a
+successful ``skill_tool`` at an earlier index. The failed step itself is not
+load evidence. A single name may fill ``SkillPatchProposal.target_skill`` and
+a managed risk line. Two different names stay ``<unresolved>`` and the names
+are listed on the proposal. No load record stays ``<unresolved>`` as well.
 
 ``FailureSignature.skill_hint`` is not written here: clusters stay
 skill-blind. ``failure_clusters.json`` and ``skill_patch_proposals.md``
@@ -190,6 +191,7 @@ def apply_skill_matches(
     loop only looks up ``cluster.signature``. ``len(members) != cluster.count``
     means that list does not cover the cluster (a truncated slice included):
     the target stays ``<unresolved>`` and the incomplete-cluster risk is kept.
+    Candidates seen in that truncated slice are still listed on ``risks``.
     When ``evidence`` is omitted, report-capped ``cluster.examples`` are used,
     and a length other than ``cluster.count`` is the same truncation. SKILL.md
     is not read or written. Clusters with mixed, missing, or ambiguous evidence
@@ -208,9 +210,6 @@ def apply_skill_matches(
         if sigs and cluster.signature not in sigs:
             raise ValueError("apply_skill_matches: proposal and cluster signatures do not match")
         members, incomplete = _cluster_members(cluster, members_by_signature)
-        if incomplete:
-            _annotate(proposal, [], incomplete=True)
-            continue
         found: list[StepSkillMatch] = []
         for example in members:
             matches = by_path.get(str(Path(example.trace_path)))
@@ -228,7 +227,7 @@ def apply_skill_matches(
                     "no_evidence",
                 )
             )
-        _annotate(proposal, found)
+        _annotate(proposal, found, incomplete=incomplete)
     return proposals
 
 
@@ -251,9 +250,7 @@ def _cluster_members(
         return members, len(members) != count
     examples = list(getattr(cluster, "examples", []))
     count = int(getattr(cluster, "count", len(examples)))
-    if count != len(examples):
-        return [], True
-    return examples, False
+    return examples, count != len(examples)
 
 
 def _index_corpus(corpus: Any) -> dict[str, list[StepSkillMatch]]:
@@ -282,6 +279,9 @@ def _annotate(proposal: SkillPatchProposal, matches: list[StepSkillMatch], *, in
         proposal.target_skill = UNRESOLVED
         risks.append(UNRESOLVED_TARGET_RISK)
         risks.append(INCOMPLETE_CLUSTER_RISK)
+        extra = _incomplete_reason(matches)
+        if extra:
+            risks.append(extra)
         proposal.risks = risks
         return
     if not matches:
@@ -297,6 +297,14 @@ def _annotate(proposal: SkillPatchProposal, matches: list[StepSkillMatch], *, in
         risks.append(UNRESOLVED_TARGET_RISK)
         risks.append(_unresolved_reason(matches))
     proposal.risks = risks
+
+
+def _incomplete_reason(matches: list[StepSkillMatch]) -> str | None:
+    candidates = _union(matches)
+    if not candidates:
+        return None
+    shown = "、".join(candidates)
+    return f"{_CANDIDATE_PREFIX}{shown}。报告未覆盖全部失败，不猜测。"
 
 
 def _unresolved_reason(matches: list[StepSkillMatch]) -> str:
