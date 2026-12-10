@@ -31,15 +31,13 @@ from pathlib import Path
 from typing import Any
 
 from jiuwensymbiosis.utils.logging import get_logger
+from jiuwensymbiosis.trace_io import read_trace_json_strict
 
 logger = get_logger(__name__)
 
 _NUM_RE = re.compile(r"[-+]?\d+\.?\d*")
 
 
-def _reject_json_constant(name: str) -> None:
-    """RFC 8259 has no NaN/Infinity; skip traces that use the Python extension."""
-    raise ValueError(f"non-finite JSON constant {name!r}")
 
 
 @dataclass
@@ -123,7 +121,7 @@ def load_trace_corpus(paths: list[Path], *, frames_root: Path | None = None) -> 
     for p in paths:
         p = Path(p)
         try:
-            data = json.loads(p.read_text(encoding="utf-8"), parse_constant=_reject_json_constant)
+            data = read_trace_json_strict(p)
         except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError, RecursionError) as exc:
             logger.warning("trace_feedback: skipping unreadable trace %s: %s", p, exc)
             continue
