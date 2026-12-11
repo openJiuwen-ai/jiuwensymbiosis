@@ -28,6 +28,9 @@ POSITION_TOLERANCE_M = 0.05
 YAW_TOLERANCE_RAD = 0.05
 GRID_RESOLUTION_M = 0.05
 _SEGMENT_STEP_M = 0.02
+# Finer footprints sample at half the radius, but never coarser than
+# `_SEGMENT_STEP_M` and never finer than this floor.
+_MIN_SEGMENT_STEP_M = 0.005
 _SOURCE = "mock_scene"
 MAX_GOAL_DISTANCE_M = 20.0
 MAX_PATH_LENGTH_M = 20.0
@@ -36,9 +39,15 @@ EXECUTION_STEP_M = 0.6
 MIN_STAND_OFF_M = 0.1
 MAX_STAND_OFF_M = 2.0
 MAX_GRID_CELLS = 250_000
-# One sample every `_SEGMENT_STEP_M`. This is the same boundary as
-# `MAX_PATH_LENGTH_M` (1000 samples at 20 m). A larger constant cannot fire.
+# Count of samples at the coarse step across `MAX_PATH_LENGTH_M`.
+# `segment_clear` gates on the length itself, so a finer footprint step
+# cannot reject a segment that is still inside that cap.
 MAX_SEGMENT_SAMPLES = int(math.ceil(MAX_PATH_LENGTH_M / _SEGMENT_STEP_M))
+# Four faces share this cap. A short face keeps every 0.25 m sample, so a
+# 0.4 m box (three points a face) stays unchanged. A long face keeps both
+# endpoints and, when the start is known, the sample nearest the start's
+# projection on that face.
+MAX_STAND_OFF_CANDIDATES = 64
 # Hard stop for one outer-ring fallback. Nearest-first, not the whole free grid.
 _FALLBACK_LINK_CAP = 8192
 # Experimental base envelope: 0.6 m chunks, never one step above 1 m, turn at most pi.
@@ -85,6 +94,20 @@ def disk_blocked(x_m: float, y_m: float, obstacles: list[tuple[float, float, flo
     return False
 
 
+def _segment_step(radius_m: float) -> float:
+    """Sample spacing along a segment. Never coarser than ``_SEGMENT_STEP_M``.
+
+    Half of the default 0.55 m footprint is coarser than ``_SEGMENT_STEP_M``,
+    so that body still samples every 0.02 m. A smaller footprint samples at
+    ``radius_m / 2``, down to ``_MIN_SEGMENT_STEP_M``.
+    """
+    half = radius_m / 2.0 if radius_m > 0.0 else _SEGMENT_STEP_M
+    step = half if half < _SEGMENT_STEP_M else _SEGMENT_STEP_M
+    if step < _MIN_SEGMENT_STEP_M:
+        return _MIN_SEGMENT_STEP_M
+    return step
+
+
 def segment_clear(
     start: tuple[float, float],
     goal: tuple[float, float],
@@ -93,14 +116,15 @@ def segment_clear(
 ) -> bool:
     """True when every sample of the disk along the segment stays out of obstacles.
 
-    A segment longer than ``MAX_PATH_LENGTH_M`` needs more than
-    ``MAX_SEGMENT_SAMPLES`` samples and is not clear. That sample cap is the
-    length gate; it is not a second, unreachable constant.
+    A segment longer than ``MAX_PATH_LENGTH_M`` is not clear. Spacing is
+    ``_segment_step``: at most ``_SEGMENT_STEP_M``, finer for a small footprint.
+    The length bound is the length itself, not the sample count, so a finer
+    step still accepts a segment inside the cap.
     """
     length = math.hypot(goal[0] - start[0], goal[1] - start[1])
-    steps = max(1, int(math.ceil(length / _SEGMENT_STEP_M)))
-    if steps > MAX_SEGMENT_SAMPLES:
+    if length > MAX_PATH_LENGTH_M + 1e-9:
         return False
+    steps = max(1, int(math.ceil(length / _segment_step(radius_m))))
     for index in range(steps + 1):
         scale = index / steps
         x_m = start[0] + (goal[0] - start[0]) * scale
@@ -119,6 +143,23 @@ def obstacles_from_boxes(boxes: list[Any]) -> list[tuple[float, float, float, fl
     return obstacles
 
 
+def entity_detection_labels(boxes: list[Any]) -> dict[str, str]:
+    """Map each navigation ``entity_id`` to the detector label ``box.name``.
+
+    ``navigate_to_entity`` matches ``WorldBox.entity_id`` only. The mock
+    detector reports ``label`` as ``box.name``, and the two strings can differ.
+    A missing ``entity_id`` uses ``name``, matching ``WorldBox``.
+    """
+    labels: dict[str, str] = {}
+    for box in boxes:
+        name = str(getattr(box, "name", ""))
+        ident = str(getattr(box, "entity_id", "") or name).strip()
+        if not ident:
+            continue
+        labels[ident] = name
+    return labels
+
+
 def navigate_to_pose(
     env: Any,
     x_m: float,
@@ -135,6 +176,17 @@ def navigate_to_pose(
     """
     try:
         radius_m = _footprint(env, footprint_radius_m)
+    except ValueError as exc:
+        logger.debug("mock goal nav rejected the request: %s", exc)
+        return _finish(
+            env,
+            ok=False,
+            reached=False,
+            settled=False,
+            reason="invalid_goal",
+            plan=_empty_plan(DEFAULT_FOOTPRINT_RADIUS_M),
+        )
+    try:
         goal_x = _finite_number(x_m, "x_m")
         goal_y = _finite_number(y_m, "y_m")
         goal_yaw = _finite_number(yaw_rad, "yaw_rad")
@@ -146,7 +198,7 @@ def navigate_to_pose(
             reached=False,
             settled=False,
             reason="invalid_goal",
-            plan=_empty_plan(DEFAULT_FOOTPRINT_RADIUS_M),
+            plan=_empty_plan(radius_m),
         )
 
     obstacles = obstacles_from_boxes(list(getattr(env, "boxes", [])))
@@ -199,9 +251,18 @@ def navigate_to_entity(
     """Stop outside one registered box, facing its centre. Does not grasp or retry.
 
     ``entity_id`` is ``WorldBox.entity_id`` (defaults to ``name``). It is not a
-    case-folded display name and not a Genesis ``sim_list_entities`` id.
-    ``stand_off_m`` is clearance from the box XY bounds to the footprint, in
-    ``[0.1, 2]`` metres; ``0`` is invalid, not "touch the object".
+    case-folded display name and not a Genesis ``sim_list_entities`` id. The
+    mock detector's ``label`` is ``box.name``. ``entity_detection_labels`` maps
+    each navigation id to that label. A plan for a box that was found includes
+    ``detection_label``.
+
+    ``stand_off_m`` is the clearance from the box XY boundary to the footprint
+    edge, in ``[0.1, 2]`` metres. ``0`` is invalid, not "touch the object".
+    The base centre sits ``footprint + stand_off`` from the box boundary. The
+    default 0.4 m plus the default footprint 0.55 m is 0.95 m, which is past
+    this mock dual-arm grasp reach of 0.7 m (base to the payload's near face).
+    A caller that will grasp afterwards should pass a smaller ``stand_off_m``,
+    for example 0.1 (0.65 m from the boundary).
     """
     try:
         radius_m = _footprint(env, footprint_radius_m)
@@ -236,49 +297,64 @@ def navigate_to_entity(
     obstacles = obstacles_from_boxes(boxes)
     start_x, start_y, _start_yaw = _read_pose(env)
     if disk_blocked(start_x, start_y, obstacles, radius_m):
-        return _blocked(env, "start_blocked", radius_m, start_x, start_y, 0.0)
+        # No stand-off pose has been chosen yet, so the plan goal stays unset.
+        logger.debug("mock goal nav stopped before moving: %s", "start_blocked")
+        plan = _annotate_entity_plan(_empty_plan(radius_m), chosen, stand_off)
+        return _finish(env, ok=False, reached=False, settled=False, reason="start_blocked", plan=plan)
 
     start = (start_x, start_y)
     ranked = [
         (math.hypot(cand_x - start_x, cand_y - start_y), (cand_x, cand_y, cand_yaw))
-        for cand_x, cand_y, cand_yaw in _stand_off_candidates(chosen, radius_m, stand_off)
+        for cand_x, cand_y, cand_yaw in _stand_off_candidates(chosen, radius_m, stand_off, start=(start_x, start_y))
     ]
     ranked.sort(key=lambda item: item[0])
 
     best_length: float | None = None
     best_route: list[tuple[float, float]] | None = None
     best_candidate: tuple[float, float, float] | None = None
+    rejected: list[dict[str, Any]] = []
     step_m, _max_turn = _command_limits(env)
-    for straight, candidate in ranked:
+    for index, (straight, candidate) in enumerate(ranked):
         # Straight distance is a lower bound on path length.
         if best_length is not None and straight + 1e-9 >= best_length:
             break
         cand_x, cand_y, _cand_yaw = candidate
         if disk_blocked(cand_x, cand_y, obstacles, radius_m):
+            rejected.append(_rejected_candidate(candidate, "candidate_blocked"))
             continue
         if straight > MAX_GOAL_DISTANCE_M:
+            rejected.append(_rejected_candidate(candidate, "goal_too_far"))
+            for _later_straight, later in ranked[index + 1 :]:
+                later_x, later_y, _later_yaw = later
+                if disk_blocked(later_x, later_y, obstacles, radius_m):
+                    rejected.append(_rejected_candidate(later, "candidate_blocked"))
+                else:
+                    rejected.append(_rejected_candidate(later, "goal_too_far"))
             break
-        route = plan_xy_route(start, (cand_x, cand_y), obstacles, radius_m)
+        route, failure = _planned_route(start, (cand_x, cand_y), obstacles, radius_m)
         if route is None:
+            rejected.append(_rejected_candidate(candidate, failure or "no_path"))
             continue
         # Gate again before this route can be driven. A too-long or too-complex
         # candidate is skipped even if a caller injected it.
         reason, length, _split = _execution_gate(start, route, step_m)
         if reason is not None:
+            rejected.append(_rejected_candidate(candidate, reason))
             continue
         if best_length is None or length < best_length:
             best_length = length
             best_route = route
             best_candidate = candidate
     if best_candidate is None or best_route is None:
-        return _finish(env, ok=False, reached=False, settled=False, reason="no_stand_off", plan=_empty_plan(radius_m))
+        reason = _stand_off_failure(rejected)
+        plan = _annotate_entity_plan(_empty_plan(radius_m), chosen, stand_off, rejected)
+        return _finish(env, ok=False, reached=False, settled=False, reason=reason, plan=plan)
 
     goal_x, goal_y, goal_yaw = best_candidate
     result = navigate_to_pose(env, goal_x, goal_y, goal_yaw, footprint_radius_m=radius_m, route=best_route)
     plan = result.get("plan")
     if isinstance(plan, dict):
-        ident = str(getattr(chosen, "entity_id", "") or chosen.name)
-        result["plan"] = {**plan, "entity_id": ident, "stand_off_m": stand_off}
+        result["plan"] = _annotate_entity_plan(plan, chosen, stand_off)
     return result
 
 
@@ -304,12 +380,82 @@ def plan_xy_route(
     ``_FALLBACK_LINK_CAP`` further free cells, nearest first. Cells past that
     cap are not retried on a larger ring. A failing route does not stop the
     search: a larger radius can replace it. Grid cells still expand to their
-    eight neighbours.
+    eight neighbours. A grid over ``MAX_GRID_CELLS`` is also None.
     """
     route, reason = _search_route(start, goal, obstacles, radius_m)
+    # `navigate_to_entity` reads this after the call. A monkeypatch that
+    # returns None without calling the real function leaves the generation
+    # unchanged, and that candidate is recorded as no_path.
+    _plan_failure[0] += 1
+    _plan_failure[1] = reason if route is None else None
     if reason is not None:
         return None
     return route
+
+
+# Real `plan_xy_route` stores ``(generation, reason)`` here. See that function.
+_plan_failure: list[Any] = [0, None]
+_ROUTE_MISS_REASONS = frozenset({"grid_too_large", "path_too_long", "path_too_complex"})
+
+
+def _planned_route(
+    start: tuple[float, float],
+    goal: tuple[float, float],
+    obstacles: list[tuple[float, float, float, float]],
+    radius_m: float,
+) -> tuple[list[tuple[float, float]] | None, str | None]:
+    """Call ``plan_xy_route`` so a monkeypatch still chooses the route.
+
+    The real planner records why the route is missing. A patch that returns
+    None without calling it is labelled ``no_path``.
+    """
+    generation = _plan_failure[0]
+    route = plan_xy_route(start, goal, obstacles, radius_m)
+    if route is not None:
+        return route, None
+    if _plan_failure[0] == generation:
+        return None, "no_path"
+    reason = _plan_failure[1]
+    if isinstance(reason, str) and reason in _ROUTE_MISS_REASONS:
+        return None, reason
+    return None, "no_path"
+
+
+def _rejected_candidate(candidate: tuple[float, float, float], reason: str) -> dict[str, Any]:
+    return {"goal": [candidate[0], candidate[1], candidate[2]], "reason": reason}
+
+
+def _stand_off_failure(rejected: list[dict[str, Any]]) -> str:
+    """One reason when every stand-off candidate was skipped.
+
+    ``grid_too_large`` wins if any candidate could not build a grid.
+    ``path_too_long`` is used only when every candidate failed that way, so a
+    mix of blocked and over-long poses stays ``no_stand_off``.
+    """
+    reasons = [item.get("reason") for item in rejected]
+    if "grid_too_large" in reasons:
+        return "grid_too_large"
+    if reasons and all(reason == "path_too_long" for reason in reasons):
+        return "path_too_long"
+    return "no_stand_off"
+
+
+def _annotate_entity_plan(
+    plan: dict[str, Any],
+    box: Any,
+    stand_off_m: float,
+    rejected: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    ident = str(getattr(box, "entity_id", "") or getattr(box, "name", ""))
+    annotated = {
+        **plan,
+        "entity_id": ident,
+        "stand_off_m": stand_off_m,
+        "detection_label": str(getattr(box, "name", "")),
+    }
+    if rejected is not None:
+        annotated["rejected_candidates"] = rejected
+    return annotated
 
 
 def _search_route(
@@ -320,8 +466,10 @@ def _search_route(
 ) -> tuple[list[tuple[float, float]] | None, str | None]:
     """Return ``(route, None)`` or ``(None, reason)``.
 
-    ``(None, None)`` means the search found nothing. A reason means a route
-    was found and rejected by the execution gate; that polyline is not returned.
+    ``(None, None)`` means the search found nothing. ``grid_too_large`` means
+    the grid was not built; no route exists to gate. Any other reason means a
+    route was found and rejected by the execution gate; that polyline is not
+    returned. Gate reasons stay ``path_too_long`` and ``path_too_complex``.
     """
     if segment_clear(start, goal, obstacles, radius_m):
         straight: list[tuple[float, float]] = []
@@ -331,7 +479,7 @@ def _search_route(
 
     grid = _build_grid(start, goal, obstacles, radius_m)
     if grid is None:
-        return None, None
+        return None, "grid_too_large"
     xmin, ymin, resolution, free = grid
     checked: set[tuple[int, int]] = set()
     start_links: list[tuple[tuple[Any, ...], float]] = []
@@ -352,9 +500,7 @@ def _search_route(
                 checked=checked,
             )
         )
-        found, reason = _linked_or_fail(
-            start, goal, obstacles, radius_m, free, xmin, ymin, resolution, start_links
-        )
+        found, reason = _linked_or_fail(start, goal, obstacles, radius_m, free, xmin, ymin, resolution, start_links)
         if found is not None:
             return found, None
         if reason is not None:
@@ -411,9 +557,7 @@ def _linked_or_fail(
     start_links: list[tuple[tuple[Any, ...], float]],
 ) -> tuple[list[tuple[float, float]] | None, str | None]:
     """``(route, None)`` when the gate passes, else ``(None, reason)``."""
-    route, reason = _linked_route(
-        start, goal, obstacles, radius_m, free, origin_x, origin_y, resolution, start_links
-    )
+    route, reason = _linked_route(start, goal, obstacles, radius_m, free, origin_x, origin_y, resolution, start_links)
     if route is not None and reason is None:
         return route, None
     return None, reason
@@ -486,19 +630,33 @@ def _box_for_entity(boxes: list[Any], entity_id: str) -> Any | None:
     return None
 
 
-def _stand_off_candidates(box: Any, radius_m: float, stand_off_m: float) -> list[tuple[float, float, float]]:
-    """Points one footprint plus ``stand_off_m`` outside the box, facing its centre."""
+def _stand_off_candidates(
+    box: Any,
+    radius_m: float,
+    stand_off_m: float,
+    start: tuple[float, float] | None = None,
+) -> list[tuple[float, float, float]]:
+    """Points one footprint plus ``stand_off_m`` outside the box, facing its centre.
+
+    ``start``, when given, keeps the sample on each face nearest that point so
+    a long face cannot drop the closest stand-off. Four faces together stay
+    within ``MAX_STAND_OFF_CANDIDATES``. A face that already fits is unchanged,
+    including a 0.4 m box sampled every 0.25 m.
+    """
     lo, hi = box.bounds_mm()
     xmin, ymin = float(lo[0]) / 1000.0, float(lo[1]) / 1000.0
     xmax, ymax = float(hi[0]) / 1000.0, float(hi[1]) / 1000.0
     centre_x = (xmin + xmax) / 2.0
     centre_y = (ymin + ymax) / 2.0
     clear = radius_m + stand_off_m
+    per_face = MAX_STAND_OFF_CANDIDATES // 4
+    anchor_x = None if start is None else float(start[0])
+    anchor_y = None if start is None else float(start[1])
     candidates: list[tuple[float, float, float]] = []
-    for x_m in _samples(xmin, xmax):
+    for x_m in _capped_edge_samples(xmin, xmax, anchor_x, per_face):
         candidates.append((x_m, ymin - clear, 0.0))
         candidates.append((x_m, ymax + clear, 0.0))
-    for y_m in _samples(ymin, ymax):
+    for y_m in _capped_edge_samples(ymin, ymax, anchor_y, per_face):
         candidates.append((xmin - clear, y_m, 0.0))
         candidates.append((xmax + clear, y_m, 0.0))
     facing: list[tuple[float, float, float]] = []
@@ -520,6 +678,69 @@ def _samples(low: float, high: float, step_m: float = 0.25) -> list[float]:
         return [low]
     count = max(1, int(math.ceil(span / step_m)))
     return [low + span * index / count for index in range(count + 1)]
+
+
+def _capped_edge_samples(low: float, high: float, anchor: float | None, limit: int) -> list[float]:
+    """``_samples`` of one face, capped at ``limit`` without dropping endpoints.
+
+    When ``anchor`` is the start coordinate along this face, the sample nearest
+    that projection stays in the cap. A face that already fits is returned whole.
+    """
+    full = _samples(low, high)
+    count = len(full)
+    if count <= limit or limit <= 0:
+        return full
+    indexes = _even_indexes(count, limit)
+    if anchor is None:
+        return [full[index] for index in indexes]
+    clamped = min(max(anchor, full[0]), full[-1])
+    anchor_index = min(range(count), key=lambda index: (abs(full[index] - clamped), index))
+    if anchor_index not in indexes:
+        indexes = _swap_in_anchor(indexes, anchor_index, count)
+    return [full[index] for index in indexes]
+
+
+def _even_indexes(count: int, limit: int) -> list[int]:
+    """Up to ``limit`` indexes from 0 through ``count - 1``, endpoints included."""
+    if count <= 0:
+        return []
+    if limit <= 1:
+        return [0]
+    last = count - 1
+    chosen: set[int] = set()
+    for slot in range(limit):
+        scaled = slot * last / (limit - 1)
+        index = int(math.floor(scaled + 0.5))
+        if index > last:
+            index = last
+        chosen.add(index)
+    while len(chosen) < limit:
+        ordered = sorted(chosen)
+        best_index = -1
+        best_gap = 1
+        previous = ordered[0]
+        for nxt in ordered[1:]:
+            gap = nxt - previous
+            midpoint = (previous + nxt) // 2
+            if gap > best_gap and midpoint not in chosen:
+                best_gap = gap
+                best_index = midpoint
+            previous = nxt
+        if best_index < 0:
+            break
+        chosen.add(best_index)
+    return sorted(chosen)
+
+
+def _swap_in_anchor(indexes: list[int], anchor_index: int, count: int) -> list[int]:
+    """Replace the non-endpoint index closest to ``anchor_index``."""
+    endpoints = {0, count - 1}
+    replaceable = [index for index in indexes if index not in endpoints]
+    if not replaceable:
+        return indexes
+    drop = min(replaceable, key=lambda index: (abs(index - anchor_index), index))
+    swapped = [anchor_index if index == drop else index for index in indexes]
+    return sorted(set(swapped))
 
 
 def _execution_gate(
@@ -818,9 +1039,7 @@ def _fallback_ring_links(
         return []
     pool = [
         (math.hypot(cell[0] - point[0], cell[1] - point[1]), column, row)
-        for column, row, cell in _cells_in_ring(
-            point, free, origin_x, origin_y, resolution, inner_m, reach_m, checked
-        )
+        for column, row, cell in _cells_in_ring(point, free, origin_x, origin_y, resolution, inner_m, reach_m, checked)
     ]
     if len(pool) > limit:
         pool = heapq.nsmallest(limit, pool)

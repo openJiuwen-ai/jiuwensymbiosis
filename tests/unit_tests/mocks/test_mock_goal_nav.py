@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import json
 import math
 from pathlib import Path
 
 import pytest
 
 from jiuwensymbiosis.motion.target_approach import TargetApproachTuning
+from jiuwensymbiosis.tools.robot_control_tool import _build_action_index
 from tests.mocks import mock_goal_nav
 from tests.mocks.mock_dual_arm import MockDualArmEnv, MockDualArmSession, WorldBox, _rot_z
 from tests.mocks.mock_goal_nav import (
@@ -33,6 +35,46 @@ def _gap_m(x_m: float, y_m: float, box: WorldBox) -> float:
     nearest_x = min(max(x_m, float(lo[0]) / 1000.0), float(hi[0]) / 1000.0)
     nearest_y = min(max(y_m, float(lo[1]) / 1000.0), float(hi[1]) / 1000.0)
     return math.hypot(x_m - nearest_x, y_m - nearest_y)
+
+
+def _uncapped_stand_off_candidates(
+    box: WorldBox, radius_m: float, stand_off_m: float
+) -> list[tuple[float, float, float]]:
+    """The pre-cap stand-off set: every 0.25 m sample on each face."""
+    lo, hi = box.bounds_mm()
+    xmin, ymin = float(lo[0]) / 1000.0, float(lo[1]) / 1000.0
+    xmax, ymax = float(hi[0]) / 1000.0, float(hi[1]) / 1000.0
+    centre_x = (xmin + xmax) / 2.0
+    centre_y = (ymin + ymax) / 2.0
+    clear = radius_m + stand_off_m
+    facing: list[tuple[float, float, float]] = []
+    for x_m in mock_goal_nav._samples(xmin, xmax):
+        for y_m in (ymin - clear, ymax + clear):
+            facing.append((x_m, y_m, math.atan2(centre_y - y_m, centre_x - x_m)))
+    for y_m in mock_goal_nav._samples(ymin, ymax):
+        for x_m in (xmin - clear, xmax + clear):
+            facing.append((x_m, y_m, math.atan2(centre_y - y_m, centre_x - x_m)))
+    return facing
+
+
+class _EnvWithoutFootprint:
+    """Boxes, observation and relative motion, and no footprint attribute."""
+
+    def __init__(self) -> None:
+        self.boxes: list[WorldBox] = []
+        self.x_mm = 0.0
+        self.y_mm = 0.0
+        self.yaw = 0.0
+
+    def get_observation(self) -> dict[str, dict[str, float]]:
+        return {"pose": {"x": self.x_mm, "y": self.y_mm, "yaw": self.yaw}}
+
+    def navigate_relative(self, dx_m: float, dy_m: float = 0.0, dyaw_rad: float = 0.0) -> dict[str, float | bool]:
+        self.yaw += float(dyaw_rad)
+        cosine, sine = math.cos(self.yaw), math.sin(self.yaw)
+        self.x_mm += (cosine * float(dx_m) - sine * float(dy_m)) * 1000.0
+        self.y_mm += (sine * float(dx_m) + cosine * float(dy_m)) * 1000.0
+        return {"ok": True}
 
 
 def _timeout(seconds: int):
@@ -197,6 +239,58 @@ class TestNavigateToPose:
         assert _pose(session.env) == before
         assert session.env.moves == []
 
+    def test_start_blocked_does_not_move(self):
+        box = WorldBox("block", (0.0, 0.0, 200.0), (400.0, 400.0, 400.0))
+        session = MockDualArmSession([box])
+        before = _pose(session.env)
+
+        result = session.api.navigate_to_pose(1.5, 0.0, 0.3)
+
+        assert result["ok"] is False
+        assert result["reason"] == "start_blocked"
+        assert result["settled"] is False
+        assert result["plan"]["goal"] == pytest.approx([1.5, 0.0, 0.3])
+        assert _pose(session.env) == before
+        assert session.env.moves == []
+
+    def test_invalid_pose_reports_the_parsed_footprint(self):
+        session = MockDualArmSession([], footprint_radius_m=0.42)
+        invalid_x = session.api.navigate_to_pose(math.nan, 0.0, 0.0)
+        assert invalid_x["reason"] == "invalid_goal"
+        assert invalid_x["plan"]["footprint_radius_m"] == pytest.approx(0.42)
+        assert session.env.moves == []
+
+        explicit = mock_goal_nav.navigate_to_pose(session.env, 0.0, math.nan, 0.0, footprint_radius_m=0.31)
+        assert explicit["reason"] == "invalid_goal"
+        assert explicit["plan"]["footprint_radius_m"] == pytest.approx(0.31)
+
+        illegal = mock_goal_nav.navigate_to_pose(session.env, 0.2, 0.0, 0.0, footprint_radius_m=-0.2)
+        assert illegal["reason"] == "invalid_goal"
+        assert illegal["plan"]["footprint_radius_m"] == DEFAULT_FOOTPRINT_RADIUS_M
+
+        session.env.footprint_radius_m = math.nan
+        from_env = mock_goal_nav.navigate_to_pose(session.env, 0.2, 0.0, 0.0)
+        assert from_env["reason"] == "invalid_goal"
+        assert from_env["plan"]["footprint_radius_m"] == DEFAULT_FOOTPRINT_RADIUS_M
+
+    def test_grid_too_large_is_not_no_path(self, monkeypatch):
+        monkeypatch.setattr(mock_goal_nav, "MAX_GRID_CELLS", 1)
+        wall = WorldBox("wall", (1000.0, 0.0, 200.0), (200.0, 3000.0, 400.0))
+        session = MockDualArmSession([wall])
+        obstacles = mock_goal_nav.obstacles_from_boxes(session.env.boxes)
+        radius = session.env.footprint_radius_m
+        assert segment_clear((0.0, 0.0), (2.0, 0.0), obstacles, radius) is False
+        assert disk_blocked(0.0, 0.0, obstacles, radius) is False
+        before = _pose(session.env)
+
+        result = session.api.navigate_to_pose(2.0, 0.0, 0.0)
+
+        assert result["reason"] == "grid_too_large"
+        assert result["ok"] is False
+        assert result["goal_reached"] is False
+        assert _pose(session.env) == before
+        assert session.env.moves == []
+
 
 class TestSettledIsIndependentOfArrival:
     def test_command_ok_but_waypoint_miss_is_settled(self):
@@ -281,6 +375,16 @@ class TestFootprint:
         entity = MockDualArmSession([WorldBox("crate", (1000.0, 0.0, 250.0), (400.0, 400.0, 500.0))])
         entity.env.footprint_radius_m = math.nan
         assert entity.api.navigate_to_entity("crate")["reason"] == "invalid_goal"
+
+    def test_missing_footprint_attribute_uses_the_default_radius(self):
+        env = _EnvWithoutFootprint()
+        assert hasattr(env, "footprint_radius_m") is False
+
+        result = mock_goal_nav.navigate_to_pose(env, 0.4, 0.0, 0.0)
+
+        assert result["ok"] is True
+        assert result["plan"]["footprint_radius_m"] == DEFAULT_FOOTPRINT_RADIUS_M
+        assert env.x_mm == pytest.approx(400.0, abs=1e-6)
 
 
 class TestNavigateToEntity:
@@ -437,6 +541,179 @@ class TestNavigateToEntity:
         arrived = (_pose(session.env)[0] / 1000.0, _pose(session.env)[1] / 1000.0)
         assert _same(arrived, nearest) is False
         assert any(_same(call, (arrived[0], arrived[1], 0.0)) for call in calls[1:])
+
+    def test_default_stand_off_is_beyond_grasp_reach(self):
+        box = WorldBox("crate", (1000.0, 0.0, 250.0), (400.0, 400.0, 500.0), entity_id="crate")
+        session = MockDualArmSession([box])
+        result = session.api.navigate_to_entity("crate")
+        assert result["ok"] is True
+        x_m, y_m = _pose(session.env)[0] / 1000.0, _pose(session.env)[1] / 1000.0
+        gap = _gap_m(x_m, y_m, box)
+        assert gap == pytest.approx(0.95, abs=1e-6)
+        assert gap > 0.7
+
+        closer = MockDualArmSession([box])
+        near = closer.api.navigate_to_entity("crate", stand_off_m=0.1)
+        assert near["ok"] is True
+        near_x, near_y = _pose(closer.env)[0] / 1000.0, _pose(closer.env)[1] / 1000.0
+        near_gap = _gap_m(near_x, near_y, box)
+        assert near_gap == pytest.approx(0.65, abs=1e-6)
+        assert near_gap <= 0.7
+
+    def test_detection_label_maps_navigation_id_to_box_name(self):
+        crate = WorldBox("Crate", (1000.0, 0.0, 250.0), (400.0, 400.0, 500.0), entity_id="crate-17")
+        other = WorldBox("Bin", (0.0, 3000.0, 250.0), (300.0, 300.0, 400.0), entity_id="bin-2")
+        session = MockDualArmSession([crate, other])
+        assert mock_goal_nav.entity_detection_labels(session.env.boxes) == {"crate-17": "Crate", "bin-2": "Bin"}
+
+        by_name = session.api.navigate_to_entity("Crate")
+        assert by_name["reason"] == "unknown_entity"
+        assert "detection_label" not in by_name["plan"]
+        assert session.env.moves == []
+
+        result = session.api.navigate_to_entity("crate-17", stand_off_m=0.4)
+        assert result["ok"] is True
+        assert result["plan"]["entity_id"] == "crate-17"
+        assert result["plan"]["detection_label"] == "Crate"
+        assert "rejected_candidates" not in result["plan"]
+
+    def test_entity_start_blocked_leaves_goal_unset(self):
+        box = WorldBox("Crate", (0.0, 0.0, 250.0), (1600.0, 1600.0, 500.0), entity_id="crate-17")
+        session = MockDualArmSession([box])
+        before = _pose(session.env)
+
+        result = session.api.navigate_to_entity("crate-17")
+
+        assert result["reason"] == "start_blocked"
+        assert result["ok"] is False
+        assert result["plan"]["goal"] is None
+        assert result["plan"]["detection_label"] == "Crate"
+        assert _pose(session.env) == before
+        assert session.env.moves == []
+
+    def test_surrounded_entity_is_no_stand_off(self):
+        target = WorldBox("crate", (3000.0, 0.0, 250.0), (400.0, 400.0, 500.0), entity_id="crate")
+        walls = [
+            WorldBox("west", (1850.0, 0.0, 200.0), (1000.0, 2500.0, 400.0)),
+            WorldBox("east", (4150.0, 0.0, 200.0), (1000.0, 2500.0, 400.0)),
+            WorldBox("north", (3000.0, 1150.0, 200.0), (3000.0, 1000.0, 400.0)),
+            WorldBox("south", (3000.0, -1150.0, 200.0), (3000.0, 1000.0, 400.0)),
+        ]
+        session = MockDualArmSession([target, *walls])
+        obstacles = mock_goal_nav.obstacles_from_boxes(session.env.boxes)
+        radius = session.env.footprint_radius_m
+        candidates = mock_goal_nav._stand_off_candidates(target, radius, 0.4, start=(0.0, 0.0))
+        assert candidates
+        assert all(disk_blocked(point[0], point[1], obstacles, radius) for point in candidates)
+        assert disk_blocked(0.0, 0.0, obstacles, radius) is False
+        before = _pose(session.env)
+
+        result = session.api.navigate_to_entity("crate", stand_off_m=0.4)
+
+        assert result["reason"] == "no_stand_off"
+        assert result["ok"] is False
+        assert result["plan"]["goal"] is None
+        assert result["plan"]["detection_label"] == "crate"
+        rejected = result["plan"]["rejected_candidates"]
+        assert len(rejected) == len(candidates)
+        assert all(item["reason"] == "candidate_blocked" for item in rejected)
+        assert all(len(item["goal"]) == 3 for item in rejected)
+        assert _pose(session.env) == before
+        assert session.env.moves == []
+
+    def test_entity_path_too_long_when_every_route_is_too_long(self, monkeypatch):
+        monkeypatch.setattr(mock_goal_nav, "MAX_PATH_LENGTH_M", 0.05)
+        box = WorldBox("crate", (1000.0, 0.0, 250.0), (400.0, 400.0, 500.0), entity_id="crate")
+        session = MockDualArmSession([box])
+        before = _pose(session.env)
+
+        result = session.api.navigate_to_entity("crate", stand_off_m=0.4)
+
+        assert result["reason"] == "path_too_long"
+        assert result["ok"] is False
+        assert result["plan"]["goal"] is None
+        rejected = result["plan"]["rejected_candidates"]
+        assert rejected
+        assert all(item["reason"] == "path_too_long" for item in rejected)
+        assert _pose(session.env) == before
+        assert session.env.moves == []
+
+    def test_entity_grid_too_large_when_a_candidate_cannot_build_a_grid(self, monkeypatch):
+        monkeypatch.setattr(mock_goal_nav, "MAX_GRID_CELLS", 1)
+        target = WorldBox("crate", (3000.0, 0.0, 250.0), (400.0, 400.0, 500.0), entity_id="crate")
+        walls = [
+            WorldBox("east", (900.0, 0.0, 200.0), (200.0, 2200.0, 400.0)),
+            WorldBox("west", (-900.0, 0.0, 200.0), (200.0, 2200.0, 400.0)),
+            WorldBox("north", (0.0, 900.0, 200.0), (2200.0, 200.0, 400.0)),
+            WorldBox("south", (0.0, -900.0, 200.0), (2200.0, 200.0, 400.0)),
+        ]
+        session = MockDualArmSession([target, *walls])
+        obstacles = mock_goal_nav.obstacles_from_boxes(session.env.boxes)
+        radius = session.env.footprint_radius_m
+        assert disk_blocked(0.0, 0.0, obstacles, radius) is False
+        candidates = mock_goal_nav._stand_off_candidates(target, radius, 0.4, start=(0.0, 0.0))
+        assert candidates
+        assert all(segment_clear((0.0, 0.0), (point[0], point[1]), obstacles, radius) is False for point in candidates)
+        assert all(disk_blocked(point[0], point[1], obstacles, radius) is False for point in candidates)
+        before = _pose(session.env)
+
+        result = session.api.navigate_to_entity("crate")
+
+        assert result["reason"] == "grid_too_large"
+        assert result["ok"] is False
+        assert any(item["reason"] == "grid_too_large" for item in result["plan"]["rejected_candidates"])
+        assert _pose(session.env) == before
+        assert session.env.moves == []
+
+    def test_mixed_candidate_failures_stay_no_stand_off(self, monkeypatch):
+        box = WorldBox("crate", (1000.0, 0.0, 250.0), (400.0, 400.0, 500.0), entity_id="crate")
+        session = MockDualArmSession([box])
+
+        def wrapped(start, goal, obstacles, radius):
+            del start, obstacles, radius
+            if float(goal[0]) < 0.0:
+                return [(float(index), 0.0) for index in range(1, 22)]
+            return None
+
+        monkeypatch.setattr(mock_goal_nav, "plan_xy_route", wrapped)
+        before = _pose(session.env)
+        result = session.api.navigate_to_entity("crate", stand_off_m=0.4)
+
+        assert result["reason"] == "no_stand_off"
+        reasons = {item["reason"] for item in result["plan"]["rejected_candidates"]}
+        assert "path_too_long" in reasons
+        assert "no_path" in reasons
+        assert _pose(session.env) == before
+        assert session.env.moves == []
+
+    def test_small_box_stand_off_candidates_are_unchanged(self):
+        box = WorldBox("crate", (1000.0, 0.0, 250.0), (400.0, 400.0, 500.0))
+        radius = 0.55
+        full = _uncapped_stand_off_candidates(box, radius, 0.4)
+        assert len(full) == 12
+        assert mock_goal_nav._stand_off_candidates(box, radius, 0.4) == full
+        assert mock_goal_nav._stand_off_candidates(box, radius, 0.4, start=(0.0, 0.0)) == full
+
+    def test_large_box_stand_off_candidates_keep_the_nearest(self):
+        box = WorldBox("slab", (0.0, 5000.0, 250.0), (10000.0, 400.0, 500.0))
+        radius = 0.55
+        start = (0.0, 0.0)
+        full = _uncapped_stand_off_candidates(box, radius, 0.4)
+        capped = mock_goal_nav._stand_off_candidates(box, radius, 0.4, start=start)
+        assert len(full) > mock_goal_nav.MAX_STAND_OFF_CANDIDATES
+        assert len(capped) <= mock_goal_nav.MAX_STAND_OFF_CANDIDATES
+        assert len(capped) < len(full)
+
+        def _distance(point: tuple[float, float, float]) -> float:
+            return math.hypot(point[0] - start[0], point[1] - start[1])
+
+        nearest_full = min(full, key=_distance)
+        nearest_capped = min(capped, key=_distance)
+        assert _distance(nearest_capped) == pytest.approx(_distance(nearest_full))
+        assert nearest_capped == pytest.approx(nearest_full)
+        capped_xy = {(round(point[0], 9), round(point[1], 9)) for point in capped}
+        full_xy = {(round(point[0], 9), round(point[1], 9)) for point in full}
+        assert capped_xy <= full_xy
 
 
 class TestAStarStartCompleteness:
@@ -907,6 +1184,49 @@ class TestRouteContract:
         assert result["reason"] == "path_too_complex"
         assert result["ok"] is False
         assert session.env.moves == []
+
+    def test_small_footprint_samples_finer_without_shrinking_the_length_cap(self):
+        assert mock_goal_nav._segment_step(DEFAULT_FOOTPRINT_RADIUS_M) == mock_goal_nav._SEGMENT_STEP_M
+        assert mock_goal_nav._segment_step(10.0) == mock_goal_nav._SEGMENT_STEP_M
+        radius = 0.002
+        step = mock_goal_nav._segment_step(radius)
+        assert step == pytest.approx(mock_goal_nav._MIN_SEGMENT_STEP_M)
+        assert step < mock_goal_nav._SEGMENT_STEP_M
+        speck = [(0.0095, -0.0005, 0.0105, 0.0005)]
+        assert disk_blocked(0.0, 0.0, speck, radius) is False
+        assert disk_blocked(0.02, 0.0, speck, radius) is False
+        assert disk_blocked(0.01, 0.0, speck, radius) is True
+        assert segment_clear((0.0, 0.0), (0.02, 0.0), speck, radius) is False
+        assert segment_clear((0.0, 0.0), (mock_goal_nav.MAX_PATH_LENGTH_M, 0.0), [], radius) is True
+        assert segment_clear((0.0, 0.0), (mock_goal_nav.MAX_PATH_LENGTH_M + 0.05, 0.0), [], radius) is False
+        assert mock_goal_nav._segment_step(0.001) == mock_goal_nav._MIN_SEGMENT_STEP_M
+
+
+class TestNavigationResultSurface:
+    def test_result_is_json_and_has_navigation_fields(self):
+        session = MockDualArmSession([])
+        result = session.api.navigate_to_pose(0.3, -0.1, 0.2)
+        parsed = json.loads(json.dumps(result, allow_nan=False))
+        for key in ("ok", "goal_reached", "settled", "stop_confirmation", "reason"):
+            assert key in parsed
+        assert parsed["ok"] is True
+        assert parsed["goal_reached"] is True
+        assert parsed["reason"] == "reached"
+
+    def test_action_index_dispatches_navigation(self):
+        box = WorldBox("crate", (1000.0, 0.0, 250.0), (400.0, 400.0, 500.0))
+        session = MockDualArmSession([box])
+        index = _build_action_index(session.api)
+        assert "navigate_to_pose" in index
+        assert "navigate_to_entity" in index
+
+        pose = index["navigate_to_pose"](0.2, 0.0, 0.0)
+        entity = index["navigate_to_entity"]("crate", stand_off_m=0.4)
+        json.dumps(pose, allow_nan=False)
+        json.dumps(entity, allow_nan=False)
+        assert pose["ok"] is True
+        assert entity["ok"] is True
+        assert entity["plan"]["detection_label"] == "crate"
 
 
 class TestNoSimulatorImport:
