@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import inspect
 import json
 import math
 from pathlib import Path
@@ -16,7 +17,7 @@ import pytest
 from jiuwensymbiosis.motion.target_approach import TargetApproachTuning
 from jiuwensymbiosis.tools.robot_control_tool import _build_action_index
 from tests.mocks import mock_goal_nav
-from tests.mocks.mock_dual_arm import MockDualArmEnv, MockDualArmSession, WorldBox, _rot_z
+from tests.mocks.mock_dual_arm import _GRASP_REACH_MM, MockDualArmEnv, MockDualArmSession, WorldBox, _rot_z
 from tests.mocks.mock_goal_nav import (
     DEFAULT_FOOTPRINT_RADIUS_M,
     EXECUTION_STEP_M,
@@ -55,6 +56,24 @@ def _uncapped_stand_off_candidates(
         for x_m in (xmin - clear, xmax + clear):
             facing.append((x_m, y_m, math.atan2(centre_y - y_m, centre_x - x_m)))
     return facing
+
+
+def _over_long_route() -> list[tuple[float, float]]:
+    """One waypoint past the public length cap."""
+    return [(mock_goal_nav.MAX_PATH_LENGTH_M + 1.0, 0.0)]
+
+
+def _too_many_waypoints() -> list[tuple[float, float]]:
+    """More execution steps than ``MAX_WAYPOINTS``, still inside the length cap.
+
+    Each hop is shorter than ``EXECUTION_STEP_M``, so the gate cannot merge
+    them, and the total length stays inside ``MAX_PATH_LENGTH_M``.
+    """
+    count = mock_goal_nav.MAX_WAYPOINTS + 1
+    hop = mock_goal_nav.EXECUTION_STEP_M
+    if count * hop > mock_goal_nav.MAX_PATH_LENGTH_M:
+        hop = mock_goal_nav.MAX_PATH_LENGTH_M / (count + 1)
+    return [(index * hop, 0.0) for index in range(1, count + 1)]
 
 
 class _EnvWithoutFootprint:
@@ -528,7 +547,7 @@ class TestNavigateToEntity:
             calls.append((float(goal[0]), float(goal[1])))
             if _same(goal, nearest):
                 # Longer than the public length cap, so the entity gate must skip it.
-                return [(float(index), 0.0) for index in range(1, 22)]
+                return _over_long_route()
             return real(start, goal, obstacles, radius)
 
         monkeypatch.setattr(mock_goal_nav, "plan_xy_route", wrapped)
@@ -549,16 +568,19 @@ class TestNavigateToEntity:
         assert result["ok"] is True
         x_m, y_m = _pose(session.env)[0] / 1000.0, _pose(session.env)[1] / 1000.0
         gap = _gap_m(x_m, y_m, box)
-        assert gap == pytest.approx(0.95, abs=1e-6)
-        assert gap > 0.7
+        reach_m = _GRASP_REACH_MM / 1000.0
+        default_stand_off = inspect.signature(mock_goal_nav.navigate_to_entity).parameters["stand_off_m"].default
+        assert gap == pytest.approx(session.env.footprint_radius_m + default_stand_off, abs=1e-6)
+        assert gap > reach_m
 
         closer = MockDualArmSession([box])
-        near = closer.api.navigate_to_entity("crate", stand_off_m=0.1)
+        near_stand_off = mock_goal_nav.MIN_STAND_OFF_M
+        near = closer.api.navigate_to_entity("crate", stand_off_m=near_stand_off)
         assert near["ok"] is True
         near_x, near_y = _pose(closer.env)[0] / 1000.0, _pose(closer.env)[1] / 1000.0
         near_gap = _gap_m(near_x, near_y, box)
-        assert near_gap == pytest.approx(0.65, abs=1e-6)
-        assert near_gap <= 0.7
+        assert near_gap == pytest.approx(closer.env.footprint_radius_m + near_stand_off, abs=1e-6)
+        assert near_gap <= reach_m
 
     def test_detection_label_maps_navigation_id_to_box_name(self):
         crate = WorldBox("Crate", (1000.0, 0.0, 250.0), (400.0, 400.0, 500.0), entity_id="crate-17")
@@ -615,7 +637,7 @@ class TestNavigateToEntity:
         assert result["plan"]["goal"] is None
         assert result["plan"]["detection_label"] == "crate"
         rejected = result["plan"]["rejected_candidates"]
-        assert len(rejected) == len(candidates)
+        assert rejected
         assert all(item["reason"] == "candidate_blocked" for item in rejected)
         assert all(len(item["goal"]) == 3 for item in rejected)
         assert _pose(session.env) == before
@@ -672,7 +694,7 @@ class TestNavigateToEntity:
         def wrapped(start, goal, obstacles, radius):
             del start, obstacles, radius
             if float(goal[0]) < 0.0:
-                return [(float(index), 0.0) for index in range(1, 22)]
+                return _over_long_route()
             return None
 
         monkeypatch.setattr(mock_goal_nav, "plan_xy_route", wrapped)
@@ -683,6 +705,60 @@ class TestNavigateToEntity:
         reasons = {item["reason"] for item in result["plan"]["rejected_candidates"]}
         assert "path_too_long" in reasons
         assert "no_path" in reasons
+        assert _pose(session.env) == before
+        assert session.env.moves == []
+
+    def test_entity_path_too_complex_when_every_route_overflows_waypoints(self, monkeypatch):
+        box = WorldBox("crate", (1000.0, 0.0, 250.0), (400.0, 400.0, 500.0), entity_id="crate")
+        session = MockDualArmSession([box])
+
+        def wrapped(start, goal, obstacles, radius):
+            del start, goal, obstacles, radius
+            return _too_many_waypoints()
+
+        monkeypatch.setattr(mock_goal_nav, "plan_xy_route", wrapped)
+        before = _pose(session.env)
+        result = session.api.navigate_to_entity("crate", stand_off_m=0.4)
+
+        assert result["reason"] == "path_too_complex"
+        assert result["ok"] is False
+        rejected = result["plan"]["rejected_candidates"]
+        assert rejected
+        assert all(item["reason"] == "path_too_complex" for item in rejected)
+        assert _pose(session.env) == before
+        assert session.env.moves == []
+
+    def test_mixed_path_too_complex_stays_no_stand_off(self, monkeypatch):
+        box = WorldBox("crate", (1000.0, 0.0, 250.0), (400.0, 400.0, 500.0), entity_id="crate")
+        session = MockDualArmSession([box])
+
+        def wrapped(start, goal, obstacles, radius):
+            del start, obstacles, radius
+            if float(goal[0]) < 0.0:
+                return _too_many_waypoints()
+            return None
+
+        monkeypatch.setattr(mock_goal_nav, "plan_xy_route", wrapped)
+        result = session.api.navigate_to_entity("crate", stand_off_m=0.4)
+
+        assert result["reason"] == "no_stand_off"
+        reasons = {item["reason"] for item in result["plan"]["rejected_candidates"]}
+        assert "path_too_complex" in reasons
+        assert "no_path" in reasons
+        assert session.env.moves == []
+
+    def test_entity_goal_too_far_when_every_stand_off_is_beyond_the_distance_cap(self):
+        far_mm = (mock_goal_nav.MAX_GOAL_DISTANCE_M + 10.0) * 1000.0
+        box = WorldBox("crate", (far_mm, 0.0, 250.0), (400.0, 400.0, 500.0), entity_id="crate")
+        session = MockDualArmSession([box])
+        before = _pose(session.env)
+        result = session.api.navigate_to_entity("crate", stand_off_m=0.4)
+
+        assert result["ok"] is False
+        assert result["reason"] == "goal_too_far"
+        rejected = result["plan"]["rejected_candidates"]
+        assert rejected
+        assert all(item["reason"] == "goal_too_far" for item in rejected)
         assert _pose(session.env) == before
         assert session.env.moves == []
 
@@ -714,6 +790,65 @@ class TestNavigateToEntity:
         capped_xy = {(round(point[0], 9), round(point[1], 9)) for point in capped}
         full_xy = {(round(point[0], 9), round(point[1], 9)) for point in full}
         assert capped_xy <= full_xy
+
+    def test_long_face_narrow_free_window_is_still_reached(self):
+        """A thinned long face can miss the only free stand-off; the uncapped retry must find it."""
+        radius = 0.05
+        stand_off = 0.4
+        box = WorldBox("slab", (0.0, 2000.0, 250.0), (10000.0, 400.0, 500.0), entity_id="slab")
+        start = (0.0, 0.0)
+        full = _uncapped_stand_off_candidates(box, radius, stand_off)
+        capped = mock_goal_nav._stand_off_candidates(box, radius, stand_off, start=start)
+        assert mock_goal_nav._stand_off_candidates(box, radius, stand_off, start=start, apply_cap=False) == full
+        assert len(full) > len(capped)
+
+        def _key(point: tuple[float, float, float]) -> tuple[float, float]:
+            return (round(point[0], 6), round(point[1], 6))
+
+        capped_xy = {_key(point) for point in capped}
+        south_y = min(point[1] for point in full)
+        south_capped = sorted(point[0] for point in capped if abs(point[1] - south_y) <= 1e-6)
+        dropped = [point for point in full if abs(point[1] - south_y) <= 1e-6 and _key(point) not in capped_xy]
+        assert len(south_capped) >= 2
+        assert dropped
+        window = None
+        widest = -1.0
+        for index in range(len(south_capped) - 1):
+            left, right = south_capped[index], south_capped[index + 1]
+            gap = right - left
+            mid = (left + right) / 2.0
+            pick = min(dropped, key=lambda point: abs(point[0] - mid))
+            if gap > widest and abs(pick[0] - mid) <= gap / 2.0:
+                widest = gap
+                window = pick
+        assert window is not None
+        assert _key(window) not in capped_xy
+
+        # A 2 cm box on every other pose blocks that centre. Sample spacing is
+        # 0.25 m, so the box does not reach the free window one sample away.
+        blockers = [
+            WorldBox(
+                f"block-{index}",
+                (point[0] * 1000.0, point[1] * 1000.0, 200.0),
+                (20.0, 20.0, 200.0),
+            )
+            for index, point in enumerate(full)
+            if _key(point) != _key(window)
+        ]
+        obstacles = mock_goal_nav.obstacles_from_boxes([box, *blockers])
+        assert disk_blocked(start[0], start[1], obstacles, radius) is False
+        assert disk_blocked(window[0], window[1], obstacles, radius) is False
+        assert all(disk_blocked(point[0], point[1], obstacles, radius) for point in capped)
+        assert segment_clear(start, (window[0], window[1]), obstacles, radius) is True
+
+        session = MockDualArmSession([box, *blockers], footprint_radius_m=radius)
+        result = session.api.navigate_to_entity("slab", stand_off_m=stand_off)
+
+        assert result["ok"] is True
+        assert result["reason"] == "reached"
+        arrived = (_pose(session.env)[0] / 1000.0, _pose(session.env)[1] / 1000.0)
+        assert arrived == pytest.approx((window[0], window[1]), abs=1e-6)
+        assert _gap_m(arrived[0], arrived[1], box) == pytest.approx(radius + stand_off, abs=1e-6)
 
 
 class TestAStarStartCompleteness:
@@ -1103,12 +1238,31 @@ class TestNavigateRelativeUnchanged:
 
 
 class TestRouteContract:
-    def test_segment_sample_cap_is_the_length_bound(self):
-        cap = mock_goal_nav.MAX_SEGMENT_SAMPLES
-        step = mock_goal_nav._SEGMENT_STEP_M
-        assert cap == int(math.ceil(mock_goal_nav.MAX_PATH_LENGTH_M / step))
-        assert segment_clear((0.0, 0.0), (mock_goal_nav.MAX_PATH_LENGTH_M, 0.0), [], 0.1) is True
-        assert segment_clear((0.0, 0.0), ((cap + 1) * step, 0.0), [], 0.1) is False
+    def test_segment_clear_rejects_past_the_length_bound(self):
+        limit = mock_goal_nav.MAX_PATH_LENGTH_M
+        assert segment_clear((0.0, 0.0), (limit, 0.0), [], 0.1) is True
+        assert segment_clear((0.0, 0.0), (limit + mock_goal_nav._SEGMENT_STEP_M, 0.0), [], 0.1) is False
+
+    def test_fine_footprint_sample_count_stays_bounded(self, monkeypatch):
+        limit = mock_goal_nav.MAX_PATH_LENGTH_M
+        calls = {"n": 0}
+        real = mock_goal_nav.disk_blocked
+
+        def counting(x_m, y_m, obstacles, radius_m):
+            calls["n"] += 1
+            return real(x_m, y_m, obstacles, radius_m)
+
+        monkeypatch.setattr(mock_goal_nav, "disk_blocked", counting)
+        assert segment_clear((0.0, 0.0), (limit, 0.0), [], DEFAULT_FOOTPRINT_RADIUS_M) is True
+        default_samples = int(math.ceil(limit / mock_goal_nav._SEGMENT_STEP_M)) + 1
+        assert calls["n"] == default_samples
+
+        calls["n"] = 0
+        fine = 0.001
+        assert segment_clear((0.0, 0.0), (limit, 0.0), [], fine) is True
+        uncapped = int(math.ceil(limit / mock_goal_nav._segment_step(fine))) + 1
+        assert uncapped > mock_goal_nav._MAX_SEGMENT_SAMPLES + 1
+        assert calls["n"] == mock_goal_nav._MAX_SEGMENT_SAMPLES + 1
 
     def test_plan_xy_route_drops_a_route_that_fails_the_gate(self, monkeypatch):
         monkeypatch.setattr(mock_goal_nav, "MAX_PATH_LENGTH_M", 0.2)

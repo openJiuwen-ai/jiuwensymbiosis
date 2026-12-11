@@ -3,13 +3,14 @@
 
 """Offline dual-arm mock goal navigation. Not a production ``motion/`` algorithm.
 
-The planner takes an explicit obstacle list, footprint radius and step length. The
-wrappers below read those from ``MockDualArmEnv`` (``boxes``, ``footprint_radius_m``);
-they are not ``BaseRobotEnv`` members. Obstacles are axis-aligned XY boxes: height is
-ignored. Arrival is the in-memory pose. ``source`` is ``mock_scene``. A successful
-``navigate_relative`` has already stopped the mock body, so ``settled`` is independent
-of ``goal_reached``. ``stop_confirmation="measured"`` here means that stationary
-readback, not a real-robot or Genesis wheel-odometry stop measurement.
+The planner takes an explicit obstacle list and footprint radius. Segment spacing
+is derived from that radius. The wrappers below read obstacles and the radius from
+``MockDualArmEnv`` (``boxes``, ``footprint_radius_m``); they are not ``BaseRobotEnv``
+members. Obstacles are axis-aligned XY boxes: height is ignored. Arrival is the
+in-memory pose. ``source`` is ``mock_scene``. A successful ``navigate_relative`` has
+already stopped the mock body, so ``settled`` is independent of ``goal_reached``.
+``stop_confirmation="measured"`` here means that stationary readback, not a
+real-robot or Genesis wheel-odometry stop measurement.
 """
 
 from __future__ import annotations
@@ -39,14 +40,19 @@ EXECUTION_STEP_M = 0.6
 MIN_STAND_OFF_M = 0.1
 MAX_STAND_OFF_M = 2.0
 MAX_GRID_CELLS = 250_000
-# Count of samples at the coarse step across `MAX_PATH_LENGTH_M`.
-# `segment_clear` gates on the length itself, so a finer footprint step
-# cannot reject a segment that is still inside that cap.
-MAX_SEGMENT_SAMPLES = int(math.ceil(MAX_PATH_LENGTH_M / _SEGMENT_STEP_M))
+# Intervals at the coarse step across `MAX_PATH_LENGTH_M`. `segment_clear`
+# still accepts or rejects on the length. A finer footprint may take a shorter
+# step, but one segment never exceeds this many intervals: the spacing is
+# coarsened instead, and that spacing stays at least as fine as `_SEGMENT_STEP_M`
+# inside the length cap. The default 0.55 m footprint already uses that coarse
+# step, so a max-length segment has exactly this many intervals and its samples
+# do not move.
+_MAX_SEGMENT_SAMPLES = int(math.ceil(MAX_PATH_LENGTH_M / _SEGMENT_STEP_M))
 # Four faces share this cap. A short face keeps every 0.25 m sample, so a
 # 0.4 m box (three points a face) stays unchanged. A long face keeps both
 # endpoints and, when the start is known, the sample nearest the start's
-# projection on that face.
+# projection on that face. If that thinning drops samples and every kept pose
+# fails, `navigate_to_entity` tries the unthinned samples once.
 MAX_STAND_OFF_CANDIDATES = 64
 # Hard stop for one outer-ring fallback. Nearest-first, not the whole free grid.
 _FALLBACK_LINK_CAP = 8192
@@ -116,15 +122,21 @@ def segment_clear(
 ) -> bool:
     """True when every sample of the disk along the segment stays out of obstacles.
 
-    A segment longer than ``MAX_PATH_LENGTH_M`` is not clear. Spacing is
-    ``_segment_step``: at most ``_SEGMENT_STEP_M``, finer for a small footprint.
-    The length bound is the length itself, not the sample count, so a finer
-    step still accepts a segment inside the cap.
+    A segment longer than ``MAX_PATH_LENGTH_M`` is not clear. Spacing starts at
+    ``_segment_step``: at most ``_SEGMENT_STEP_M``, finer for a small footprint,
+    never finer than ``_MIN_SEGMENT_STEP_M``. One segment uses at most
+    ``_MAX_SEGMENT_SAMPLES`` intervals; past that the spacing is coarsened, and
+    inside the length cap that spacing is still at least as fine as
+    ``_SEGMENT_STEP_M``. The length bound is the length itself, so a finer step
+    or this cap still accepts a segment inside the cap. The default 0.55 m
+    footprint already steps at ``_SEGMENT_STEP_M``, so its samples do not move.
     """
     length = math.hypot(goal[0] - start[0], goal[1] - start[1])
     if length > MAX_PATH_LENGTH_M + 1e-9:
         return False
     steps = max(1, int(math.ceil(length / _segment_step(radius_m))))
+    if steps > _MAX_SEGMENT_SAMPLES:
+        steps = _MAX_SEGMENT_SAMPLES
     for index in range(steps + 1):
         scale = index / steps
         x_m = start[0] + (goal[0] - start[0]) * scale
@@ -303,48 +315,15 @@ def navigate_to_entity(
         return _finish(env, ok=False, reached=False, settled=False, reason="start_blocked", plan=plan)
 
     start = (start_x, start_y)
-    ranked = [
-        (math.hypot(cand_x - start_x, cand_y - start_y), (cand_x, cand_y, cand_yaw))
-        for cand_x, cand_y, cand_yaw in _stand_off_candidates(chosen, radius_m, stand_off, start=(start_x, start_y))
-    ]
-    ranked.sort(key=lambda item: item[0])
-
-    best_length: float | None = None
-    best_route: list[tuple[float, float]] | None = None
-    best_candidate: tuple[float, float, float] | None = None
-    rejected: list[dict[str, Any]] = []
     step_m, _max_turn = _command_limits(env)
-    for index, (straight, candidate) in enumerate(ranked):
-        # Straight distance is a lower bound on path length.
-        if best_length is not None and straight + 1e-9 >= best_length:
-            break
-        cand_x, cand_y, _cand_yaw = candidate
-        if disk_blocked(cand_x, cand_y, obstacles, radius_m):
-            rejected.append(_rejected_candidate(candidate, "candidate_blocked"))
-            continue
-        if straight > MAX_GOAL_DISTANCE_M:
-            rejected.append(_rejected_candidate(candidate, "goal_too_far"))
-            for _later_straight, later in ranked[index + 1 :]:
-                later_x, later_y, _later_yaw = later
-                if disk_blocked(later_x, later_y, obstacles, radius_m):
-                    rejected.append(_rejected_candidate(later, "candidate_blocked"))
-                else:
-                    rejected.append(_rejected_candidate(later, "goal_too_far"))
-            break
-        route, failure = _planned_route(start, (cand_x, cand_y), obstacles, radius_m)
-        if route is None:
-            rejected.append(_rejected_candidate(candidate, failure or "no_path"))
-            continue
-        # Gate again before this route can be driven. A too-long or too-complex
-        # candidate is skipped even if a caller injected it.
-        reason, length, _split = _execution_gate(start, route, step_m)
-        if reason is not None:
-            rejected.append(_rejected_candidate(candidate, reason))
-            continue
-        if best_length is None or length < best_length:
-            best_length = length
-            best_route = route
-            best_candidate = candidate
+    capped = _stand_off_candidates(chosen, radius_m, stand_off, start=start)
+    best_route, best_candidate, rejected = _choose_stand_off_route(start, capped, obstacles, radius_m, step_m)
+    # Thinning a long face can skip a narrow free window. When the cap actually
+    # dropped samples and every kept pose failed, try the unthinned set once.
+    if best_candidate is None or best_route is None:
+        full = _stand_off_candidates(chosen, radius_m, stand_off, start=start, apply_cap=False)
+        if len(full) > len(capped):
+            best_route, best_candidate, rejected = _choose_stand_off_route(start, full, obstacles, radius_m, step_m)
     if best_candidate is None or best_route is None:
         reason = _stand_off_failure(rejected)
         plan = _annotate_entity_plan(_empty_plan(radius_m), chosen, stand_off, rejected)
@@ -383,18 +362,16 @@ def plan_xy_route(
     eight neighbours. A grid over ``MAX_GRID_CELLS`` is also None.
     """
     route, reason = _search_route(start, goal, obstacles, radius_m)
-    # `navigate_to_entity` reads this after the call. A monkeypatch that
-    # returns None without calling the real function leaves the generation
-    # unchanged, and that candidate is recorded as no_path.
-    _plan_failure[0] += 1
-    _plan_failure[1] = reason if route is None else None
     if reason is not None:
         return None
     return route
 
 
-# Real `plan_xy_route` stores ``(generation, reason)`` here. See that function.
-_plan_failure: list[Any] = [0, None]
+# Identity of the function above. ``_planned_route`` calls ``_search_route``
+# directly when this is still the active ``plan_xy_route``, so the miss reason
+# stays on the return value. A monkeypatch replaces the global and is called
+# instead; None from a patch is ``no_path``.
+_PLAN_XY_ROUTE = plan_xy_route
 _ROUTE_MISS_REASONS = frozenset({"grid_too_large", "path_too_long", "path_too_complex"})
 
 
@@ -406,18 +383,20 @@ def _planned_route(
 ) -> tuple[list[tuple[float, float]] | None, str | None]:
     """Call ``plan_xy_route`` so a monkeypatch still chooses the route.
 
-    The real planner records why the route is missing. A patch that returns
-    None without calling it is labelled ``no_path``.
+    The real planner returns ``(route, reason)`` from ``_search_route``.
+    A patch that returns None is ``no_path``, because the public function
+    does not carry a reason.
     """
-    generation = _plan_failure[0]
+    if plan_xy_route is _PLAN_XY_ROUTE:
+        found, reason = _search_route(start, goal, obstacles, radius_m)
+        if found is not None and reason is None:
+            return found, None
+        if isinstance(reason, str) and reason in _ROUTE_MISS_REASONS:
+            return None, reason
+        return None, "no_path"
     route = plan_xy_route(start, goal, obstacles, radius_m)
     if route is not None:
         return route, None
-    if _plan_failure[0] == generation:
-        return None, "no_path"
-    reason = _plan_failure[1]
-    if isinstance(reason, str) and reason in _ROUTE_MISS_REASONS:
-        return None, reason
     return None, "no_path"
 
 
@@ -425,18 +404,75 @@ def _rejected_candidate(candidate: tuple[float, float, float], reason: str) -> d
     return {"goal": [candidate[0], candidate[1], candidate[2]], "reason": reason}
 
 
+def _choose_stand_off_route(
+    start: tuple[float, float],
+    candidates: list[tuple[float, float, float]],
+    obstacles: list[tuple[float, float, float, float]],
+    radius_m: float,
+    step_m: float,
+) -> tuple[list[tuple[float, float]] | None, tuple[float, float, float] | None, list[dict[str, Any]]]:
+    """Shortest stand-off route among ``candidates``, plus every skipped pose."""
+    ranked = [
+        (math.hypot(cand_x - start[0], cand_y - start[1]), (cand_x, cand_y, cand_yaw))
+        for cand_x, cand_y, cand_yaw in candidates
+    ]
+    ranked.sort(key=lambda item: item[0])
+
+    best_length: float | None = None
+    best_route: list[tuple[float, float]] | None = None
+    best_candidate: tuple[float, float, float] | None = None
+    rejected: list[dict[str, Any]] = []
+    for index, (straight, candidate) in enumerate(ranked):
+        # Straight distance is a lower bound on path length.
+        if best_length is not None and straight + 1e-9 >= best_length:
+            break
+        cand_x, cand_y, _cand_yaw = candidate
+        if disk_blocked(cand_x, cand_y, obstacles, radius_m):
+            rejected.append(_rejected_candidate(candidate, "candidate_blocked"))
+            continue
+        if straight > MAX_GOAL_DISTANCE_M:
+            rejected.append(_rejected_candidate(candidate, "goal_too_far"))
+            for _later_straight, later in ranked[index + 1 :]:
+                later_x, later_y, _later_yaw = later
+                if disk_blocked(later_x, later_y, obstacles, radius_m):
+                    rejected.append(_rejected_candidate(later, "candidate_blocked"))
+                else:
+                    rejected.append(_rejected_candidate(later, "goal_too_far"))
+            break
+        route, failure = _planned_route(start, (cand_x, cand_y), obstacles, radius_m)
+        if route is None:
+            rejected.append(_rejected_candidate(candidate, failure or "no_path"))
+            continue
+        # Gate again before this route can be driven. A too-long or too-complex
+        # candidate is skipped even if a caller injected it.
+        reason, length, _split = _execution_gate(start, route, step_m)
+        if reason is not None:
+            rejected.append(_rejected_candidate(candidate, reason))
+            continue
+        if best_length is None or length < best_length:
+            best_length = length
+            best_route = route
+            best_candidate = candidate
+    return best_route, best_candidate, rejected
+
+
 def _stand_off_failure(rejected: list[dict[str, Any]]) -> str:
     """One reason when every stand-off candidate was skipped.
 
     ``grid_too_large`` wins if any candidate could not build a grid.
-    ``path_too_long`` is used only when every candidate failed that way, so a
-    mix of blocked and over-long poses stays ``no_stand_off``.
+    ``path_too_long``, ``path_too_complex`` or ``goal_too_far`` is used only
+    when every candidate failed that same way. A mix of those, or of blocked
+    and over-long poses, stays ``no_stand_off``.
     """
     reasons = [item.get("reason") for item in rejected]
     if "grid_too_large" in reasons:
         return "grid_too_large"
     if reasons and all(reason == "path_too_long" for reason in reasons):
         return "path_too_long"
+    if reasons and all(reason == "path_too_complex" for reason in reasons):
+        return "path_too_complex"
+    if reasons and all(reason == "goal_too_far" for reason in reasons):
+        return "goal_too_far"
     return "no_stand_off"
 
 
@@ -592,6 +628,8 @@ def _footprint(env: Any, footprint_radius_m: float | None = None) -> float:
     if footprint_radius_m is not None:
         raw = footprint_radius_m
     elif hasattr(env, "footprint_radius_m"):
+        # Not every caller is ``MockDualArmEnv``. A body without this mock field
+        # still navigates at the default radius; an explicit argument wins.
         raw = env.footprint_radius_m
     else:
         raw = DEFAULT_FOOTPRINT_RADIUS_M
@@ -635,13 +673,16 @@ def _stand_off_candidates(
     radius_m: float,
     stand_off_m: float,
     start: tuple[float, float] | None = None,
+    *,
+    apply_cap: bool = True,
 ) -> list[tuple[float, float, float]]:
     """Points one footprint plus ``stand_off_m`` outside the box, facing its centre.
 
     ``start``, when given, keeps the sample on each face nearest that point so
     a long face cannot drop the closest stand-off. Four faces together stay
-    within ``MAX_STAND_OFF_CANDIDATES``. A face that already fits is unchanged,
-    including a 0.4 m box sampled every 0.25 m.
+    within ``MAX_STAND_OFF_CANDIDATES`` when ``apply_cap`` is true. A face that
+    already fits is unchanged, including a 0.4 m box sampled every 0.25 m.
+    ``apply_cap=False`` keeps every 0.25 m sample.
     """
     lo, hi = box.bounds_mm()
     xmin, ymin = float(lo[0]) / 1000.0, float(lo[1]) / 1000.0
@@ -649,7 +690,7 @@ def _stand_off_candidates(
     centre_x = (xmin + xmax) / 2.0
     centre_y = (ymin + ymax) / 2.0
     clear = radius_m + stand_off_m
-    per_face = MAX_STAND_OFF_CANDIDATES // 4
+    per_face = MAX_STAND_OFF_CANDIDATES // 4 if apply_cap else 0
     anchor_x = None if start is None else float(start[0])
     anchor_y = None if start is None else float(start[1])
     candidates: list[tuple[float, float, float]] = []
