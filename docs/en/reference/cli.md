@@ -14,7 +14,7 @@ jiuwensymbiosis-run --config configs/piper/piper.yaml   --query "把瓶子放到
 | Option | Effect |
 |---|---|
 | `--robot` | Override the config's `adapter:` field (piper / so101 / cruzr) |
-| `--mock` | Piper-only in-memory dry run (`MockArmEnv` + offline model); other robots still open a real session (see below); implies `--stepagent` |
+| `--mock` | Piper-only in-memory dry run (`MockArmEnv` + offline model); other robots still go through a real session (see below); implies `--stepagent` |
 | `--stepagent` | Force per-step LLM (single-step debugging); default is `fastagent` (compile once, no per-step LLM) |
 | `--voice` / `--voice-text` / `--voice-audio-file` / `--voice-once` / `--no-wake` / `--tts` / `--asr-device` | Voice mode |
 | `--no-skill` | Disable skill knowledge; fastagent composes actions directly |

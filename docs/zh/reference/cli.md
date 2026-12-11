@@ -14,7 +14,7 @@ jiuwensymbiosis-run --config configs/piper/piper.yaml   --query "把瓶子放到
 | 选项 | 作用 |
 |---|---|
 | `--robot` | 覆盖 config 的 `adapter:` 字段（piper / so101 / cruzr） |
-| `--mock` | 仅 Piper 内存干跑：`MockArmEnv` + 离线模型；其他本体见下；隐含 `--stepagent` |
+| `--mock` | 仅 Piper 内存干跑：`MockArmEnv` + 离线模型；其他本体仍走真实 session（见下）；隐含 `--stepagent` |
 | `--stepagent` | 强制逐 step LLM（单步调试）；默认 `fastagent`（编译一次、无逐 step LLM） |
 | `--voice` / `--voice-text` / `--voice-audio-file` / `--voice-once` / `--no-wake` / `--tts` / `--asr-device` | 语音模式 |
 | `--no-skill` | 关闭技能知识；fastagent 直接组合动作 |
