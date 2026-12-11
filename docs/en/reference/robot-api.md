@@ -133,7 +133,7 @@ these return explicit `simulation_ground_truth` snapshots and are not marker cap
 or sensor substitutes. The test double `tests.mocks.mock_api.MockSceneTruthApi` pairs with a scene
 that exposes `objects`, and that double is tests-only. The packaged outcome mock
 `jiuwensymbiosis.testing.outcome_session` ships with the package; with `with_truth=True` it provides
-the same three `simulation.truth` actions. The production robot CLI `--mock` builds a bare `MockArmEnv()` with no scene
+the same three `simulation.truth` actions. The production jiuwensymbiosis robot CLI `--mock` (Piper only) builds a bare `MockArmEnv()` with no scene
 and no truth entry. `navigate_to_pose` and `navigate_to_entity` are additional
 `motion.goal` contracts. This layer provides shared contracts/algorithms; production
 Genesis bindings follow separately. The detector factory forwards `required_backend`,

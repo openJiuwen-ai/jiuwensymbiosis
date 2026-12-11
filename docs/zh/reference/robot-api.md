@@ -124,7 +124,7 @@ ID/时间不能证明缓冲帧新鲜。目标关联额外消费与采集对齐�
 `simulation.truth` 门控 `sim_list_entities`、`sim_get_robot_state`、`sim_get_entity_state`，
 返回明确标注 `simulation_ground_truth` 的快照，不是 marker 能力或传感替代品。
 测试替身 `tests.mocks.mock_api.MockSceneTruthApi` 只在测试里与暴露了 `objects` 的场景配对。
-随包的 outcome mock `jiuwensymbiosis.testing.outcome_session` 会随安装包分发，`with_truth=True` 时提供同样三条 `simulation.truth` 动作。
+outcome mock `jiuwensymbiosis.testing.outcome_session` 随安装包分发，`with_truth=True` 时提供同样三条 `simulation.truth` 动作。
 生产 `--mock` 构造的 `MockArmEnv()` 不带场景，也没有真值入口。
 `navigate_to_pose`、`navigate_to_entity` 是另外两项 `motion.goal` 契约。
 本层提供共享契约/算法，Genesis 生产绑定后续接入。检测器工厂会转发 `required_backend`，
