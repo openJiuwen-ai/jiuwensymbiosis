@@ -14,7 +14,7 @@ jiuwensymbiosis-run --config configs/piper/piper.yaml   --query "把瓶子放到
 | Option | Effect |
 |---|---|
 | `--robot` | Override the config's `adapter:` field (piper / so101 / cruzr) |
-| `--mock` | In-memory dry run for Piper only (MockArmEnv + offline model); implies `--stepagent` |
+| `--mock` | Piper-only in-memory dry run (`MockArmEnv` + offline model); other robots still go through a real session (see below); implies `--stepagent` |
 | `--stepagent` | Force per-step LLM (single-step debugging); default is `fastagent` (compile once, no per-step LLM) |
 | `--voice` / `--voice-text` / `--voice-audio-file` / `--voice-once` / `--no-wake` / `--tts` / `--asr-device` | Voice mode |
 | `--no-skill` | Disable skill knowledge; fastagent composes actions directly |
@@ -23,7 +23,7 @@ jiuwensymbiosis-run --config configs/piper/piper.yaml   --query "把瓶子放到
 | `--server-url` / `--model` / `--api-key` | Override LLM endpoint/model/key |
 | `--max-iter` / `--workspace` / `--debug` | Iteration cap, workspace, log level |
 
-`--mock` uses an offline model and a Mock environment; `--control-hz`/`--servo-step-mm` tune the fastagent real-time servo.
+On Piper, `jiuwensymbiosis-run --mock` uses `MockArmEnv` plus an offline model. Other robots still go through a real session (resource admission and connect), and the model remains the offline mock. `--control-hz`/`--servo-step-mm` tune the fastagent real-time servo.
 
 See the [complete agent configuration](agent-config.md) for fields and shared defaults. Fastagent uses skills by default; `--no-skill` selects action composition and keeps the action dispatcher available.
 The CLI builds `ModelSpec` from the top-level `model:` block and explicit LLM arguments; Python callers must supply `model_spec`.
@@ -113,6 +113,58 @@ Gates, in order: `load`, `contract_consistency`, `reparse`, `capability_gate`, `
 **Capabilities.** Declared frontmatter `capabilities` are an independent requires-any gate, with or without a workflow: the robot must have at least one of them. Empty declared capabilities fit every robot. A workflow does not replace that set. It adds an all-of gate on the capabilities of the actions it calls: every one of those capabilities must be on the robot, and a failure lists the missing ones. `track_detect` adds `motion.servo` and `vision.detection` to that all-of set, and is unavailable when the robot has `vision.eye_to_hand`. Eye-to-hand can only use `track_grasp`. `track_grasp` adds `motion.servo`, `vision.detection`, and `vision.eye_to_hand`, and requires any of `grasp.parallel` or `grasp.suction`. The capability gate is a necessary condition: passing caps do not mean the skill can run. Servo binding (`get_pose` plus a servo sink) and the tracking switch cannot be inferred from capabilities; the runner applies both on top of the same capability rule. An empty frontmatter list does not admit `close_gripper` on a robot that only has `vision.detection`. A workflow that merely overlaps the robot does not admit a skill whose declared capabilities are absent. Both rules must pass. Omitting `--capabilities` applies no robot filter.
 
 **`--json`.** Stdout is one JSON object, `{"ok": true|false, "checks": [{"name", "ok", "detail"}, ...]}`, in the gate order above. Usage errors are text on stderr and are not that object. Without `--json`, stdout is `PASS` or `FAIL` plus one line per gate.
+
+## Outcome checks (jiuwensymbiosis-outcome / jiuwensymbiosis-eval)
+
+```bash
+jiuwensymbiosis-outcome --checks checks.yaml --mock [--run-result run.json] [--json]
+jiuwensymbiosis-eval --suite suite.yaml [--json]
+```
+
+These two commands judge an **in-memory MockArm session**. They are not a live-robot path. `--mock` is required on `jiuwensymbiosis-outcome` (a `--live` flag is rejected as usage). Eval builds a connected mock env for every case. The session builder ships in `jiuwensymbiosis.testing.outcome_session`; if that helper cannot be imported, the process exits `1` with a readable error (no traceback).
+
+### jiuwensymbiosis-outcome
+
+`--checks` is a YAML or JSON file (`.json` is parsed as JSON; anything else as YAML). The document may be one spec mapping, a non-empty list of specs, or a wrapper `{"checks": <spec or list>}`. A wrapper may include `name` only when the inner value is a mapping; `name` wrapping a list is a usage error — put `name` on each spec. Extra keys next to `checks` (including typos such as `require_token` or `sequence_okk`) are a usage error. `checks` together with `require_tokens`, `forbid_tokens`, `sequence_ok`, or `entity` is also a usage error: those fields are not accepted and then ignored.
+
+| Field | Meaning |
+|---|---|
+| `name` | Optional label prefixed on report lines. |
+| `require_tokens` | List of self-state tokens that must be known true (`payload.held`, `payload.clear`, `payload.stowed`, `body.home`). Missing or unknown is a failed check. Duplicate names in the list are a usage error. |
+| `forbid_tokens` | Tokens that must be known absent. Presence fails. Unknown also fails: an empty observation is not evidence of absence. Only tokens that another token excludes can be forbidden (the payload set). `forbid_tokens: [body.home]` is a usage error because nothing can prove it absent. |
+| `sequence_ok` | Default `true` when the key is present. Applied only when `--run-result` is given; without a run result the check is skipped and listed under `skipped`, not `passed`. |
+| `entity` | One mapping or a list. Requires capability `simulation.truth` on **both** env and api. Existence-only checks need `sim_list_entities`; pose checks also need `sim_get_entity_state`. |
+
+Entity fields:
+
+| Field | Meaning |
+|---|---|
+| `name` / `kind` | At least one is required. Listing paginates with `next_offset` (page size 20, at most 64 pages / 1280 rows) and passes the list `snapshot_id` to `sim_get_entity_state`. Later pages must reuse that snapshot, not skip offsets, and not repeat `entity_id`. Exceeding the page cap is a failed check (exit `2`), not usage. |
+| `exists` | Default `true`. |
+| `z_min_mm` / `z_max_mm` | Inclusive height band of the geometric center, millimetres. |
+| `center_mm` (alias `center`) | Expected geometric center `[x, y, z]` in millimetres. Must be finite. Do not set both `center_mm` and `center`. |
+| `tolerance_mm` | Allowed distance from `center_mm`. Default `5` when a center is set. Must be positive. Requires `center_mm`. Pose constraints require `exists: true`. |
+
+Pose checks read `center_m` (metres) or a fake `center_mm`. Missing `center_m` fails the check; authored `position_m` is not used as a stand-in. NaN, Inf, or non-numeric truth centers fail the check (exit `2`); they are not usage errors. A malformed spec (empty mapping, unknown fields, illegal or duplicate tokens, both `center` aliases, non-finite `center_mm` in the file) is usage and exits `1`. The session env must already be connected; the packaged mock connects the env when it builds the session.
+
+`--run-result` takes a path to a JSON file. Put the `run_sequence` object in that file; do not inline the object on the command line. The file's object is at least `{ok: bool}`. `--json` prints `OutcomeReport` `{ok, failed, passed, skipped}` on stdout (logs on stderr) even when the spec fails.
+
+The mock truth scene is one object named `block` whose geometric center is 20 mm above the table (40 mm cube).
+
+Exit codes: `0` the spec holds, `2` the judgment failed, `1` usage (bad spec, missing `--mock`, `--live`, missing file, packaged mock unavailable), `3` an unexpected internal error. `--help` exits `0`.
+
+### jiuwensymbiosis-eval
+
+`--suite` is a YAML or JSON list of cases, or `{"cases": [...]}`. Each case:
+
+| Field | Meaning |
+|---|---|
+| `name` | Required, non-empty. |
+| `checks` | Same spec as `--checks` (required). |
+| `setup.gripper` | Optional `held` or `clear`. |
+| `sequence` | Optional action list run with `parse_sequence` / `run_sequence` (no model, recovery off). |
+
+`--json` prints `EvalReport` `{ok, passed, failed, cases}` where each case is `{name, ok, failed, passed}`. A case that raises while its mock session is built, set up, run, or judged is a failure of that case; the rest of the suite still runs and the process exits `2`. A malformed suite or check spec is a usage error at suite load (exit `1`); no case runs. Import failure of the packaged mock is still exit `1` for the whole command. Unexpected internal errors exit `3`.
 
 ## jiuwensymbiosis-memory
 

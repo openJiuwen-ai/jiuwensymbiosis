@@ -86,6 +86,10 @@ jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--speci
 #   --special-ops value is a usage error.
 #   --json prints {"ok", "checks"} on stdout; usage errors go to stderr.
 
+# Declarative outcome checks — in-memory MockArm only (packaged jiuwensymbiosis.testing helper)
+jiuwensymbiosis-outcome --checks checks.yaml --mock [--run-result run.json] [--json]
+jiuwensymbiosis-eval --suite suite.yaml [--json]
+
 # Run the existing workbench through the unified GUI launcher
 jiuwensymbiosis-gui --list-guis
 jiuwensymbiosis-gui --gui workbench --config configs/piper/piper.yaml
@@ -342,7 +346,9 @@ Spatial evidence CLI: `jiuwensymbiosis-memory --help` (scripts/spatial). Run `py
 ```
 jiuwensymbiosis/          # Main package
   agent/                  # RobotSession, build_robot_agent, RobotAgentConfig, ModelSpec,
-                          #   mock_model.py (build_mock_model, --mock)
+                          #   mock_model.py (build_mock_model, --mock),
+                          #   outcome.py (declarative checks + jiuwensymbiosis-outcome),
+                          #   eval_suite.py (mock eval cases + jiuwensymbiosis-eval)
     fast/                 # Two-tier planner (plan_task), sequence validator, runner, skill registry
   api/                    # BaseRobotApi, actions.py (shared ActionSpec vocabulary),
                           #   decorators.py (ActionSpec + ToolMeta), @implements,
@@ -379,6 +385,8 @@ jiuwensymbiosis/          # Main package
                           #   (api/ promises them, perception/ + motion/ build them) and imports
                           #   nothing, so neither side depends on the other. Keep it dependency-free.
   introspect.py           # Machine-readable actions / skills / state views (the CLI's backend)
+  testing/                # Packaged helpers the installed CLI can import without tests/
+    outcome_session.py    # In-memory MockArm session for --mock / eval
   utils/                  # proxy hygiene (proxy.py), centralised logging (logging.py), geometry
 jiuwensymbiosis_gui/      # GUI launcher, plugin contract, and existing workbench
   __main__.py / launcher.py / plugin.py / startup.py

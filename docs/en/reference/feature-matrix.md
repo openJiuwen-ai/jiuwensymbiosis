@@ -94,10 +94,12 @@ Capability axes are **orthogonal and freely combinable**: motion (cartesian/join
 | `speech.tts` | Vocabulary marker; voice front end provides TTS separately | — (no built-in robot action) | — | — | — | — |
 | `simulation.truth` | Explicit simulator snapshot contracts | `sim_list_entities`, `sim_get_robot_state`, `sim_get_entity_state` | ◐¹ | — | — | — |
 
-¹ MockArm only, and tests only. `MockSceneTruthApi` (`tests.mocks.mock_api`) pairs with
+¹ MockArm only. `MockSceneTruthApi` (`tests.mocks.mock_api`) is tests-only and pairs with
 `MockArmEnv` when the scene exposes `objects` (for example `tests.mocks.mock_scene.MockScene`).
-It is not part of the installed package. Production `--mock` constructs a bare `MockArmEnv()`
-and has no ground-truth entry.
+That test double is not part of the installed package. The packaged outcome mock
+(`jiuwensymbiosis.testing.outcome_session`) does ship, and `build_outcome_mock_session(with_truth=True)`
+exposes `simulation.truth` for `sim_list_entities`, `sim_get_robot_state`, and `sim_get_entity_state`.
+Production `--mock` that builds a bare `MockArmEnv()` with no scene still has no ground-truth entry.
 
 The new target and navigation actions are contracts/shared algorithms awaiting production
 bindings; the existing body marks do not claim support for them. See
@@ -124,8 +126,9 @@ On the real-time path, a tick does not call `env.servo_to_flange` when there is 
 pose is already inside tolerance (including settle and reached), or the target has been lost.
 Warm-up (`progress_pose is None`) only skips the progress budget; if a target is already present
 and the error is still outside tolerance, that tick still dispatches and counts as one step.
-Neither value is wall-clock time or a ServoController tick count. The three actions are the
-tests-only `MockSceneTruthApi` noted above; Piper, SO-101, and Cruzr do not provide this capability.
+Neither value is wall-clock time or a ServoController tick count. The three actions are available
+from the tests-only `MockSceneTruthApi` noted above, and from the packaged outcome mock
+(`jiuwensymbiosis.testing.outcome_session`) when `with_truth=True`. Piper, SO-101, and Cruzr do not provide this capability.
 
 ## 4. Execution and tool strategy matrix
 
@@ -194,6 +197,7 @@ Built-in skills include `visual_pick`, `visual_place`, and `transport`. See the 
 | Hand-eye calibration | ◐ | `pip install -e ".[calib,piper]"` or `.[calib,so101]` |
 | Actions/skills/state introspection | ✅ | `jiuwensymbiosis-actions` / `-skills` / `-state` |
 | Skill canary | ✅ | `jiuwensymbiosis-canary` |
+| Declarative outcome checks | ✅ | Packaged mock only: `jiuwensymbiosis-outcome --checks FILE --mock` judges `require_tokens` / `forbid_tokens` / optional `entity` pose / optional `sequence_ok`. `jiuwensymbiosis-eval --suite FILE` runs named mock cases (`setup.gripper`, optional `sequence`). Unknown `forbid_tokens` fail; entity lists paginate and do not fall back from `position_m`. Exit `0` / `2` (judgment) / `1` (usage, including a missing packaged mock). Not a live-robot judge. |
 | Trace replay | ✅ | `jiuwensymbiosis-replay` |
 | Core tests | ✅ | `pip install -e ".[dev]"`; `make test-core` |
 | GUI tests | ◐ | `pip install -e ".[dev,gui]"`; `make test-gui` |
