@@ -23,7 +23,7 @@ jiuwensymbiosis-run --config configs/piper/piper.yaml   --query "把瓶子放到
 | `--server-url` / `--model` / `--api-key` | Override LLM endpoint/model/key |
 | `--max-iter` / `--workspace` / `--debug` | Iteration cap, workspace, log level |
 
-`--mock` uses an offline model and a Mock environment; `--control-hz`/`--servo-step-mm` tune the fastagent real-time servo.
+On Piper, `jiuwensymbiosis-run --mock` uses MockArmEnv plus an offline model, while other robots still go through a real session (resource admission and connect) and the model remains the offline mock; `--control-hz`/`--servo-step-mm` tune the fastagent real-time servo.
 
 See the [complete agent configuration](agent-config.md) for fields and shared defaults. Fastagent uses skills by default; `--no-skill` selects action composition and keeps the action dispatcher available.
 The CLI builds `ModelSpec` from the top-level `model:` block and explicit LLM arguments; Python callers must supply `model_spec`.
