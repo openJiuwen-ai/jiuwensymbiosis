@@ -125,7 +125,7 @@ ID/时间不能证明缓冲帧新鲜。目标关联额外消费与采集对齐�
 返回明确标注 `simulation_ground_truth` 的快照，不是 marker 能力或传感替代品。
 测试替身 `tests.mocks.mock_api.MockSceneTruthApi` 只在测试里与暴露了 `objects` 的场景配对。
 outcome mock `jiuwensymbiosis.testing.outcome_session` 随安装包分发，`with_truth=True` 时提供同样三条 `simulation.truth` 动作。
-生产 `--mock` 构造的 `MockArmEnv()` 不带场景，也没有真值入口。
+`jiuwensymbiosis-run --mock`（仅 Piper）走不带场景的裸 `MockArmEnv()` 干跑路径，没有真值入口；其他本体仍走真实 binding。`jiuwensymbiosis-outcome --mock` 在 entity checks 需要时可通过随包 builder 附加 truth。
 `navigate_to_pose`、`navigate_to_entity` 是另外两项 `motion.goal` 契约。
 本层提供共享契约/算法，Genesis 生产绑定后续接入。检测器工厂会转发 `required_backend`，
 但只有调用方显式传值才校验后端一致性。GroundingDINO 接受与框对齐的已解码
