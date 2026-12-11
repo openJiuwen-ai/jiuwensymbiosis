@@ -14,7 +14,7 @@ jiuwensymbiosis-run --config configs/piper/piper.yaml   --query "把瓶子放到
 | 选项 | 作用 |
 |---|---|
 | `--robot` | 覆盖 config 的 `adapter:` 字段（piper / so101 / cruzr） |
-| `--mock` | 仅 Piper 内存干跑：MockArmEnv + 离线模型；隐含 `--stepagent` |
+| `--mock` | 仅 Piper 内存干跑：`MockArmEnv` + 离线模型；其他本体见下；隐含 `--stepagent` |
 | `--stepagent` | 强制逐 step LLM（单步调试）；默认 `fastagent`（编译一次、无逐 step LLM） |
 | `--voice` / `--voice-text` / `--voice-audio-file` / `--voice-once` / `--no-wake` / `--tts` / `--asr-device` | 语音模式 |
 | `--no-skill` | 关闭技能知识；fastagent 直接组合动作 |
@@ -23,7 +23,7 @@ jiuwensymbiosis-run --config configs/piper/piper.yaml   --query "把瓶子放到
 | `--server-url` / `--model` / `--api-key` | 覆盖 LLM 端点/模型/key |
 | `--max-iter` / `--workspace` / `--debug` | 迭代上限、工作区、日志级别 |
 
-Piper 上，`jiuwensymbiosis-run --mock` 用 MockArmEnv 和离线模型，其他本体仍走真实 session（资源准入并 connect），模型仍是离线 mock；`--control-hz`/`--servo-step-mm` 调 fastagent 实时伺服。
+在 Piper 上，`jiuwensymbiosis-run --mock` 用 `MockArmEnv` 和离线模型。其他本体仍走真实 session（资源准入并 connect），模型仍是离线 mock。`--control-hz`/`--servo-step-mm` 调 fastagent 实时伺服。
 
 Agent 字段与默认值见 [全量配置参考](agent-config.md)。fastagent 默认开启技能规划；`--no-skill` 改为直接组合动作，动作分派器始终保留。
 CLI 从顶层 `model:` 和显式 LLM 参数构造 `ModelSpec`；Python 调用者需自行提供 `model_spec`。
