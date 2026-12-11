@@ -40,19 +40,19 @@ EXECUTION_STEP_M = 0.6
 MIN_STAND_OFF_M = 0.1
 MAX_STAND_OFF_M = 2.0
 MAX_GRID_CELLS = 250_000
-# Intervals at the coarse step across `MAX_PATH_LENGTH_M`. `segment_clear`
-# still accepts or rejects on the length. A finer footprint may take a shorter
-# step, but one segment never exceeds this many intervals: the spacing is
-# coarsened instead, and that spacing stays at least as fine as `_SEGMENT_STEP_M`
-# inside the length cap. The default 0.55 m footprint already uses that coarse
-# step, so a max-length segment has exactly this many intervals and its samples
-# do not move.
-_MAX_SEGMENT_SAMPLES = int(math.ceil(MAX_PATH_LENGTH_M / _SEGMENT_STEP_M))
+# Intervals of the finest legal step across `MAX_PATH_LENGTH_M`. `segment_clear`
+# rejects a longer segment before sampling, and `_segment_step` never goes below
+# `_MIN_SEGMENT_STEP_M`, so a fine footprint keeps that step inside the length
+# cap. Clamping a long fine segment down to the coarse step would open a gap
+# wide enough to miss a thin obstacle, so this bound does not widen the step.
+# The default 0.55 m footprint already steps at `_SEGMENT_STEP_M`, which is
+# coarser than this bound, so its samples do not move.
+_MAX_SEGMENT_SAMPLES = int(math.ceil(MAX_PATH_LENGTH_M / _MIN_SEGMENT_STEP_M))
 # Four faces share this cap. A short face keeps every 0.25 m sample, so a
 # 0.4 m box (three points a face) stays unchanged. A long face keeps both
 # endpoints and, when the start is known, the sample nearest the start's
-# projection on that face. If that thinning drops samples and every kept pose
-# fails, `navigate_to_entity` tries the unthinned samples once.
+# projection on that face. If that thinning drops samples and a dropped pose
+# could still be reached, `navigate_to_entity` tries the unthinned samples once.
 MAX_STAND_OFF_CANDIDATES = 64
 # Hard stop for one outer-ring fallback. Nearest-first, not the whole free grid.
 _FALLBACK_LINK_CAP = 8192
@@ -122,21 +122,18 @@ def segment_clear(
 ) -> bool:
     """True when every sample of the disk along the segment stays out of obstacles.
 
-    A segment longer than ``MAX_PATH_LENGTH_M`` is not clear. Spacing starts at
-    ``_segment_step``: at most ``_SEGMENT_STEP_M``, finer for a small footprint,
-    never finer than ``_MIN_SEGMENT_STEP_M``. One segment uses at most
-    ``_MAX_SEGMENT_SAMPLES`` intervals; past that the spacing is coarsened, and
-    inside the length cap that spacing is still at least as fine as
-    ``_SEGMENT_STEP_M``. The length bound is the length itself, so a finer step
-    or this cap still accepts a segment inside the cap. The default 0.55 m
+    A segment longer than ``MAX_PATH_LENGTH_M`` is not clear. Spacing is
+    ``_segment_step`` for the whole segment: at most ``_SEGMENT_STEP_M``, finer
+    for a small footprint, never finer than ``_MIN_SEGMENT_STEP_M``. The length
+    cap is the length itself, so a fine step is not widened to stay under a
+    coarser sample budget. ``_MAX_SEGMENT_SAMPLES`` is how many finest steps fit
+    in that cap; it is not a second, coarser spacing. The default 0.55 m
     footprint already steps at ``_SEGMENT_STEP_M``, so its samples do not move.
     """
     length = math.hypot(goal[0] - start[0], goal[1] - start[1])
     if length > MAX_PATH_LENGTH_M + 1e-9:
         return False
     steps = max(1, int(math.ceil(length / _segment_step(radius_m))))
-    if steps > _MAX_SEGMENT_SAMPLES:
-        steps = _MAX_SEGMENT_SAMPLES
     for index in range(steps + 1):
         scale = index / steps
         x_m = start[0] + (goal[0] - start[0]) * scale
@@ -257,6 +254,101 @@ def navigate_to_pose(
     return _scored(env, plan, goal_x, goal_y, goal_yaw)
 
 
+def _point_key(point: tuple[float, float, float]) -> tuple[float, float]:
+    return (round(float(point[0]), 9), round(float(point[1]), 9))
+
+
+def _keeps_nearest_on_each_edge(
+    capped: list[tuple[float, float, float]],
+    full: list[tuple[float, float, float]],
+    start: tuple[float, float],
+) -> bool:
+    """True when ``capped`` still has the sample closest to ``start`` on each edge.
+
+    The four edges are the minimum and maximum x and y of ``full``. On an
+    axis-aligned edge that sample is the one ``_capped_edge_samples`` keeps for
+    the start's projection, so a dropped sample on the same edge is no closer.
+    """
+    if not full:
+        return True
+    capped_keys = {_point_key(point) for point in capped}
+    south = min(point[1] for point in full)
+    north = max(point[1] for point in full)
+    west = min(point[0] for point in full)
+    east = max(point[0] for point in full)
+    edges = (
+        [point for point in full if abs(point[1] - south) <= 1e-9],
+        [point for point in full if abs(point[1] - north) <= 1e-9],
+        [point for point in full if abs(point[0] - west) <= 1e-9],
+        [point for point in full if abs(point[0] - east) <= 1e-9],
+    )
+    origin_x, origin_y = start
+    for edge in edges:
+        nearest = min(
+            edge,
+            key=lambda point: (math.hypot(point[0] - origin_x, point[1] - origin_y), point[0], point[1]),
+        )
+        if _point_key(nearest) not in capped_keys:
+            return False
+    return True
+
+
+def _uncapped_goal_could_succeed(
+    start: tuple[float, float],
+    full: list[tuple[float, float, float]],
+    obstacles: list[tuple[float, float, float, float]],
+    radius_m: float,
+    step_m: float,
+) -> bool:
+    """True when some unthinned pose can be reached without a grid, or can build one.
+
+    A pose whose grid is over ``MAX_GRID_CELLS`` can still succeed when the
+    straight segment is clear. A pose whose grid fits might succeed by search,
+    so a mix of oversized and still-searchable poses must be retried.
+    """
+    for goal_x, goal_y, _goal_yaw in full:
+        if disk_blocked(goal_x, goal_y, obstacles, radius_m):
+            continue
+        straight = math.hypot(goal_x - start[0], goal_y - start[1])
+        if straight > MAX_GOAL_DISTANCE_M:
+            continue
+        goal = (goal_x, goal_y)
+        if not _grid_exceeds_cap(start, goal, obstacles, radius_m):
+            return True
+        route: list[tuple[float, float]] = [] if straight <= 1e-9 else [goal]
+        if route and not segment_clear(start, goal, obstacles, radius_m):
+            continue
+        reason, _length, _split = _execution_gate(start, route, step_m)
+        if reason is None:
+            return True
+    return False
+
+
+def _uncapped_retry_could_reach(
+    start: tuple[float, float],
+    capped: list[tuple[float, float, float]],
+    full: list[tuple[float, float, float]],
+    rejected: list[dict[str, Any]],
+    obstacles: list[tuple[float, float, float, float]],
+    radius_m: float,
+    step_m: float,
+) -> bool:
+    """Whether trying the unthinned stand-offs could still find a reachable pose.
+
+    Every kept pose being ``goal_too_far`` is final when each edge already kept
+    its nearest sample: nothing dropped on that edge is closer. Every kept pose
+    being ``grid_too_large`` is final only when no unthinned pose can succeed
+    either. Any other failure, including some oversized grids beside poses that
+    might still work, gets one unthinned pass.
+    """
+    reasons = [item.get("reason") for item in rejected]
+    if reasons and all(reason == "goal_too_far" for reason in reasons):
+        return not _keeps_nearest_on_each_edge(capped, full, start)
+    if reasons and all(reason == "grid_too_large" for reason in reasons):
+        return _uncapped_goal_could_succeed(start, full, obstacles, radius_m, step_m)
+    return True
+
+
 def navigate_to_entity(
     env: Any, entity_id: str, stand_off_m: float = 0.4, *, footprint_radius_m: float | None = None
 ) -> dict[str, Any]:
@@ -318,11 +410,13 @@ def navigate_to_entity(
     step_m, _max_turn = _command_limits(env)
     capped = _stand_off_candidates(chosen, radius_m, stand_off, start=start)
     best_route, best_candidate, rejected = _choose_stand_off_route(start, capped, obstacles, radius_m, step_m)
-    # Thinning a long face can skip a narrow free window. When the cap actually
-    # dropped samples and every kept pose failed, try the unthinned set once.
+    # A thinned face can skip a narrow free window. Re-evaluate the unthinned
+    # poses only when one of them could still be reached.
     if best_candidate is None or best_route is None:
         full = _stand_off_candidates(chosen, radius_m, stand_off, start=start, apply_cap=False)
-        if len(full) > len(capped):
+        if len(full) > len(capped) and _uncapped_retry_could_reach(
+            start, capped, full, rejected, obstacles, radius_m, step_m
+        ):
             best_route, best_candidate, rejected = _choose_stand_off_route(start, full, obstacles, radius_m, step_m)
     if best_candidate is None or best_route is None:
         reason = _stand_off_failure(rejected)
@@ -840,12 +934,13 @@ def _split_steps(
     return split
 
 
-def _build_grid(
+def _grid_layout(
     start: tuple[float, float],
     goal: tuple[float, float],
     obstacles: list[tuple[float, float, float, float]],
     radius_m: float,
-) -> tuple[float, float, float, dict[tuple[int, int], tuple[float, float]]] | None:
+) -> tuple[float, float, int, int]:
+    """Origin and cell counts for the grid around ``start``, ``goal`` and ``obstacles``."""
     xs = [start[0], goal[0]]
     ys = [start[1], goal[1]]
     for xmin, ymin, xmax, ymax in obstacles:
@@ -856,12 +951,33 @@ def _build_grid(
     origin_y = min(ys) - pad
     width = max(xs) + pad - origin_x
     height = max(ys) + pad - origin_y
-    resolution = GRID_RESOLUTION_M
-    columns = int(math.ceil(width / resolution)) + 1
-    rows = int(math.ceil(height / resolution)) + 1
+    columns = int(math.ceil(width / GRID_RESOLUTION_M)) + 1
+    rows = int(math.ceil(height / GRID_RESOLUTION_M)) + 1
+    return origin_x, origin_y, columns, rows
+
+
+def _grid_exceeds_cap(
+    start: tuple[float, float],
+    goal: tuple[float, float],
+    obstacles: list[tuple[float, float, float, float]],
+    radius_m: float,
+) -> bool:
+    """True when ``_build_grid`` would refuse this span for ``MAX_GRID_CELLS``."""
+    _origin_x, _origin_y, columns, rows = _grid_layout(start, goal, obstacles, radius_m)
+    return columns * rows > MAX_GRID_CELLS
+
+
+def _build_grid(
+    start: tuple[float, float],
+    goal: tuple[float, float],
+    obstacles: list[tuple[float, float, float, float]],
+    radius_m: float,
+) -> tuple[float, float, float, dict[tuple[int, int], tuple[float, float]]] | None:
+    origin_x, origin_y, columns, rows = _grid_layout(start, goal, obstacles, radius_m)
     if columns * rows > MAX_GRID_CELLS:
         logger.debug("mock goal nav grid is too large (%s x %s)", columns, rows)
         return None
+    resolution = GRID_RESOLUTION_M
     free: dict[tuple[int, int], tuple[float, float]] = {}
     for column in range(columns):
         for row in range(rows):
