@@ -355,6 +355,7 @@ jiuwensymbiosis/          # Main package
   spatial/                # Immutable survey evidence, offline reconstruction and inspection
   perception/             # Body-agnostic vision: frame, calibration, object_geometry, scene3d
   motion/                 # Body-agnostic motion: base_goal, approach, diff_drive, dual_arm, lift
+                          #   (mock-only goal nav is tests/mocks/mock_goal_nav.py, not here)
   simulators/             # Genesis/Nyx simulator: assets index, scene runtime + worker,
                           #   material repair/baking (rules declared per root in assets.yaml), occupancy export,
                           #   generic robot-model preparation and loaded-collision admission
@@ -388,7 +389,7 @@ templates/xxx_adapter/    # Adapter skeleton for new hardware
 tests/
   unit_tests/             # Core/domain tests; mirrors jiuwensymbiosis package structure
   gui/                    # Launcher and workbench GUI tests (requires .[gui] for page collection)
-  mocks/                  # API, dual-arm, detector and scene test doubles
+  mocks/                  # API, dual-arm, detector, scene doubles; mock_goal_nav (not production motion/)
   integration/            # Hardware/GPU-dependent tests
 scripts/spatial/             # Capture, replay and inspect survey evidence
 tests/unit_tests/spatial_memory/  # Evidence, reconstruction and capture contracts

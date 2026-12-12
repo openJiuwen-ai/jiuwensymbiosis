@@ -61,7 +61,8 @@ jiuwensymbiosis/calibration/adapters/<name>.py
 声明 `manipulation.access` 即声明本体有真实开合机构（门、抽屉或盖），必须覆盖泛型默认。`defaults.open_access` / `defaults.close_access` 是 fail-closed（`ok=False`，`reason="no mechanism"`），不会打开任何东西，也不是一行转发就算实现。测试用的内存闩在 Mock 上，不在 `api/defaults.py`。
 
 新增 RGB-D、导航、仿真契约不会自动为旧适配器提供实现，绑定前提见
-[目标定位与接近](robot-api.md#rgb-d-目标定位与接近)。
+[目标定位与接近](robot-api.md#rgb-d-目标定位与接近) 与
+[目标导航](robot-api.md#目标导航)。
 
 Env 手动声明硬件能力；Api 的能力**反推自它实现的动作的 spec**（加上声明的 marker 能力类属性）；有效工具能力为二者交集。Env 可声明无对应动作的标记能力，Api 有而 Env 无的能力不会生成工具。`MockSuctionEnv` 是 **仅测试用** 的吸盘本体（在 `tests/mocks/`）：与 `MockArmEnv` 一样有五项能力轴，但在 `grasp.*` 中只声明 `grasp.suction`（不声明 `grasp.parallel`）。需与 `MockSuctionApi` / `make_suction_session` 配对；不从安装包导出，`--mock` 仍构造 `MockArmEnv`。Piper、SO-101、Cruzr 仍不实现吸盘。Tutorial 的 SCARA + 吸盘仍是教学实现。
 

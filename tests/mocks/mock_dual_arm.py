@@ -4,12 +4,14 @@
 """A second dual-arm mobile body, assembled from framework mixins only.
 
 Nothing here imports an adapter. The body declares its capabilities and supplies
-the three genuinely body-specific pieces — a calibrated frame, a detector, and the
-dual-arm/lifter actuation — then inherits everything else: 3-D scene sensing from
-the shared 3-D sensing and the search sweep, face-normal squaring and approach
-convergence from ``Approach``. A plan written for one dual-arm body running
-here unchanged is what makes those layers body-agnostic in fact, not just in
-intent.
+four genuinely body-specific pieces — a calibrated frame, a detector, the
+dual-arm/lifter actuation, and goal navigation around its own boxes — then
+inherits everything else: 3-D scene sensing from the shared 3-D sensing and the
+search sweep, face-normal squaring and approach convergence from ``Approach``.
+Goal navigation is ``navigate_to_pose`` / ``navigate_to_entity`` in
+``tests.mocks.mock_goal_nav``, not a production ``motion/`` planner. A plan
+written for one dual-arm body running here unchanged is what makes those layers
+body-agnostic in fact, not just in intent.
 
 The world is a set of axis-aligned boxes plus a base pose; the camera is a
 forward-looking, down-pitched RGBD rendered by ray-casting those boxes. So the
@@ -37,6 +39,8 @@ from jiuwensymbiosis.api.actions import (
     LOCATE_FOR_GRASP,
     LOCATE_FOR_PLACE,
     NAVIGATE_RELATIVE,
+    NAVIGATE_TO_ENTITY,
+    NAVIGATE_TO_POSE,
     ROTATE_BASE,
     SEARCH_TARGET,
     SET_LIFT_POSE,
@@ -44,6 +48,7 @@ from jiuwensymbiosis.api.actions import (
     implements,
 )
 from jiuwensymbiosis.api.base import BaseRobotApi
+from jiuwensymbiosis.contracts import NavigationResult
 from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
 from jiuwensymbiosis.perception.frame import CameraFrame
 from jiuwensymbiosis.utils.geometry import make_transform
@@ -56,12 +61,21 @@ _GRASP_REACH_MM = 700.0
 
 @dataclass
 class WorldBox:
-    """One axis-aligned box in the world frame (mm)."""
+    """One axis-aligned box in the world frame (mm).
+
+    ``entity_id`` is the stable identifier ``navigate_to_entity`` accepts. It
+    defaults to ``name`` and is not a case-insensitive alias of the display name.
+    """
 
     name: str
     center_mm: tuple[float, float, float]
     size_mm: tuple[float, float, float]
     color: tuple[int, int, int] = (200, 200, 195)
+    entity_id: str = ""
+
+    def __post_init__(self) -> None:
+        ident = str(self.entity_id).strip()
+        self.entity_id = ident or self.name
 
     def bounds_mm(self) -> tuple[np.ndarray, np.ndarray]:
         c = np.asarray(self.center_mm, dtype=np.float64)
@@ -84,6 +98,8 @@ class MockDualArmEnv(BaseRobotEnv):
 
     Positions are millimetres throughout; only the base-motion verbs speak metres,
     which is the framework's convention (detections mm, base moves m).
+    ``footprint_radius_m`` is a mock-scene field (default 0.55 m, same as
+    ``TargetApproachTuning.body_radius_m``), not a ``BaseRobotEnv`` contract.
     """
 
     capabilities = frozenset(
@@ -111,8 +127,17 @@ class MockDualArmEnv(BaseRobotEnv):
         focal_px: float = 200.0,
         camera_height_mm: float = 800.0,
         camera_pitch_rad: float = 0.5,
+        footprint_radius_m: float = 0.55,
     ) -> None:
+        if (
+            isinstance(footprint_radius_m, bool)
+            or not isinstance(footprint_radius_m, (int, float))
+            or not math.isfinite(footprint_radius_m)
+            or float(footprint_radius_m) <= 0.0
+        ):
+            raise ValueError("footprint_radius_m must be finite and > 0")
         self.boxes = list(boxes)
+        self.footprint_radius_m = float(footprint_radius_m)
         self.base_xy_mm = np.zeros(2, dtype=np.float64)
         self.base_yaw_rad = 0.0
         self.holding_payload = False
@@ -255,13 +280,15 @@ class MockDualArmEnv(BaseRobotEnv):
 
 
 class MockDualArmApi(BaseRobotApi):
-    """The api layer of the second body: two sensing components and its own actuation.
+    """The api layer of the second body: sensing, actuation, and goal navigation.
 
     Every action is declared against the shared spec, exactly as an adapter declares
     it — the base/lifter/waist verbs by forwarding to ``api.defaults`` because nothing
-    about them is body-specific, the dual-arm ones by writing the body out. What the
-    spec fixes (schema, requires/provides, capability gate) this body cannot restate,
-    so a plan compiled for cruzr means the same thing here.
+    about them is body-specific, the dual-arm ones by writing the body out, and
+    ``navigate_to_pose`` / ``navigate_to_entity`` by planning in
+    ``tests.mocks.mock_goal_nav``. What the spec fixes (schema, requires/provides,
+    capability gate) this body cannot restate, so a plan compiled for cruzr means
+    the same thing here.
     """
 
     # Marker: the end-effector axis, which no action advertises (see CruzrApi).
@@ -307,6 +334,18 @@ class MockDualArmApi(BaseRobotApi):
     @implements(NAVIGATE_RELATIVE)
     def navigate_relative(self, dx_m: float, dy_m: float = 0.0, dyaw_rad: float = 0.0) -> dict:
         return defaults.navigate_relative(self, dx_m, dy_m, dyaw_rad)
+
+    @implements(NAVIGATE_TO_POSE)
+    def navigate_to_pose(self, x_m: float, y_m: float, yaw_rad: float) -> NavigationResult:
+        from tests.mocks.mock_goal_nav import navigate_to_pose
+
+        return navigate_to_pose(self.env, x_m, y_m, yaw_rad, footprint_radius_m=self.env.footprint_radius_m)
+
+    @implements(NAVIGATE_TO_ENTITY)
+    def navigate_to_entity(self, entity_id: str, stand_off_m: float = 0.4) -> NavigationResult:
+        from tests.mocks.mock_goal_nav import navigate_to_entity
+
+        return navigate_to_entity(self.env, entity_id, stand_off_m, footprint_radius_m=self.env.footprint_radius_m)
 
     @implements(ROTATE_BASE)
     def rotate_base(self, dyaw_rad: float) -> dict:
