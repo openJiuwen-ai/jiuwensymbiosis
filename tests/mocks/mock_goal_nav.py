@@ -286,25 +286,27 @@ def _keeps_nearest_on_each_edge(
 
 def _uncapped_goal_could_succeed(
     start: tuple[float, float],
-    full: list[tuple[float, float, float]],
+    poses: list[tuple[float, float, float]],
     obstacles: list[tuple[float, float, float, float]],
     radius_m: float,
     step_m: float,
 ) -> bool:
-    """True when some unthinned pose can be reached without a grid, or can build one.
+    """True when any pose in ``poses`` could still succeed.
 
-    A pose whose grid is over ``MAX_GRID_CELLS`` can still succeed when the
-    straight segment is clear. A pose whose grid fits might succeed by search,
-    so a mix of oversized and still-searchable poses must be retried.
+    ``poses`` is the set the caller is judging, such as the dropped samples or
+    the whole unthinned set. It is not a fixed name for every stand-off. A pose
+    whose grid is over ``MAX_GRID_CELLS`` can still succeed when the straight
+    segment is clear. When the grid fits, this returns True without searching:
+    a grid that can be built might still hold a route, so the caller retries.
     """
-    for goal_x, goal_y, _goal_yaw in full:
+    for goal_x, goal_y, _goal_yaw in poses:
         if disk_blocked(goal_x, goal_y, obstacles, radius_m):
             continue
         straight = math.hypot(goal_x - start[0], goal_y - start[1])
         if straight > MAX_GOAL_DISTANCE_M:
             continue
         goal = (goal_x, goal_y)
-        _origin_x, _origin_y, columns, rows = _grid_layout(start, goal, obstacles, radius_m)
+        *_, columns, rows = _grid_layout(start, goal, obstacles, radius_m)
         if not _grid_exceeds_cap(columns, rows):
             return True
         route: list[tuple[float, float]] = [] if straight <= 1e-9 else [goal]
@@ -955,9 +957,10 @@ def _grid_layout(
 def _grid_exceeds_cap(columns: int, rows: int) -> bool:
     """True when ``columns * rows`` is over ``MAX_GRID_CELLS``.
 
-    ``_build_grid`` and the unthinned retry both use this. Callers pass the
-    counts from a single ``_grid_layout`` so the same span is not measured twice
-    and the cell-count check lives in one place.
+    ``_build_grid`` and the unthinned retry both use this comparison. The retry
+    measures the span with ``_grid_layout`` while deciding whether a pose can
+    still be searched. A pose that goes on to a real search is measured again
+    inside ``_build_grid``. Sharing this helper does not skip that second measure.
     """
     return columns * rows > MAX_GRID_CELLS
 

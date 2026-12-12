@@ -10,6 +10,7 @@ import importlib.util
 import inspect
 import json
 import math
+import sys
 from pathlib import Path
 
 import pytest
@@ -120,22 +121,297 @@ def _min_sample_clearance(
     start: tuple[float, float],
     goal: tuple[float, float],
     obstacles: list[tuple[float, float, float, float]],
-    step_m: float,
     radius_m: float,
 ) -> float:
-    """Smallest gap from a segment sample to an obstacle, past ``radius_m``."""
-    length = math.hypot(goal[0] - start[0], goal[1] - start[1])
-    steps = max(1, int(math.ceil(length / step_m)))
+    """Smallest gap past ``radius_m`` at a point ``segment_clear`` actually samples.
+
+    The points are the ones ``disk_blocked`` sees during that call, including the
+    early return when a sample is blocked. A change to the sampler shows up here.
+    A segment longer than ``MAX_PATH_LENGTH_M`` is rejected before any sample, so
+    it has no clearance.
+    """
+    seen: list[tuple[float, float]] = []
+    real = mock_goal_nav.disk_blocked
+
+    def recording(x_m: float, y_m: float, boxes: list[tuple[float, float, float, float]], radius: float) -> bool:
+        seen.append((float(x_m), float(y_m)))
+        return real(x_m, y_m, boxes, radius)
+
+    mock_goal_nav.disk_blocked = recording
+    try:
+        mock_goal_nav.segment_clear(start, goal, obstacles, radius_m)
+    finally:
+        mock_goal_nav.disk_blocked = real
+    if not seen:
+        return -math.inf
     best = math.inf
-    for index in range(steps + 1):
-        scale = index / steps
-        x_m = start[0] + (goal[0] - start[0]) * scale
-        y_m = start[1] + (goal[1] - start[1]) * scale
+    for x_m, y_m in seen:
         for xmin, ymin, xmax, ymax in obstacles:
             nearest_x = min(max(x_m, xmin), xmax)
             nearest_y = min(max(y_m, ymin), ymax)
             best = min(best, math.hypot(x_m - nearest_x, y_m - nearest_y))
     return best - radius_m
+
+
+def _disk_cell_cap(reach_m: float) -> int:
+    """Cells in the square that contains every centre within ``reach_m`` of a pose.
+
+    The extra three cells are the same alignment margin as the long-wall link cap:
+    the start is not a grid point, so the index window is wider than ``2 * span``.
+    """
+    span = int(math.ceil(reach_m / mock_goal_nav.GRID_RESOLUTION_M))
+    return (2 * span + 3) ** 2
+
+
+def _samples_along(length_m: float, radius_m: float) -> int:
+    """How many points ``segment_clear`` visits on a segment of this length.
+
+    Spacing is ``_segment_step`` for ``radius_m``. Callers that budget a search
+    keep this step; they do not widen it to shrink the budget.
+    """
+    if length_m > mock_goal_nav.MAX_PATH_LENGTH_M + 1e-9:
+        return 0
+    step = mock_goal_nav._segment_step(radius_m)
+    return max(1, int(math.ceil(length_m / step))) + 1
+
+
+def _fine_footprint_limits(
+    start: tuple[float, float],
+    goal: tuple[float, float],
+    obstacles: list[tuple[float, float, float, float]],
+    radius: float,
+    *,
+    outer_rings: int,
+    oracle_disk_scans: int,
+    oracle_ring_scans: int,
+    oracle_flood: bool,
+    oracle_goal_rays: bool,
+) -> tuple[int, int]:
+    """Geometric caps on ``segment_clear`` calls and on samples inside those calls.
+
+    The fine step stays ``_segment_step(radius)`` (the floor for a 0.001 m
+    footprint). A segment may be sampled that densely, and no denser.
+
+    Call cap, by who casts:
+
+    - The inner tier ray-casts every free cell in the first link disk. That cast
+      is not limited by ``_START_LINK_BUDGET``. The square ``_disk_cell_cap`` of
+      the first radius is the container. The planner does this once. An oracle
+      that scans the same disk adds one pass.
+    - Each later ring's sector sample is at most ``_OUTER_LINK_CAP`` rays, and
+      its fallback is at most ``_FALLBACK_LINK_CAP`` rays. Those caps already
+      limit the ray count. This budget does not raise them. ``outer_rings`` is
+      how many of those rings the bridge's radius can force (one when the slit
+      is in the 1.5–3 m band). Rings past that are a different search.
+    - An oracle that walks every free cell of that outer ring is bounded by the
+      outer disk's square, not by the link caps.
+    - A* does not close nodes. It runs once after the inner tier and, for each
+      outer ring, once after the sample and once after the fallback. Each attempt
+      may expand every cell of the layout. An expansion casts the eight
+      neighbours and one goal link.
+    - A flood oracle casts one neighbour segment per grid edge out of a cell.
+      A goal-ray oracle casts one segment per cell. The shortcut may walk the
+      grid once. A handful of straight probes covers the test's asserts and the
+      single start-goal cast in ``_search_route``.
+
+    Sample cap is those calls times the samples of the longest segment that
+    class can see: neighbour spacing for grid steps, the ring radius for link
+    rays, and the grid diagonal for goal, shortcut and straight casts. One spare
+    sample per call covers a length that lands just past a step boundary. It
+    does not coarsen the step.
+    """
+    _origin_x, _origin_y, columns, rows = mock_goal_nav._grid_layout(start, goal, obstacles, radius)
+    cell_cap = columns * rows
+    diagonal = math.hypot(columns - 1, rows - 1) * mock_goal_nav.GRID_RESOLUTION_M
+    diagonal = min(diagonal, mock_goal_nav.MAX_PATH_LENGTH_M)
+    neighbours = len(mock_goal_nav._NEIGHBOURS)
+    searches = 1 + 2 * outer_rings
+    inner_reach = mock_goal_nav._START_LINK_RADII_M[0]
+    disk_cap = _disk_cell_cap(inner_reach)
+    disk_scans = oracle_disk_scans + 1
+    sample_calls = outer_rings * mock_goal_nav._OUTER_LINK_CAP
+    fallback_calls = outer_rings * mock_goal_nav._FALLBACK_LINK_CAP
+    outer_reach = mock_goal_nav._START_LINK_RADII_M[outer_rings] if outer_rings else inner_reach
+    ring_calls = oracle_ring_scans * _disk_cell_cap(outer_reach)
+    flood_calls = cell_cap * neighbours if oracle_flood else 0
+    goal_oracle_calls = cell_cap if oracle_goal_rays else 0
+    astar_calls = searches * cell_cap * (neighbours + 1)
+    shortcut_calls = cell_cap
+    # Asserts plus the one straight cast inside _search_route. A fixed handful,
+    # not a count taken from a run.
+    straight_calls = 8
+
+    call_limit = (
+        straight_calls
+        + disk_scans * disk_cap
+        + sample_calls
+        + fallback_calls
+        + ring_calls
+        + flood_calls
+        + goal_oracle_calls
+        + astar_calls
+        + shortcut_calls
+    )
+
+    def budgeted(calls: int, length_m: float) -> int:
+        if calls <= 0:
+            return 0
+        return calls * (_samples_along(length_m, radius) + 1)
+
+    neighbour_length = mock_goal_nav.GRID_RESOLUTION_M * math.sqrt(2.0)
+    sample_limit = (
+        budgeted(straight_calls, diagonal)
+        + budgeted(disk_scans * disk_cap, inner_reach)
+        + budgeted(sample_calls + fallback_calls + ring_calls, outer_reach)
+        + budgeted(flood_calls + searches * cell_cap * neighbours, neighbour_length)
+        + budgeted(goal_oracle_calls + searches * cell_cap + shortcut_calls, diagonal)
+    )
+    return call_limit, sample_limit
+
+
+def _bound_fine_footprint_search(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    start: tuple[float, float],
+    goal: tuple[float, float],
+    obstacles: list[tuple[float, float, float, float]],
+    radius: float,
+    outer_rings: int,
+    oracle_disk_scans: int = 0,
+    oracle_ring_scans: int = 0,
+    oracle_flood: bool = False,
+    oracle_goal_rays: bool = False,
+) -> dict[str, int]:
+    """Count planner and oracle segment work, and fail before a fine search can hang.
+
+    The caps come from ``_fine_footprint_limits``. Each call may also sample only
+    what ``segment_clear`` visits at ``_segment_step`` for that segment's own
+    length (nothing at all past ``MAX_PATH_LENGTH_M``). A denser step fails on
+    that call. Neither check uses pytest-timeout.
+    """
+    call_limit, sample_limit = _fine_footprint_limits(
+        start,
+        goal,
+        obstacles,
+        radius,
+        outer_rings=outer_rings,
+        oracle_disk_scans=oracle_disk_scans,
+        oracle_ring_scans=oracle_ring_scans,
+        oracle_flood=oracle_flood,
+        oracle_goal_rays=oracle_goal_rays,
+    )
+    counts = {"segment_clear": 0, "samples": 0}
+    real_clear = mock_goal_nav.segment_clear
+    real_disk = mock_goal_nav.disk_blocked
+    state = {"depth": 0, "call_samples": 0, "allowed": 0}
+
+    def _disk(x_m: float, y_m: float, boxes: list[tuple[float, float, float, float]], radius_m: float) -> bool:
+        if state["depth"]:
+            counts["samples"] += 1
+            state["call_samples"] += 1
+            if state["call_samples"] > state["allowed"]:
+                raise AssertionError(
+                    f"segment sampled past the fine step for its length ({state['call_samples']} > {state['allowed']})"
+                )
+            if counts["samples"] > sample_limit:
+                raise AssertionError(
+                    f"disk_blocked samples exceeded the fine-footprint budget ({counts['samples']} > {sample_limit})"
+                )
+        return real_disk(x_m, y_m, boxes, radius_m)
+
+    def _clear(
+        origin: tuple[float, float],
+        end: tuple[float, float],
+        boxes: list[tuple[float, float, float, float]],
+        radius_m: float,
+    ) -> bool:
+        counts["segment_clear"] += 1
+        if counts["segment_clear"] > call_limit:
+            raise AssertionError(
+                f"segment_clear calls exceeded the fine-footprint budget ({counts['segment_clear']} > {call_limit})"
+            )
+        length = math.hypot(end[0] - origin[0], end[1] - origin[1])
+        state["allowed"] = _samples_along(length, radius_m)
+        state["call_samples"] = 0
+        state["depth"] += 1
+        try:
+            return real_clear(origin, end, boxes, radius_m)
+        finally:
+            state["depth"] -= 1
+
+    monkeypatch.setattr(mock_goal_nav, "disk_blocked", _disk)
+    monkeypatch.setattr(mock_goal_nav, "segment_clear", _clear)
+    monkeypatch.setattr(sys.modules[__name__], "segment_clear", _clear)
+    return counts
+
+
+def _dropped_south_window(
+    box: WorldBox,
+    full: list[tuple[float, float, float]],
+    capped: list[tuple[float, float, float]],
+    start: tuple[float, float],
+    radius: float,
+    clearance: float,
+) -> tuple[tuple[float, float, float], list[WorldBox], list[tuple[float, float, float, float]], float, float]:
+    """Widest dropped south sample whose opening still clears by ``clearance``.
+
+    Which gap is widest depends on ``MAX_STAND_OFF_CANDIDATES`` and
+    ``_even_indexes``. A denser cap can move the widest gap onto a diagonal
+    where the fixed opening clips the wall, or leave a thinned neighbour inside
+    the opening. Those gaps are not candidates. The window that is kept has a
+    ray-sample margin and a thinned-neighbour penetration both at least
+    ``clearance``. If none do, the failure is that no window meets the margin.
+    """
+
+    def _key(point: tuple[float, float, float]) -> tuple[float, float]:
+        return (round(point[0], 6), round(point[1], 6))
+
+    capped_xy = {_key(point) for point in capped}
+    south_y = min(point[1] for point in full)
+    south_capped = sorted(point[0] for point in capped if abs(point[1] - south_y) <= 1e-6)
+    dropped = [point for point in full if abs(point[1] - south_y) <= 1e-6 and _key(point) not in capped_xy]
+    chosen: (
+        tuple[tuple[float, float, float], list[WorldBox], list[tuple[float, float, float, float]], float, float] | None
+    )
+    chosen = None
+    widest = -1.0
+    for index in range(len(south_capped) - 1):
+        left, right = south_capped[index], south_capped[index + 1]
+        gap = right - left
+        mid = (left + right) / 2.0
+        if not dropped or gap <= widest:
+            continue
+        pick = min(dropped, key=lambda point, mid=mid: abs(point[0] - mid))
+        if abs(pick[0] - mid) > gap / 2.0:
+            continue
+        wall_y = south_y - 0.25
+        cross = pick[0] * (wall_y / pick[1])
+        # Several sample intervals past the footprint. The ray meets a wall
+        # corner, so the opening adds the wall thickness on top of that clearance.
+        thickness = clearance
+        half_gap = radius + clearance + thickness
+        walls = [
+            WorldBox(
+                "wall-west",
+                ((-12.0 + (cross - half_gap)) / 2.0 * 1000.0, wall_y * 1000.0, 200.0),
+                ((cross - half_gap + 12.0) * 1000.0, thickness * 1000.0, 200.0),
+            ),
+            WorldBox(
+                "wall-east",
+                (((cross + half_gap) + 12.0) / 2.0 * 1000.0, wall_y * 1000.0, 200.0),
+                ((12.0 - (cross + half_gap)) * 1000.0, thickness * 1000.0, 200.0),
+            ),
+        ]
+        scene = mock_goal_nav.obstacles_from_boxes([box, *walls])
+        margin = _min_sample_clearance(start, (pick[0], pick[1]), scene, radius)
+        penetration = min(abs(x_m * (wall_y / pick[1]) - cross) - half_gap for x_m in south_capped)
+        if margin < clearance or penetration < clearance:
+            continue
+        widest = gap
+        chosen = (pick, walls, scene, margin, penetration)
+    if chosen is None:
+        raise AssertionError("no dropped south window meets the clearance margin")
+    return chosen
 
 
 def _imports(path: Path) -> list[str]:
@@ -822,8 +1098,8 @@ class TestNavigateToEntity:
         nearest_capped = min(capped, key=_distance)
         assert _distance(nearest_capped) == pytest.approx(_distance(nearest_full))
         assert nearest_capped == pytest.approx(nearest_full)
-        capped_xy = {(round(point[0], 9), round(point[1], 9)) for point in capped}
-        full_xy = {(round(point[0], 9), round(point[1], 9)) for point in full}
+        capped_xy = {mock_goal_nav._point_key(point) for point in capped}
+        full_xy = {mock_goal_nav._point_key(point) for point in full}
         assert capped_xy <= full_xy
 
     def test_long_face_narrow_free_window_is_still_reached(self):
@@ -936,8 +1212,8 @@ class TestNavigateToEntity:
         assert disk_blocked(blocked[0], blocked[1], obstacles, radius) is True
         free_capped = [point for point in capped if not disk_blocked(point[0], point[1], obstacles, radius)]
         assert free_capped
-        kept = {(round(point[0], 9), round(point[1], 9)) for point in capped}
-        dropped = [point for point in full if (round(point[0], 9), round(point[1], 9)) not in kept]
+        kept = {mock_goal_nav._point_key(point) for point in capped}
+        dropped = [point for point in full if mock_goal_nav._point_key(point) not in kept]
         assert dropped
         assert all(
             disk_blocked(point[0], point[1], obstacles, radius)
@@ -1031,55 +1307,22 @@ class TestNavigateToEntity:
         capped = mock_goal_nav._stand_off_candidates(box, radius, stand_off, start=start)
         assert len(full) > len(capped)
 
+        step = mock_goal_nav._segment_step(radius)
+        clearance = 4 * step
+        window, walls, obstacles, window_margin, neighbour_penetration = _dropped_south_window(
+            box, full, capped, start, radius, clearance
+        )
+
         def _key(point: tuple[float, float, float]) -> tuple[float, float]:
             return (round(point[0], 6), round(point[1], 6))
 
-        capped_xy = {_key(point) for point in capped}
-        south_y = min(point[1] for point in full)
-        south_capped = sorted(point[0] for point in capped if abs(point[1] - south_y) <= 1e-6)
-        dropped = [point for point in full if abs(point[1] - south_y) <= 1e-6 and _key(point) not in capped_xy]
-        window = None
-        widest = -1.0
-        for index in range(len(south_capped) - 1):
-            left, right = south_capped[index], south_capped[index + 1]
-            gap = right - left
-            mid = (left + right) / 2.0
-            pick = min(dropped, key=lambda point: abs(point[0] - mid))
-            if gap > widest and abs(pick[0] - mid) <= gap / 2.0:
-                widest = gap
-                window = pick
-        assert window is not None
-        assert _key(window) not in capped_xy
-
-        wall_y = south_y - 0.25
-        cross = window[0] * (wall_y / window[1])
-        # Several sample intervals past the footprint. The ray meets a wall
-        # corner, so the opening adds the wall thickness on top of that clearance.
-        step = mock_goal_nav._segment_step(radius)
-        clearance = 4 * step
-        thickness = clearance
-        half_gap = radius + clearance + thickness
-        walls = [
-            WorldBox(
-                "wall-west",
-                ((-12.0 + (cross - half_gap)) / 2.0 * 1000.0, wall_y * 1000.0, 200.0),
-                ((cross - half_gap + 12.0) * 1000.0, thickness * 1000.0, 200.0),
-            ),
-            WorldBox(
-                "wall-east",
-                (((cross + half_gap) + 12.0) / 2.0 * 1000.0, wall_y * 1000.0, 200.0),
-                ((12.0 - (cross + half_gap)) * 1000.0, thickness * 1000.0, 200.0),
-            ),
-        ]
-        obstacles = mock_goal_nav.obstacles_from_boxes([box, *walls])
+        assert _key(window) not in {_key(point) for point in capped}
         assert disk_blocked(start[0], start[1], obstacles, radius) is False
         assert disk_blocked(window[0], window[1], obstacles, radius) is False
         assert segment_clear(start, (window[0], window[1]), obstacles, radius) is True
         assert all(not segment_clear(start, (point[0], point[1]), obstacles, radius) for point in capped)
         assert mock_goal_nav._build_grid(start, (window[0], window[1]), obstacles, radius) is None
-        window_margin = _min_sample_clearance(start, (window[0], window[1]), obstacles, step, radius)
         assert window_margin >= clearance
-        neighbour_penetration = min(abs(x_m * (wall_y / window[1]) - cross) - half_gap for x_m in south_capped)
         assert neighbour_penetration >= clearance
 
         calls = _count_stand_off_routes(monkeypatch)
@@ -1158,6 +1401,10 @@ class TestAStarStartCompleteness:
 
         The bridge is inside the first search radius and outside the nearest 64 free cells.
         Those 64 cells cannot walk to the goal, so trimming the inner tier reports no path.
+        The inner tier ray-casts every free cell in that disk. ``_START_LINK_BUDGET`` does
+        not limit the cast. ``_bound_fine_footprint_search`` stops the test when segment
+        checks or their samples pass the disk, grid and fine-step caps. pytest-timeout
+        is not required for that stop.
         """
         radius = 0.001
         start = (0.0, 0.008)
@@ -1174,6 +1421,17 @@ class TestAStarStartCompleteness:
             (0.47, 0.10, 1.30, 0.16),
             (-0.2, 0.10, 0.37, 0.16),
         ]
+        counts = _bound_fine_footprint_search(
+            monkeypatch,
+            start=start,
+            goal=goal,
+            obstacles=obstacles,
+            radius=radius,
+            outer_rings=0,
+            oracle_disk_scans=1,
+            oracle_flood=True,
+            oracle_goal_rays=True,
+        )
         assert segment_clear(start, bridge, obstacles, radius) is True
         assert segment_clear(start, goal, obstacles, radius) is False
         assert math.hypot(bridge[0] - start[0], bridge[1] - start[1]) <= mock_goal_nav._START_LINK_RADII_M[0]
@@ -1213,6 +1471,8 @@ class TestAStarStartCompleteness:
 
         monkeypatch.setattr(mock_goal_nav, "_budgeted_start_links", _record_links)
         route = plan_xy_route(start, goal, obstacles, radius)
+        assert counts["segment_clear"] > 0
+        assert counts["samples"] > 0
 
         assert route is not None
         assert route[-1] == pytest.approx(goal, abs=1e-6)
@@ -1228,6 +1488,11 @@ class TestAStarStartCompleteness:
         nearest-64 sample never rays the bridge. The bridge is not on the free-grid
         component of those 64 cells. Sector samples or the same-ring full ray-cast
         still link it, and the route uses that outer-tier link.
+
+        Sector rays stay within ``_OUTER_LINK_CAP`` and the fallback stays within
+        ``_FALLBACK_LINK_CAP``. Those caps limit how many rays run. They do not
+        limit the fine step along each ray, and the inner disk is not under either
+        cap. ``_bound_fine_footprint_search`` enforces both.
         """
         radius = 0.001
         start = (0.0, 0.0)
@@ -1247,6 +1512,14 @@ class TestAStarStartCompleteness:
             (x1, 0.048, 2.06, 0.50),
             (2.06, 0.070, 2.16, 0.50),
         ]
+        counts = _bound_fine_footprint_search(
+            monkeypatch,
+            start=start,
+            goal=goal,
+            obstacles=obstacles,
+            radius=radius,
+            outer_rings=1,
+        )
         inner_r = mock_goal_nav._START_LINK_RADII_M[0]
         outer_r = mock_goal_nav._START_LINK_RADII_M[1]
         bridge_dist = math.hypot(bridge[0] - start[0], bridge[1] - start[1])
@@ -1295,6 +1568,8 @@ class TestAStarStartCompleteness:
         monkeypatch.setattr(mock_goal_nav, "_budgeted_start_links", _record_links)
         monkeypatch.setattr(mock_goal_nav, "_fallback_ring_links", _record_fallback)
         route = plan_xy_route(start, goal, obstacles, radius)
+        assert counts["segment_clear"] > 0
+        assert counts["samples"] > 0
 
         assert route is not None
         assert route[-1] == pytest.approx(goal, abs=1e-6)
@@ -1317,6 +1592,12 @@ class TestAStarStartCompleteness:
         chamber of the same eight-neighbour component, so dropping every connected
         cell leaves the slit unlinked. The nearer-and-farther sector sample also
         misses it. The same-ring capped ray-cast is what links the slit.
+
+        That fallback is at most ``_FALLBACK_LINK_CAP`` rays, and the sector sample
+        is at most ``_OUTER_LINK_CAP``. The fine step along each ray is a separate
+        cap, and the inner disk is not under either ray cap.
+        ``_bound_fine_footprint_search`` enforces both. The oracle that scans the
+        ring is inside the same cap.
         """
         radius = 0.001
         start = (0.0, 0.0)
@@ -1345,6 +1626,15 @@ class TestAStarStartCompleteness:
             (2.349, 0.049, 2.3494, 0.0494),
             (2.449, 0.049, 2.4494, 0.0494),
         ]
+        counts = _bound_fine_footprint_search(
+            monkeypatch,
+            start=start,
+            goal=goal,
+            obstacles=obstacles,
+            radius=radius,
+            outer_rings=1,
+            oracle_ring_scans=1,
+        )
         inner_r = mock_goal_nav._START_LINK_RADII_M[0]
         outer_r = mock_goal_nav._START_LINK_RADII_M[1]
         bridge_dist = math.hypot(bridge[0] - start[0], bridge[1] - start[1])
@@ -1406,6 +1696,8 @@ class TestAStarStartCompleteness:
         monkeypatch.setattr(mock_goal_nav, "_budgeted_start_links", _record_links)
         monkeypatch.setattr(mock_goal_nav, "_fallback_ring_links", _record_fallback)
         route = plan_xy_route(start, goal, obstacles, radius)
+        assert counts["segment_clear"] > 0
+        assert counts["samples"] > 0
 
         assert route is not None
         assert route[-1] == pytest.approx(goal, abs=1e-6)
