@@ -116,6 +116,28 @@ def _timeout(seconds: int):
     return pytest.mark.timeout(seconds)
 
 
+def _min_sample_clearance(
+    start: tuple[float, float],
+    goal: tuple[float, float],
+    obstacles: list[tuple[float, float, float, float]],
+    step_m: float,
+    radius_m: float,
+) -> float:
+    """Smallest gap from a segment sample to an obstacle, past ``radius_m``."""
+    length = math.hypot(goal[0] - start[0], goal[1] - start[1])
+    steps = max(1, int(math.ceil(length / step_m)))
+    best = math.inf
+    for index in range(steps + 1):
+        scale = index / steps
+        x_m = start[0] + (goal[0] - start[0]) * scale
+        y_m = start[1] + (goal[1] - start[1]) * scale
+        for xmin, ymin, xmax, ymax in obstacles:
+            nearest_x = min(max(x_m, xmin), xmax)
+            nearest_y = min(max(y_m, ymin), ymax)
+            best = min(best, math.hypot(x_m - nearest_x, y_m - nearest_y))
+    return best - radius_m
+
+
 def _imports(path: Path) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found: list[str] = []
@@ -890,6 +912,52 @@ class TestNavigateToEntity:
         assert _pose(session.env) == before
         assert session.env.moves == []
 
+    def test_mixed_far_and_blocked_skips_retry_when_dropped_points_cannot_reach(self, monkeypatch):
+        """goal_too_far mixed with candidate_blocked does not retry when geometry cannot recover.
+
+        Every edge still holds its nearest sample, and every dropped sample is
+        still beyond the distance cap or blocked, so the unthinned set adds nothing.
+        """
+        far_m = mock_goal_nav.MAX_GOAL_DISTANCE_M + 15.0
+        box = WorldBox("slab", (far_m * 1000.0, 0.0, 250.0), (10000.0, 400.0, 500.0), entity_id="slab")
+        radius = 0.55
+        stand_off = 0.4
+        start = (0.0, 0.0)
+        full = mock_goal_nav._stand_off_candidates(box, radius, stand_off, start=start, apply_cap=False)
+        capped = mock_goal_nav._stand_off_candidates(box, radius, stand_off, start=start)
+        assert len(full) > len(capped)
+        assert mock_goal_nav._keeps_nearest_on_each_edge(capped, full, start)
+        assert all(math.hypot(point[0], point[1]) > mock_goal_nav.MAX_GOAL_DISTANCE_M for point in full)
+
+        blocked = max(capped, key=lambda point: math.hypot(point[0] - start[0], point[1] - start[1]))
+        blocker = WorldBox("blocker", (blocked[0] * 1000.0, blocked[1] * 1000.0, 200.0), (20.0, 20.0, 200.0))
+        obstacles = mock_goal_nav.obstacles_from_boxes([box, blocker])
+        assert disk_blocked(start[0], start[1], obstacles, radius) is False
+        assert disk_blocked(blocked[0], blocked[1], obstacles, radius) is True
+        free_capped = [point for point in capped if not disk_blocked(point[0], point[1], obstacles, radius)]
+        assert free_capped
+        kept = {(round(point[0], 9), round(point[1], 9)) for point in capped}
+        dropped = [point for point in full if (round(point[0], 9), round(point[1], 9)) not in kept]
+        assert dropped
+        assert all(
+            disk_blocked(point[0], point[1], obstacles, radius)
+            or math.hypot(point[0] - start[0], point[1] - start[1]) > mock_goal_nav.MAX_GOAL_DISTANCE_M
+            for point in dropped
+        )
+
+        calls = _count_stand_off_routes(monkeypatch)
+        session = MockDualArmSession([box, blocker])
+        before = _pose(session.env)
+        result = session.api.navigate_to_entity("slab", stand_off_m=stand_off)
+
+        assert calls["n"] == 1
+        assert result["ok"] is False
+        assert result["reason"] == "no_stand_off"
+        reasons = {item["reason"] for item in result["plan"]["rejected_candidates"]}
+        assert reasons == {"goal_too_far", "candidate_blocked"}
+        assert _pose(session.env) == before
+        assert session.env.moves == []
+
     def test_goal_too_far_retries_when_an_edge_lost_its_nearest_sample(self, monkeypatch):
         """A closer dropped sample can fall inside the distance cap, so the unthinned set is tried."""
         far_m = mock_goal_nav.MAX_GOAL_DISTANCE_M + 15.0
@@ -985,8 +1053,12 @@ class TestNavigateToEntity:
 
         wall_y = south_y - 0.25
         cross = window[0] * (wall_y / window[1])
-        half_gap = 0.08
-        thickness = 0.04
+        # Several sample intervals past the footprint. The ray meets a wall
+        # corner, so the opening adds the wall thickness on top of that clearance.
+        step = mock_goal_nav._segment_step(radius)
+        clearance = 4 * step
+        thickness = clearance
+        half_gap = radius + clearance + thickness
         walls = [
             WorldBox(
                 "wall-west",
@@ -1005,6 +1077,10 @@ class TestNavigateToEntity:
         assert segment_clear(start, (window[0], window[1]), obstacles, radius) is True
         assert all(not segment_clear(start, (point[0], point[1]), obstacles, radius) for point in capped)
         assert mock_goal_nav._build_grid(start, (window[0], window[1]), obstacles, radius) is None
+        window_margin = _min_sample_clearance(start, (window[0], window[1]), obstacles, step, radius)
+        assert window_margin >= clearance
+        neighbour_penetration = min(abs(x_m * (wall_y / window[1]) - cross) - half_gap for x_m in south_capped)
+        assert neighbour_penetration >= clearance
 
         calls = _count_stand_off_routes(monkeypatch)
         session = MockDualArmSession([box, *walls], footprint_radius_m=radius)
@@ -1442,34 +1518,44 @@ class TestRouteContract:
         assert segment_clear((0.0, 0.0), (limit, 0.0), [], 0.1) is True
         assert segment_clear((0.0, 0.0), (limit + mock_goal_nav._SEGMENT_STEP_M, 0.0), [], 0.1) is False
 
+    @_timeout(5)
     def test_fine_footprint_keeps_its_step_on_a_max_length_segment(self, monkeypatch):
-        """The finest step across the length cap is the sample bound, not a coarser lattice."""
+        """A max-length fine segment keeps the fine step, and stops at that sample count.
+
+        The finest step across 20 m is about 4001 samples. The counter fails the
+        test as soon as a change samples past that, so the case cannot hang.
+        """
         limit = mock_goal_nav.MAX_PATH_LENGTH_M
         seen: list[float] = []
+        budget = {"limit": 0}
         real = mock_goal_nav.disk_blocked
 
         def counting(x_m, y_m, obstacles, radius_m):
             seen.append(x_m)
+            if len(seen) > budget["limit"]:
+                raise AssertionError("segment sampling exceeded the length-cap sample count")
             return real(x_m, y_m, obstacles, radius_m)
 
         monkeypatch.setattr(mock_goal_nav, "disk_blocked", counting)
-        assert segment_clear((0.0, 0.0), (limit, 0.0), [], DEFAULT_FOOTPRINT_RADIUS_M) is True
         default_steps = int(math.ceil(limit / mock_goal_nav._SEGMENT_STEP_M))
+        budget["limit"] = default_steps + 1
+        assert segment_clear((0.0, 0.0), (limit, 0.0), [], DEFAULT_FOOTPRINT_RADIUS_M) is True
         assert len(seen) == default_steps + 1
         assert seen == pytest.approx([limit * index / default_steps for index in range(default_steps + 1)])
-        assert default_steps < mock_goal_nav._MAX_SEGMENT_SAMPLES
+        finest_steps = int(math.ceil(limit / mock_goal_nav._MIN_SEGMENT_STEP_M))
+        assert default_steps < finest_steps
 
         seen.clear()
         fine = 0.001
         fine_step = mock_goal_nav._segment_step(fine)
         assert fine_step == mock_goal_nav._MIN_SEGMENT_STEP_M
-        assert segment_clear((0.0, 0.0), (limit, 0.0), [], fine) is True
         fine_steps = int(math.ceil(limit / fine_step))
-        assert mock_goal_nav._MAX_SEGMENT_SAMPLES == int(math.ceil(limit / mock_goal_nav._MIN_SEGMENT_STEP_M))
-        assert fine_steps == mock_goal_nav._MAX_SEGMENT_SAMPLES
+        budget["limit"] = fine_steps + 1
+        assert segment_clear((0.0, 0.0), (limit, 0.0), [], fine) is True
         assert len(seen) == fine_steps + 1
         assert seen == pytest.approx([limit * index / fine_steps for index in range(fine_steps + 1)])
 
+    @_timeout(5)
     def test_long_fine_segment_rejects_obstacle_narrower_than_the_coarse_gap(self):
         """A speck between coarse samples still blocks a max-length fine segment."""
         radius = 0.001
@@ -1568,6 +1654,7 @@ class TestRouteContract:
         assert result["ok"] is False
         assert session.env.moves == []
 
+    @_timeout(5)
     def test_small_footprint_samples_finer_without_shrinking_the_length_cap(self):
         assert mock_goal_nav._segment_step(DEFAULT_FOOTPRINT_RADIUS_M) == mock_goal_nav._SEGMENT_STEP_M
         assert mock_goal_nav._segment_step(10.0) == mock_goal_nav._SEGMENT_STEP_M
