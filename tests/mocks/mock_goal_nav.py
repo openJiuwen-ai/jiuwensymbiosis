@@ -293,11 +293,11 @@ def _uncapped_goal_could_succeed(
 ) -> bool:
     """True when any pose in ``poses`` could still succeed.
 
-    ``poses`` is the set the caller is judging, such as the dropped samples or
-    the whole unthinned set. It is not a fixed name for every stand-off. A pose
-    whose grid is over ``MAX_GRID_CELLS`` can still succeed when the straight
-    segment is clear. When the grid fits, this returns True without searching:
-    a grid that can be built might still hold a route, so the caller retries.
+    ``poses`` is the subset judged on this call. It is not necessarily the
+    complete unthinned stand-off set. A pose whose grid is over
+    ``MAX_GRID_CELLS`` can still succeed when the straight segment is clear.
+    When the grid fits, this returns True without searching: a grid that can
+    be built might still hold a route, so the caller retries.
     """
     for goal_x, goal_y, _goal_yaw in poses:
         if disk_blocked(goal_x, goal_y, obstacles, radius_m):
@@ -306,7 +306,7 @@ def _uncapped_goal_could_succeed(
         if straight > MAX_GOAL_DISTANCE_M:
             continue
         goal = (goal_x, goal_y)
-        *_, columns, rows = _grid_layout(start, goal, obstacles, radius_m)
+        _origin_x, _origin_y, columns, rows = _grid_layout(start, goal, obstacles, radius_m)
         if not _grid_exceeds_cap(columns, rows):
             return True
         route: list[tuple[float, float]] = [] if straight <= 1e-9 else [goal]
