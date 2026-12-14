@@ -183,37 +183,39 @@ def _samples_along(length_m: float, radius_m: float) -> int:
     return max(1, int(math.ceil(length_m / step))) + 1
 
 
-# ``_search_route`` calls ``segment_clear(start, goal)`` once before it builds a
-# grid. The test asserts on start-bridge and start-goal run before
-# ``plan_xy_route``; those two calls are oracle work and are not in this count.
-# A* checks start-goal again when it expands the start node, and ``_shortcut``
-# may ray the goal too. Those calls sit in the recorded planner totals below.
-_STRAIGHT_PROBE_CALLS = 1
-# Hang-guard slack over the recorded planner counts, and the same fraction for
-# the shortcut point cap. 3/2 replaced a multiple of 4. At 4x, the outer
-# planner could keep searching for several extra minutes before the guard
-# fired. 3/2 is exact in binary floating point.
-_FINE_BUDGET_MULTIPLE = 3 / 2
+# Hang-guard slack over the recorded planner and oracle counts, and the same
+# fraction for the shortcut point cap. 3/2 replaced a multiple of 4. At 4x, the
+# outer planner could keep searching for several extra minutes before the guard
+# fired. The factors stay integers; the ceiling is not a binary float.
+_FINE_BUDGET_NUMERATOR = 3
+_FINE_BUDGET_DENOMINATOR = 2
 # Longest route reconstructed into ``_shortcut`` on the three scenes below.
 # inner_bridge and outer_bridge reconstructed 3 points and each made 1 shortcut
 # call. connected_bridge reconstructed 8 points and made 8 shortcut calls. The
 # routes returned after the shortcut are shorter (2, 2 and 3 points). The point
-# cap is this length times ``_FINE_BUDGET_MULTIPLE`` (12). A legal shortcut on a
-# route no longer than that cap still fits under the call ceiling; see
-# ``_fine_footprint_limits``.
+# cap is this length times 3/2 (12). A legal shortcut on a route no longer than
+# that cap still fits under the call ceiling; see ``_fine_footprint_limits``.
 _MEASURED_ROUTE_POINTS = 8
-_SHORTCUT_ROUTE_POINT_CAP = int(_MEASURED_ROUTE_POINTS * _FINE_BUDGET_MULTIPLE)
-# Planner-only segment_clear calls and disk_blocked samples, from plan_xy_route
-# entry through its return. The fine step stays _segment_step (0.005 m for a
-# 0.001 m footprint). Oracle work before that call is outside these counts and
-# outside the ceiling. Previous totals counted from wrapper install were
-# 7761 / 498950, 140727 / 11670768 and 28934 / 1327621; the difference is the
-# oracle prefix (5174 / 284883, 2 / 817, 581 / 122509).
+_SHORTCUT_ROUTE_POINT_CAP = _MEASURED_ROUTE_POINTS * _FINE_BUDGET_NUMERATOR // _FINE_BUDGET_DENOMINATOR
+# Planner-only segment_clear calls and disk_blocked samples, from ``_search_route``
+# entry through its return. ``plan_xy_route`` calls ``_search_route`` once.
+# Outer-ring retries stay inside that call: a sector sample, a fallback, and an
+# A* attempt per ring, not another entry. The straight cast at the top of
+# ``_search_route`` is the first of these calls. It is already included, so it
+# is not added again on top of the shortcut cap. The fine step stays
+# ``_segment_step`` (0.005 m for a 0.001 m footprint). Oracle work before the
+# entry is outside these counts. Previous totals counted from wrapper install
+# were 7761 / 498950, 140727 / 11670768 and 28934 / 1327621; the difference is
+# the oracle prefix below.
 #   inner_bridge: 2587 calls, 214067 samples, 1.50 s, reconstructed 3, shortcut calls 1
 #   outer_bridge: 140725 calls, 11669951 samples, 99.39 s, reconstructed 3, shortcut calls 1
 #   connected_bridge: 28353 calls, 1205112 samples, 18.81 s, reconstructed 8, shortcut calls 8
-# Wall time is one run of plan_xy_route. The counts are what the tests check.
+# Wall time is one recorded run of ``_search_route``. The tests check the counts.
 # The outer two scenes each ran three A* attempts; only the last found a route.
+# There is no wall-clock guard. outer_bridge normally takes about 100 s, and the
+# ceiling is 3/2 of these counts. That run is slow, but it is bounded. A clock
+# at the same multiple would not fail earlier when time follows the sample
+# count, and a slower machine would fail a normal run.
 _MEASURED_FINE_CALLS = {
     "inner_bridge": 2_587,
     "outer_bridge": 140_725,
@@ -229,15 +231,30 @@ _MEASURED_SHORTCUT_CALLS = {
     "outer_bridge": 1,
     "connected_bridge": 8,
 }
-# Band around the recorded planner counts. The hang guard is the wider
-# ``_FINE_BUDGET_MULTIPLE``. A finished run under the floor means the record is
-# stale-high and the guard would be loose. A run over the slack means the record
-# is stale-low. The comparison uses only the plan_xy_route increment, so it does
-# not move when oracle asserts before that call are reordered.
-_RECORDED_COUNT_FLOOR_NUMERATOR = 4
-_RECORDED_COUNT_FLOOR_DENOMINATOR = 5
-_RECORDED_COUNT_SLACK_NUMERATOR = 5
-_RECORDED_COUNT_SLACK_DENOMINATOR = 4
+# Oracle prefix on that same recorded run: segment_clear calls and the
+# disk_blocked samples they make, from wrapper install until ``_search_route``
+# is entered. inner is the disk scan, flood and goal rays (5174 / 284883);
+# outer is two segment checks (2 / 817); connected is one outer-ring scan
+# (581 / 122509). The oracle ceiling is the same integer 3/2, and it is not
+# the planner ceiling.
+_MEASURED_ORACLE_CALLS = {
+    "inner_bridge": 5_174,
+    "outer_bridge": 2,
+    "connected_bridge": 581,
+}
+_MEASURED_ORACLE_SAMPLES = {
+    "inner_bridge": 284_883,
+    "outer_bridge": 817,
+    "connected_bridge": 122_509,
+}
+# Sample floor under the recorded planner samples. Calls have no floor: a
+# search can do less work, for example one fewer A* retry, and still be right.
+# Samples keep 4/5 so a coarser fine step cannot shrink the recorded budget
+# without a re-record. The upper side is the in-flight ceiling, not a tighter
+# band. The comparison uses only the ``_search_route`` increment, so it does
+# not move when oracle asserts before that entry are reordered.
+_RECORDED_SAMPLE_FLOOR_NUMERATOR = 4
+_RECORDED_SAMPLE_FLOOR_DENOMINATOR = 5
 
 
 def _shortcut_segment_cap(points: int) -> int:
@@ -273,8 +290,11 @@ def _outer_rings_for_bridge(start: tuple[float, float], bridge: tuple[float, flo
 
 
 def _budget_ceiling(measured: int) -> int:
-    """Smallest integer at least ``_FINE_BUDGET_MULTIPLE`` times ``measured``."""
-    return math.ceil(measured * _FINE_BUDGET_MULTIPLE)
+    """Smallest integer at least 3/2 times ``measured``.
+
+    ``(measured * 3 + 1) // 2`` is that ceiling. Both factors stay integers.
+    """
+    return (measured * _FINE_BUDGET_NUMERATOR + _FINE_BUDGET_DENOMINATOR - 1) // _FINE_BUDGET_DENOMINATOR
 
 
 def _fine_footprint_limits(
@@ -284,14 +304,15 @@ def _fine_footprint_limits(
 ) -> tuple[int, int]:
     """Planner call and sample ceilings for one measured fine-footprint scene.
 
-    Both ceilings are ``_FINE_BUDGET_MULTIPLE`` times the planner counts
-    recorded for ``scene``. They do not read ``_OUTER_LINK_CAP``,
-    ``_FALLBACK_LINK_CAP`` or ``_grid_layout``, so raising a link cap or the
-    grid padding does not raise the ceiling. Oracle work before
-    ``plan_xy_route`` is not in the record: a disk scan, a flood and goal rays
-    on ``inner_bridge``; two segment checks on ``outer_bridge``; one outer-ring
-    scan on ``connected_bridge``. The guard arms at ``plan_xy_route`` entry and
-    charges only the increment after that.
+    Both ceilings are 3/2 times the planner counts recorded for ``scene``.
+    They do not read ``_OUTER_LINK_CAP``, ``_FALLBACK_LINK_CAP`` or
+    ``_grid_layout``, so raising a link cap or the grid padding does not raise
+    the ceiling. Oracle work before ``_search_route`` is not in the record: a
+    disk scan, a flood and goal rays on ``inner_bridge``; two segment checks
+    on ``outer_bridge``; one outer-ring scan on ``connected_bridge``. The guard
+    arms at each ``_search_route`` entry and charges only the increment after
+    that entry. ``plan_xy_route``, ``navigate_to_pose`` and the real
+    ``_planned_route`` path all enter through that function.
 
     Measured with the fine step left at ``_segment_step`` (0.005 m for a
     0.001 m footprint), planner only:
@@ -312,12 +333,11 @@ def _fine_footprint_limits(
     a route of ``n`` points costs at most ``(n - 2) * (n - 1) / 2``
     ``segment_clear`` calls. The longest measured reconstructed route had
     ``_MEASURED_ROUTE_POINTS`` points. ``_SHORTCUT_ROUTE_POINT_CAP`` is that
-    length times ``_FINE_BUDGET_MULTIPLE``. Replacing the measured shortcut
-    calls with this strict cap, and keeping the rest of the measured planner
-    calls, still fits under the call ceiling, so a legal shortcut on a route
-    no longer than the cap does not trip the budget. ``_STRAIGHT_PROBE_CALLS``
-    is the one straight cast at the top of ``_search_route``. Together with
-    the strict shortcut cap it also fits.
+    length times 3/2. Replacing the measured shortcut calls with this strict
+    cap, and keeping the rest of the measured planner calls, still fits under
+    the call ceiling, so a legal shortcut on a route no longer than the cap
+    does not trip the budget. The straight cast at the top of ``_search_route``
+    is already inside the measured calls.
 
     The sample ceiling is the same multiple of the measured planner
     ``disk_blocked`` samples. Each call is also limited to ``_samples_along``
@@ -333,17 +353,28 @@ def _fine_footprint_limits(
     sample_ceiling = _budget_ceiling(_MEASURED_FINE_SAMPLES[scene])
     shortcut_cap = searches * _shortcut_segment_cap(_SHORTCUT_ROUTE_POINT_CAP)
     calls_with_strict_shortcut = measured_calls - _MEASURED_SHORTCUT_CALLS[scene] + shortcut_cap
-    if _STRAIGHT_PROBE_CALLS + shortcut_cap > call_ceiling:
-        raise AssertionError(
-            "straight probes plus the strict shortcut cap do not fit the call ceiling "
-            f"({_STRAIGHT_PROBE_CALLS + shortcut_cap} > {call_ceiling})"
-        )
     if calls_with_strict_shortcut > call_ceiling:
         raise AssertionError(
             "strict shortcut bound does not fit the measured call ceiling "
             f"({calls_with_strict_shortcut} > {call_ceiling})"
         )
     return call_ceiling, sample_ceiling
+
+
+def _oracle_budget(scene: str) -> tuple[int, int]:
+    """Oracle call and sample ceilings for one measured fine-footprint scene.
+
+    Both are 3/2 times the prefix recorded before ``_search_route`` was entered:
+    inner 5174 calls and 284883 samples, outer 2 and 817, connected 581 and
+    122509. Those probes are not in the planner record, so they have this
+    separate budget. The multiple is the same integer 3/2 as the planner ceiling.
+    """
+    if scene not in _MEASURED_ORACLE_CALLS:
+        raise AssertionError(f"unknown fine-footprint scene {scene!r}")
+    return (
+        _budget_ceiling(_MEASURED_ORACLE_CALLS[scene]),
+        _budget_ceiling(_MEASURED_ORACLE_SAMPLES[scene]),
+    )
 
 
 def _bound_fine_footprint_search(
@@ -355,19 +386,42 @@ def _bound_fine_footprint_search(
 ) -> dict[str, int]:
     """Count segment work, and fail before a fine planner search can hang.
 
-    The ceilings come from ``_fine_footprint_limits`` for ``scene``. They are
-    ``_FINE_BUDGET_MULTIPLE`` times the recorded planner run and do not follow
-    link caps or grid padding. The guard arms when ``plan_xy_route`` is entered,
-    so oracle calls the test already made are counted and not charged. Each call
-    may also sample only what ``segment_clear`` visits at ``_segment_step`` for
-    that segment's own length (nothing at all past ``MAX_PATH_LENGTH_M``). A
-    denser step fails on that call, including during the oracle. Neither check
-    uses pytest-timeout.
+    The planner ceilings come from ``_fine_footprint_limits`` for ``scene``.
+    They are 3/2 times the recorded planner run and do not follow link caps or
+    grid padding. The guard arms on ``mock_goal_nav._search_route``. That is
+    the entry ``plan_xy_route``, ``navigate_to_pose`` and ``_planned_route``
+    all use while the real planner is installed, so the ceiling applies no
+    matter which of those the caller entered through. Each entry records the
+    counters at that moment. Charging uses only the increment after it.
+
+    One ``plan_xy_route`` enters ``_search_route`` once. The outer-ring retries
+    are further A* attempts inside that call, not new entries. The baseline is
+    therefore taken once per entry and kept for the whole call. Resetting it on
+    each ring would give every attempt a fresh ceiling, and the recorded budget
+    would no longer cover the search. A later entry, such as another stand-off
+    candidate, takes its own baseline so it is not charged for the previous one.
+
+    Oracle ``segment_clear`` calls made before the first entry are counted and
+    checked against ``_oracle_budget``. They are not charged to the planner
+    ceiling. Samples are the ``disk_blocked`` probes made inside
+    ``segment_clear``. A direct disk test, such as building the grid, is not
+    part of either budget. Each call may also sample only what ``segment_clear``
+    visits at ``_segment_step`` for that segment's own length (nothing at all
+    past ``MAX_PATH_LENGTH_M``). A denser step fails on that call, including
+    during the oracle. Neither check uses pytest-timeout.
+
+    There is no wall-clock stop. The count ceiling already stops the search at
+    3/2 of the recorded run. A clock at that same multiple would not fail
+    earlier when time follows the sample count, and a slower machine would fail
+    a normal run. ``outer_bridge`` is the slow scene: the recorded planner run
+    is about 100 s, and the ceiling is 3/2 of that work. Slow, but bounded.
 
     ``planner_calls_baseline`` and ``planner_samples_baseline`` stay negative
-    until that entry. After it they are the counters to subtract.
+    until the first entry. After the last entry they are the counters to
+    subtract for that call.
     """
     call_limit, sample_limit = _fine_footprint_limits(scene, start, bridge)
+    oracle_call_limit, oracle_sample_limit = _oracle_budget(scene)
     counts = {
         "segment_clear": 0,
         "samples": 0,
@@ -376,14 +430,8 @@ def _bound_fine_footprint_search(
     }
     real_clear = mock_goal_nav.segment_clear
     real_disk = mock_goal_nav.disk_blocked
-    real_plan = plan_xy_route
+    real_search = mock_goal_nav._search_route
     state = {"depth": 0, "call_samples": 0, "allowed": 0}
-
-    def _planner_used(total: int, baseline_key: str) -> int | None:
-        baseline = counts[baseline_key]
-        if baseline < 0:
-            return None
-        return total - baseline
 
     def _disk(x_m: float, y_m: float, boxes: list[tuple[float, float, float, float]], radius_m: float) -> bool:
         if state["depth"]:
@@ -393,11 +441,19 @@ def _bound_fine_footprint_search(
                 raise AssertionError(
                     f"segment sampled past the fine step for its length ({state['call_samples']} > {state['allowed']})"
                 )
-            used = _planner_used(counts["samples"], "planner_samples_baseline")
-            if used is not None and used > sample_limit:
-                raise AssertionError(
-                    f"disk_blocked samples exceeded the fine-footprint budget ({used} > {sample_limit})"
-                )
+            baseline = counts["planner_samples_baseline"]
+            if baseline < 0:
+                if counts["samples"] > oracle_sample_limit:
+                    raise AssertionError(
+                        "oracle disk_blocked samples exceeded the fine-footprint budget "
+                        f"({counts['samples']} > {oracle_sample_limit})"
+                    )
+            else:
+                used = counts["samples"] - baseline
+                if used > sample_limit:
+                    raise AssertionError(
+                        f"disk_blocked samples exceeded the fine-footprint budget ({used} > {sample_limit})"
+                    )
         return real_disk(x_m, y_m, boxes, radius_m)
 
     def _clear(
@@ -407,9 +463,17 @@ def _bound_fine_footprint_search(
         radius_m: float,
     ) -> bool:
         counts["segment_clear"] += 1
-        used = _planner_used(counts["segment_clear"], "planner_calls_baseline")
-        if used is not None and used > call_limit:
-            raise AssertionError(f"segment_clear calls exceeded the fine-footprint budget ({used} > {call_limit})")
+        baseline = counts["planner_calls_baseline"]
+        if baseline < 0:
+            if counts["segment_clear"] > oracle_call_limit:
+                raise AssertionError(
+                    "oracle segment_clear calls exceeded the fine-footprint budget "
+                    f"({counts['segment_clear']} > {oracle_call_limit})"
+                )
+        else:
+            used = counts["segment_clear"] - baseline
+            if used > call_limit:
+                raise AssertionError(f"segment_clear calls exceeded the fine-footprint budget ({used} > {call_limit})")
         length = math.hypot(end[0] - origin[0], end[1] - origin[1])
         state["allowed"] = _samples_along(length, radius_m)
         state["call_samples"] = 0
@@ -419,60 +483,56 @@ def _bound_fine_footprint_search(
         finally:
             state["depth"] -= 1
 
-    def _plan(*args, **kwargs):
-        if counts["planner_calls_baseline"] < 0:
-            counts["planner_calls_baseline"] = counts["segment_clear"]
-            counts["planner_samples_baseline"] = counts["samples"]
-        return real_plan(*args, **kwargs)
+    def _search(*args, **kwargs):
+        # One baseline for this entry. Rings inside the real search keep it.
+        counts["planner_calls_baseline"] = counts["segment_clear"]
+        counts["planner_samples_baseline"] = counts["samples"]
+        return real_search(*args, **kwargs)
 
     monkeypatch.setattr(mock_goal_nav, "disk_blocked", _disk)
     monkeypatch.setattr(mock_goal_nav, "segment_clear", _clear)
     monkeypatch.setitem(globals(), "segment_clear", _clear)
-    monkeypatch.setitem(globals(), "plan_xy_route", _plan)
+    monkeypatch.setattr(mock_goal_nav, "_search_route", _search)
     return counts
 
 
-def _assert_recorded_band(scene: str, label: str, actual: int, recorded: int) -> None:
-    """Fail when ``actual`` leaves the band around one recorded planner count."""
-    floor_n = _RECORDED_COUNT_FLOOR_NUMERATOR
-    floor_d = _RECORDED_COUNT_FLOOR_DENOMINATOR
-    slack_n = _RECORDED_COUNT_SLACK_NUMERATOR
-    slack_d = _RECORDED_COUNT_SLACK_DENOMINATOR
-    if actual * floor_d < recorded * floor_n:
-        raise AssertionError(
-            f"{scene} {label} {actual} is under {floor_n}/{floor_d} of the recorded {recorded}; "
-            "the recorded fine-footprint measurement is stale"
-        )
-    if actual * slack_d > recorded * slack_n:
-        raise AssertionError(
-            f"{scene} {label} {actual} is over {slack_n}/{slack_d} of the recorded {recorded}; "
-            "the recorded fine-footprint measurement is stale"
-        )
-
-
 def _assert_recorded_planner_counts(scene: str, counts: dict[str, int]) -> None:
-    """Fail when this ``plan_xy_route`` no longer matches the recorded planner run.
+    """Fail when the last ``_search_route`` leaves its recorded planner budget.
 
-    Call immediately after ``plan_xy_route`` returns. The baseline is the counter
-    at entry, so oracle calls before that call are not part of either number.
-    Reordering those asserts does not move the comparison.
+    Call after the route and endpoint asserts, so a missing route is reported
+    before a count mismatch. The baseline is the counter at that entry. Oracle
+    calls before it are not part of either number. Reordering those asserts
+    does not move the comparison.
+
+    Calls have no lower floor. A faster correct search, such as one fewer A*
+    retry, must not fail. Samples keep a 4/5 floor so a coarser fine step
+    cannot shrink the recorded budget without a re-record. A count over the
+    in-flight ceiling fails as over that ceiling, not as a stale record.
     """
     call_base = counts["planner_calls_baseline"]
     sample_base = counts["planner_samples_baseline"]
     if call_base < 0 or sample_base < 0:
         raise AssertionError(f"{scene} planner ceiling was never armed")
-    _assert_recorded_band(
-        scene,
-        "segment_clear calls",
-        counts["segment_clear"] - call_base,
-        _MEASURED_FINE_CALLS[scene],
-    )
-    _assert_recorded_band(
-        scene,
-        "disk_blocked samples",
-        counts["samples"] - sample_base,
-        _MEASURED_FINE_SAMPLES[scene],
-    )
+    calls = counts["segment_clear"] - call_base
+    samples = counts["samples"] - sample_base
+    call_ceiling = _budget_ceiling(_MEASURED_FINE_CALLS[scene])
+    sample_ceiling = _budget_ceiling(_MEASURED_FINE_SAMPLES[scene])
+    if calls > call_ceiling:
+        raise AssertionError(
+            f"{scene} segment_clear calls {calls} exceeded the fine-footprint ceiling ({calls} > {call_ceiling})"
+        )
+    if samples > sample_ceiling:
+        raise AssertionError(
+            f"{scene} disk_blocked samples {samples} exceeded the fine-footprint ceiling ({samples} > {sample_ceiling})"
+        )
+    recorded_samples = _MEASURED_FINE_SAMPLES[scene]
+    floor_n = _RECORDED_SAMPLE_FLOOR_NUMERATOR
+    floor_d = _RECORDED_SAMPLE_FLOOR_DENOMINATOR
+    if samples * floor_d < recorded_samples * floor_n:
+        raise AssertionError(
+            f"{scene} disk_blocked samples {samples} is under {floor_n}/{floor_d} of the recorded "
+            f"{recorded_samples}; re-record the fine-footprint measurement"
+        )
 
 
 # Opening clearance for the walled dropped-south window, in ``_segment_step``
@@ -481,6 +541,38 @@ def _assert_recorded_planner_counts(scene: str, counts: dict[str, int]) -> None:
 # again as the wall thickness. The long face that blocks other stand-off
 # centres with small boxes does not use this margin: it builds no walls.
 _WINDOW_CLEARANCE_STEPS = 4
+
+
+def _select_widest_south_gap(south_capped: list[float], dropped: list[tuple[float, float, float]], accept):
+    """Widest dropped south sample ``accept`` keeps, or None.
+
+    ``south_capped`` is the sorted capped x positions on the south edge.
+    ``dropped`` is the uncapped south samples the cap removed. Gaps are walked
+    left to right. A gap whose nearest dropped sample lies outside it is
+    skipped. ``accept(pick)`` returns a payload to keep, or None to skip. A
+    skip does not raise the width bar, so a later narrower gap can still win.
+    A kept gap must be strictly wider than the last one kept, so an equal
+    later gap does not replace it. The long-face window accepts every
+    geometric candidate. ``_dropped_south_window`` puts the wall and clearance
+    test in ``accept``.
+    """
+    chosen = None
+    widest = -1.0
+    for index in range(len(south_capped) - 1):
+        left, right = south_capped[index], south_capped[index + 1]
+        gap = right - left
+        mid = (left + right) / 2.0
+        if not dropped or gap <= widest:
+            continue
+        pick = min(dropped, key=lambda point, mid=mid: abs(point[0] - mid))
+        if abs(pick[0] - mid) > gap / 2.0:
+            continue
+        payload = accept(pick)
+        if payload is None:
+            continue
+        widest = gap
+        chosen = payload
+    return chosen
 
 
 def _dropped_south_window(
@@ -512,20 +604,8 @@ def _dropped_south_window(
     dropped = [
         point for point in full if abs(point[1] - south_y) <= 1e-6 and mock_goal_nav._point_key(point) not in capped_xy
     ]
-    chosen: (
-        tuple[tuple[float, float, float], list[WorldBox], list[tuple[float, float, float, float]], float, float] | None
-    )
-    chosen = None
-    widest = -1.0
-    for index in range(len(south_capped) - 1):
-        left, right = south_capped[index], south_capped[index + 1]
-        gap = right - left
-        mid = (left + right) / 2.0
-        if not dropped or gap <= widest:
-            continue
-        pick = min(dropped, key=lambda point, mid=mid: abs(point[0] - mid))
-        if abs(pick[0] - mid) > gap / 2.0:
-            continue
+
+    def _accept(pick: tuple[float, float, float]):
         if pick[1] == 0.0:
             raise AssertionError("dropped south sample lies on y=0, so the ray through the opening is undefined")
         wall_y = south_y - 0.25
@@ -550,9 +630,10 @@ def _dropped_south_window(
         margin = _min_sample_clearance(start, (pick[0], pick[1]), scene, radius)
         opening_clearance = min(abs(x_m * (wall_y / pick[1]) - cross) - half_gap for x_m in south_capped)
         if margin < clearance or opening_clearance < clearance:
-            continue
-        widest = gap
-        chosen = (pick, walls, scene, margin, opening_clearance)
+            return None
+        return (pick, walls, scene, margin, opening_clearance)
+
+    chosen = _select_widest_south_gap(south_capped, dropped, _accept)
     if chosen is None:
         raise AssertionError("no dropped south window meets the clearance margin")
     return chosen
@@ -1267,16 +1348,11 @@ class TestNavigateToEntity:
         ]
         assert len(south_capped) >= 2
         assert dropped
-        window = None
-        widest = -1.0
-        for index in range(len(south_capped) - 1):
-            left, right = south_capped[index], south_capped[index + 1]
-            gap = right - left
-            mid = (left + right) / 2.0
-            pick = min(dropped, key=lambda point: abs(point[0] - mid))
-            if gap > widest and abs(pick[0] - mid) <= gap / 2.0:
-                widest = gap
-                window = pick
+
+        def _keep(pick: tuple[float, float, float]) -> tuple[float, float, float]:
+            return pick
+
+        window = _select_widest_south_gap(south_capped, dropped, _keep)
         assert window is not None
         assert mock_goal_nav._point_key(window) not in capped_xy
 
@@ -1538,6 +1614,44 @@ class TestAStarStartCompleteness:
         assert result["goal_reached"] is True
         assert _pose(session.env)[1] == pytest.approx(1200.0, abs=1e-6)
 
+    def test_search_route_arms_the_ceiling_for_every_entry(self, monkeypatch):
+        """The hang guard arms on ``_search_route``, not on this module's ``plan_xy_route`` name.
+
+        ``plan_xy_route``, ``navigate_to_pose`` and ``_planned_route`` each call the
+        module-global ``_search_route`` while the real planner is installed. An open
+        floor is one straight cast, so this stays far under the recorded inner-bridge
+        ceiling. Each entry records the counters at that moment, and the cast after
+        that baseline is what shows the entry was charged.
+        """
+        start = (0.0, 0.0)
+        goal = (0.3, 0.0)
+        counts = _bound_fine_footprint_search(
+            monkeypatch,
+            scene="inner_bridge",
+            start=start,
+            bridge=goal,
+        )
+        route = plan_xy_route(start, goal, [], 0.2)
+        assert route is not None
+        assert route[-1] == pytest.approx(goal, abs=1e-6)
+        assert counts["planner_calls_baseline"] == 0
+        assert counts["segment_clear"] > counts["planner_calls_baseline"]
+
+        before_pose = counts["segment_clear"]
+        session = MockDualArmSession([])
+        result = session.api.navigate_to_pose(goal[0], goal[1], 0.0)
+        assert result["ok"] is True
+        assert counts["planner_calls_baseline"] == before_pose
+        assert counts["segment_clear"] > before_pose
+
+        before_planned = counts["segment_clear"]
+        found, reason = mock_goal_nav._planned_route(start, goal, [], 0.2)
+        assert reason is None
+        assert found is not None
+        assert found[-1] == pytest.approx(goal, abs=1e-6)
+        assert counts["planner_calls_baseline"] == before_planned
+        assert counts["segment_clear"] > before_planned
+
     def test_inner_tier_keeps_the_bridge_past_the_nearest_budget(self, monkeypatch):
         """Nearest free cells are a sealed pocket. The only line of sight out is past the budget.
 
@@ -1546,9 +1660,16 @@ class TestAStarStartCompleteness:
         The inner tier ray-casts every free cell in that disk. ``_START_LINK_BUDGET`` does
         not limit the cast. ``_bound_fine_footprint_search`` stops the test when the
         planner's segment checks or samples pass this scene's recorded ceiling, or
-        when one call samples finer than its own length allows. Oracle work before
-        ``plan_xy_route`` is counted and is not charged to that ceiling.
-        pytest-timeout is not required for that stop.
+        when one call samples finer than its own length allows. The ceiling arms at
+        ``_search_route``, so ``navigate_to_pose`` and ``navigate_to_entity`` are held
+        to the same budget. Oracle work before that entry has its own ceiling and is
+        not charged to the planner. pytest-timeout is not required.
+
+        No wall-clock stop is installed. ``outer_bridge`` normally takes about 100 s,
+        and its ceiling is 3/2 of that recorded work. The run is slow, but it is
+        bounded by the count ceiling. A clock at the same multiple would not fail
+        sooner when time follows the sample count, and a slower machine would fail
+        a normal run.
         """
         radius = 0.001
         start = (0.0, 0.008)
@@ -1610,7 +1731,6 @@ class TestAStarStartCompleteness:
 
         monkeypatch.setattr(mock_goal_nav, "_budgeted_start_links", _record_links)
         route = plan_xy_route(start, goal, obstacles, radius)
-        _assert_recorded_planner_counts("inner_bridge", counts)
 
         assert route is not None
         assert route[-1] == pytest.approx(goal, abs=1e-6)
@@ -1618,6 +1738,7 @@ class TestAStarStartCompleteness:
         assert tier_sizes
         assert tier_sizes[0][0] == 0.0
         assert tier_sizes[0][1] > budget
+        _assert_recorded_planner_counts("inner_bridge", counts)
 
     def test_outer_tier_keeps_the_bridge_past_the_nearest_budget(self, monkeypatch):
         """The only line of sight out of the ring sits past that ring's nearest 64 cells.
@@ -1632,8 +1753,14 @@ class TestAStarStartCompleteness:
         limit the fine step along each ray, and the inner disk is not under either
         cap. The recorded casts are asserted against those caps. The hang guard is
         a recorded planner ceiling that does not grow when the caps do, plus the
-        fine step on each call. It arms at ``plan_xy_route`` and does not charge
-        the oracle checks above.
+        fine step on each call. It arms at ``_search_route`` and does not charge
+        the oracle checks above. Those checks have their own ceiling.
+
+        No wall-clock stop is installed. This scene's recorded planner run is about
+        100 s, and the ceiling is 3/2 of that work. The run is slow, but it is
+        bounded by the count ceiling. A clock at the same multiple would not fail
+        sooner when time follows the sample count, and a slower machine would fail
+        a normal run.
         """
         radius = 0.001
         start = (0.0, 0.0)
@@ -1707,7 +1834,6 @@ class TestAStarStartCompleteness:
         monkeypatch.setattr(mock_goal_nav, "_budgeted_start_links", _record_links)
         monkeypatch.setattr(mock_goal_nav, "_fallback_ring_links", _record_fallback)
         route = plan_xy_route(start, goal, obstacles, radius)
-        _assert_recorded_planner_counts("outer_bridge", counts)
 
         assert route is not None
         assert route[-1] == pytest.approx(goal, abs=1e-6)
@@ -1722,6 +1848,7 @@ class TestAStarStartCompleteness:
         assert bridge_key in set().union(*outer_samples, *outer_fallbacks)
         assert fallback_casts
         assert all(count <= mock_goal_nav._FALLBACK_LINK_CAP for count in fallback_casts)
+        _assert_recorded_planner_counts("outer_bridge", counts)
 
     def test_outer_tier_keeps_a_connected_bridge_past_the_nearest_budget(self, monkeypatch):
         """The ring's only line of sight shares a free-grid component with its nearest 64 cells.
@@ -1736,7 +1863,14 @@ class TestAStarStartCompleteness:
         check, and the inner disk is not under either ray cap. The recorded casts
         are asserted against those caps. ``_bound_fine_footprint_search`` stops a
         planner run that passes the recorded call or sample ceiling. The ring scan
-        above is oracle work: it is outside that record and outside the ceiling.
+        above is oracle work: it is outside the planner record and is held by the
+        oracle ceiling instead.
+
+        No wall-clock stop is installed. ``outer_bridge`` normally takes about 100 s,
+        and its ceiling is 3/2 of that recorded work. The run is slow, but it is
+        bounded by the count ceiling. A clock at the same multiple would not fail
+        sooner when time follows the sample count, and a slower machine would fail
+        a normal run.
         """
         radius = 0.001
         start = (0.0, 0.0)
@@ -1832,7 +1966,6 @@ class TestAStarStartCompleteness:
         monkeypatch.setattr(mock_goal_nav, "_budgeted_start_links", _record_links)
         monkeypatch.setattr(mock_goal_nav, "_fallback_ring_links", _record_fallback)
         route = plan_xy_route(start, goal, obstacles, radius)
-        _assert_recorded_planner_counts("connected_bridge", counts)
 
         assert route is not None
         assert route[-1] == pytest.approx(goal, abs=1e-6)
@@ -1846,6 +1979,7 @@ class TestAStarStartCompleteness:
         assert bridge_key in outer_fallbacks[0]
         assert fallback_casts
         assert all(count <= mock_goal_nav._FALLBACK_LINK_CAP for count in fallback_casts)
+        _assert_recorded_planner_counts("connected_bridge", counts)
 
     @_timeout(5)
     def test_long_wall_detour_stays_under_five_seconds(self, monkeypatch):
