@@ -506,3 +506,51 @@ class TestChatPage:
         layout._start_chat()
 
         assert owned == [state.chat] and attached == [state.chat]
+
+    def test_an_idle_chat_yields_to_a_rerun_too(self, layout):
+        """「重新执行」与「运行」同一道门:空闲对话的租约不能让重跑静默失效。"""
+        state = layout._state
+        state.current_body = registry.list_bodies()[0].key
+        state.current_task = registry.list_tasks()[0].key
+        layout._tools.release_hardware = lambda **kw: True
+        layout._run.attach = lambda engine: None
+        layout._start_run(state.current_task)
+        finished = state.engine
+        released: list[bool] = []
+        state.chat = SimpleNamespace(is_running=lambda: True, is_turn_active=lambda: False)
+        state.host.is_busy = lambda: not released  # only the chat's lease keeps the host busy
+        layout._chat.release_hardware = lambda **_kw: (released.append(True), True)[1]
+
+        layout._rerun()
+
+        assert released
+        assert state.engine is not finished  # the rerun actually started
+
+    @staticmethod
+    def _thought_headers(view):
+        from nicegui import ui
+
+        return [e.text for e in view._stream.descendants() if isinstance(e, ui.label) and e.text.startswith("⌄ 思考")]
+
+    def test_a_thought_that_arrives_whole_does_not_claim_the_queue_time(self, layout):
+        """整段一次性到达的推理量不出思考时长:不能把排队等待读成"想了 80 秒"。"""
+        view = layout._chat
+        view._autoscroll = lambda: None
+        view._on_turn_started({"text": "右臂在哪"})
+        view._pending_t0 -= 80.0  # the request sat in the server's queue for 80 s
+
+        view._on_thinking("整段推理")
+
+        assert self._thought_headers(view) == ["⌄ 思考"]
+
+    def test_a_streamed_thought_reports_only_its_streaming_time(self, layout):
+        view = layout._chat
+        view._autoscroll = lambda: None
+        view._on_turn_started({"text": "右臂在哪"})
+        view._pending_t0 -= 80.0
+        view._on_thinking_delta("想")
+        view._think_t0 -= 3.0  # the first fragment came 3 s before the last one
+
+        view._on_thinking("想完了")
+
+        assert self._thought_headers(view) == ["⌄ 思考 3s"]

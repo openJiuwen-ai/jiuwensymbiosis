@@ -33,6 +33,7 @@ are unaffected.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from typing import Any
 
 from openjiuwen.core.runner.callback.errors import AbortError
@@ -79,7 +80,12 @@ class StepReachRail(AgentRail):
             action, inner = params.get("action", ""), params.get("params", {})
             if action and isinstance(inner, dict):
                 name, params = str(action), inner
-        distance = self._displacement(name, params)
+        try:
+            distance = self._displacement(name, params)
+        except Exception as exc:  # an ordinary exception here would let the call run unchecked
+            reason = f"StepReachRail: 无法判断 {name} 的单步位移({type(exc).__name__}: {exc})，已拒绝。"
+            logger.warning("对话拦下一次无法判断的运动:%s", reason)
+            raise AbortError(reason, cause=SafetyViolationError(reason)) from exc
         if distance is None or distance <= self.max_step_mm:
             return
         reason = (
@@ -92,7 +98,8 @@ class StepReachRail(AgentRail):
     def _displacement(self, name: str, params: dict) -> float | None:
         """How far (mm) this instruction moves the tip; ``None`` when it cannot be judged."""
         if name == _RELATIVE_TOOL:
-            return _finite(params.get("distance_mm"))
+            distance = _number(params.get("distance_mm"))
+            return None if distance is None else abs(distance)
         if name not in _ABSOLUTE_TOOLS:
             return None
         target = _target_xyz(name, params)
@@ -117,31 +124,47 @@ class StepReachRail(AgentRail):
         except Exception as exc:
             logger.debug("StepReachRail: 读取当前位姿失败,跳过本次判断: %s", exc)
             return None
-        return _xyz(pose)
+        return _xyz(pose, _finite)  # a non-finite reading is an unreadable pose, not a far one
 
 
 def _target_xyz(name: str, params: dict) -> tuple[float, float, float] | None:
     """Target xyz from tool params; ``goto_pose`` keeps the pose under ``pose``."""
     source = params if name == "goto_xyzr" else params.get("pose")
-    return _xyz(source) if isinstance(source, dict) else None
+    return _xyz(source, _number) if isinstance(source, dict) else None
 
 
-def _xyz(source: Any) -> tuple[float, float, float] | None:
+def _xyz(source: Any, read: Callable[[Any], float | None]) -> tuple[float, float, float] | None:
     """Read a pose (dict or object with x/y/z) as ``(x, y, z)``; ``None`` when incomplete."""
     if isinstance(source, dict):
-        values = [_finite(source.get(k)) for k in ("x", "y", "z")]
+        values = [read(source.get(k)) for k in ("x", "y", "z")]
     else:
-        values = [_finite(getattr(source, k, None)) for k in ("x", "y", "z")]
+        values = [read(getattr(source, k, None)) for k in ("x", "y", "z")]
     x, y, z = values
     if x is None or y is None or z is None:
         return None
     return (x, y, z)
 
 
+def _number(value: Any) -> float | None:
+    """A requested quantity as a float; ``None`` when not a number or NaN.
+
+    Out-of-range values stay judgeable: an integer too large for a float becomes ``±inf``
+    and an infinite value stays infinite, so either counts as beyond any cap instead of
+    escaping the check.
+    """
+    try:
+        out = float(value)
+    except OverflowError:
+        return math.inf if value > 0 else -math.inf
+    except (TypeError, ValueError):
+        return None
+    return None if math.isnan(out) else out
+
+
 def _finite(value: Any) -> float | None:
     """Coerce to a finite float; ``None`` when impossible or non-finite."""
     try:
         out = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return out if math.isfinite(out) else None

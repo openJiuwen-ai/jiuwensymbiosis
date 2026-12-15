@@ -350,12 +350,7 @@ class Layout:
         self._start_run(self._state.current_task)
 
     def _start_run(self, task_key: str) -> None:
-        # 与本页同样一道门:对话平时闲着但连着本体,开跑前先要回它。要在判忙之前:对话的租约本身就让
-        # 宿主显示为忙,先判忙会把"空闲对话自动让位"挡在门外。
-        if not self._release_chat("运行"):
-            return
-        if self._state.is_busy():
-            ui.notify("已有任务在运行,请等待其结束或先停止。", type="warning")
+        if not self._hardware_free_for("运行", "已有任务在运行,请等待其结束或先停止。"):
             return
         if not self._models.ready:
             ui.notify("正在恢复统一模型设置，请稍后再试。", type="warning")
@@ -410,7 +405,9 @@ class Layout:
         改后的那份——与配置页的「用当前配置运行」一致。
         """
         engine = self._state.engine
-        if engine is None or self._state.is_busy():
+        if engine is None:
+            return
+        if not self._hardware_free_for("重新执行", "已有任务在运行,请等待其结束或先停止。"):
             return
         if not self._models.ready:
             ui.notify("正在恢复统一模型设置，请稍后再试。", type="warning")
@@ -433,6 +430,18 @@ class Layout:
         self._run.attach(fresh)
 
     # ------------------------------------------------------------------ 对话
+    def _hardware_free_for(self, who: str, busy_message: str) -> bool:
+        """开跑、重跑、回位共用的一道门:先让空闲对话放开硬件,再判忙;拦下时总给出提示。
+
+        顺序不能反:对话的租约本身就让宿主显示为忙,先判忙会把"空闲对话自动让位"挡在门外。
+        """
+        if not self._release_chat(who):
+            return False
+        if self._state.is_busy():
+            ui.notify(busy_message, type="warning")
+            return False
+        return True
+
     def _release_chat(self, who: str) -> bool:
         """结束对话、放开机械臂,好让 ``who`` 用它。正在跑一轮时不硬来,返回 False。
 
@@ -523,8 +532,7 @@ class Layout:
 
     def _confirm_return_to_start(self) -> None:
         """点「回到起始位」:先把拦不住的情况说清楚,能走再弹确认框。"""
-        if self._state.is_busy():
-            ui.notify("有任务正在运行，请先停止再回位。", type="warning")
+        if not self._hardware_free_for("回位", "有任务正在运行，请先停止再回位。"):
             return
         if self._state.start_pose_joints() is None:
             ui.notify("换过本体或配置文件后，上次的起始姿态就不适用了；重新跑一次即可。", type="warning")

@@ -66,3 +66,33 @@ def test_with_cleanup_errors_keeps_the_report_when_there_is_nothing_to_add():
     assert with_cleanup_errors(report, ()) is report
     merged = with_cleanup_errors(report, ["late"])
     assert merged.pending_work == ("x",) and merged.connected and merged.errors == ("late",)
+
+
+class _SkippingSession:
+    """Like ``RobotSession``: skips teardown while work is in flight. The helper returns meanwhile."""
+
+    def __init__(self, token: CancelToken, finish_helper) -> None:
+        self.token, self.finish_helper = token, finish_helper
+        self.disconnects = 0
+        self.connected = True
+
+    def disconnect(self) -> None:
+        self.disconnects += 1
+        if self.token.pending_work:
+            self.finish_helper()  # returns right after the bounded wait gave up on it
+            return  # teardown skipped: the helper was still in flight when we looked
+        self.connected = False
+
+    def cleanup_report(self) -> CleanupReport:
+        return CleanupReport(connected=self.connected)
+
+
+def test_a_helper_returning_just_after_the_wait_still_gets_a_real_disconnect():
+    """Otherwise the report is unreleased with no pending work, and no host would retry it."""
+    token = CancelToken()
+    session = _SkippingSession(token, token.register_work("http:vision"))
+
+    report = settle_session(session, token, 0.01)
+
+    assert report.released
+    assert session.disconnects == 2

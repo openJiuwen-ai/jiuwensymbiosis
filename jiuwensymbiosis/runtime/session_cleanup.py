@@ -45,7 +45,11 @@ def settle_session(
     """Wait up to ``timeout`` for in-flight work, disconnect, and return the release evidence.
 
     ``session`` may be ``None`` when it was never built. When the wait expires the
-    report lists the token's pending work, so it is not ``released``.
+    report lists the work still in flight, so it is not ``released`` and the host runs
+    :func:`settle_deferred`. A helper that returns just after the wait expired leaves
+    nothing to list; the disconnect above may have skipped teardown for it, so the
+    session is disconnected once more instead of reporting an unreleased session with
+    no pending work, which no host would ever retry.
     """
     idle = token.wait_for_idle(timeout)
     report = CleanupReport(errors=tuple(errors))
@@ -53,7 +57,12 @@ def settle_session(
         session.disconnect()
         report = with_cleanup_errors(session.cleanup_report(), errors)
     if not idle:
-        report = CleanupReport(pending_work=token.pending_work, connected=report.connected, errors=report.errors)
+        pending = token.pending_work
+        if pending:
+            report = CleanupReport(pending_work=pending, connected=report.connected, errors=report.errors)
+        elif session is not None:
+            session.disconnect()
+            report = with_cleanup_errors(session.cleanup_report(), errors)
     return report
 
 

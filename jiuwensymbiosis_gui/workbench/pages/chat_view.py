@@ -301,18 +301,17 @@ class ChatView:
         self._narration.set_text("思考中…")
         self._autoscroll()
 
-    def _settle_pending(self, *, superseded: bool = False) -> float:
-        """收掉那条等待线,返回它等了多久。
+    def _settle_pending(self, *, superseded: bool = False) -> float | None:
+        """收掉那条等待线,返回模型真正吐思考的时长;一个思考碎片都没到就是 ``None``(不知道)。
 
         流式吐过的字就地留成一条可点开的思考,除非整段马上要顶上来(``superseded``)。
         一个字都没吐就不留痕迹 —— 点开是空的箭头等于骗人。
         """
         if self._pending is None:
-            return 0.0
-        # 排队等首字的那段不算思考:它是服务端的队列,不是模型在想。
-        elapsed = (
-            self._think_last - self._think_t0 if self._think_t0 is not None else time.monotonic() - self._pending_t0
-        )
+            return None
+        # 排队等首字的那段不算思考:它是服务端的队列,不是模型在想。没有碎片就量不出思考时长,
+        # 不能拿排队时长顶上(整段一次性返回的推理会被读成"想了 80 秒")。
+        elapsed = self._think_last - self._think_t0 if self._think_t0 is not None else None
         streamed = self._pending_body.text
         self._stream.remove(self._pending)
         self._pending = None
@@ -344,12 +343,13 @@ class ChatView:
         """一段思考整个落地,换掉流式过程里那份,留在它发生的位置上。"""
         self._add_thought(str(text), self._settle_pending(superseded=True))
 
-    def _add_thought(self, text: str, elapsed: float) -> None:
+    def _add_thought(self, text: str, elapsed: float | None) -> None:
         with self._stream:
             with ui.column().classes("w-full gap-0"):
                 row = ui.row().classes("items-center gap-2 cursor-pointer")
                 with row:
-                    header = ui.label(f"⌄ 思考 {elapsed:.0f}s").classes(_MUTED)
+                    title = "⌄ 思考" if elapsed is None else f"⌄ 思考 {elapsed:.0f}s"
+                    header = ui.label(title).classes(_MUTED)
                 body = ui.label(text).classes(
                     "whitespace-pre-wrap text-xs text-gray-500 border-l-2 border-gray-200 pl-3 mt-1"
                 )

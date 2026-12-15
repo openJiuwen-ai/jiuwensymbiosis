@@ -91,3 +91,41 @@ def test_robot_control_dispatch_is_unwrapped():
 
 def test_missing_distance_is_not_a_rejection():
     _call(_rail(), "move_direction", {"direction": "x"})
+
+
+_HUGE = "1" + "0" * 400  # a JSON integer beyond float range: float() raises OverflowError
+
+
+@pytest.mark.parametrize(
+    "tool_args",
+    [
+        '{"direction": "x", "distance_mm": ' + _HUGE + "}",
+        '{"direction": "x", "distance_mm": -' + _HUGE + "}",
+        '{"direction": "x", "distance_mm": 1e400}',  # parsed as inf
+    ],
+)
+def test_out_of_range_relative_steps_are_rejected_not_waved_through(tool_args):
+    with pytest.raises(AbortError):
+        _call(_rail(), "move_direction", tool_args)
+
+
+def test_an_out_of_range_target_coordinate_is_rejected():
+    with pytest.raises(AbortError):
+        _call(_rail(), "goto_xyzr", '{"x": ' + _HUGE + ', "y": 0, "z": 0}')
+
+
+def test_a_non_finite_current_pose_counts_as_unreadable():
+    _call(_rail({"x": float("inf"), "y": 0.0, "z": 0.0}), "goto_xyzr", {"x": 0.0, "y": 0.0, "z": 0.0})
+
+
+def test_an_unexpected_evaluation_error_rejects_instead_of_letting_the_call_run(monkeypatch):
+    """openjiuwen only stops a call on AbortError; any other exception would let it run unchecked."""
+
+    def boom(*_args):
+        raise RuntimeError("boom")
+
+    rail = _rail()
+    monkeypatch.setattr(rail, "_displacement", boom)
+    with pytest.raises(AbortError) as caught:
+        _call(rail, "goto_xyzr", {"x": 1.0, "y": 0.0, "z": 0.0})
+    assert isinstance(caught.value.cause, SafetyViolationError)
