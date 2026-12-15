@@ -51,6 +51,65 @@ def test_oblique_near_edge_normal_and_midpoint():
     assert q < 0.1 and elen > 500.0
 
 
+def test_stray_points_in_front_do_not_tilt_the_edge():
+    # Live Cruzr capture: a squared table 1.2 m out plus a few mask pixels on the carried payload,
+    # ~0.6 m in front of the edge and above the top. Each one used to be its slice's "nearest point".
+    table = _filled_table(near_x=1200.0, depth=500.0, half_w=350.0, nd=40, nw=120)
+    strays = np.array([[600.0, y, 780.0] for y in (-120.0, -100.0, 40.0, 60.0)])
+    mx, my, nx, ny, q, elen, ok = near_edge_line(np.concatenate([table, strays]))
+    assert ok
+    assert abs(nx - (-1.0)) < 0.02 and abs(ny) < 0.05  # still square to the real edge
+    assert abs(mx - 1200.0) < 20.0 and q < 0.05
+
+
+def test_stray_clusters_that_win_their_slices_are_left_out_of_the_fit():
+    # Payload pixels dense enough to be their slice's front point in three slices: they lie in front
+    # of the line the rest of the contour agrees on, so the edge is fitted without them.
+    table = _filled_table(near_x=1200.0, depth=500.0, half_w=350.0, nd=40, nw=120)
+    clusters = np.array(
+        [[700.0 + dx, y + dy, 780.0] for y in (-250.0, 0.0, 250.0) for dx in range(0, 18, 3) for dy in (-3.0, 0.0, 3.0)]
+    )
+    mx, _my, nx, ny, q, _elen, ok = near_edge_line(np.concatenate([table, clusters]))
+    assert ok
+    assert abs(nx - (-1.0)) < 0.02 and abs(ny) < 0.05
+    assert abs(mx - 1200.0) < 20.0 and q < 0.05
+
+
+def _no_straight_lip(depths=(1000.0, 1300.0, 1150.0, 1450.0), segments=8, half_w=350.0):
+    """A footprint whose near boundary is short steps at four depths: no straight line holds most of it."""
+    edges = np.linspace(-half_w, half_w, segments + 1)
+    parts = []
+    for i in range(segments):
+        gx, gy = np.meshgrid(np.linspace(depths[i % len(depths)], 1700.0, 30), np.linspace(edges[i], edges[i + 1], 40))
+        parts.append(np.stack([gx.ravel(), gy.ravel(), np.full(gx.size, 600.0)], axis=1))
+    pts = np.concatenate(parts)
+    return pts + np.random.default_rng(0).normal(0.0, 1.5, pts.shape)
+
+
+def test_a_boundary_without_a_dominant_line_is_not_reported_as_clean():
+    # At most a third of the slices share any straight line; a fit on that third alone would claim a
+    # near-perfect edge. Only a minority may be left out, so the quality still shows the disagreement.
+    _mx, _my, _nx, _ny, q, _elen, _ok = near_edge_line(_no_straight_lip())
+    assert q > 0.1
+
+
+def _corner_toward_robot(apex_y=100.0, slope=0.8, half_w=350.0):
+    """A table whose corner points at the robot: a V-shaped near boundary with unequal sides."""
+    gx, gy = np.meshgrid(np.linspace(1000.0, 1700.0, 60), np.linspace(-half_w, half_w, 120))
+    lip = 1000.0 + slope * np.abs(gy - apex_y)
+    keep = gx >= lip
+    pts = np.stack([gx[keep], gy[keep], np.full(int(keep.sum()), 600.0)], axis=1)
+    return pts + np.random.default_rng(1).normal(0.0, 1.5, pts.shape)
+
+
+def test_a_corner_facing_the_robot_is_fitted_as_a_whole():
+    # Both faces lie behind any line through one of them, so neither is dropped as a stray: the
+    # corner is not reported as a clean straight edge along its longer face.
+    _mx, _my, _nx, _ny, q, _elen, ok = near_edge_line(_corner_toward_robot())
+    assert ok
+    assert q > 0.05
+
+
 def test_untrusted_fits_return_ok_false():
     assert near_edge_line(np.zeros((10, 3)))[-1] is False                       # too few points
     assert near_edge_line(np.full((60, 3), [500.0, 0.0, 600.0]))[-1] is False   # zero tangential span

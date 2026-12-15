@@ -1,5 +1,7 @@
 # coding: utf-8
-from jiuwensymbiosis.adapters.cruzr.geometry import plan_clamp_targets
+import pytest
+
+from jiuwensymbiosis.adapters.cruzr.geometry import clamp_offset_fits, plan_clamp_targets
 from jiuwensymbiosis.perception.object_geometry import ObjectGeometry3D
 
 
@@ -71,3 +73,28 @@ def test_clamp_z_uses_extent_middle_not_top_biased_median():
 def test_clamp_x_falls_back_to_front_when_no_back_face():
     approach, descend, clamp = plan_clamp_targets(_box(back_x_mm=0.0))  # back unseen
     assert abs(clamp["left"].pos_m[0] - 0.350) < 1e-6   # front_x
+
+
+def test_z_offset_shifts_descend_and_clamp_but_not_approach():
+    # A crate whose flat side face is below mid-height (ribs on the upper half) is gripped lower.
+    a0, d0, c0 = plan_clamp_targets(_box())
+    a1, d1, c1 = plan_clamp_targets(_box(), z_offset_mm=-40.0)
+    for arm in ("left", "right"):
+        assert abs(c1[arm].pos_m[2] - (c0[arm].pos_m[2] - 0.040)) < 1e-9
+        assert abs(d1[arm].pos_m[2] - (d0[arm].pos_m[2] - 0.040)) < 1e-9
+        assert c1[arm].pos_m[:2] == c0[arm].pos_m[:2]
+        assert a1[arm].pos_m == a0[arm].pos_m  # approach keeps its clearance above the box
+
+
+@pytest.mark.parametrize(
+    ("height_mm", "z_offset_mm", "fits"),
+    [
+        (200.0, -40.0, True),  # the ribbed crate the offset was tuned for
+        (60.0, -40.0, False),  # a low box: the clamp point would sit below its bottom
+        (200.0, 100.0, False),  # exactly at the top edge is no longer on the side face
+        (200.0, 99.0, True),
+        (0.0, 0.0, True),  # unshifted = the middle, whatever the measured height
+    ],
+)
+def test_clamp_offset_fits_only_on_the_box_side(height_mm, z_offset_mm, fits):
+    assert clamp_offset_fits(height_mm, z_offset_mm) is fits

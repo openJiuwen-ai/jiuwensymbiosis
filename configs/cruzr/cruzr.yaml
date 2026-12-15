@@ -69,7 +69,7 @@ env:
       resident_workers: true
       ros_python: ~/.local/bin/cruzr_ros_python
       camera_fastdds_profiles_file: ""
-      viz_detections: true   # 调试：把腰/头两路检测(prompt+画面+mask)显示到一个 cv2 窗口
+      viz_detections: true   # 调试：把腰/头两路检测(prompt+画面+mask)显示到一个 cv2 窗口；仅命令行(主线程)运行时显示，GUI 下不显示
       # 头部搜索 pan 角度(rad, 左正)：部署用【左右各看一次】完成一个朝向的搜寻(未命中再转底盘180°)。
       # dataclass 默认是 5-look(0,±0.6,±1.2, 遗留 run_approach 用)；此处覆盖为 2-look。
       head_search_yaw_positions_rad: [0.6, -0.6]
@@ -109,6 +109,10 @@ env:
       #   正值=夹板越过箱面向箱心内缩(压紧)；负值=停在箱面外侧留缝(够不到、无接触力)。
       # 夹瘪→调小(趋 0)；没够到/夹力不足→调大。配合 contact_force_threshold_n 调。
       grasp_inset_mm: 5.0
+      # 夹取高度相对箱体竖直中线的偏置（mm，负=往下夹；参照点与 Piper/SO101 同名字段不同）。0=夹在正中。
+      # 用于侧面平整区不在中部的箱子（如上半部有凸出加强筋的周转箱，夹中线会顶住筋边而掉箱）；抓取与放置共用。
+      # 下移不能让夹板下沿碰到箱下支撑面，真机量取后设置。
+      grasp_z_offset_mm: 0.0
       # 放置【下压到桌面】时双夹板再向内过盈的总量（mm，左右各半）。只保持夹距=零过盈→桌前手臂
       # 内向刚度弱、夹力不足→下压那一下掉箱。此值让放置像抓取一样压住。掉→调大；夹瘪→调小；0=旧行为。
       place_squeeze_mm: -5.0

@@ -90,6 +90,7 @@ def plan_clamp_targets(
     pre_clear_mm: float = 60.0,
     approach_dz_mm: float = 100.0,
     tcp_offset_m: float = PADDLE_TCP_OFFSET_M,
+    z_offset_mm: float = 0.0,
 ) -> tuple[dict[str, ArmTarget], dict[str, ArmTarget], dict[str, ArmTarget]]:
     """Top-down paddle-TCP waypoints (meters), no IK: approach, descend, clamp.
 
@@ -97,6 +98,12 @@ def plan_clamp_targets(
     arms raise here first (clear of the table). ``descend`` is straight down to
     clamp height, still outside the faces. ``clamp`` then moves inward. The
     approach-from-above avoids sweeping the hand up into the table from below.
+
+    ``z_offset_mm`` shifts the clamp height (descend + clamp) from the box's vertical
+    middle, negative = lower — for boxes whose flat side face is not at mid-height
+    (e.g. a crate with protruding ribs on its upper half). ``approach`` stays anchored
+    to the unshifted middle so its clearance above the box is unchanged. Grasp and
+    place must pass the same value: place infers the box bottom from this grip height.
     """
     _, cy, _ = box.center_mm
     half = box.width_mm / 2.0
@@ -107,7 +114,7 @@ def plan_clamp_targets(
     # stays consistent: it re-plans from the same box then surface-shifts the box BOTTOM onto the
     # table, so the grip height it assumes matches this one (the shift cancels the absolute z).
     z_mid_mm = box.top_z_mm - box.height_mm / 2.0
-    x_m, z_m = _depth_mid_mm(box) / 1000.0, z_mid_mm / 1000.0
+    x_m, z_m = _depth_mid_mm(box) / 1000.0, (z_mid_mm + z_offset_mm) / 1000.0
     z_above = (z_mid_mm + approach_dz_mm) / 1000.0
 
     def _tgt(arm: str, y_mm: float, z: float) -> ArmTarget:
@@ -120,6 +127,18 @@ def plan_clamp_targets(
     descend = {a: _tgt(a, y_mm, z_m) for a, y_mm in wide.items()}
     clamp = {a: _tgt(a, y_mm, z_m) for a, y_mm in inner.items()}
     return approach, descend, clamp
+
+
+def clamp_offset_fits(height_mm: float, z_offset_mm: float) -> bool:
+    """Whether a clamp point shifted ``z_offset_mm`` from the vertical middle is still on the box's side.
+
+    ``z_offset_mm`` is one body-wide value tuned for a particular box; on a shorter box the same
+    shift can put the clamp point below the bottom or above the top. Only the clamp point is judged:
+    the paddles' own height and the IK position tolerance are not modelled, exactly as for an
+    unshifted clamp, which is the middle itself and so always fits.
+    """
+    offset = float(z_offset_mm)
+    return offset == 0.0 or abs(offset) < float(height_mm) / 2.0
 
 
 def solve_arm_ik(chain: Chain, q_fixed: dict, arm: str, tgt: ArmTarget, **kw) -> IKResult:
@@ -150,6 +169,7 @@ def solve_grasp(
     ik_max_iters: int = 1500,
     check_collision: bool = False,
     package_dir: str | None = None,
+    z_offset_mm: float = 0.0,
 ) -> GraspPlan:
     """Plan paddle targets then solve full-orientation IK for both clamp poses.
 
@@ -159,7 +179,8 @@ def solve_grasp(
     if not box.ok:
         return GraspPlan(False, f"box:{box.reason}", 0.0, {}, {}, {}, {})
     approach, descend, clamp = plan_clamp_targets(
-        box, inset_mm=inset_mm, pre_clear_mm=pre_clear_mm, tcp_offset_m=tcp_offset_m)
+        box, inset_mm=inset_mm, pre_clear_mm=pre_clear_mm, tcp_offset_m=tcp_offset_m, z_offset_mm=z_offset_mm
+    )
     return solve_planned_grasp(
         box.center_mm[2], {"left": left_chain, "right": right_chain}, ARM_JOINTS, q_fixed,
         approach=approach, descend=descend, clamp=clamp,
@@ -201,9 +222,9 @@ class LifterPlan:
     reason: str
 
 
-def _reach_score(box, left_chain, right_chain, q_fixed, ik_max_iters) -> float | None:
+def _reach_score(box, left_chain, right_chain, q_fixed, ik_max_iters, z_offset_mm: float = 0.0) -> float | None:
     """Reach margin for a body pose: -max(arm pos_err) if both arms grasp, else None."""
-    plan = solve_grasp(box, left_chain, right_chain, q_fixed, ik_max_iters=ik_max_iters)
+    plan = solve_grasp(box, left_chain, right_chain, q_fixed, ik_max_iters=ik_max_iters, z_offset_mm=z_offset_mm)
     if not plan.ok:
         return None
     return -max(plan.ik["left"].pos_err_m, plan.ik["right"].pos_err_m)
@@ -329,8 +350,12 @@ def search_lifter_for_box(
     ik_max_iters: int = 500,
     table_clearance_m: float = 0.05,
     scan_ik_iters: int = 80,
+    z_offset_mm: float = 0.0,
 ) -> LifterPlan:
     """Find the lifter config (level manifold) that best reaches ``box``.
+
+    ``z_offset_mm`` is the clamp-height shift :func:`plan_clamp_targets` applies, so the
+    search ranks reach for the grip height the grasp will actually use.
 
     Fast strategy — geometric PRUNE, then reduced-iteration IK ranking:
 
@@ -362,7 +387,9 @@ def search_lifter_for_box(
     # 1. current pose already grasps -> keep it, do not move the lifter. (No lean
     #    happens, so the table-floor guard below is unnecessary for this case.)
     cur = {j: float(current_lifter.get(j, 0.0)) for j in LIFTER_JOINTS}
-    cur_score = _reach_score(box, left_chain, right_chain, {**cur, "waist_yaw_joint": waist_yaw}, ik_max_iters)
+    cur_score = _reach_score(
+        box, left_chain, right_chain, {**cur, "waist_yaw_joint": waist_yaw}, ik_max_iters, z_offset_mm
+    )
     if cur_score is not None:
         return LifterPlan(True, cur, cur_score, False, "")
 
@@ -381,7 +408,7 @@ def search_lifter_for_box(
         return True
 
     # Clamp targets are box-fixed (lifter-invariant); used by the geometric prune.
-    clamp = plan_clamp_targets(box)[2]
+    clamp = plan_clamp_targets(box, z_offset_mm=z_offset_mm)[2]
 
     def grid(rng: tuple[float, float]) -> list[float]:
         lo, hi = rng
@@ -403,7 +430,9 @@ def search_lifter_for_box(
             if not _floor_ok(lc):
                 any_geo_unsafe = True
                 continue  # would drag the held ready arms below the table
-            rs = _reach_score(box, left_chain, right_chain, {**lc, "waist_yaw_joint": waist_yaw}, scan_ik_iters)
+            rs = _reach_score(
+                box, left_chain, right_chain, {**lc, "waist_yaw_joint": waist_yaw}, scan_ik_iters, z_offset_mm
+            )
             if rs is not None and rs > best_score:
                 best_score, best = rs, lc
 
