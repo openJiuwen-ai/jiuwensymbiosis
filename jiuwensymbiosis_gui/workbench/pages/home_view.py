@@ -28,10 +28,18 @@ _DEFAULT_LABEL = "原始配置模板"
 class HomeView:
     """主页视图。``on_run`` / ``on_config`` 作用于当前选中任务。"""
 
-    def __init__(self, state: AppState, *, on_run: Callable[[str], None], on_config: Callable[[str], None]) -> None:
+    def __init__(
+        self,
+        state: AppState,
+        *,
+        on_run: Callable[[str], None],
+        on_config: Callable[[str], None],
+        on_chat: Callable[[], None] = lambda: None,
+    ) -> None:
         self._state = state
         self._on_run = on_run
         self._on_config = on_config
+        self._on_chat = on_chat
         self._cards: dict[str, Any] = {}
         self._selected: str | None = None
         self._build()
@@ -57,6 +65,8 @@ class HomeView:
         with ui.row().classes("gap-2"):
             self._run_btn = ui.button("▶ 运行", on_click=self._run_current).props("color=primary")
             self._cfg_btn = ui.button("⚙ 配置", on_click=self._config_current)
+            # 用当前本体与配置开一段对话:与「运行」同一个起点,只是不限定一件事。
+            self._chat_btn = ui.button("💬 开始对话", on_click=self._on_chat).props("flat")
         initial_config = self._state.current_config_file
         self._refresh_config_files()
         if initial_config:

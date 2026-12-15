@@ -14,6 +14,7 @@ from jiuwensymbiosis.agent import ModelSpec, RobotAgentConfig, run_robot_task
 from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled
 from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
 from jiuwensymbiosis.errors import error_code
+from jiuwensymbiosis.runtime.session_cleanup import settle_deferred, settle_session
 from jiuwensymbiosis.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -250,20 +251,7 @@ def run_job(request: JobRequest) -> None:
         # alive to finish cleanup when that helper eventually returns.
         report = CleanupReport(errors=unrecoverable_cleanup)
         try:
-            idle = token.wait_for_idle(runtime.cleanup_timeout)
-            if session is not None:
-                session.disconnect()
-                report = session.cleanup_report()
-                if unrecoverable_cleanup:
-                    report = CleanupReport(
-                        pending_work=report.pending_work,
-                        connected=report.connected,
-                        errors=(*report.errors, *unrecoverable_cleanup),
-                    )
-            if not idle:
-                report = CleanupReport(
-                    pending_work=token.pending_work, connected=report.connected, errors=report.errors
-                )
+            report = settle_session(session, token, runtime.cleanup_timeout, errors=unrecoverable_cleanup)
             if config is not None:
                 trace_root = (
                     Path(config.modules.tracing.dir)
@@ -301,18 +289,7 @@ def run_job(request: JobRequest) -> None:
                 detach_log()
             released = runtime.record_cleanup(job_id, lease, report)
             if not released and report.pending_work:
-                token.wait_for_idle(None)
-                if session is not None:
-                    session.disconnect()
-                    report = session.cleanup_report()
-                else:
-                    report = CleanupReport()
-                if unrecoverable_cleanup:
-                    report = CleanupReport(
-                        pending_work=report.pending_work,
-                        connected=report.connected,
-                        errors=(*report.errors, *unrecoverable_cleanup),
-                    )
+                report = settle_deferred(session, token, errors=unrecoverable_cleanup)
                 if report.released:
                     runtime.store.update(
                         job_id, {"phase": phase}, event_kind="run_finished", event_data=sanitize(outcome)

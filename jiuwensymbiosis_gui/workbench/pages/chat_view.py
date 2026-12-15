@@ -1,0 +1,597 @@
+# coding: utf-8
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""对话页:和机械臂说话,看着它一步步做。
+
+版面照 codex 那种读法排,不是聊天软件那种:只有操作员说的话是右侧灰色胶囊,机械臂说的话
+是整幅正文(没有气泡、没有头像、没有"谁说的"标签);中间那些"它去做了什么"压成一行灰字,
+默认不占视觉重量,想看细节再点开。配色沿用本程序既有的那套(状态徽章取 ``STATUS_COLORS``,
+灰阶取 Tailwind 的 gray-*)。
+
+等模型的时候,流的末尾挂一条走秒的等待线,它分两段说:一个字都还没回来是 ``等待模型 12s``
+(请求在服务端排队),开始吐思考才是 ``思考中 3s``。这两段时间差一个数量级且都会发生,混成
+一个数会让一次 80 秒的排队读起来像「它想了 80 秒」。
+
+思考与答话都逐 chunk 显示,整段落地时再换成定稿:思考换成一条可点开的 ``思考 3s``(只算它
+真的在吐字的那段),答话换成渲染好的 markdown。一个字都没吐就把等待线撤掉 —— 不给一个点开
+是空的箭头。一轮里模型被调用多次(想 → 调工具 → 再想),于是这些行也有多条,各自留在它发生
+的位置上,被工具行隔开。
+
+所有更新来自 ``ChatEngine`` 的事件队列,由 ``ui.timer`` 周期 ``drain()`` 后应用 ——
+跨线程只经这一个队列,和运行页一样。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from typing import Any
+
+import markdown2
+from nicegui import ui
+
+from jiuwensymbiosis_gui.workbench.chat_engine import ChatEngine
+from jiuwensymbiosis_gui.workbench.diagnostics import Diagnosis, diagnose
+from jiuwensymbiosis_gui.workbench.run_status import STATUS_COLORS
+
+__all__ = ["ChatView"]
+
+_CHECK_ICONS = {"running": "⏳", "ok": "✅", "fail": "❌"}
+_CHECK_CLASSES = {"running": "text-gray-600", "ok": "text-green-700", "fail": "text-red-700"}
+
+# 一行工具调用的灰度。正文是黑的,这些是"顺带发生的事",不该和答话抢注意力。
+_MUTED = "text-sm text-gray-500"
+_MUTED_FAIL = "text-sm text-red-600"
+
+# 连着、没在动、可以说下一句 —— 相机下方那条叙述在这个状态下的说法,只此一份。
+_IDLE = "已连接，等待指令"
+
+
+class ChatView:
+    """对话页视图。``on_start`` 请求开始一段对话(上层负责要回硬件)。"""
+
+    def __init__(
+        self,
+        *,
+        on_start: Callable[[], None],
+        on_stop: Callable[[], None] = lambda: None,
+    ) -> None:
+        """搭建状态条、画面、对话流与输入框,并挂上拉取事件的定时器。"""
+        self._on_start = on_start
+        self._on_stop = on_stop
+        self._engine: ChatEngine | None = None
+        self._running = False
+        self._t0 = 0.0
+        self._rows: dict[int, Any] = {}
+        self._details: dict[int, Any] = {}
+        self._step_frames: dict[int, str] = {}
+        self._latest_uri = ""
+        self._viewing_past = False
+        self._check_chips: dict[str, Any] = {}
+        self._last_assistant = ""
+        # 流末尾那条等待线:正在等一次模型调用。它一次只存在一条,走秒的抬头 + 流式思考
+        # 边吐边填的正文。``_think_t0`` 在第一个思考碎片到达时才落,所以「排队等首字」与
+        # 「真的在想」是两段时间,报出去的 ``思考 Ns`` 只算后者。
+        self._pending: Any = None
+        self._pending_head: Any = None
+        self._pending_body: Any = None
+        self._pending_t0 = 0.0
+        self._think_t0: float | None = None
+        self._think_last = 0.0
+        # 正在流式落地的答话(纯文本);``assistant`` 到了换成渲染好的 markdown。
+        self._live_answer: Any = None
+        # Whether this conversation got connected, so its end reads "stopped midway", not "never started".
+        self._was_ready = False
+
+        self._dispatch: dict[str, Callable[[Any], None]] = {
+            "chat_started": self._on_chat_started,
+            "check": self._on_check,
+            "chat_ready": self._on_chat_ready,
+            "turn_started": self._on_turn_started,
+            "thinking_delta": self._on_thinking_delta,
+            "thinking": self._on_thinking,
+            "answer_delta": self._on_answer_delta,
+            "assistant": self._on_assistant,
+            "step_started": self._on_step_started,
+            "step_finished": self._on_step_finished,
+            "frame": self._on_frame,
+            "step_frame": self._on_step_frame,
+            "narration": self._on_narration,
+            "safety_event": self._on_safety_event,
+            "log": self._on_log,
+            "turn_finished": self._on_turn_finished,
+            "chat_finished": self._on_chat_finished,
+        }
+
+        self._build()
+        ui.timer(0.1, self._drain)
+        ui.timer(0.5, self._tick)
+        # Closing or reloading the browser tab ends the conversation too: nobody is left watching it.
+        ui.context.client.on_disconnect(lambda: self.release_hardware(wait=False))
+
+    # ------------------------------------------------------------------ 布局
+    def _build(self) -> None:
+        with ui.row().classes("w-full items-center gap-3"):
+            self._header = ui.label("对话").classes("text-base grow")
+            self._badge = ui.label()
+            self._set_badge("准备中")
+            self._timer_label = ui.label("00:00").classes("font-mono")
+            self._start_btn = ui.button("▶ 开始对话", on_click=self._on_start_clicked).props("color=primary")
+            self._stop_btn = ui.button("■ 结束对话", on_click=self._on_stop_clicked).props("color=negative")
+            self._stop_btn.disable()
+
+        self._banner = (
+            ui.label().classes("w-full").style("background:#fff3cd; color:#7a5b00; padding:6px; border-radius:4px;")
+        )
+        self._banner.set_visibility(False)
+
+        with ui.row().classes("w-full items-center gap-3") as self._checks_row:
+            ui.label("运行前检查:").classes("text-sm text-gray-600")
+            self._checks_host = ui.row().classes("items-center gap-3")
+        self._checks_row.set_visibility(False)
+
+        ui.add_head_html("<style>.jw-cam img{object-fit:contain;}</style>")
+        with ui.row().classes("w-full no-wrap gap-4"):
+            with ui.column().classes("w-1/3 gap-1"):
+                self._camera = (
+                    ui.interactive_image().classes("w-full rounded jw-cam").style("background:#111; height:38vh;")
+                )
+                self._live_btn = ui.button("↩ 回到最终画面", on_click=self._back_to_live).props("flat dense")
+                self._live_btn.set_visibility(False)
+                self._narration = (
+                    ui.label("—").classes("w-full text-center font-bold").style("font-size:16px; padding:6px;")
+                )
+            with ui.column().classes("w-2/3 gap-3"):
+                # 正文区不画边框:边框是给控件用的,这里是一篇越来越长的记录。
+                with ui.scroll_area().classes("w-full") as self._scroll:
+                    self._stream = ui.column().classes("w-full gap-3 pr-3")
+                    with self._stream:
+                        self._empty = ui.label("点「开始对话」连接机械臂。").classes(_MUTED)
+                self._scroll.style("height:46vh")
+                with ui.column().classes("w-full gap-1 border rounded-xl px-3 py-2"):
+                    self._input = (
+                        ui.textarea(placeholder="输入指令或问题")
+                        .classes("w-full")
+                        .props("borderless autogrow dense input-class=text-sm")
+                    )
+                    # ``.exact`` = 没有按任何修饰键:于是回车发送、Shift+回车换行。
+                    self._input.on("keydown.enter.exact.prevent", self._send)
+                    with ui.row().classes("w-full items-center justify-end"):
+                        self._send_btn = (
+                            ui.button("发送", on_click=self._send).props("dense color=primary").classes("w-28")
+                        )
+                self._set_input_enabled(False)
+
+        self._drawer = ui.expansion("运行详情(原始日志 / 安全事件 / 错误诊断)", value=False).classes("w-full")
+        with self._drawer:
+            with ui.tabs() as self._tabs:
+                log_tab = ui.tab("原始日志")
+                safety_tab = ui.tab("安全事件")
+                self._diag_tab = ui.tab("错误诊断")
+            with ui.tab_panels(self._tabs, value=log_tab).classes("w-full"):
+                with ui.tab_panel(log_tab):
+                    self._log = ui.log(max_lines=1000).classes("w-full font-mono text-xs").style("height:15vh")
+                with ui.tab_panel(safety_tab):
+                    self._safety = ui.log(max_lines=400).classes("w-full font-mono text-xs").style("height:15vh")
+                with ui.tab_panel(self._diag_tab):
+                    self._diag_title = ui.label("").classes("text-red-700 font-bold text-base")
+                    self._diag_cause = ui.label("").classes("whitespace-pre-wrap")
+                    self._diag_steps = ui.html("").classes("whitespace-pre-wrap")
+
+    # ------------------------------------------------------------------ 生命周期
+    def attach(self, engine: ChatEngine) -> None:
+        """接管一段新对话:清空视图、置「运行中」,然后启动引擎线程。"""
+        self._reset()
+        self._engine = engine
+        self._was_ready = False
+        self._running = True
+        self._t0 = time.monotonic()
+        self._set_badge("运行中")
+        self._narration.set_text("正在连接机械臂…")
+        self._start_btn.disable()
+        self._stop_btn.enable()
+        engine.start()
+
+    def release_hardware(self, *, wait: bool = True) -> bool:
+        """结束对话并放开机械臂(离开本页、开跑任务、客户端断开时调用;幂等)。
+
+        返回是否确实放开了。正在跑的那一轮会在下一个执行点被放弃 —— 一段无人看管的
+        对话没有"让它自己跑完"这一说,它会一直攥着机械臂,而运行页的批次不是这样。
+        """
+        engine = self._engine
+        if engine is None:
+            return True
+        released = engine.shutdown(wait=wait)
+        if released:
+            self._finish_ui()
+        return released
+
+    def is_holding_hardware(self) -> bool:
+        """是否还连着本体(供上层判断要不要先放开)。"""
+        return self._engine is not None and self._engine.is_running()
+
+    def is_turn_active(self) -> bool:
+        """是否有一轮正在跑(机械臂可能正在动)。"""
+        return self._engine is not None and self._engine.is_turn_active()
+
+    def _reset(self) -> None:
+        self._rows.clear()
+        self._details.clear()
+        self._step_frames.clear()
+        self._latest_uri = ""
+        self._viewing_past = False
+        self._last_assistant = ""
+        self._pending = None
+        self._think_t0 = None
+        self._live_answer = None
+        self._check_chips.clear()
+        self._checks_host.clear()
+        self._checks_row.set_visibility(False)
+        self._stream.clear()
+        self._log.clear()
+        self._safety.clear()
+        self._banner.set_visibility(False)
+        self._live_btn.set_visibility(False)
+        self._narration.set_text("—")
+        self._diag_title.set_text("")
+        self._diag_cause.set_text("")
+        self._diag_steps.set_content("")
+
+    def _drain(self) -> None:
+        engine = self._engine
+        if engine is None:
+            return
+        for tag, payload in engine.drain():
+            handler = self._dispatch.get(tag)
+            if handler is not None:
+                handler(payload)
+
+    # ------------------------------------------------------------------ 事件
+    def _on_chat_started(self, meta: dict) -> None:
+        self._header.set_text(f"对话 · {meta.get('body', '')}")
+        self._set_badge("运行中")
+
+    def _on_check(self, info: dict) -> None:
+        key = str(info.get("key", ""))
+        status = str(info.get("status", ""))
+        self._checks_row.set_visibility(True)
+        chip = self._check_chips.get(key)
+        if chip is None:
+            with self._checks_host:
+                chip = ui.label()
+            self._check_chips[key] = chip
+        chip.set_text(f"{_CHECK_ICONS.get(status, '')} {info.get('label', '')}")
+        chip.classes(replace=f"text-sm {_CHECK_CLASSES.get(status, 'text-gray-600')}")
+
+    def _on_chat_ready(self, _info: dict) -> None:
+        self._was_ready = True
+        self._narration.set_text(_IDLE)
+        self._stream.clear()
+        self._set_input_enabled(True)
+
+    def _on_turn_started(self, info: dict) -> None:
+        self._set_input_enabled(False)
+        self._last_assistant = ""
+        self._live_answer = None  # a failed turn's partial reply stays visible; this turn streams anew
+        with self._stream:
+            # 操作员的话靠右,一个灰胶囊;机械臂的一切靠左,占满整幅。
+            with ui.row().classes("w-full justify-end"):
+                ui.label(str(info.get("text", ""))).classes(
+                    "max-w-[85%] rounded-2xl bg-gray-100 px-4 py-2 text-sm whitespace-pre-wrap"
+                )
+        self._arm_pending()
+
+    def _arm_pending(self) -> None:
+        """在流末尾挂一条走秒的「思考中」,等这一次模型调用出结果。
+
+        叙述一并改口:上一步的动作已经做完了,机械臂此刻没在动。
+        """
+        if self._pending is not None:
+            return
+        self._pending_t0 = time.monotonic()
+        self._think_t0 = None
+        with self._stream:
+            with ui.column().classes("w-full gap-0") as self._pending:
+                self._pending_head = ui.label("等待模型 0s").classes(_MUTED)
+                self._pending_body = ui.label("").classes(
+                    "whitespace-pre-wrap text-xs text-gray-500 border-l-2 border-gray-200 pl-3 mt-1"
+                )
+        self._pending_body.set_visibility(False)
+        self._narration.set_text("思考中…")
+        self._autoscroll()
+
+    def _settle_pending(self, *, superseded: bool = False) -> float:
+        """收掉那条等待线,返回它等了多久。
+
+        流式吐过的字就地留成一条可点开的思考,除非整段马上要顶上来(``superseded``)。
+        一个字都没吐就不留痕迹 —— 点开是空的箭头等于骗人。
+        """
+        if self._pending is None:
+            return 0.0
+        # 排队等首字的那段不算思考:它是服务端的队列,不是模型在想。
+        elapsed = (
+            self._think_last - self._think_t0 if self._think_t0 is not None else time.monotonic() - self._pending_t0
+        )
+        streamed = self._pending_body.text
+        self._stream.remove(self._pending)
+        self._pending = None
+        if streamed and not superseded:
+            self._add_thought(streamed, elapsed)
+        return elapsed
+
+    def _on_thinking_delta(self, piece: str) -> None:
+        """流式思考的一个片段。整段由 ``thinking`` 收口,这里只是过程,所以摊开给人看。"""
+        if self._pending is None:
+            return
+        self._think_last = time.monotonic()
+        if self._think_t0 is None:
+            self._think_t0 = self._think_last
+        self._pending_body.set_text(self._pending_body.text + str(piece))
+        self._pending_body.set_visibility(True)
+        self._autoscroll()
+
+    def _on_answer_delta(self, piece: str) -> None:
+        """答话开始吐字:思考那一段到此为止,就地了结,然后边吐边写正文。"""
+        self._settle_pending()
+        if self._live_answer is None:
+            with self._stream:
+                self._live_answer = ui.label("").classes("w-full text-sm leading-relaxed whitespace-pre-wrap")
+        self._live_answer.set_text(self._live_answer.text + str(piece))
+        self._autoscroll()
+
+    def _on_thinking(self, text: str) -> None:
+        """一段思考整个落地,换掉流式过程里那份,留在它发生的位置上。"""
+        self._add_thought(str(text), self._settle_pending(superseded=True))
+
+    def _add_thought(self, text: str, elapsed: float) -> None:
+        with self._stream:
+            with ui.column().classes("w-full gap-0"):
+                row = ui.row().classes("items-center gap-2 cursor-pointer")
+                with row:
+                    header = ui.label(f"⌄ 思考 {elapsed:.0f}s").classes(_MUTED)
+                body = ui.label(text).classes(
+                    "whitespace-pre-wrap text-xs text-gray-500 border-l-2 border-gray-200 pl-3 mt-1"
+                )
+        body.set_visibility(False)
+        row.on("click", lambda _e: self._toggle_thought(header, body))
+        self._autoscroll()
+
+    def _on_assistant(self, text: str) -> None:
+        """整段答话落地,换掉流式过程里那份纯文本 —— 两者是同一段,定稿才排版。"""
+        self._settle_pending()
+        if self._live_answer is not None:
+            self._stream.remove(self._live_answer)
+            self._live_answer = None
+        self._last_assistant = str(text).strip()
+        # Model text can echo tool or perception content, so raw HTML in it is escaped, not rendered
+        # (ui.markdown passes it through); same rendering as the simulation page's replies.
+        rendered = markdown2.markdown(self._last_assistant, safe_mode="escape", extras=["tables", "fenced-code-blocks"])
+        with self._stream:
+            ui.html(str(rendered)).classes("nicegui-markdown w-full text-sm leading-relaxed")
+        self._autoscroll()
+
+    def _on_step_started(self, info: dict) -> None:
+        self._settle_pending()
+        idx = int(info.get("index", len(self._rows) + 1))
+        label = info.get("label", info.get("tool", ""))
+        with self._stream:
+            with ui.column().classes("w-full gap-0"):
+                row = ui.row().classes("items-center gap-2 cursor-pointer")
+                with row:
+                    header = ui.label(f"⊙ {label}").classes(_MUTED)
+                detail = ui.label(self._format_detail(info, running=True)).classes(
+                    "whitespace-pre-wrap font-mono text-xs text-gray-600 border-l-2 border-gray-200 pl-3 mt-1"
+                )
+        detail.set_visibility(False)
+        row.on("click", lambda _e, i=idx: self._toggle_detail(i))
+        self._rows[idx] = header
+        self._details[idx] = detail
+        self._autoscroll()
+
+    def _on_step_finished(self, info: dict) -> None:
+        idx = int(info.get("index", len(self._rows)))
+        ok = bool(info.get("ok"))
+        label = info.get("label", info.get("tool", ""))
+        header = self._rows.get(idx)
+        if header is not None:
+            header.set_text(f"{'✓' if ok else '✕'} {label}   {info.get('duration_s', 0.0):.1f}s")
+            header.classes(replace=_MUTED if ok else _MUTED_FAIL)
+        detail = self._details.get(idx)
+        if detail is not None:
+            detail.set_text(self._format_detail(info, running=False))
+        self._step_frames[idx] = self._latest_uri
+        # 这一步的结果要回模型手里,所以下一次调用马上就来。
+        self._arm_pending()
+
+    def _on_frame(self, uri: str) -> None:
+        self._latest_uri = uri
+        if not self._viewing_past:
+            self._camera.set_source(uri)
+
+    def _on_step_frame(self, payload: dict) -> None:
+        idx = int(payload.get("index", -1))
+        uri = payload.get("uri", "")
+        if idx >= 0 and uri:
+            self._step_frames[idx] = uri
+
+    def _on_narration(self, text: str) -> None:
+        self._narration.set_text(text)
+
+    def _on_safety_event(self, info: dict) -> None:
+        detail = info.get("detail", "")
+        self._banner.set_text(f"⚠️ 安全护栏拦截:{detail}")
+        self._banner.set_visibility(True)
+        self._safety.push(f"[{info.get('rail', '')}/{info.get('kind', '')}] {detail}")
+
+    def _on_log(self, record: dict) -> None:
+        self._log.push(f"{record.get('level', '')} {record.get('name', '')}: {record.get('msg', '')}")
+
+    def _on_turn_finished(self, info: dict) -> None:
+        self._settle_pending()
+        self._live_answer = None
+        if info.get("stopped"):
+            return
+        # 叙述写的是"它正在做什么",最后停在这一轮最后一步上;轮次结束后那句话就不成立了。
+        self._narration.set_text(_IDLE)
+        if not info.get("ok"):
+            error = str(info.get("error", ""))
+            with self._stream:
+                ui.label(_brief(error)).classes("w-full text-sm text-red-600 whitespace-pre-wrap")
+            self._log.push(f"ERROR 对话轮次失败: {error}")
+            self._show_diagnosis(diagnose(error, code=str(info.get("error_code") or "")))
+            self._autoscroll()
+            self._set_input_enabled(True)
+            return
+        # 最后一次 LLM 文本通常就是最终回答;一模一样再排一遍是重复,不是强调。
+        output = _final_output(info.get("result"))
+        if output and output != self._last_assistant:
+            self._on_assistant(output)
+        self._set_input_enabled(True)
+
+    def _on_chat_finished(self, info: dict) -> None:
+        self._finish_ui()
+        if info.get("ok"):
+            self._set_badge("已停止")
+            self._narration.set_text("已结束，机械臂已放开")
+            return
+        self._set_badge("失败")
+        error = str(info.get("error", ""))
+        if info.get("cleanup_blocked"):
+            self._narration.set_text("对话已结束，但机械臂未确认放开，原因见下方「错误诊断」")
+        elif self._was_ready:
+            self._narration.set_text("对话中途结束，原因见下方「错误诊断」")
+        else:
+            self._narration.set_text("对话未能开始，原因见下方「错误诊断」")
+        preflight = info.get("preflight")
+        self._show_diagnosis(
+            preflight
+            if isinstance(preflight, Diagnosis)
+            else diagnose(error, str(info.get("log_tail", "")), code=str(info.get("error_code") or ""))
+        )
+        self._log.push(f"ERROR 对话失败: {error}")
+
+    def _finish_ui(self) -> None:
+        """把界面切回"未开始":这里是对话结束后唯一还能操作的状态。"""
+        self._running = False
+        self._set_input_enabled(False)
+        self._stop_btn.disable()
+        self._start_btn.enable()
+
+    # ------------------------------------------------------------------ 交互
+    def _on_start_clicked(self) -> None:
+        self._start_btn.disable()
+        self._on_start()
+        # 上层可能拒绝(硬件被占、没选本体),那时没有 attach,按钮要还回去。
+        if self._engine is None or not self._engine.is_running():
+            self._start_btn.enable()
+
+    def _on_stop_clicked(self) -> None:
+        self._stop_btn.disable()
+        self._set_input_enabled(False)
+        self._narration.set_text("正在结束…")
+        self._on_stop()
+
+    def _send(self) -> None:
+        engine = self._engine
+        text = (self._input.value or "").strip()
+        if engine is None or not text:
+            return
+        if not engine.ask(text):
+            ui.notify("上一轮还没跑完。", type="warning")
+            return
+        self._input.set_value("")
+
+    @staticmethod
+    def _toggle_thought(header: Any, body: Any) -> None:
+        body.set_visibility(not body.visible)
+        header.set_text(("⌃" if body.visible else "⌄") + header.text[1:])
+
+    def _toggle_detail(self, idx: int) -> None:
+        detail = self._details.get(idx)
+        if detail is not None:
+            detail.set_visibility(not detail.visible)
+        frame = self._step_frames.get(idx)
+        if frame:
+            self._camera.set_source(frame)
+            self._viewing_past = True
+            self._live_btn.set_visibility(True)
+
+    def _back_to_live(self) -> None:
+        self._viewing_past = False
+        self._live_btn.set_visibility(False)
+        if self._latest_uri:
+            self._camera.set_source(self._latest_uri)
+
+    # ------------------------------------------------------------------ 内部
+    def _autoscroll(self) -> None:
+        self._scroll.scroll_to(percent=1.0)
+
+    def _set_input_enabled(self, enabled: bool) -> None:
+        if enabled:
+            self._input.enable()
+            self._send_btn.enable()
+        else:
+            self._input.disable()
+            self._send_btn.disable()
+
+    def _set_badge(self, text: str) -> None:
+        color = STATUS_COLORS.get(text, "#888")
+        self._badge.set_text(text)
+        self._badge.style(f"color:white; background:{color}; border-radius:8px; padding:2px 12px; font-weight:bold;")
+
+    def _show_diagnosis(self, diag: Diagnosis) -> None:
+        self._diag_title.set_text(f"❌ {diag.title}")
+        self._diag_cause.set_text(diag.cause)
+        steps = "".join(f"• {s}<br>" for s in diag.steps)
+        self._diag_steps.set_content(f"<b>怎么办:</b><br>{steps}" if steps else "")
+        self._drawer.open()
+        self._tabs.set_value(self._diag_tab)
+
+    def _tick(self) -> None:
+        if not self._running:
+            return
+        elapsed = int(time.monotonic() - self._t0)
+        self._timer_label.set_text(f"{elapsed // 60:02d}:{elapsed % 60:02d}")
+        if self._pending is None:
+            return
+        # 一个字都还没回来 = 请求在服务端排队,不是模型在想。这两件事在界面上必须分得开,
+        # 否则一次 80 秒的排队读起来像「它想了 80 秒」。
+        if self._think_t0 is None:
+            self._pending_head.set_text(f"等待模型 {time.monotonic() - self._pending_t0:.0f}s")
+        else:
+            self._pending_head.set_text(f"思考中 {time.monotonic() - self._think_t0:.0f}s")
+
+    @staticmethod
+    def _format_detail(info: dict, *, running: bool) -> str:
+        lines = [
+            f"工具:{info.get('tool', '')}",
+            f"参数:{json.dumps(info.get('params', {}), ensure_ascii=False)}",
+        ]
+        if running:
+            lines.append("状态:进行中…")
+        else:
+            lines.append(f"状态:{'成功' if info.get('ok') else '失败'}   用时:{info.get('duration_s', 0.0):.2f}s")
+            lines.append(f"返回:{info.get('output', '')}" if info.get("ok") else f"错误:{info.get('error', '')}")
+        return "\n".join(lines)
+
+
+def _brief(error_text: str, *, code: str = "") -> str:
+    """One-line hint for places that only fit one line: the first "what to do" step.
+
+    Returns the raw error string when nothing matches — a nicer-sounding sentence
+    with no basis behind it is worse than the honest text.
+    """
+    card = diagnose(error_text, code=code)
+    if not card.steps and not card.cause:
+        return (error_text or "").strip()
+    return card.steps[0] if card.steps else card.title
+
+
+def _final_output(result: Any) -> str:
+    """The final answer text from one turn's result; empty when unavailable."""
+    if isinstance(result, dict):
+        output = result.get("output")
+        if isinstance(output, str):
+            return output.strip()
+    return ""

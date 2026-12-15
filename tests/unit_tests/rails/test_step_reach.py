@@ -1,0 +1,93 @@
+# coding: utf-8
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""StepReachRail: one instruction may not sweep the tip across the bench.
+
+The rail is the conversation-only guard for targets computed from a sentence rather
+than taught into a fixture. These tests pin the three things that decide whether it
+protects or strangles a turn: which tools it judges, what it reads as "current", and
+that a rejection actually aborts the tool call.
+"""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from openjiuwen.core.runner.callback.errors import AbortError
+
+from jiuwensymbiosis.errors import SafetyViolationError
+from jiuwensymbiosis.rails.step_reach import DEFAULT_MAX_STEP_MM, StepReachRail
+from tests.helpers import FakeCtx
+
+
+class _Api:
+    def __init__(self, pose):
+        self._pose = pose
+
+    def get_pose(self):
+        if isinstance(self._pose, Exception):
+            raise self._pose
+        return self._pose
+
+
+def _rail(pose=None, *, max_step_mm=DEFAULT_MAX_STEP_MM):
+    session = SimpleNamespace(api=_Api(pose or {"x": 0.0, "y": 0.0, "z": 0.0}))
+    return StepReachRail(session, max_step_mm=max_step_mm)
+
+
+def _call(rail, tool_name, tool_args):
+    asyncio.run(rail.before_tool_call(FakeCtx(tool_name=tool_name, tool_args=tool_args)))
+
+
+def test_short_absolute_step_passes():
+    _call(_rail(), "goto_xyzr", {"x": 100.0, "y": 0.0, "z": 0.0})
+
+
+def test_long_absolute_step_is_aborted_with_safety_cause():
+    rail = _rail(max_step_mm=350.0)
+    with pytest.raises(AbortError) as caught:
+        _call(rail, "goto_xyzr", {"x": 800.0, "y": 0.0, "z": 0.0})
+    # The cause stays a SafetyViolationError (a ValueError) so callers that branch on
+    # the type are unaffected by the abort wrapper.
+    assert isinstance(caught.value.cause, SafetyViolationError)
+    assert isinstance(caught.value.cause, ValueError)
+
+
+def test_goto_pose_reads_the_nested_pose():
+    with pytest.raises(AbortError):
+        _call(_rail(), "goto_pose", {"pose": {"x": 0.0, "y": 900.0, "z": 0.0}})
+
+
+def test_relative_move_uses_its_own_distance():
+    _call(_rail(), "move_direction", {"direction": "x", "distance_mm": 50.0})
+    with pytest.raises(AbortError):
+        _call(_rail(), "move_direction", {"direction": "x", "distance_mm": 5000.0})
+
+
+def test_negated_overshoot_is_judged_by_magnitude():
+    """A flipped sign is exactly the mistake this rail exists for."""
+    with pytest.raises(AbortError):
+        _call(_rail(), "goto_xyzr", {"x": -800.0, "y": 0.0, "z": 0.0})
+
+
+def test_unreadable_current_pose_never_blocks_motion():
+    """Not judging is the safe default; a failed read must not strangle the turn."""
+    _call(_rail(RuntimeError("no pose")), "goto_xyzr", {"x": 9000.0, "y": 0.0, "z": 0.0})
+    _call(_rail(SimpleNamespace(x=1.0)), "goto_xyzr", {"x": 9000.0, "y": 0.0, "z": 0.0})
+
+
+def test_non_motion_tools_are_ignored():
+    _call(_rail(), "get_grasp_info_simple", {"object_name": "box"})
+    _call(_rail(), "home", {})
+
+
+def test_robot_control_dispatch_is_unwrapped():
+    """``RobotControlTool`` hides the action behind one entry point; rails must see through it."""
+    rail = _rail()
+    args = {"action": "goto_xyzr", "params": {"x": 0.0, "y": 2000.0, "z": 0.0}}
+    with pytest.raises(AbortError):
+        _call(rail, "robot_control", args)
+
+
+def test_missing_distance_is_not_a_rejection():
+    _call(_rail(), "move_direction", {"direction": "x"})

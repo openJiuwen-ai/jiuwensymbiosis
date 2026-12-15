@@ -378,3 +378,131 @@ def test_temporary_model_and_task_mode_reach_run_and_rerun_snapshots(layout):
     assert first._real_session_config()["model"]["model_name"] == "temporary-model"
     assert panel._preferences.load(panel.selected()) is None
     assert config.to_yaml() == original
+
+
+class TestChatPage:
+    """对话页与运行页共用一道硬件门:谁在动都能看见,谁闲着就让位。"""
+
+    def test_the_chat_tab_is_part_of_the_layout(self, layout):
+        assert layout._tabs.value is layout._home_tab
+        assert type(layout._chat).__name__ == "ChatView"
+        # 页面上必须能找到入口,否则功能等于不存在。
+        assert layout._home._chat_btn is not None
+
+    def test_a_busy_chat_turn_blocks_starting_a_run(self, layout):
+        """一轮正在跑时机械臂可能在动,只能由看得见它的人去停。"""
+        state = layout._state
+        state.current_body = registry.list_bodies()[0].key
+        state.current_task = registry.list_tasks()[0].key
+        state.chat = SimpleNamespace(is_running=lambda: True, is_turn_active=lambda: True)
+        started: list[str] = []
+        layout._run.attach = lambda engine: started.append("attached")
+
+        layout._start_run(state.current_task)
+
+        assert started == []
+        assert state.engine is None
+
+    def test_an_idle_chat_is_released_before_a_run(self, layout):
+        """闲着只是连着等下一句话,没有"跑完"可等,直接要回来即可。"""
+        state = layout._state
+        state.current_body = registry.list_bodies()[0].key
+        state.current_task = registry.list_tasks()[0].key
+        released: list[bool] = []
+        state.chat = SimpleNamespace(is_running=lambda: True, is_turn_active=lambda: False)
+        layout._chat.release_hardware = lambda **_kw: (released.append(True), True)[1]
+        layout._tools.release_hardware = lambda **kw: True
+        layout._run.attach = lambda engine: None
+
+        layout._start_run(state.current_task)
+
+        # 至少要放开一次(切到运行页还会再请求一次,那是重复调用无害)。
+        assert released
+        assert state.chat is not None
+
+    def test_leaving_the_chat_tab_lets_go_of_the_arm(self, layout, monkeypatch):
+        """对话只属于它自己的页面:没人看着就不该继续攥着机械臂。"""
+        from nicegui import ui
+
+        monkeypatch.setattr(ui, "run_javascript", lambda *a, **k: None)  # leaving also disconnects the sim video
+        released: list[bool] = []
+        layout._chat.release_hardware = lambda **kw: (released.append(kw.get("wait")), True)[1]
+
+        layout._on_nav(SimpleNamespace(value="主页"))
+
+        assert released == [False]
+
+    def test_starting_a_chat_while_a_run_is_active_is_refused(self, layout):
+        state = layout._state
+        state.current_body = registry.list_bodies()[0].key
+        state.current_task = registry.list_tasks()[0].key
+        state.host.is_busy = lambda: True
+        attached: list[object] = []
+        layout._chat.attach = attached.append
+
+        layout._start_chat()
+
+        assert attached == []
+        assert state.chat is None
+
+    def test_assistant_reply_html_is_escaped_not_rendered(self, layout):
+        """答话可能转述工具/感知里的文本:其中的 HTML 只能当字面显示,Markdown 排版照常。"""
+        from nicegui import ui
+
+        view = layout._chat
+        view._autoscroll = lambda: None
+        view._on_assistant("**好了** <img src=x onerror=alert(1)>")
+
+        reply = [e for e in view._stream.descendants() if isinstance(e, ui.html)][-1]
+        assert "<strong>好了</strong>" in reply.content
+        assert "&lt;img" in reply.content and "<img" not in reply.content
+
+    def test_an_idle_chat_whose_lease_makes_the_host_busy_still_yields_to_a_run(self, layout):
+        """对话租约本身就让宿主显示为忙:先判忙就永远轮不到"空闲对话自动让位"。"""
+        state = layout._state
+        state.current_body = registry.list_bodies()[0].key
+        state.current_task = registry.list_tasks()[0].key
+        released: list[bool] = []
+        state.chat = SimpleNamespace(is_running=lambda: True, is_turn_active=lambda: False)
+        state.host.is_busy = lambda: not released  # only the chat's lease keeps the host busy
+        layout._chat.release_hardware = lambda **_kw: (released.append(True), True)[1]
+        layout._tools.release_hardware = lambda **kw: True
+        layout._run.attach = lambda engine: None
+
+        layout._start_run(state.current_task)
+
+        assert released
+
+    def test_closing_the_browser_tab_ends_the_conversation(self, layout):
+        """关掉或刷新浏览器页面同样没人看着了:对话结束、机械臂放开。"""
+        from nicegui import context
+
+        released: list[bool] = []
+        layout._chat.release_hardware = lambda **kw: (released.append(kw.get("wait")), True)[1]
+        # The test client outlives each layout, so pick the handler bound to this page's view.
+        ours = [
+            h
+            for h in context.client.disconnect_handlers
+            if any(
+                getattr(cell, "cell_contents", None) is layout._chat for cell in (getattr(h, "__closure__", None) or ())
+            )
+        ]
+        assert len(ours) == 1
+        ours[0]()
+        assert released == [False]
+
+    def test_a_started_chat_is_owned_by_the_application_host(self, layout, monkeypatch):
+        """应用宿主持有对话引擎:退出程序时会停下它并等它放开硬件。"""
+        state = layout._state
+        state.current_body = registry.list_bodies()[0].key
+        state.current_task = registry.list_tasks()[0].key
+        layout._tools.release_hardware = lambda **kw: True
+        monkeypatch.setattr(state, "prime_detector_models", lambda *_a: [])
+        attached: list[object] = []
+        layout._chat.attach = attached.append
+        owned: list[object] = []
+        monkeypatch.setattr(state.host, "start_tool", lambda tool, start=None: (owned.append(tool), start()))
+
+        layout._start_chat()
+
+        assert owned == [state.chat] and attached == [state.chat]

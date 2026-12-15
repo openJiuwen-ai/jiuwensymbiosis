@@ -28,6 +28,7 @@ from jiuwensymbiosis.agent.builder import (
     build_robot_agent_config,
 )
 from jiuwensymbiosis.agent.config import (
+    CHAT_PROMPT_TEMPLATE,
     ROBOT_PROMPT_TEMPLATE,
     DiagnosisConfig,
     ExecutionConfig,
@@ -86,6 +87,7 @@ __all__ = [
     "LoggingConfig",
     "RobotSession",
     "ROBOT_PROMPT_TEMPLATE",
+    "CHAT_PROMPT_TEMPLATE",
     "clear_proxy_env",
     "ExecutionTrace",
     "TraceEntry",

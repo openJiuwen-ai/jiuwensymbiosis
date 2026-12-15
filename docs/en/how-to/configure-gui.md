@@ -7,7 +7,7 @@ edit the configuration, and run it with one click, with an execution view clear 
 
 ![GUI home: six tabs, body selection with capability tags, task cards and run/configure buttons](../../images/gui-home.png)
 
-The tabs across the top switch between **Home / Configuration / Run / Tools / History / Models / Settings**
+The tabs across the top switch between pages such as **Home / Configuration / Run / Chat / Tools / History / Models / Settings**
 (the screenshot shows an older six-tab layout). **Home**, shown above, is
 the main entry point: pick the **body** from the dropdown on the left (e.g. *Piper 6-axis arm*), select a **task** card
 in the middle, and act on the current task with "▶ Run / ⚙ Configure" below — one click on Run starts the task.
@@ -33,13 +33,14 @@ in the middle, and act on the current task with "▶ Run / ⚙ Configure" below 
 
 ## 1. Feature overview
 
-The interface has seven pages (switched by the top tabs):
+The main pages (switched by the top tabs):
 
 | Page | Purpose |
 |---|---|
 | **Home** | Pick the body (e.g. *Piper 6-axis arm*) and a task card, then act on the current task with "▶ Run / ⚙ Configure". |
 | **Configuration** | Common fields grouped by category as forms + a "raw YAML" fallback (two-way synchronized). |
 | **Run** | Live monitoring: camera view + a one-line current action + a step-by-step timeline on the right (click a step for the raw tool call/arguments); a bottom drawer holds raw logs, safety events, and error diagnosis. |
+| **Chat** | Hold a conversation with the selected body and configuration: the body stays connected for the whole session and each sentence is one agent turn — questions are answered without moving, and motion starts from where the arm stands; steps and camera frames stream in. A per-step reach cap of 350 mm (`StepReachRail`) rejects over-long Cartesian moves so the model splits them. A conversation always uses stepagent tool mode (no in-process code tool) and a chat-specific prompt; visual feedback is on only when the configuration enables it explicitly. Start it with "💬 Start chat" on Home; "■ End chat", leaving the page, or the browser page disconnecting (closed, reloaded, or a dropped connection) ends the conversation and releases the arm. |
 | **Tools** | Task-independent operations: perception testing (click-to-reproject), a four-step hand-eye wizard (requires `pip install -e ".[calib]"`), and hardware control for releasing torque, hand-posing the arm, and restoring it (only for drivers implementing `HandGuidingDriver`). |
 | **History** | Lists recorded execution traces and **replays** them in the browser with the built-in self-contained HTML (camera frames included). |
 | **Models** | Select and apply a shared model connection; saved credentials use the system credential store. |

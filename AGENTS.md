@@ -102,6 +102,10 @@ python -m jiuwensymbiosis_gui --gui workbench
 #   implementing HandGuidingDriver; see "Hand Guiding" below).
 #   「运行」 page has 回到起始位: after a run, drive the arm back to the joints it
 #   was at when that run connected.
+#   「对话」 page (ChatEngine) keeps one session connected under one maintenance
+#   lease and runs each sentence as a stepagent turn (tool mode, CHAT_PROMPT_TEMPLATE,
+#   StepReachRail); stopping, leaving the page or the browser disconnecting ends it and
+#   releases the arm. Its session lifecycle shares runtime/session_cleanup.py with the worker.
 
 # Hand-eye calibration CLI (same workflows the GUI wizard drives)
 jiuwensymbiosis-calibrate-hand-eye --config <runtime.yaml> --collect-poses tmp/wp.npz
@@ -199,6 +203,8 @@ There is no second decorator for "a tool only this body has". Both agent paths b
 5. **SkillUseRail** — Loads built-in `SKILL.md` docs and appends `RobotControlTool`; attached only when `RobotAgentConfig.modules.skills.enabled=True`. (`rails/__init__.py` re-exports SafetyRail / RecoveryRail / VisualFeedbackRail / DiagnosisRail; `SkillUseRail` comes from openjiuwen, re-exported via `agent/abstractions.py` and attached in `agent/builder.py`.)
 
 Note: `TraceRail` (see "Execution Trace & Replay" below) is another parallel rail that lives in `jiuwensymbiosis/agent/trace.py` — **not** under `rails/` — and is gated by `modules.tracing.enabled` rather than a safety flag.
+
+Note: `StepReachRail` (`rails/step_reach.py`) caps how far one `goto_xyzr` / `goto_pose` / `move_direction` call may move the tip (350 mm by default). It is not attached by the builder: only the workbench 「对话」 page adds it through `extra_rails`, because conversational targets come from free text while card-task targets are taught. It complements SafetyRail (is this point legal?) by asking how far it is from the current pose. Joint-space motion (`move_joint`, `move_named_joint`) is not capped by it; SafetyRail checks it against joint soft limits only when the body declares `joint_limits`.
 
 Rails are enabled/disabled via `RobotAgentConfig` flags and gated by session capabilities (e.g., VisualFeedbackRail requires `vision.camera`; SafetyRail attaches when **any** of `motion.cartesian` / `motion.joint` / `motion.base` / `motion.lift` / `motion.waist` is present, so joint-only arms and gripperless mobile bodies both get a pre-check).
 
@@ -371,6 +377,7 @@ jiuwensymbiosis/          # Main package
   runtime/
     bindings.py           # Immutable source-aware config and adapter resource identities
     jobs.py / worker.py   # Headless single-task submission, cancellation and cleanup
+    session_cleanup.py    # Teardown protocol (wait for in-flight work, disconnect, retry) shared with the GUI chat
     resources.py          # Local process/file-lock admission and conservative recovery records
     events.py / store.py / artifacts.py  # Facts, durable cursor reads and bounded previews
   serving/                # Visual perception server subprocess (GroundingDINO + SAM2)
