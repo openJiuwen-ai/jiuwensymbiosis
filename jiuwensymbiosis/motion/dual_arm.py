@@ -521,6 +521,22 @@ def dual_arm_place(api: Any, target: dict | None = None, surface: dict | None = 
     lp = lifter_for_place(api, clamp_t, q_fixed) if "motion.lift" in caps else None
     if lp is not None and not lp.found:
         return {"ok": False, "reason": lp.reason or "place_unreachable_any_lifter"}
+    # Both contacts hold ONE payload, so the place is all-or-nothing: confirm BOTH arms reach their
+    # place targets from the torso pose they will be at BEFORE leaning or moving anything. A lean
+    # search that accepts a pose the full IK then rejects would otherwise lean with the payload and
+    # leave the lower to move only the arm that solved.
+    q_reach = dict(q_fixed)
+    if lp is not None and getattr(lp, "improves", False) and lp.q_lifter:
+        q_reach.update(lp.q_lifter)
+    pkg = getattr(getattr(env, "cfg", None), "urdf_package_dir", None)
+    reach = {
+        arm: solve_arm_ik(
+            chain, q_reach, arm_joints[arm], tgt, q_init=held_q.get(arm), check_collision=True, package_dir=pkg
+        )
+        for arm, chain, tgt in both(chains, clamp_t)
+    }
+    if not all(r.converged for r in reach.values()):
+        return {"ok": False, "reason": "place_unreachable", "ik": {a: r.pos_err_m for a, r in reach.items()}}
     if lp is not None and getattr(lp, "improves", False):
         env.move_named_joints({**lp.q_lifter, **held_q["left"], **held_q["right"]})
         q_fixed = _torso_state(api)

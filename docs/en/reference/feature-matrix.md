@@ -173,7 +173,7 @@ Built-in skills include `visual_pick`, `visual_place`, and `transport`. See the 
 | Eye-in-hand projection | ✅ | Piper implementation; needs `T_flange_cam` and live flange pose |
 | Eye-to-hand projection | ✅ | SO-101 uses fixed `T_base_cam`; Cruzr prefers live TF with static-calibration fallback |
 | Multi-point/translation XY correction | ✅ | `apply_xy_correction()`; multi-point transform takes priority |
-| Grasp and place heights | ✅ | `grasp_z_offset_mm` and `place_z_offset_mm` applied uniformly |
+| Grasp and place heights | ✅ | Vision grasp/place applies `grasp_z_offset_mm` (from the object's top) and `place_z_offset_mm` uniformly; for Cruzr's paddle clamp, `grasp_z_offset_mm` is measured from the box's vertical middle and shared by grasp and place |
 | Active search | ✅ | `motion/approach.search_target`: check cameras at the current heading, report bearing, and do not move; `approach_*` performs the sweep |
 | Reachability prior | ◐ | Derived `planning.reachability` when the body ships a URDF + arm chains; Cruzr provides a dual-arm + lift judge |
 | Hand-eye calibration script | ◐ | Install `calib`; see [Calibrate Hand-Eye Geometry](../how-to/calibrate-hand-eye.md) for Piper and [SO-101 Fixed-Camera Calibration](../how-to/calibrate-so101-eye-to-hand.md) for SO-101 |

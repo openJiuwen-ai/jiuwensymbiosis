@@ -518,7 +518,7 @@ def coarse_detect_on_reference_2d(
 ) -> dict | None:
     """Coarse-sensor 2-D grounding (NO depth/cloud/TF): detect the ``on`` reference and the ``object_name``
     target in the same image, then judge "target ON reference" purely by 2-D BBOX OVERLAP — the fraction of
-    the target's bounding box that lies inside the reference's bounding box (``|t∩r| / |t|``, boxes not
+    the target's bounding box that lies inside any detected reference's bounding box (``|t∩r| / |t|``, boxes not
     masks) must be ≥ ``head_on_overlap_min``. Bbox is used instead of pixel-mask overlap because a small
     object resting on top of a tall reference seen from the front barely touches the reference's front-face
     mask (mask overlap ≈0) even though its box sits fully within the reference's box; strict IoU
@@ -549,17 +549,18 @@ def coarse_detect_on_reference_2d(
         ta = max(1e-6, (tb[2] - tb[0]) * (tb[3] - tb[1]))
         return inter / ta
 
-    # Reference footprint = the best-scoring 2-D detection BOX of the reference noun.
-    ref_box = None
-    ref_score = -1.0
+    # Reference footprints = EVERY usable 2-D detection box of the reference noun. Several same-noun
+    # references can be in view (two white tables); the qualifier exists to tell them apart, so a target
+    # counts when it rests on ANY of them. Keeping only the top-scoring box would test the wrong table
+    # whenever a decoy outscores the one the target is actually on.
+    ref_boxes = []
     for r in seg_fn(rgb, text_prompt=on):
-        s = float(r.get("score", 0.0))
-        if s < 0.05:
+        if float(r.get("score", 0.0)) < 0.05:
             continue
-        if s > ref_score:
-            ref_score = s
-            ref_box = [float(b) for b in r["box"][:4]]
-    if ref_box is None or (ref_box[2] - ref_box[0]) <= 0 or (ref_box[3] - ref_box[1]) <= 0:
+        rb = [float(b) for b in r["box"][:4]]
+        if (rb[2] - rb[0]) > 0 and (rb[3] - rb[1]) > 0:
+            ref_boxes.append(rb)
+    if not ref_boxes:
         return None  # reference not resolvable in 2-D → degrade (fail-open)
 
     # Target candidates (colour-verified); keep those whose bbox overlaps the reference enough.
@@ -582,7 +583,7 @@ def coarse_detect_on_reference_2d(
         if sc > seen_score:  # remember where the target IS, overlap or not, so the
             seen_score = sc  # caller can re-aim the sensor toward an off-reference target
             seen_bearing = bearing
-        overlap = _bbox_overlap_over_target(box, ref_box)  # fraction of target box over reference
+        overlap = max(_bbox_overlap_over_target(box, rb) for rb in ref_boxes)  # best reference it rests on
         if overlap < thr:
             continue
         picks.append((overlap, bearing, box, sc, m))

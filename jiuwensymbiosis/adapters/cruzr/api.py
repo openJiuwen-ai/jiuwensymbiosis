@@ -397,6 +397,7 @@ class CruzrApi(BaseRobotApi):
             box,
             inset_mm=float(cfg.grasp_inset_mm) if inset_mm is None else float(inset_mm),
             pre_clear_mm=pre_clear_mm,
+            z_offset_mm=float(getattr(cfg, "grasp_z_offset_mm", 0.0)),
         )
 
     def ready_plan(self) -> dict:
@@ -417,7 +418,9 @@ class CruzrApi(BaseRobotApi):
         left = parse_chain(cfg.urdf_path, "base_link", cfg.left_arm_leaf)
         right = parse_chain(cfg.urdf_path, "base_link", cfg.right_arm_leaf)
         current = {j: q_fixed[j] for j in LIFTER_JOINTS}
-        return search_lifter_for_box(box, left, right, current, waist_yaw)
+        return search_lifter_for_box(
+            box, left, right, current, waist_yaw, z_offset_mm=float(getattr(cfg, "grasp_z_offset_mm", 0.0))
+        )
 
     def contact_confirmed(self) -> tuple[bool, Any]:
         """Both hands' force/torque above the configured threshold. SAFETY: no lift without it."""
@@ -457,7 +460,10 @@ class CruzrApi(BaseRobotApi):
         # (no-op when surf_z is None).
         b_now = replace(b, center_mm=(landing_x, landing_y, b.center_mm[2]),
                         front_x_mm=landing_x, back_x_mm=landing_x)
-        approach_t, descend, clamp = plan_clamp_targets(b_now, inset_mm=inset_mm)
+        # Same clamp-height shift the grasp used: _apply_surface_z infers the box bottom from it.
+        approach_t, descend, clamp = plan_clamp_targets(
+            b_now, inset_mm=inset_mm, z_offset_mm=float(getattr(cfg, "grasp_z_offset_mm", 0.0))
+        )
         # Keep the two-hand spacing EXACTLY as currently held. plan_clamp_targets set the CLAMP paddle y
         # from box.width - 2·inset, but the box is really held at whatever gap the GRASP achieved
         # (grasp_inset_mm vs place inset differ by ~46mm/side, plus arm compliance) — moving the paddles
@@ -530,8 +536,12 @@ class CruzrApi(BaseRobotApi):
         down = {a: solve_arm_ik(chain, q_fixed, a, tgt, q_init=c,
                                 check_collision=True, package_dir=cfg.urdf_package_dir)
                 for a, chain, tgt, c in both(chains, clamp, cur)}
+        if not all(down[a].converged for a in ("left", "right")):
+            # Both paddles hold ONE box: moving only the arm that solved would drag it out of the
+            # other paddle. Fail before any arm motion; recovery keeps the grip.
+            return {"ok": False, "reason": "place_ik_unreachable", "ik": {a: down[a].pos_err_m for a in down}}
         n_wp = max(1, int(getattr(cfg, "place_lower_waypoints", 4)))
-        stream_ok = n_wp > 1 and all(down[a].converged for a in ("left", "right"))
+        stream_ok = n_wp > 1  # both endpoints converged (checked above); interior knots decide below
         # Interpolate the descent from the ACTUAL current (post-lean) paddle TCP — NOT the pre-lean
         # carried held_tcp. The lifter lean above (if any) moved the shoulders while holding the arms,
         # so the box is no longer at held_tcp; starting the Cartesian interp from the stale pre-lean TCP
@@ -565,8 +575,7 @@ class CruzrApi(BaseRobotApi):
             knots.append({**down["left"].q, **down["right"].q})   # final = clamp target
             self._ll().stream_joint_trajectory(knots, total_duration_s=place_contact_ramp)
         else:
-            self._move_arms_sync({a: r.q for a, r in down.items() if r.converged},
-                                 ramp_duration_s=place_contact_ramp)
+            self._move_arms_sync({a: r.q for a, r in down.items()}, ramp_duration_s=place_contact_ramp)
         # 1b. drop the torso ~descend_dz_m vertically via the lifter so the held
         #     paddles slide STRAIGHT DOWN off the box rim before opening (else
         #     they hook the edge on the way out). Arms are held at the 'down'
@@ -735,7 +744,7 @@ class CruzrApi(BaseRobotApi):
         保守快筛：不确定/无关节状态/出错一律判不可达(保留 approach_for_grasp 兜底，对误判鲁棒)。target 为
         analyze_scene 形状的目标 dict(含 center_mm)。
         """
-        from jiuwensymbiosis.adapters.cruzr.geometry import LIFTER_JOINTS, search_lifter_for_box
+        from jiuwensymbiosis.adapters.cruzr.geometry import LIFTER_JOINTS, clamp_offset_fits, search_lifter_for_box
         from jiuwensymbiosis.kinematics.urdf_chain import parse_chain
 
         try:
@@ -759,11 +768,15 @@ class CruzrApi(BaseRobotApi):
                 front_x_mm=forward - width / 2.0, top_z_mm=float(c[2]) + height / 2.0,
                 n_points=500, back_x_mm=forward + width / 2.0,
             )
+            z_offset_mm = float(getattr(cfg, "grasp_z_offset_mm", 0.0))
+            if height > 0.0 and not clamp_offset_fits(height, z_offset_mm):
+                return False  # dual_arm_grasp would refuse this box before moving
             left = parse_chain(cfg.urdf_path, "base_link", cfg.left_arm_leaf)
             right = parse_chain(cfg.urdf_path, "base_link", cfg.right_arm_leaf)
             current_lifter = {j: q[j] for j in LIFTER_JOINTS}
-            lp = search_lifter_for_box(box, left, right, current_lifter,
-                                       q["waist_yaw_joint"], ik_max_iters=300)
+            lp = search_lifter_for_box(
+                box, left, right, current_lifter, q["waist_yaw_joint"], ik_max_iters=300, z_offset_mm=z_offset_mm
+            )
             return bool(lp.found)
         except Exception as exc:  # noqa: BLE001 — best-effort precheck; any failure → not reachable
             logger.debug("[CruzrApi] reachability precheck skipped: %s", exc)
@@ -777,7 +790,7 @@ class CruzrApi(BaseRobotApi):
         needs — ``grasp_plan`` and ``ready_plan`` (paddle geometry), ``lifter_for_object`` (it
         leans) and ``contact_confirmed`` (hand FT).
         """
-        out = dual_arm.dual_arm_grasp(self, target, object_name)
+        out = self._clamp_height_refusal(target) or dual_arm.dual_arm_grasp(self, target, object_name)
         if out.get("ok"):
             # Bookkeeping this body needs for a later bare dual_arm_place: WHAT was grasped,
             # and at WHICH waist angle — if turn_waist rotates the torso in between, place
@@ -789,6 +802,23 @@ class CruzrApi(BaseRobotApi):
             self._last_grasped_box = None
             self._last_grasp_waist_yaw = None
         return out
+
+    def _clamp_height_refusal(self, target: dict | None) -> dict | None:
+        """A failure, before any motion, when ``grasp_z_offset_mm`` would miss this box's side face."""
+        from jiuwensymbiosis.adapters.cruzr.geometry import clamp_offset_fits
+
+        det = target if isinstance(target, dict) else self.last_detection
+        if not det or not det.get("ok") or det.get("height_mm") is None:
+            return None  # nothing to judge; the shared sequence reports the missing detection
+        z_offset_mm = float(getattr(getattr(self.env, "cfg", None), "grasp_z_offset_mm", 0.0))
+        if clamp_offset_fits(float(det["height_mm"]), z_offset_mm):
+            return None
+        return {
+            "ok": False,
+            "reason": "grasp_z_offset_outside_box",
+            "height_mm": float(det["height_mm"]),
+            "grasp_z_offset_mm": z_offset_mm,
+        }
 
 
     def _move_arms_sync(self, q_by_arm: dict, *, ramp_duration_s: Optional[float] = None) -> None:

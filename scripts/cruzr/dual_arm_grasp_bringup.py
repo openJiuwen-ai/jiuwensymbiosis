@@ -20,7 +20,7 @@ import logging
 from jiuwensymbiosis.adapters.cruzr.api import CruzrApi
 from jiuwensymbiosis.adapters.cruzr.config import CruzrConfig
 from jiuwensymbiosis.adapters.cruzr.env import CruzrEnv
-from jiuwensymbiosis.adapters.cruzr.geometry import solve_grasp
+from jiuwensymbiosis.adapters.cruzr.geometry import clamp_offset_fits, solve_grasp
 from jiuwensymbiosis.kinematics.urdf_chain import parse_chain
 from jiuwensymbiosis.perception.object_geometry import ObjectGeometry3D
 
@@ -88,6 +88,13 @@ def main() -> int:
         n_points=d["n_points"],
         back_x_mm=d.get("back_x_mm", 0.0),
     )
+    if not clamp_offset_fits(box.height_mm, cfg.grasp_z_offset_mm):
+        logger.error(
+            "grasp_z_offset_mm=%.1f puts the clamp point off this %.0f mm box; not planning",
+            cfg.grasp_z_offset_mm,
+            box.height_mm,
+        )
+        return 2
 
     # --- Step 2: parse kinematic chains ---
     left = parse_chain(cfg.urdf_path, "base_link", cfg.left_arm_leaf)
@@ -99,7 +106,7 @@ def main() -> int:
     q_fixed = {k: q.get(k, 0.0) for k in _fixed_names}
 
     # --- Step 4: solve dual-arm grasp IK ---
-    plan = solve_grasp(box, left, right, q_fixed)
+    plan = solve_grasp(box, left, right, q_fixed, z_offset_mm=cfg.grasp_z_offset_mm)
     logger.info("plan.ok=%s reason=%s", plan.ok, plan.reason)
     for arm in ("left", "right"):
         logger.info("%s ik converged=%s pos_err_m=%s", arm, plan.ik[arm].converged, round(plan.ik[arm].pos_err_m, 4))

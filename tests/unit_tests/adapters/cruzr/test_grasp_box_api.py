@@ -628,3 +628,60 @@ def test_home_safely_refuses_on_partial_ready_ik(monkeypatch):
     out = api._home_safely()
     assert out == {"ok": False, "reason": "home_path_self_collision"}
     assert env.low_level.moves == []  # never commanded the partial reroute
+
+
+def test_dual_arm_grasp_refuses_a_clamp_offset_off_the_box_before_moving(monkeypatch):
+    # grasp_z_offset_mm is one body-wide value. Tuned lower for a tall crate, it would put the clamp
+    # point below this 200 mm box's bottom: refuse before any motion.
+    api, env = _api(monkeypatch)
+    monkeypatch.setattr(env.cfg, "grasp_z_offset_mm", -120.0, raising=False)
+    out = api.dual_arm_grasp()
+    assert out["ok"] is False
+    assert out["reason"] == "grasp_z_offset_outside_box"
+    assert env.low_level.moves == []
+    assert not getattr(env.low_level, "lifter_calls", [])
+    assert api.last_grasped is None
+
+
+def test_dual_arm_grasp_runs_with_a_clamp_offset_on_the_box_side(monkeypatch):
+    import jiuwensymbiosis.adapters.cruzr.geometry as _gp_mod
+
+    monkeypatch.setattr(_gp_mod, "solve_grasp", _fake_solve_grasp)
+    monkeypatch.setattr(_gp_mod, "solve_arm_ik", _fake_solve_arm_ik)
+    monkeypatch.setattr(_da_mod, "solve_arm_ik", _fake_solve_arm_ik)
+    monkeypatch.setattr(lifter_mod, "search_lifter_for_box", _no_move_lifter)
+    api, env = _api(monkeypatch)
+    monkeypatch.setattr(env.cfg, "grasp_z_offset_mm", -40.0, raising=False)
+    out = api.dual_arm_grasp()
+    assert out["reason"] == "no_contact"  # past the height check: it moved and then read the hand FT
+    assert env.low_level.moves
+
+
+def test_grasp_geometry_and_lifter_search_use_the_configured_clamp_offset(monkeypatch):
+    from jiuwensymbiosis.perception.object_geometry import ObjectGeometry3D
+
+    seen = {}
+
+    def _spy_lifter(box, lc, rc, current_lifter, waist_yaw, **k):
+        seen.update(k)
+        return _no_move_lifter(box, lc, rc, current_lifter, waist_yaw, **k)
+
+    monkeypatch.setattr(lifter_mod, "search_lifter_for_box", _spy_lifter)
+    api, env = _api(monkeypatch)
+    monkeypatch.setattr(env.cfg, "grasp_z_offset_mm", -40.0, raising=False)
+    box = ObjectGeometry3D(
+        ok=True,
+        reason="",
+        center_mm=(350.0, 0.0, 700.0),
+        width_mm=270.0,
+        height_mm=200.0,
+        front_x_mm=290.0,
+        top_z_mm=800.0,
+        n_points=5000,
+        back_x_mm=410.0,
+    )
+    _approach, descend, clamp = api.grasp_plan(box)
+    # Box middle 700 mm, shifted 40 mm down: descend and clamp both at 0.660 m.
+    assert all(abs(t.pos_m[2] - 0.660) < 1e-9 for t in (*descend.values(), *clamp.values()))
+    api.lifter_for_object(box, env.low_level.get_joint_positions(), 0.0)
+    assert seen["z_offset_mm"] == -40.0
