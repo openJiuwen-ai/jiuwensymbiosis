@@ -201,6 +201,7 @@ _RULES: tuple[_Rule, ...] = (
             "ik_unreachable",
             "lift_unreachable",
             "unreachable_any_lifter",
+            "place_unreachable",
         ),
     ),
     # 相机一停出帧,track_grasp/track_detect 会把"没帧"塌缩成"没检出"(报 not detected)。

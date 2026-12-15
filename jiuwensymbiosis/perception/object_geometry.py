@@ -184,8 +184,42 @@ def face_normal_ground(
     return best_face[0], best_face[1], best_face[2]
 
 
+def _in_front_of_best_line(pts: np.ndarray, tol_mm: float) -> np.ndarray:
+    """Mask of the 2-D ``pts`` lying more than ``tol_mm`` in front of (toward the robot at the origin)
+    the two-point line that the most ``pts`` lie within ``tol_mm`` of.
+
+    Exhaustive over pairs because a near-edge contour has at most ``n_bins`` points, so this
+    is a few hundred dot products and, unlike random sampling, deterministic.
+    """
+    best_n, best_line = -1, None
+    for i in range(len(pts) - 1):
+        for j in range(i + 1, len(pts)):
+            dv = pts[j] - pts[i]
+            length = float(np.hypot(dv[0], dv[1]))
+            if length < 1e-6:
+                continue
+            normal = np.array([-dv[1], dv[0]]) / length
+            n = int((np.abs((pts - pts[i]) @ normal) <= tol_mm).sum())
+            if n > best_n:
+                best_n, best_line = n, (pts[i], normal)
+    if best_line is None:
+        return np.zeros(len(pts), dtype=bool)
+    origin, normal = best_line
+    if float(normal @ -origin) < 0.0:
+        normal = -normal
+    return np.asarray((pts - origin) @ normal > tol_mm, dtype=bool)
+
+
 def near_edge_line(
-    pts_base: np.ndarray, *, n_bins: int = 24, min_slices: int = 6, min_span_mm: float = 150.0,
+    pts_base: np.ndarray,
+    *,
+    n_bins: int = 24,
+    min_slices: int = 6,
+    min_span_mm: float = 150.0,
+    near_rank_frac: float = 0.02,
+    near_rank_min: int = 3,
+    near_gap_mm: float = 120.0,
+    resid_floor_mm: float = 20.0,
     debug: "dict | None" = None,
 ) -> NearEdge:
     """Fit the footprint's NEAR edge — the boundary nearest the robot (a table top's front lip) — and
@@ -193,8 +227,15 @@ def near_edge_line(
 
     Needs NO vertical face (``face_normal_ground`` bails on a horizontal table top): a filled top-surface
     footprint still has a clean front boundary. We slice the ground-projected points across the edge's
-    tangential direction and, per slice, keep the point NEAREST the robot — that front contour IS the near
+    tangential direction and, per slice, keep a point NEAR the robot — that front contour IS the near
     edge — then total-least-squares fit a line through it.
+
+    Both steps are made robust to stray mask pixels, because a single one decides the fit otherwise: a
+    slice ignores points more than ``near_gap_mm`` in front of its k-th nearest point
+    (``k = max(near_rank_min, near_rank_frac·n)``), and contour points more than ``resid_floor_mm`` in
+    front of the best-supported two-point line are left out of the fit while they are a minority (see
+    :func:`_in_front_of_best_line`). A few mask pixels bleeding onto a payload carried in front of the
+    surface would otherwise tilt the nearest-point fit badly.
 
     Returns ``(mid_x, mid_y, nx, ny, quality, edge_len_mm, ok)`` in mm / unit: the near-edge midpoint,
     the unit ground normal pointing toward the robot (sign-fixed like ``face_normal_ground`` /
@@ -222,15 +263,25 @@ def near_edge_line(
         return fail
     edges = np.linspace(s_lo, s_hi, n_bins + 1)
     slot = np.clip(np.digitize(s, edges) - 1, 0, n_bins - 1)
-    contour = []                                      # per-slice nearest-to-robot point = the front contour
+    front: list[np.ndarray] = []  # per-slice near-to-robot point = the front contour
     for b in range(n_bins):
         sel = np.flatnonzero(slot == b)
-        if sel.size == 0:
+        if sel.size < near_rank_min:
             continue
-        contour.append(xy[sel[np.argmin(d[sel])]])
-    if len(contour) < min_slices:
+        # Nearest point not more than near_gap_mm in front of the slice's k-th nearest: a stray pixel
+        # far in front is skipped, while a dense true edge still yields its own nearest point.
+        k = max(near_rank_min, int(near_rank_frac * sel.size))
+        d_k = float(np.partition(d[sel], k - 1)[k - 1])
+        sel = sel[d[sel] >= d_k - near_gap_mm]
+        front.append(xy[sel[np.argmin(d[sel])]])
+    if len(front) < min_slices:
         return fail
-    contour = np.asarray(contour, dtype=np.float64)
+    contour = np.asarray(front, dtype=np.float64)
+    # Stray pixels lie IN FRONT of the true near edge, and in few slices. Points behind the best line
+    # (a corner, a curved lip) are edge and stay; dropping a majority would trust a partial line.
+    stray = _in_front_of_best_line(contour, resid_floor_mm)
+    if stray.any() and len(contour) - int(stray.sum()) >= max(min_slices, len(contour) // 2 + 1):
+        contour = contour[~stray]
     mid = contour.mean(0)                             # on the TLS line ⇒ the near edge's midpoint
     e = contour - mid
     _ev, evec = np.linalg.eigh(np.cov(e, rowvar=False))

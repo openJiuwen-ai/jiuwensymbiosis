@@ -151,7 +151,8 @@ def test_place_legacy_uses_live_fk_carried_xy_when_no_surface(monkeypatch):
     # legacy path: landing == carried, taken from FK (300, 50 mm), NOT grasp geometry (350, 0).
     assert out["carried_mm"] == pytest.approx([300.0, 50.0])
     assert out["landing_mm"] == pytest.approx([300.0, 50.0])
-    # first two solve_arm_ik calls are the "lower" to the left then right clamp targets.
+    # first two solve_arm_ik calls are the pre-motion reach check on the left then right clamp
+    # targets; the lower solves the same targets next.
     (arm0, clamp_left), (arm1, clamp_right) = captured[0], captured[1]
     assert (arm0, arm1) == ("left", "right")
     # Two-hand spacing PRESERVED from the live FK grip (tcp_L y=0.15, tcp_R y=-0.05 → gap 0.20 m), NOT
@@ -253,14 +254,16 @@ def test_place_lower_streams_gap_locked_cartesian_waypoints(monkeypatch):
     assert out["ok"] is True
     assert env.low_level.streams, "lower should be streamed, not a single move"
 
-    # captured[0:2] are the FINAL clamp IK targets (left, right); captured[2:8] are the 3
-    # interior knots (f = 1/4, 2/4, 3/4), each left then right.
-    (_, final_l), (_, final_r) = captured[0], captured[1]
+    # captured[0:2] are the pre-motion reach check on the FINAL clamp targets, captured[2:4] the
+    # lower's own solve of those same targets (left, right); captured[4:10] are the 3 interior
+    # knots (f = 1/4, 2/4, 3/4), each left then right.
+    (_, final_l), (_, final_r) = captured[2], captured[3]
+    assert captured[0][1].pos_m == final_l.pos_m and captured[1][1].pos_m == final_r.pos_m
     fl, fr = final_l.pos_m, final_r.pos_m
     held_l, held_r = (0.21, 0.15, 0.90), (0.39, -0.05, 0.90)          # live FK TCPs (see _fake_fk)
     held_gap = held_l[1] - held_r[1]                                  # 0.20 m
     for k, f in ((1, 0.25), (2, 0.50), (3, 0.75)):
-        (_, knot_l), (_, knot_r) = captured[2 * k], captured[2 * k + 1]
+        (_, knot_l), (_, knot_r) = captured[2 + 2 * k], captured[3 + 2 * k]
         for j in range(3):                                            # Cartesian-linear per axis
             assert knot_l.pos_m[j] == pytest.approx(held_l[j] + f * (fl[j] - held_l[j]))
             assert knot_r.pos_m[j] == pytest.approx(held_r[j] + f * (fr[j] - held_r[j]))
@@ -282,10 +285,10 @@ def test_place_lower_streams_from_post_lean_tcp_not_carried(monkeypatch):
     env.cfg.place_lower_waypoints = 4
     out = api.dual_arm_place(surface_z_mm=500.0)              # clamp z = (700 mid) shifted to 0.60
     assert out["ok"] is True and env.low_level.streams
-    (_, final_l) = captured[0]                               # first IK call = final clamp target (left)
+    (_, final_l) = captured[2]  # captured[0:2] = pre-motion reach check; [2] = lower's final clamp (left)
     clamp_z = final_l.pos_m[2]
     assert clamp_z == pytest.approx(0.60)
-    (_, knot_l) = captured[2]                                # first interior knot (f = 1/4), left
+    (_, knot_l) = captured[4]  # first interior knot (f = 1/4), left
     # interp start is the POST-lean 0.80, not the carried 0.90 → z = 0.80 + 0.25·(0.60 - 0.80) = 0.75
     assert knot_l.pos_m[2] == pytest.approx(0.80 + 0.25 * (clamp_z - 0.80))
     assert knot_l.pos_m[2] != pytest.approx(0.90 + 0.25 * (clamp_z - 0.90))   # NOT the pre-lean start
@@ -321,3 +324,48 @@ def test_place_leans_first_then_places_no_lean_when_reachable(monkeypatch):
     assert out["ok"] is True and out["leaned"] is False
     first = env.low_level.moves[0]
     assert not any(j in first for j in LIFTER_JOINTS)       # arm-only move
+
+
+def _ik_failing_right(captured):
+    """Like the fixture's IK, but the RIGHT arm never converges."""
+
+    def _ik(chain, q_fixed, arm_or_joints, tgt, **k):
+        joints = ARM_JOINTS[arm_or_joints] if isinstance(arm_or_joints, str) else arm_or_joints
+        arm = (
+            arm_or_joints
+            if isinstance(arm_or_joints, str)
+            else ("left" if any(str(j).startswith("L_") for j in joints) else "right")
+        )
+        captured.append((arm, tgt))
+        return IKResult(
+            q=dict.fromkeys(joints, 0.1), converged=(arm == "left"), pos_err_m=0.01, normal_err=0.5, iters=3
+        )
+
+    return _ik
+
+
+@pytest.mark.parametrize("improves", [False, True])
+def test_place_refuses_before_any_motion_when_one_arm_cannot_reach(monkeypatch, improves):
+    # Both paddles hold ONE box: if either arm cannot reach its place target from the torso pose it
+    # will be at, the place must fail before the lean and before any arm moves.
+    api, env, captured = _api(
+        monkeypatch,
+        improves=improves,
+        q_lifter={"lifter_pitch_1_joint": -0.6, "lifter_pitch_2_joint": 0.3, "lifter_pitch_3_joint": 0.3},
+    )
+    monkeypatch.setattr(_da_mod, "solve_arm_ik", _ik_failing_right(captured))
+    out = api.dual_arm_place(surface=dict(_SURFACE))
+    assert out["ok"] is False
+    assert out["reason"] == "place_unreachable"
+    assert env.low_level.moves == [] and env.low_level.streams == []
+
+
+def test_lower_and_release_never_moves_one_arm_alone(monkeypatch):
+    # Backstop inside the body hook: the pre-check passed, but the lower's own solve fails for one
+    # arm (e.g. the measured post-lean torso differs). It must not move the arm that did solve.
+    api, env, captured = _api(monkeypatch)
+    monkeypatch.setattr(gp, "solve_arm_ik", _ik_failing_right(captured))
+    out = api.dual_arm_place(surface=dict(_SURFACE))
+    assert out["ok"] is False
+    assert out["reason"] == "place_ik_unreachable"
+    assert env.low_level.moves == [] and env.low_level.streams == []

@@ -156,6 +156,11 @@ class CruzrConfig:
     # (press/grip); NEGATIVE = they stop OUTSIDE it (gap -> no contact / "没够到"). Tune on hardware
     # with contact_force_threshold_n.
     grasp_inset_mm: float = 5.0
+    # 夹取高度相对箱体竖直中线的偏置(mm,负=往下夹)。0=夹在正中(旧行为)。用于侧面平整区不在中部的箱子
+    # (例如上半部有凸出加强筋的周转箱:夹在中线会顶住细筋边而非平面)。抓取与放置共用同一偏置,放置据此推算箱底。
+    # 下移不能让夹板下沿碰到箱子下方的支撑面(真机量取后设置)。
+    # 注意:参照点是箱体竖直中线,与 Piper/SO101 同名字段(相对物体顶面向下扎多深)不同。
+    grasp_z_offset_mm: float = 0.0
     # 放置【下压到桌面】时,双夹板在"保持抓取实测夹距"基础上再各向内过盈总量的一半(mm,总量,左右各半)。
     # 抓取靠 grasp_inset_mm 让夹板越过箱面产生夹紧力;放置只保持夹距会零过盈→桌前手臂内向刚度弱→夹力不足→下压时掉箱。
     # 此值给放置补回夹紧过盈,像抓取一样压住。太大压变形/够不到,太小仍掉。真机调(配合 grasp_inset_mm)。0=只保持夹距(旧行为)。
@@ -367,6 +372,7 @@ class CruzrConfig:
 
     # --- 调试：把每次检测(腰/头两路: prompt+实时画面+mask 叠加)可视化到一个 cv2 窗口。
     # 默认关；YAML 里设 true 或运行前 export JIUWEN_CRUZR_VIZ=1 打开。无 cv2/无 DISPLAY 自动降级为 no-op。
+    # 只在主线程调用时刷新窗口(命令行运行)；GUI/后台任务在工作线程执行动作，窗口不出现(HighGUI 跨线程会卡死)。
     viz_detections: bool = False
 
     # --- 底盘接近（approach_for_grasp）停车设定点

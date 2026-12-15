@@ -58,3 +58,22 @@ def test_reachable_false_on_ik_error(monkeypatch):
 
     monkeypatch.setattr(geometry, "search_lifter_for_box", boom)
     assert _api(_JOINTS).check_reachable(_OBJ) is False  # any error → not reachable
+
+
+def test_reachable_false_when_the_clamp_offset_misses_the_box(monkeypatch):
+    _patch_ik(monkeypatch, True)
+    api = _api(_JOINTS)
+    api.env.cfg.grasp_z_offset_mm = -80.0  # 150 mm box: the clamp would sit below its bottom
+    assert api.check_reachable(_OBJ) is False  # dual_arm_grasp would refuse it
+
+
+def test_reachability_is_judged_at_the_configured_clamp_height(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(urdf_chain, "parse_chain", lambda *a, **k: object())
+    monkeypatch.setattr(
+        geometry, "search_lifter_for_box", lambda *a, **k: seen.update(k) or SimpleNamespace(found=True)
+    )
+    api = _api(_JOINTS)
+    api.env.cfg.grasp_z_offset_mm = -40.0
+    assert api.check_reachable(_OBJ) is True
+    assert seen["z_offset_mm"] == -40.0

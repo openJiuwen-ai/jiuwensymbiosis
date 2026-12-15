@@ -209,3 +209,27 @@ def test_camera_worker_parses_pointcloud_args():
     assert args.rectify_cruzr_stereo_left is True
     assert args.sync_tolerance_s == 0.08
     assert args.ensure_rgb is True
+
+
+def test_search_target_grounded_picks_reference_the_target_rests_on_not_top_score():
+    # Two same-noun references in view: a higher-scoring decoy table the target is NOT on, and a
+    # lower-scoring table it IS on. The qualifier is what tells them apart, so the target must be
+    # judged against every reference box, not only the best-scoring one.
+    decoy_box = [30, 0, 39, 12]  # no overlap with the target bbox below
+    tbox = _target_bbox("on")
+    box_mask = np.zeros((40, 40), dtype=bool)
+    box_mask[tbox[1] : tbox[3], tbox[0] : tbox[2]] = True
+
+    def _seg(img, text_prompt="box"):
+        if "table" in text_prompt:
+            return [
+                {"score": 0.95, "label": "table", "box": decoy_box, "mask": box_mask},
+                {"score": 0.40, "label": "table", "box": TABLE_BOX, "mask": box_mask},
+            ]
+        return [{"score": 0.9, "label": "box", "box": tbox, "mask": box_mask}]
+
+    api = _api("on")
+    api._seg_fn = _seg  # type: ignore[method-assign]
+    out = api.search_target("box", reference="table")
+    assert out["ok"] and out["found"] is True and out["verified"] is True
+    assert out["overlap"] >= 0.99

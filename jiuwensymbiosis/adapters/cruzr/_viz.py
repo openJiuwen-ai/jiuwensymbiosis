@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import atexit
 import logging
+import threading
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,7 @@ class DetectionViz:
         self._cv2 = None
         self._np = None
         self._panes: dict[str, Any] = {}   # camera -> rendered BGR pane
+        self._warned_off_main = False
         if self._enabled:
             try:
                 import cv2
@@ -45,8 +47,16 @@ class DetectionViz:
                ok: bool = False) -> None:
         """Render one camera pane (rgb->bgr, mask alpha-overlay, box, score, prompt, ok/miss)
         and refresh the combined window. Any failure disables the viz permanently (no-op after).
+
+        Skipped off the main thread: HighGUI windows must be driven from it, and imshow/waitKey
+        from a worker thread (a GUI host runs the task off its UI thread) can block forever.
         """
         if not self._enabled:
+            return
+        if threading.current_thread() is not threading.main_thread():
+            if not self._warned_off_main:
+                self._warned_off_main = True
+                logger.info("[viz] detection window skipped: update called off the main thread")
             return
         try:
             cv2, np = self._cv2, self._np

@@ -163,7 +163,7 @@ Piper、SO-101、Cruzr 不提供该能力。
 | eye-in-hand 投影 | ✅ | Piper 提供实现；需要 `T_flange_cam` 与实时法兰位姿 |
 | eye-to-hand 投影 | ✅ | SO-101 使用固定 `T_base_cam`；Cruzr 优先使用实时 TF，静态标定回退 |
 | XY 多点/平移校正 | ✅ | `apply_xy_correction()`，多点变换优先 |
-| 抓取与放置高度 | ✅ | `grasp_z_offset_mm`、`place_z_offset_mm` 统一应用 |
+| 抓取与放置高度 | ✅ | 视觉抓放统一应用 `grasp_z_offset_mm`（相对物体顶面）与 `place_z_offset_mm`；Cruzr 双夹板夹持的 `grasp_z_offset_mm` 以箱体竖直中线为参照，抓与放共用 |
 | 主动搜索 | ✅ | `motion/approach.search_target`：当前朝向各看一眼、报方位、不移动本体；扫视寻靶由 `approach_*` 内部完成 |
 | 可达性先验 | ◐ | 本体带 URDF + 臂链时派生 `planning.reachability`；Cruzr 提供双臂 + 升降判据 |
 | 手眼标定脚本 | ◐ | 安装 `calib`；Piper 见[手眼标定指南](../how-to/calibrate-hand-eye.md)，SO-101 见[SO-101 固定相机标定指南](../how-to/calibrate-so101-eye-to-hand.md) |

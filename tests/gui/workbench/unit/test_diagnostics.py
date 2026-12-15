@@ -142,6 +142,8 @@ def test_hardware_identifiers_are_not_http_auth_status(error):
         "RuntimeError: lift_unreachable",
         "RuntimeError: unreachable_any_lifter",
         "RuntimeError: place_unreachable_any_lifter",
+        "RuntimeError: place_unreachable",
+        "RuntimeError: place_ik_unreachable",
     ),
 )
 def test_adapter_reachability_failures_keep_the_reach_card(error):
