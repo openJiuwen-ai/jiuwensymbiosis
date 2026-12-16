@@ -9,8 +9,8 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from openjiuwen.core.runner.callback.errors import AbortError
 
+from jiuwensymbiosis.agent.abstractions import AbortError
 from jiuwensymbiosis.env.mock import MockArmEnv
 from jiuwensymbiosis.errors import SAFETY_ERROR_CODE_KEY, SafetyViolationError
 from jiuwensymbiosis.rails.safety import SafetyRail
@@ -1239,10 +1239,10 @@ class TestSafetyAbortContract:
 
     @pytest.mark.asyncio
     async def test_real_callback_chain_skips_rejected_tool_body(self, mock_session):
-        from openjiuwen.core.single_agent.agent_callback_manager import AgentCallbackManager
-        from openjiuwen.core.single_agent.rail.base import (
+        from jiuwensymbiosis.agent.abstractions import (
             AgentCallbackContext,
             AgentCallbackEvent,
+            AgentCallbackManager,
             ToolCallInputs,
             rail,
         )

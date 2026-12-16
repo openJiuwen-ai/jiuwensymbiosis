@@ -423,7 +423,7 @@ class TestDiagnosisBuilderWiring:
             captured.update(kwargs)
             return kwargs
 
-        monkeypatch.setattr(builder_mod, "create_deep_agent", _fake_create)
+        monkeypatch.setattr(builder_mod, "create_agent", _fake_create)
         cfg = RobotAgentConfig(
             workspace=str(tmp_path),
             model=object(),

@@ -5,10 +5,17 @@
 
 Usage::
 
-    session = build_xxx_session.from_yaml("configs/xxx/default.yaml")
-    with session:
-        agent = build_robot_agent(session)
-        ...
+    from jiuwensymbiosis.agent import build_robot_agent
+
+
+    async def run_turn(query, conversation_id):
+        session = build_xxx_session.from_yaml("configs/xxx/default.yaml")
+        with session:
+            agent = build_robot_agent(session)
+            try:
+                return await agent.invoke({"query": query, "conversation_id": conversation_id})
+            finally:
+                await agent.close()
 
 See docs/zh/how-to/port-hardware-adapter.md for wiring details.
 """

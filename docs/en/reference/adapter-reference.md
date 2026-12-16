@@ -92,6 +92,12 @@ Protocols are defined in `jiuwensymbiosis/env/protocol.py`, **sliced by capabili
 
 Key semantics:
 
+- For `navigate_relative` and `navigate_arc`, `dispatched=True` confirms a nonzero motion command was sent, `False` confirms none was sent (for example, launch failed), and `None` means dispatch is unknown. This is independent of operation success (`ok`) and measured stopping (`settled`). Only `True` supplies dispatch evidence for automatic recovery.
+- The bundled Cruzr wheel worker must return boolean `ok` and `dispatched`. For missing or mistyped fields, the adapter returns `ok=False` and `reason="wheel_bad_output"`. It preserves `skip_recovery`, `recovery_managed` and any valid dispatch flag, using `None` for unknown dispatch. The generic `ResidentWorker.request_json()` reports only `ok` and `reason` for unreadable replies. Cruzr adds the dispatch state. Legacy drivers using `MeasuredBaseMotionResult` may omit the flag.
+- Cruzr can fall back to a one-shot worker only before attempting to write a request to the resident wheel worker. An unreadable reply or a lost reply followed by a confirmed stop returns `wheel_bad_output` and `dispatched=None`. An unconfirmed stop raises `RuntimeError` on the current request and `HardwareCleanupError` on later motion requests and `close()`.
+- A one-shot launch failure returns `wheel_worker_error` and `dispatched=False`, allowing a later call. After launch, communication failure, timeout, nonzero exit or a final line that lacks a valid JSON object raises `HardwareCleanupError` and blocks later motion.
+- `stop_base_drive(handle)` is idempotent and returns boolean `ok` and `dispatched` on success and failure. The flag covers the entire drive for that handle and excludes hold and stop commands. Approach logs a warning and uses `None` for a missing or non-boolean flag. Across steps, one confirmed dispatch yields `True`. Only confirmed negatives throughout yield `False`. All other combinations yield `None`.
+- An empty stop result fails with `drive_failed`. Cruzr's `--forward` and `--spin` return `ok=False` on timeout. Continuous forward approach treats `drive_timeout` and `sigterm` as failures and preserves the reason.
 - `get_pose()`/`home_pose` return the vendor Pose — `(x,y,z,r)` for SCARA or `(x,y,z,rx,ry,rz)` for six-axis;
 - `move_to_pose_blocking()` takes a FLANGE target and must block until completion or failure; TIP↔FLANGE conversion belongs to the Api layer (`goto_xyzr`);
 - `move_joint_blocking()` units are the adapter's convention but must match `joint_limits`;
@@ -100,6 +106,7 @@ Key semantics:
 - `grab_frames()` returns aligned `(rgb_uint8, depth_m_float32)` or `None`;
 - `close()` must be idempotent.
 - Failure classification: a pre-dispatch rejection raises `SafetyViolationError` (default `skip_recovery=True`, so RecoveryRail neither releases nor homes). Api-layer shared defaults use the equally marked `ValueError` subclass `PreDispatchRefusal` (`code = SAFETY_REJECTED`, the literal `"safety_rejected"`, `skip_recovery=True`) for the same class of pre-dispatch refusals. A violation observed only after commands were sent (such as tracking) must raise an error that explicitly declares `skip_recovery = False` so RecoveryRail still releases/homes.
+- For fastagent tracking, `SafetyViolationError` and `PreDispatchRefusal` set both `skip_recovery=True` and `pre_dispatch_only=True`. Use the same flags for a custom refusal of the current command. To hold position for the entire attempt, set `skip_recovery=True` alone. If the exception inherits a pre-dispatch marker, explicitly set `pre_dispatch_only=False` to override it.
 
 The named `VisionDriver` Protocol currently covers only eye-in-hand calibration. Eye-to-hand adapters such as SO-101 expose `tf_base_cam` and `calibration` through body-specific structured interfaces and declare the `vision.eye_to_hand` marker; there is no standalone named eye-to-hand Protocol yet.
 

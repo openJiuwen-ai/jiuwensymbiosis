@@ -316,6 +316,46 @@ def test_turns_share_one_conversation_and_one_event_loop(tmp_path):
     assert len(agent.loops) == 2 and agent.loops[1] is agent.loops[0]
 
 
+def test_core_agent_streams_two_turns_and_closes_with_chat(tmp_path):
+    from unittest.mock import AsyncMock
+
+    from jiuwensymbiosis.agent import build_robot_agent
+    from jiuwensymbiosis.agent.mock_model import AssistantMessageChunk, build_mock_model
+    from tests.helpers import make_mock_session
+
+    requests = []
+    agents = []
+
+    async def stream(messages, **kwargs):
+        requests.append([message.content for message in messages])
+        yield AssistantMessageChunk(content=f"reply-{len(requests)}")
+
+    def build(session, cfg):
+        cfg.model = build_mock_model()
+        cfg.model._client.stream = stream
+        agent = build_robot_agent(session, cfg)
+        agent.close = AsyncMock(wraps=agent.close)
+        agents.append(agent)
+        return agent
+
+    engine, *_ = _engine(tmp_path, session=make_mock_session())
+    engine._agent_factory = build
+    engine.start()
+    try:
+        assert _wait(engine, engine.is_ready)
+        for question in ("first", "second"):
+            assert engine.ask(question)
+            assert _wait(engine, lambda: not engine.is_turn_active())
+    finally:
+        engine.request_stop()
+        assert _wait(engine, lambda: not engine.is_running())
+
+    assert [data for kind, data in engine.drain() if kind == "answer_delta"] == ["reply-1", "reply-2"]
+    assert "reply-1" in requests[1]
+    (agent,) = agents
+    agent.close.assert_awaited_once()
+
+
 def test_disabled_vision_is_stripped_and_perception_sidecars_are_requested(tmp_path):
     config = {**_CONFIG, "env": {"cfg": {"low_level": {"camera_serial": "123"}}}}
     engine, _session, _agent, admission = _engine(tmp_path, config=config)

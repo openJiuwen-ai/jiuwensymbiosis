@@ -73,7 +73,7 @@ class MyApi(BaseRobotApi):
         return defaults.close_gripper(self, force_n)
 ```
 
-工具按 `api.capabilities ∩ env.capabilities` 生成。完成接线后必须检查：
+工具按 `api.capabilities ∩ env.effective_capabilities` 生成。完成接线后必须检查：
 
 ```python
 with session:
@@ -309,7 +309,13 @@ with session:
 
 ## 6. 配置软件与硬件安全边界
 
-SafetyRail 在下发前检查笛卡尔 Z、XY 工作空间和关节软限位，并自动解包 `RobotControlTool` 的 `action/params`。被拒绝的调用以 `AbortError` 中止（cause 为 `SafetyViolationError`，仍是 `ValueError` 子类，消息含修正提示），预检拒绝不得触发任何硬件命令。Api 层 defaults 的预检拒绝使用同等标记的 `PreDispatchRefusal`。`move_direction` 由 SafetyRail 用一次法兰采样和 `api.flange_to_tip` 解析后检查；位姿不可读、转换失败，或有工具偏移却没有可调用的 `flange_to_tip` 时直接拒绝。同一目标只在动作走 `defaults.move_direction`（或传入 `resolved_target=`）时交给动作。若越界是在命令下发后才从观测中发现，适配器必须抛出显式声明 `skip_recovery = False` 的异常（例如 SO-101 的 `So101TrackingViolation`），让 RecoveryRail 仍执行释放/归位。
+SafetyRail 在下发前检查笛卡尔 Z、XY 工作空间和关节软限位，并自动解包 `RobotControlTool` 的 `action/params`。被拒绝的调用以 `AbortError` 中止（cause 为 `SafetyViolationError`，仍是 `ValueError` 子类，消息含修正提示），预检拒绝不得触发任何硬件命令。Api 层 defaults 的预检拒绝使用同等标记的 `PreDispatchRefusal`。`move_direction` 由 SafetyRail 用一次法兰采样和 `api.flange_to_tip` 解析后检查；位姿不可读、转换失败，或有工具偏移却没有可调用的 `flange_to_tip` 时直接拒绝。同一目标只在动作走 `defaults.move_direction`（或传入 `resolved_target=`）时交给动作。
+
+若命令下发后才观测到越界，请像 SO-101 的 `So101TrackingViolation` 一样，显式声明 `skip_recovery = False` 和 `pre_dispatch_only = False`。只有能确认拒绝发生在下发前时，才使用 `pre_dispatch_only = True`。
+
+如果适配器以 `ok=False` 返回业务失败，且已向设备下发命令，请在同一结果字典中返回 `dispatched=True`。未下发的拒绝应返回 `dispatched=False`。缺少派发证据时，单凭业务失败不会自动释放或归位。主动禁止恢复时用 `skip_recovery=True`，已自行接管恢复时用 `recovery_managed=True`。归位失败不会再次触发归位。
+
+连续底盘的 `stop_base_drive(handle)` 无论成功还是失败，都要返回布尔字段 `ok` 和 `dispatched`。从本次启动到停车，只要下发过非零运动命令，`dispatched` 就为 `True`。仅保持或停车时为 `False`。请在实际发出命令时记录，停车成功、轮询次数和里程都无法区分这两种情况。旧驱动缺少派发标记或返回非布尔值时，接近流程会告警并将其记为 `None`（未知）。该次驱动无法单独触发自动恢复，同一动作中先前已确认的派发仍然有效。
 
 ### 边界配置与责任分层
 
@@ -377,6 +383,6 @@ python scripts/smoke_test_adapter.py --module jiuwensymbiosis.adapters.my_robot
 | `detector_unavailable` / `inference_*` | 检测模式、HTTP 地址、服务状态、超时和结果时效 | 按错误码排查；不转为无目标结果，不自动启用本地模型 |
 | 投影存在固定或方向性偏差 | 深度单位、内参、变换方向、安装方式 | 先重新标定；确认 RAW 接缝未重复应用校正 |
 | TIP/FLANGE Z 混淆 | 公共工具语义与工具偏移 | 对比 Api 目标和 Driver 最终命令；倾斜工具使用完整变换 |
-| SKILL.md 未加载 | Agent 的 `modules.skills.enabled` 和资源路径 | 确认 `RobotControlTool` 已装配；这不是硬件能力问题 |
+| SKILL.md 未加载 | Agent 的 `modules.skills.enabled` 和资源路径 | 检查能力过滤和 stepagent 的 `list_skill` / `skill_tool`，fastagent 直接读取技能库 |
 
 若问题属于接口字段或参数含义，转到[机器人适配器参考](../reference/adapter-reference.md)；若 Mock 示例本身尚未跑通，返回[构建第一个机器人适配器](../tutorial/02-build-first-adapter.md)，不要带着框架集成问题进入真机调试。

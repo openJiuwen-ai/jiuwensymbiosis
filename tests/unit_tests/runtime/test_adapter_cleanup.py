@@ -22,7 +22,6 @@ def test_resident_stop_failure_blocks_every_nav_command(monkeypatch, next_action
     monkeypatch.setattr(nav._move, "request_json", request)
     spawn = Mock(side_effect=AssertionError("must not launch another motion worker"))
     monkeypatch.setattr("subprocess.Popen", spawn)
-    monkeypatch.setattr("subprocess.run", spawn)
     with pytest.raises(RuntimeError, match="resident stop unconfirmed"):
         nav.navigate_relative(0.1)
 
@@ -43,7 +42,7 @@ def test_resident_stop_failure_blocks_every_nav_command(monkeypatch, next_action
 @pytest.mark.parametrize("operation", ["move", "arc", "spin", "drive"])
 def test_cruzr_motion_failure_caught_by_caller_still_blocks_admission(tmp_path, monkeypatch, operation):
     import subprocess
-    from unittest.mock import Mock
+    from unittest.mock import MagicMock, Mock
 
     from jiuwensymbiosis.adapters.cruzr.config import CruzrConfig
     from jiuwensymbiosis.adapters.cruzr.lowlevel import CruzrNav
@@ -53,7 +52,9 @@ def test_cruzr_motion_failure_caught_by_caller_still_blocks_admission(tmp_path, 
 
     nav = CruzrNav(CruzrConfig())
     if operation in {"move", "arc"}:
-        monkeypatch.setattr(subprocess, "run", Mock(side_effect=subprocess.TimeoutExpired("wheel", 1)))
+        proc = MagicMock()
+        proc.communicate.side_effect = subprocess.TimeoutExpired("wheel", 1)
+        monkeypatch.setattr(subprocess, "Popen", Mock(return_value=proc))
 
         def action():
             return nav.navigate_relative(0.1) if operation == "move" else nav.navigate_arc(1, 0.1)
@@ -97,7 +98,7 @@ def test_cruzr_close_stops_uncollected_continuous_worker(monkeypatch):
     nav = CruzrNav(CruzrConfig())
     proc = Mock(returncode=0)
     proc.poll.side_effect = [None, 0]
-    proc.communicate.return_value = ('{"ok":true}', "")
+    proc.communicate.return_value = ('{"ok":true,"dispatched":false}', "")
     monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: proc)
     nav.start_drive()
     nav.close()

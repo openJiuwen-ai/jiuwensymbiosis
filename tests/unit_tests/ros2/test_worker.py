@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import subprocess
 import sys
@@ -46,7 +47,21 @@ class TestRunOnce:
 
     def test_unlaunchable_command_is_worker_error(self):
         out = W.run_once(["/nonexistent/interpreter"], timeout_s=5.0, label="[t]")
-        assert out == {"ok": False, "reason": "worker_error"}
+        assert out == {"ok": False, "reason": "worker_error", "dispatched": False}
+
+    @pytest.mark.parametrize(
+        "error, expected",
+        [(OSError(errno.EAGAIN, "pipe read failed"), HardwareCleanupError), (KeyboardInterrupt(), KeyboardInterrupt)],
+    )
+    def test_communication_failure_kills_worker(self, monkeypatch, error, expected):
+        from unittest.mock import MagicMock, Mock
+
+        proc = MagicMock()
+        proc.communicate.side_effect = error
+        monkeypatch.setattr(subprocess, "Popen", Mock(return_value=proc))
+        with pytest.raises(expected):
+            W.run_once(["worker"], timeout_s=5.0, label="[t]")
+        proc.kill.assert_called_once()
 
 
 class TestStopAndCollect:
@@ -130,10 +145,11 @@ class TestResidentWorker:
         assert worker.request_json("a", 5.0, bad_output_reason="bad") is None
         assert worker.proc is None
 
-    def test_dead_worker_cleanup_uncertainty_propagates_and_blocks_restart(self):
+    @pytest.mark.parametrize("retry", [True, False])
+    def test_dead_worker_cleanup_uncertainty_propagates_and_blocks_restart(self, retry):
         # worker 立刻退出：句柄已死，但它没有确认 stop；不能把此情况当成
         # 普通无回复并回退到另一路硬件命令。
-        worker = W.ResidentWorker(lambda: _script("pass"), label="[t]")
+        worker = W.ResidentWorker(lambda: _script("pass"), label="[t]", retry_after_write=retry)
         with pytest.raises(RuntimeError, match="exited before a stop was confirmed"):
             worker.request_json("a", 2.0, bad_output_reason="bad")
         assert worker.proc is None
@@ -180,7 +196,7 @@ class TestResidentWorker:
             proc = ExitingProc()
             launch = Mock(return_value=proc)
             monkeypatch.setattr(W.subprocess, "Popen", launch)
-            worker = W.ResidentWorker(lambda: _script("pass"), label="[t]")
+            worker = W.ResidentWorker(lambda: _script("pass"), label="[t]", retry_after_write=False)
             failure = "still alive after terminate/kill" if deferred_cleanup else "exited before a stop was confirmed"
             with pytest.raises(RuntimeError, match=failure):
                 worker.request_json("a", 2.0, bad_output_reason="bad")
@@ -197,10 +213,12 @@ class TestResidentWorker:
                 worker.stop()
             launch.assert_called_once()
 
-    def test_empty_reply_with_confirmed_stop_remains_a_soft_failure(self):
+    @pytest.mark.parametrize("retry", [True, False])
+    def test_lost_reply_allows_fallback_only_when_retry_enabled(self, retry):
         body = "import sys\nfor line in sys.stdin:\n    if line.strip() == 'stop':\n        break\n"
-        worker = W.ResidentWorker(lambda: _script(body), label="[t]")
-        assert worker.request_json("a", 0.1, bad_output_reason="bad") is None
+        worker = W.ResidentWorker(lambda: _script(body), label="[t]", retry_after_write=retry)
+        expected = None if retry else {"ok": False, "reason": "bad"}
+        assert worker.request_json("a", 0.1, bad_output_reason="bad") == expected
         assert worker.proc is None
         worker.stop()
 

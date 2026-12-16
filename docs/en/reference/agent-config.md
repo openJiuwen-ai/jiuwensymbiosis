@@ -326,21 +326,30 @@ These Python-only dependencies raise errors in `from_dict` input.
 `tool_allowlist` defaults to `None`; a `frozenset` of tool names restricts exposed tools (including `extra_tools`), and an empty set exposes none. It requires stepagent tool mode with skills disabled. Hosts must review explicitly allowed extensions; this is not a Python extension sandbox.
 
 Mobile bodies declare `env.supports_lateral`: `True` supports strafe, `False` rejects nonzero `dy_m`, and `None` means unspecified. `session.describe()["base_motion"]` and the default system prompt carry this constraint; custom prompts remain verbatim. `navigate_relative` turns first, then translates in the resulting body frame (+X forward, +Y left, metres/radians). The Cruzr differential base rejects strafe in both the safety policy and driver entry instead of silently ignoring it.
-`build_robot_agent` builds an invoke-able step agent; `build_robot_agent_config` builds a multi-robot sub-agent configuration.
+`build_robot_agent` builds a runnable step agent. `build_robot_agent_config` returns a subagent configuration object. Multi-robot delegation is pending.
 Both use stepagent defaults when `config` is omitted (skills off, visual feedback on). Explicit configurations must set `execution.mode="stepagent"`.
 Passing `RobotAgentConfig()` raises `ValueError` because that constructor defaults to fastagent. A mode mismatch fails before constructing models or tools; builders neither rewrite the mode nor recompute module defaults.
 Explicit module switches are preserved. See [Framework API](framework-api.md#multi-robot-sub-agent-configuration-scope) for differences in the two builders' supported features.
 
 ```python
-from jiuwensymbiosis.agent import build_robot_agent, build_robot_agent_config
+from jiuwensymbiosis.agent import RobotAgentConfig, build_robot_agent, build_robot_agent_config
 
-agent = build_robot_agent(session)  # stepagent defaults
 step_config = RobotAgentConfig(
     execution={"mode": "stepagent"},
     modules={"skills": {"enabled": True}, "visual_feedback": {"enabled": False}},
 )
-agent = build_robot_agent(session, step_config)
-subagent = build_robot_agent_config(session, config=step_config)
+
+
+async def run_turn(session, query, conversation_id):
+    agent = build_robot_agent(session, step_config)
+    try:
+        return await agent.invoke({"query": query, "conversation_id": conversation_id})
+    finally:
+        await agent.close()
+
+
+def describe_subagent(session):
+    return build_robot_agent_config(session, config=step_config)
 ```
 
 Use `run_robot_task` to dispatch by `execution.mode`. These entry points do not connect the session.

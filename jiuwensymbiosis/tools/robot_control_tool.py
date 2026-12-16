@@ -35,7 +35,9 @@ from typing import Any
 from jiuwensymbiosis.agent.abstractions import Tool, ToolCard, ToolOutput
 from jiuwensymbiosis.api.decorators import ToolMeta
 from jiuwensymbiosis.api.memory import ExecutionMemory, action_succeeded, payload_confirmation
+from jiuwensymbiosis.env.base import env_capabilities
 from jiuwensymbiosis.errors import error_code, find_skip_recovery_exception
+from jiuwensymbiosis.tools.dispatch import ActionDispatch, current_dispatch
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +76,37 @@ def action_scope(api: Any, method: Callable[..., Any], params: dict[str, Any]) -
     finally:
         if not completed:
             record_action(api, method, params, {"ok": False})
+
+
+async def invoke_action(api, method, args, params, state: ActionDispatch):
+    """Call a bound adapter exactly once. Only the adapter body proves a failure."""
+
+    def call():
+        state.started = True
+        try:
+            return method(*args, **params)
+        except Exception:
+            state.failed = True
+            raise
+        finally:
+            state.finished = True
+
+    with action_scope(api, method, params):
+        if state.run_sync is not None and not inspect.iscoroutinefunction(method):
+            result = await state.run_sync(call)
+        else:
+            result = call()
+        if inspect.isawaitable(result):
+            state.finished = False
+            try:
+                result = await result
+            except Exception:
+                state.failed = True
+                raise
+            finally:
+                state.finished = True
+    record_action(api, method, params, result)
+    return result
 
 
 def read_grasp_confirmation(api: Any, result: Any, *, action: str | None = None) -> bool | None:
@@ -153,6 +186,14 @@ def _stale_sensing_cache(api: Any, meta: ToolMeta | None, result: Any) -> None:
         clear()
 
 
+def _effective_capabilities(api: Any, env: Any) -> frozenset[str]:
+    """Capabilities a tool may be gated against: api ∩ env (or api alone)."""
+    api_caps = getattr(api, "capabilities", None) or frozenset()
+    if env is None:
+        return frozenset(api_caps)
+    return frozenset(api_caps).intersection(env_capabilities(env))
+
+
 def _build_action_index(api: Any, env: Any = None, *, planner_only: bool = False) -> dict[str, Callable[..., Any]]:
     """扫描 ``type(api).__mro__`` 收集带 ``ToolMeta`` 的方法，按 ``meta.name`` 索引。
 
@@ -160,7 +201,7 @@ def _build_action_index(api: Any, env: Any = None, *, planner_only: bool = False
 
     - ``seen`` 按 ``attr_name`` 去重（子类 override 优先）。
     - capability gate 与 ``build_robot_tools`` 一致：传入 ``env`` 时使用
-      ``api.capabilities & env.capabilities``，否则仅使用 API 能力。
+      ``api.capabilities & env.effective_capabilities``，否则仅使用 API 能力。
 
     Args:
         planner_only: 只返回规划器词表里的动作（共享 ``ActionSpec`` 且 ``planner_visible``）。
@@ -169,11 +210,7 @@ def _build_action_index(api: Any, env: Any = None, *, planner_only: bool = False
 
     返回 ``{action_name: bound_method}``。
     """
-    api_caps = frozenset(getattr(api, "capabilities", None) or frozenset())
-    effective_caps = api_caps
-    if env is not None:
-        env_caps = frozenset(getattr(env, "capabilities", None) or frozenset())
-        effective_caps = api_caps & env_caps
+    effective_caps = _effective_capabilities(api, env)
     index: dict[str, Callable[..., Any]] = {}
     seen: set[str] = set()
     for cls in type(api).__mro__:
@@ -302,17 +339,9 @@ class RobotControlTool(Tool):
                     success=False,
                     error=f"bad params for '{action}': {exc}",
                 )
-        # Set only when the scope opened, i.e. the dispatch block was actually
-        # entered; bookkeeping failures in ``action_scope.__enter__`` did not
-        # request any motion either.
-        started = False
+        state = current_dispatch()
         try:
-            with action_scope(self._api, method, params):
-                started = True
-                result = method(**params)
-                if inspect.isawaitable(result):
-                    result = await result
-            record_action(self._api, method, params, result)
+            result = await invoke_action(self._api, method, (), params, state)
             return ToolOutput(
                 success=True,
                 data={"action": action, "result": result},
@@ -329,7 +358,7 @@ class RobotControlTool(Tool):
             skip_exception = find_skip_recovery_exception(exc)
             failure_data: dict[str, Any] = {
                 "action": action,
-                "dispatched": started and skip_exception is None,
+                "dispatched": state.needs_recovery and skip_exception is None,
                 "skip_recovery": skip_exception is not None,
             }
             if code:

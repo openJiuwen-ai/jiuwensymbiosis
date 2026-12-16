@@ -12,7 +12,7 @@ from tests.helpers import make_mock_session
 
 @pytest.fixture(params=["build_robot_agent", "build_robot_agent_config"])
 def public_builder(request, monkeypatch, tmp_path):
-    monkeypatch.setattr(builder, "create_deep_agent", lambda **kwargs: kwargs)
+    monkeypatch.setattr(builder, "create_agent", lambda **kwargs: kwargs)
     monkeypatch.setattr(builder, "SubAgentConfig", lambda **kwargs: kwargs)
     monkeypatch.setattr(builder, "build_model", lambda _spec: object())
     monkeypatch.setattr(LoggingConfig, "configure", lambda self: None)
@@ -66,7 +66,7 @@ def test_mode_mismatch_fails_before_build_side_effects(public_builder, monkeypat
         "build_model",
         "_build_tools",
         "_resolve_rails",
-        "create_deep_agent",
+        "create_agent",
         "SubAgentConfig",
     ):
         monkeypatch.setattr(builder, name, unexpected)

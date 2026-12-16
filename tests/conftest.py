@@ -27,9 +27,8 @@ def caplog(caplog):
 @pytest.fixture
 def isolated_framework_logging():
     """Keep logging configuration tests from closing other tests' outputs."""
-    from openjiuwen.core.common.logging.log_config import configure_log_config, get_log_config_snapshot
-
     from jiuwensymbiosis import _openjiuwen_logging
+    from jiuwensymbiosis.agent.abstractions import configure_log_config, get_log_config_snapshot
     from jiuwensymbiosis.utils import logging as log_module
 
     upstream_config = get_log_config_snapshot()

@@ -169,7 +169,9 @@ build_robot_tools(api, *, env=None, allow=None, deny=None, planner_only=False) -
 list_tool_meta(api, *, env=None) -> list[dict]
 ```
 
-When an Env is supplied, generated tools are gated by `api.capabilities ∩ env.capabilities`. `allow` and `deny` filter by tool name. `planner_only=True` emits only shared-vocabulary actions whose specs are `planner_visible`; both agent paths use this setting. The capability comes from the action's own `ActionSpec`, never from whichever class declares the method.
+When an Env is supplied, generated tools are gated by `api.capabilities ∩ env.effective_capabilities`. `allow` and `deny` filter by tool name. `planner_only=True` emits only shared-vocabulary actions whose specs are `planner_visible`; both agent paths use this setting. The capability comes from the action's own `ActionSpec`, never from whichever class declares the method.
+
+`effective_capabilities` includes declared and derived capabilities. The gate reads `env.capabilities` only when the effective set is missing or `None`. An explicitly empty set excludes all actions and skills that require a capability.
 
 ## Aggregated and code tools
 

@@ -361,7 +361,7 @@ def skills_main() -> int:
         from jiuwensymbiosis import introspect
 
         if args.recall is not None:
-            from jiuwensymbiosis.agent.fast.recall import RecallPolicy
+            from jiuwensymbiosis.skills import RecallPolicy
 
             try:
                 if args.config:

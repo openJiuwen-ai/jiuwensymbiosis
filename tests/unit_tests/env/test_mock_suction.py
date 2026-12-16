@@ -14,6 +14,7 @@ from jiuwensymbiosis.env import mock as env_mock
 from jiuwensymbiosis.env.mock import MockArmEnv
 from jiuwensymbiosis.rails.recovery import RecoveryRail, recover_session
 from jiuwensymbiosis.tools.builder import build_robot_tools
+from jiuwensymbiosis.tools.dispatch import ActionDispatch, begin_dispatch
 from jiuwensymbiosis.tools.robot_control_tool import RobotControlTool, _build_action_index
 from tests.helpers import FakeCtx, make_mock_session
 from tests.mocks import MockApi, MockSuctionApi, MockSuctionEnv
@@ -174,7 +175,9 @@ class TestSuctionRecovery:
         session = SimpleNamespace(api=api, env=env)
         rail = RecoveryRail(session)
         with caplog.at_level("INFO", logger="jiuwensymbiosis.rails.recovery"):
-            await rail.on_tool_exception(FakeCtx(tool_name="goto_xyzr", tool_args={"x": 1, "y": 0, "z": 2}))
+            ctx = FakeCtx(tool_name="goto_xyzr", tool_args={"x": 1, "y": 0, "z": 2})
+            begin_dispatch(ctx, ActionDispatch(started=True, finished=True, failed=True))
+            await rail.on_tool_exception(ctx)
         assert _cup(env) is False
         assert "deactivate_suction succeeded" in caplog.text
         assert "home() succeeded" in caplog.text

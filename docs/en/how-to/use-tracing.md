@@ -22,6 +22,8 @@ see the [Tracing reference](../reference/tracing.md); for the implementation mec
 | **Off by default** | `modules.tracing.enabled=False`; zero overhead when off, breaking no existing deployment |
 | **Bounded overhead** | `max_entries` / `max_frames` truncate; frame persistence is capped per frame budget |
 
+If cancellation interrupts a tool before its outcome is known, the trace records `success=false` and explains why in `error`. Confirmed results are retained. Finalization skips device reads for interrupted steps. A step-finished event closes the record. Check [session cleanup](../reference/framework-api.md) before releasing the hardware.
+
 ---
 
 ## 2. Quick start
@@ -65,13 +67,20 @@ See [complete agent configuration](../reference/agent-config.md) for all fields 
 Pass the fields directly when constructing `RobotAgentConfig`; this is equivalent:
 
 ```python
-from jiuwensymbiosis.agent.config import RobotAgentConfig
+from jiuwensymbiosis.agent import RobotAgentConfig, build_robot_agent
 
 config = RobotAgentConfig(
     execution={"mode": "stepagent"},
     modules={"tracing": {"enabled": True, "save_frames": True, "console": True}},
 )
-agent = build_robot_agent(session, config)
+
+
+async def run_turn(session, query, conversation_id):
+    agent = build_robot_agent(session, config)
+    try:
+        return await agent.invoke({"query": query, "conversation_id": conversation_id})
+    finally:
+        await agent.close()
 ```
 
 `RobotAgentConfig.from_dict(mapping)` is the shared foundation under both paths: it feeds a dict (i.e. the YAML

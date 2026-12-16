@@ -1,31 +1,31 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Run cancellation primitives — a thread-safe token plus helpers to make a
-blocking call abandonable.
+"""Run cancellation primitives for synchronous and asynchronous tasks.
 
 Framework-only, stdlib-only (no ``jiuwensymbiosis`` / ``openjiuwen`` imports, so
 it is a leaf module safe to import from ``agent`` / ``gui`` without a cycle). A
-run attaches a ``CancelToken`` to the session; framework enforcement points
-either poll it (``raise_if_set``) or wrap a blocking adapter call in
-``cancellable_call``. Adapters never see it.
+host or task can bind a ``CancelToken`` to the session. Framework enforcement points
+poll it with ``raise_if_set``, wrap blocking calls with ``cancellable_call``, or
+use ``cancellable_await`` to cancel an asyncio task on its owning loop.
+``sleep_cancellable`` checks the token during a synchronous wait. Adapters never see it.
 
-When no token is attached (``token is None``) every helper here is a strict
-pass-through to the original synchronous call, so non-GUI runs (CLI, tests) are
-byte-for-byte unchanged and ``KeyboardInterrupt`` handling is untouched.
+Without a token, the helpers call, await or sleep directly.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
-__all__ = ["RunCancelled", "CancelToken", "cancellable_call", "sleep_cancellable"]
+__all__ = ["RunCancelled", "CancelToken", "cancellable_call", "cancellable_await", "sleep_cancellable"]
 
 
 class RunCancelled(Exception):
@@ -149,6 +149,39 @@ class CancelToken:
             closer()
         except Exception as exc:
             logger.debug("cancel closer %r failed: %s", getattr(closer, "__name__", closer), exc)
+
+
+async def cancellable_await(fn: Callable[[], Awaitable[_T]], token: CancelToken | None) -> _T:
+    """Run one Runner task to completion, including its cancellation handlers.
+
+    A stop may come from another thread. Only the loop owner may cancel the
+    task. Never register the separate teardown tasks with the stop token.
+    """
+    if token is None:
+        return await fn()
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    if task is None:
+        raise RuntimeError("Cancellable operations require an asyncio task")
+
+    def cancel_task() -> None:
+        loop.call_soon_threadsafe(task.cancel)
+
+    unregister = token.on_cancel(cancel_task)
+    try:
+        token.raise_if_set()
+        result = await fn()
+        # Core can turn a cancelled tool into a result, including on the last op.
+        token.raise_if_set()
+        return result
+    except RunCancelled:
+        raise
+    except (Exception, asyncio.CancelledError) as exc:
+        if token.is_set():
+            raise RunCancelled from exc
+        raise
+    finally:
+        unregister()
 
 
 def cancellable_call(fn: Callable[[], Any], token: CancelToken | None, *, poll: float = 0.05) -> Any:

@@ -268,15 +268,19 @@ assert vision.OUTPUT_DIR.is_relative_to(user_dir)
 assert vision.latest_result()["id"] == result["id"]
 preview = SimpleNamespace(status=lambda: {"state": "ready", "cameras": []})
 class ProbeAgent:
-    deep_config = SimpleNamespace(auto_create_workspace=True)
+    closed = False
+
+    async def close(self):
+        self.closed = True
 
     async def invoke(self, inputs):
-        assert self.deep_config.auto_create_workspace is False
+        assert not self.closed
         return {"output": "probe"}
 
-with patch.object(agent, "_simulation_model", return_value=object()), patch.object(agent, "build_robot_agent", return_value=ProbeAgent()):
+probe = ProbeAgent()
+with patch.object(agent, "_simulation_model", return_value=object()), patch.object(agent, "build_robot_agent", return_value=probe):
     result = agent.run_agent_query(preview, ModelSpec(), "probe", actions_enabled=False)
-assert result["reply"] == "probe"
+assert result["reply"] == "probe" and probe.closed
 output = user_dir / ".jiuwensymbiosis/simulators/outputs/genesis-agent"
 assert (output / (result["id"] + ".json")).is_file()
 app = FastAPI()

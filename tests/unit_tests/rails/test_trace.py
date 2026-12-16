@@ -327,6 +327,38 @@ class TestCloseDetachesHandler:
     """close() = finalize + detach: the handler must not leak on loggers."""
 
     @pytest.mark.asyncio
+    async def test_failed_close_preserves_trace_for_retry_without_late_events(self, trace_rail, tmp_path, monkeypatch):
+        await trace_rail.before_invoke(_FakeCtx(_FakeInputs(conversation_id="retry")))
+        ctx = _FakeCtx(tool_name="goto_xyzr")
+        await trace_rail.before_tool_call(ctx)
+        late = _FakeCtx(extra=ctx.extra.copy(), exception=RuntimeError("late"))
+        await trace_rail.after_tool_call(ctx)
+        original = trace_rail.trace.to_json()
+        directory = tmp_path / "traces"
+        directory.touch()  # Block directory creation on the first save.
+        trace_rail.close()
+        assert trace_rail.closed
+        directory.rename(tmp_path / "blocker")
+
+        event = {"rail_name": "late", "kind": "event", "detail": {}, "success": True}
+        trace_rail.record_rail_event(**event)
+        trace_rail.record_rail_event_at_step(step=1, **event)
+        trace_rail.record_log_event(logger_name="late", level="WARNING", msg="late", ts=1.0)
+        await trace_rail.before_invoke(_FakeCtx(_FakeInputs(conversation_id="late")))
+        await _run_step(trace_rail)
+        await trace_rail.on_tool_exception(late)
+        await trace_rail.after_invoke(late)
+        trace_rail.save_frames = True
+        monkeypatch.setattr(trace_rail, "_save_frame", lambda *_: pytest.fail("late frame saved"))
+        assert trace_rail.save_frame_for_sink(object()) is None
+        assert trace_rail.trace.to_json() == original
+
+        trace_rail.close()
+        (saved,) = directory.glob("*.json")
+        assert saved.read_text(encoding="utf-8") == original
+        assert trace_rail.trace is None
+
+    @pytest.mark.asyncio
     async def test_close_detaches_log_handler(self, trace_rail):
         import logging as _logging
 

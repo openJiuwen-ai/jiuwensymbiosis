@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any, Final, Protocol, runtime_checkable
 import numpy as np
 
 from jiuwensymbiosis.agent.abstractions import AgentRail
+from jiuwensymbiosis.agent.observation import tool_call_outcome
 
 if TYPE_CHECKING:
     # TraceLogHandler is defined in utils.logging; imported only for type
@@ -465,6 +466,10 @@ class TraceRail(AgentRail):
         self.capture_log_level = capture_log_level
 
         self._trace: ExecutionTrace | None = None
+        # Tracing requires serial execution. Fastagent uses a fresh tool context
+        # per step, so after_invoke cannot look up its entry in its own extra.
+        self._pending_tool: Any = None
+        self._closed = False
         self._frames_saved = 0
         self._traces_dir = Path(traces_dir) if traces_dir else Path(workspace) / "traces"
         # Base frames dir; each invoke writes into its own run-named subdir (see
@@ -520,18 +525,26 @@ class TraceRail(AgentRail):
         self._log_handler = None
         self._log_handler_loggers = ()
 
+    @property
+    def closed(self) -> bool:
+        """A closed trace must no longer receive events from reused rails."""
+        return self._closed
+
     def close(self) -> None:
         """Flush any pending trace, then detach the log handler.
 
-        The full teardown for a TraceRail — called by ``RobotSession.disconnect``
-        when the agent's session ends. Between invocations, use :meth:`finalize`
-        (which keeps the handler attached so the next invoke can rebind it).
+        Stop accepting events immediately. Write and serialization failures
+        are warnings. A session still holding this rail can try again at
+        disconnect, its last best-effort save. Between invocations, use
+        :meth:`finalize` to keep the rail open.
         """
+        self._closed = True
         try:
             self.finalize()
         except (OSError, TypeError, ValueError) as exc:
             logger.warning("TraceRail: finalize during close failed: %s", exc)
-        self.detach_log_handler()
+        finally:
+            self.detach_log_handler()
 
     # ------------------------------------------- StepAwareTraceEventSink impl
     def record_rail_event(
@@ -542,7 +555,7 @@ class TraceRail(AgentRail):
         detail: dict,
         success: bool,
     ) -> None:
-        if self._trace is None:
+        if self.closed or self._trace is None:
             return
         self._trace.record_rail_event(
             rail_name=rail_name,
@@ -561,7 +574,7 @@ class TraceRail(AgentRail):
         success: bool,
         step: int,
     ) -> None:
-        if self._trace is None:
+        if self.closed or self._trace is None:
             return
         self._trace.record_rail_event(
             rail_name=rail_name,
@@ -580,7 +593,7 @@ class TraceRail(AgentRail):
         ts: float,
         step: int | None = None,
     ) -> None:
-        if self._trace is None:
+        if self.closed or self._trace is None:
             return
         self._trace.record_log_event(
             logger_name=logger_name,
@@ -592,6 +605,8 @@ class TraceRail(AgentRail):
 
     # ----------------------------------------------------------------- lifecycle
     async def before_invoke(self, ctx: Any) -> None:
+        if self.closed:
+            return
         inputs = getattr(ctx, "inputs", None)
         conversation_id = getattr(inputs, "conversation_id", "") or ""
         query = getattr(inputs, "query", None)
@@ -624,10 +639,13 @@ class TraceRail(AgentRail):
             self._log_handler.set_sink(self)
 
     async def after_invoke(self, ctx: Any) -> None:
-        self._finalize()
+        if not self.closed:
+            self._finalize()
 
     # -------------------------------------------------------------- tool hooks
     async def before_tool_call(self, ctx: Any) -> None:
+        if self.closed:
+            return
         from jiuwensymbiosis.agent.observation import begin_action_observation
 
         begin_action_observation(ctx)
@@ -643,18 +661,23 @@ class TraceRail(AgentRail):
             started_at=time.time(),
         )
         ctx.extra[_TRACE_CURRENT_KEY] = entry
+        self._pending_tool = ctx
         if self.console:
             logger.info("[trace] #%d %s started", entry.step, effective_name)
             logger.debug("[trace] #%d params: %s", entry.step, entry.input_params)
 
     async def after_tool_call(self, ctx: Any) -> None:
+        if not self.closed:
+            self._finish_tool(ctx)
+
+    def _finish_tool(self, ctx: Any, *, interrupted: bool = False) -> None:
         if self._trace is None:
             return
-        entry = ctx.extra.get(_TRACE_CURRENT_KEY)
+        entry = ctx.extra.pop(_TRACE_CURRENT_KEY, None)
         if entry is None:
             return
-        inputs = getattr(ctx, "inputs", None)
-        tool_result = getattr(inputs, "tool_result", None)
+        self._pending_tool = None
+        tool_result, success, error = tool_call_outcome(ctx, self.session, interrupted=interrupted)
         entry.duration_s = time.time() - entry.started_at
         entry.output_summary = _summarise_output(tool_result)
         # If on_tool_exception already marked this step as failed, keep that
@@ -664,39 +687,15 @@ class TraceRail(AgentRail):
         # Re-inferring success here (default True when no tool_result) would
         # wrongly mask the recorded failure — the core debugging signal.
         if entry.success and entry.error is None:
-            # success inference: ToolOutput(success=...) if present, else "no error"
-            success = True
-            if tool_result is not None:
-                success = (
-                    bool(getattr(tool_result, "success", getattr(tool_result, "ok", True)))
-                    if not isinstance(tool_result, (str, bytes))
-                    else True
-                )
             entry.success = success
-            if not success and tool_result is not None and not isinstance(tool_result, (str, bytes)):
-                er = getattr(tool_result, "error", None)
-                if er:
-                    entry.error = str(er)
-        # Observation snapshot (best-effort).
-        from jiuwensymbiosis.agent.observation import action_observation
-
-        observation = None
-        try:
-            observation = action_observation(ctx, self.session.env)
-        except (RuntimeError, OSError, AttributeError, ValueError) as exc:
-            logger.warning("TraceRail: get_observation failed: %s", exc)
-        entry.observation = _observation_snapshot(None, observation=observation) if observation is not None else None
-        # Frame save (best-effort, capped).
-        if self.save_frames and self._frames_saved < self.max_frames and observation is not None:
-            rgb = getattr(observation, "rgb", None)
-            frame_path = self._save_frame(rgb, entry.step) if rgb is not None else None
-            if frame_path is not None:
-                entry.frame_path = str(frame_path)
+            if error:
+                entry.error = error
+        if not interrupted:
+            self._capture_observation(ctx, entry)
         # Enforce max_entries: drop oldest beyond cap.
         cap = self.max_entries
         if len(self._trace.entries) > cap:
             self._trace.entries = self._trace.entries[-cap:]
-        ctx.extra.pop(_TRACE_CURRENT_KEY, None)
         if self.console:
             log = logger.info if entry.success else logger.warning
             log(
@@ -708,8 +707,25 @@ class TraceRail(AgentRail):
             )
             logger.debug("[trace] #%d output: %s", entry.step, entry.output_summary)
 
+    def _capture_observation(self, ctx: Any, entry: TraceEntry) -> None:
+        from jiuwensymbiosis.agent.observation import action_observation
+
+        try:
+            observation = action_observation(ctx, self.session.env, session=self.session)
+        except (RuntimeError, OSError, AttributeError, ValueError) as exc:
+            logger.warning("TraceRail: get_observation failed: %s", exc)
+            return
+        if observation is None:
+            return
+        entry.observation = _observation_snapshot(None, observation=observation)
+        if self.save_frames and self._frames_saved < self.max_frames:
+            rgb = getattr(observation, "rgb", None)
+            frame_path = self._save_frame(rgb, entry.step) if rgb is not None else None
+            if frame_path is not None:
+                entry.frame_path = str(frame_path)
+
     async def on_tool_exception(self, ctx: Any) -> None:
-        if self._trace is None:
+        if self.closed or self._trace is None:
             return
         entry = ctx.extra.get(_TRACE_CURRENT_KEY)
         if entry is None:
@@ -729,10 +745,14 @@ class TraceRail(AgentRail):
         """Flush the trace JSON to disk. Safe to call multiple times.
 
         Returns the written path, or None if no trace was started / already
-        flushed. Detaches the log handler so a later invoke re-attaches cleanly.
+        flushed. Clears the sink. The handler remains attached until close().
         """
         if self._trace is None:
             return None
+        # Core omits AFTER_TOOL_CALL on CancelledError. Record only the
+        # outstanding call, without queuing an observation on a busy driver.
+        if self._pending_tool is not None:
+            self._finish_tool(self._pending_tool, interrupted=True)
         path = self._trace.save(self._traces_dir)
         if self._log_handler is not None:
             self._log_handler.set_sink(None)
@@ -767,7 +787,7 @@ class TraceRail(AgentRail):
         frame injected into the agent context. Caps at ``max_frames``. Returns
         ``None`` when ``save_frames`` is off (also a guard against a stale sink).
         """
-        if not self.save_frames or self._frames_saved >= self.max_frames:
+        if self.closed or not self.save_frames or self._frames_saved >= self.max_frames:
             return None
         # Align the frame filename with the active step number so it matches
         # entry.step; falls back to the frame counter if no trace is active.

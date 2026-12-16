@@ -15,16 +15,16 @@ def mock_session():
     return make_mock_session(name="test_mock")
 
 
-def _patch_create_deep_agent(monkeypatch):
+def _patch_create_agent(monkeypatch):
     from jiuwensymbiosis.agent import builder as builder_mod
 
     captured: dict = {}
 
-    def _fake_create_deep_agent(*args, **kwargs):
+    def _fake_create_agent(*args, **kwargs):
         captured.update(kwargs)
         return object()
 
-    monkeypatch.setattr(builder_mod, "create_deep_agent", _fake_create_deep_agent)
+    monkeypatch.setattr(builder_mod, "create_agent", _fake_create_agent)
     return builder_mod, captured
 
 
@@ -42,10 +42,10 @@ class TestParallelToolCalls:
 
         assert RobotAgentConfig().execution.stepagent.parallel_tool_calls is False
 
-    def test_builder_defaults_false_to_create_deep_agent(self, mock_session, tmp_path, monkeypatch):
+    def test_builder_defaults_false_to_create_agent(self, mock_session, tmp_path, monkeypatch):
         from jiuwensymbiosis.agent.config import RobotAgentConfig
 
-        builder_mod, captured = _patch_create_deep_agent(monkeypatch)
+        builder_mod, captured = _patch_create_agent(monkeypatch)
         builder_mod.build_robot_agent(
             mock_session, RobotAgentConfig(workspace=str(tmp_path), execution={"mode": "stepagent"})
         )
@@ -101,7 +101,7 @@ class TestParallelToolCalls:
     def test_non_actuation_caps_still_allow_parallel(self, mock_session, tmp_path, monkeypatch):
         from jiuwensymbiosis.agent.config import RobotAgentConfig
 
-        builder_mod, captured = _patch_create_deep_agent(monkeypatch)
+        builder_mod, captured = _patch_create_agent(monkeypatch)
         _set_env_caps(
             monkeypatch,
             {"vision.camera", "speech.tts", "simulation.truth", "sorting.command", "planning.reachability"},
@@ -117,7 +117,7 @@ class TestParallelToolCalls:
     def test_builder_passes_true_when_vision_only_without_tracing(self, mock_session, tmp_path, monkeypatch):
         from jiuwensymbiosis.agent.config import RobotAgentConfig
 
-        builder_mod, captured = _patch_create_deep_agent(monkeypatch)
+        builder_mod, captured = _patch_create_agent(monkeypatch)
         _set_env_caps(monkeypatch, {"vision.camera", "vision.detection"})
         cfg = RobotAgentConfig(
             workspace=str(tmp_path),
@@ -164,7 +164,7 @@ class TestParallelToolCalls:
         from jiuwensymbiosis.agent.builder import build_robot_agent_config
         from jiuwensymbiosis.agent.config import RobotAgentConfig
 
-        builder_mod, captured = _patch_create_deep_agent(monkeypatch)
+        builder_mod, captured = _patch_create_agent(monkeypatch)
         builder_mod.build_robot_agent(
             mock_session, RobotAgentConfig(workspace=str(tmp_path), execution={"mode": "stepagent"})
         )

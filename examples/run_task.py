@@ -466,7 +466,7 @@ def main(argv: list[str] | None = None, *, resource_manager=None) -> int:
 
     agent_cfg.model_spec = spec
     if args.mock:
-        from jiuwensymbiosis.agent.mock_model import build_mock_model
+        from jiuwensymbiosis.agent.config import build_mock_model
 
         agent_cfg.model = build_mock_model()
     exec_mode = agent_cfg.execution.mode

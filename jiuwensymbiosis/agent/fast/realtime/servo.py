@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from scipy.spatial.transform import Rotation
 
 from jiuwensymbiosis.agent.execution_config import ServoConfig as ServoConfig
+from jiuwensymbiosis.errors import find_skip_recovery_exception
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,8 @@ class ServoResult:
     target_pose: Pose | None
     error: str | None = None
     error_code: str | None = None
+    dispatched: bool = False  # internal recovery evidence, independent of the tick count
+    skip_recovery: bool = False  # adapter opted out for the whole attempt
 
     def as_dict(self) -> dict:
         """Flatten to a plain dict for tool/agent return values."""
@@ -237,10 +240,26 @@ class ServoController:
             ticks += 1
 
             if self._should_continue is not None and not self._should_continue():
-                return ServoResult(False, "stopped", ticks, tick_start - t0, last_pose, last_target)
+                return ServoResult(
+                    False,
+                    "stopped",
+                    ticks,
+                    tick_start - t0,
+                    last_pose,
+                    last_target,
+                    dispatched=last_command is not None,
+                )
 
             if self._target_is_live is not None and not self._target_is_live():
-                return ServoResult(False, "target_lost", ticks, tick_start - t0, last_pose, last_target)
+                return ServoResult(
+                    False,
+                    "target_lost",
+                    ticks,
+                    tick_start - t0,
+                    last_pose,
+                    last_target,
+                    dispatched=last_command is not None,
+                )
 
             cur: Pose | None
             try:
@@ -295,6 +314,7 @@ class ServoController:
                         dispatched = self._servo_to(step)
                     except Exception as exc:  # noqa: BLE001 - abort servo on command failure
                         logger.warning("[servo] servo_to failed: %s", exc)
+                        refusal = find_skip_recovery_exception(exc)
                         return ServoResult(
                             False,
                             "stopped",
@@ -304,6 +324,8 @@ class ServoController:
                             tgt,
                             str(exc),
                             getattr(exc, "code", None),
+                            dispatched=last_command is not None or refusal is None,
+                            skip_recovery=refusal is not None and not getattr(refusal, "pre_dispatch_only", False),
                         )
                     # ``False`` explicitly means the low-level plan did not
                     # advance. Legacy sinks return None, which remains accepted
@@ -323,11 +345,15 @@ class ServoController:
                     }
                 )
             if reached:
-                return ServoResult(True, "reached", ticks, tick_start - t0, cur, tgt)
+                return ServoResult(
+                    True, "reached", ticks, tick_start - t0, cur, tgt, dispatched=last_command is not None
+                )
 
             now = time.monotonic()
             if tgt is None and (now - last_target_t) > cfg.lost_target_grace_s:
-                return ServoResult(False, "target_lost", ticks, now - t0, cur, last_target)
+                return ServoResult(
+                    False, "target_lost", ticks, now - t0, cur, last_target, dispatched=last_command is not None
+                )
             if cfg.absolute_timeout_s is not None and (now - t0) > cfg.absolute_timeout_s:
                 return ServoResult(
                     False,
@@ -338,6 +364,7 @@ class ServoController:
                     last_target,
                     f"absolute servo safety limit exceeded ({float(cfg.absolute_timeout_s):g}s)",
                     "servo_absolute_timeout",
+                    dispatched=last_command is not None,
                 )
             no_progress_s = now - last_progress_t
             if no_progress_s > cfg.timeout_s:
@@ -350,6 +377,7 @@ class ServoController:
                     last_target,
                     f"live pose made no effective progress for {no_progress_s:.2f}s (limit {float(cfg.timeout_s):g}s)",
                     "servo_no_progress_timeout",
+                    dispatched=last_command is not None,
                 )
 
             # Maintain the loop rate.

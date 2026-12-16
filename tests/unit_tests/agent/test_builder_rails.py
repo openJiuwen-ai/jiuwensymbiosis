@@ -5,6 +5,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from unittest.mock import Mock
+
 import pytest
 
 from jiuwensymbiosis.agent.builder import _RailRegistry
@@ -156,7 +160,7 @@ class TestTracingBuild:
         from jiuwensymbiosis.rails.visual_feedback import VisualFeedbackRail
 
         vf = VisualFeedbackRail(mock_session)
-        monkeypatch.setattr(builder_mod, "create_deep_agent", lambda **kwargs: kwargs)
+        monkeypatch.setattr(builder_mod, "create_agent", lambda **kwargs: kwargs)
         common = {
             "model": object(),
             "execution": {"mode": "stepagent"},
@@ -194,3 +198,113 @@ class TestTracingBuild:
         )
         assert vf.trace_sink is custom_trace_sink
         assert vf.frame_sink is custom_frame_sink
+
+    @pytest.mark.parametrize(
+        ("stage", "cleanup_error"),
+        [("attach", False), ("before_write", False), ("injection", False), ("injection", True), ("reconnect", False)],
+    )
+    def test_failed_rebuild_discards_retired_sinks(self, tmp_path, monkeypatch, stage, cleanup_error):
+        from jiuwensymbiosis.agent import build_robot_agent
+        from jiuwensymbiosis.agent.abstractions import AgentRail
+        from tests.mocks.scripted_agent import Script, robot
+
+        class ReadOnly(AgentRail):
+            @property
+            def trace_sink(self):
+                # A computed property need not return the same object twice.
+                return object()
+
+        class PartialWrite(AgentRail):
+            trace_sink = None
+            _frame = None
+
+            @property
+            def frame_sink(self):
+                return self._frame
+
+            @frame_sink.setter
+            def frame_sink(self, sink):
+                if stage == "before_write" and sink is not None:
+                    raise RuntimeError("before_write failed")
+                if cleanup_error and sink is None and not self._frame.trace_rail.closed:
+                    # The first restore fails before clearing the published sink.
+                    raise OSError("frame reset failed")
+                self._frame = sink
+                if sink is not None:
+                    raise RuntimeError("injection failed")
+
+        before, after, caller, partial = AgentRail(), AgentRail(), AgentRail(), PartialWrite()
+        before.trace_sink = before.frame_sink = after.trace_sink = after.frame_sink = None
+        custom_trace = caller.trace_sink = object()
+        custom_frame = caller.frame_sink = object()
+        cfg = Script(tmp_path).config
+        cfg.modules.tracing.save_frames = True
+        cfg.modules.tracing.capture_loggers = ["trace.rebuild"]
+        cfg.extra_rails = [before, after]
+        with robot() as session:
+            agent = build_robot_agent(session, cfg)
+            try:
+                prior = session._trace_rail
+                assert before.trace_sink is after.trace_sink is prior
+                assert before.frame_sink is after.frame_sink is not None
+                saved_frame_sink = before.frame_sink
+                if stage == "reconnect":
+                    asyncio.run(agent.close())
+                    session.disconnect()
+                    session.connect()
+                    stage = "injection"
+                cfg.extra_rails = [before, caller, ReadOnly(), partial, after]
+                if stage == "attach":
+                    first = logging.getLogger("trace.first")
+                    handlers = first.handlers.copy()
+                    cfg.modules.tracing.capture_loggers = [first.name, "trace.rebuild"]
+                    logger = logging.getLogger("trace.rebuild")
+                    monkeypatch.setattr(logger, "addHandler", Mock(side_effect=RuntimeError("attach failed")))
+                with pytest.raises(RuntimeError, match=f"{stage} failed") as caught:
+                    build_robot_agent(session, cfg)
+                notes = getattr(caught.value, "__notes__", ())
+                if cleanup_error:
+                    assert len(notes) == 1 and "frame reset failed" in notes[0]
+                else:
+                    assert not notes
+                if stage == "attach":
+                    assert first.handlers == handlers
+                assert session._trace_rail is None and prior._log_handler is None
+                assert before.trace_sink is after.trace_sink is partial.trace_sink is None
+                assert before.frame_sink is after.frame_sink is partial.frame_sink is None
+                assert caller.trace_sink is custom_trace and caller.frame_sink is custom_frame
+                save = Mock()
+                monkeypatch.setattr(prior, "_save_frame", save)
+                assert saved_frame_sink(object(), "home") is None
+                save.assert_not_called()
+            finally:
+                asyncio.run(agent.close())
+
+    @pytest.mark.parametrize("recover", [False, True])
+    def test_trace_save_failure_warns_and_detaches_without_failing_task(self, tmp_path, monkeypatch, caplog, recover):
+        from jiuwensymbiosis.agent import run_robot_task, trace
+        from tests.mocks.scripted_agent import MOVE, Script, counts, robot
+
+        logger = logging.getLogger("trace.write")
+        original_handlers = logger.handlers.copy()
+        cfg = Script(tmp_path, ("goto_xyzr", MOVE)).config
+        cfg.modules.tracing.capture_loggers = [logger.name]
+        # The trace directory cannot be created over an existing file.
+        blocked = tmp_path / "blocked"
+        blocked.write_text("keep", encoding="utf-8")
+        cfg.modules.tracing.dir = str(blocked)
+        monkeypatch.setattr(trace.logger, "handlers", [*trace.logger.handlers, caplog.handler])
+        with robot() as session:
+            result = run_robot_task(session, "move", cfg)
+            assert result["output"] == "done" and counts(session) == (1, 0, 0)
+            assert logger.handlers == original_handlers
+            assert session._trace_rail._log_handler is None
+            assert any("finalize during close failed" in msg and "blocked" in msg for msg in caplog.messages)
+            if recover:
+                blocked.unlink()
+        assert session._trace_rail is None
+        assert not session.cleanup_report().errors
+        if recover:
+            assert len(list(blocked.glob("*.json"))) == 1
+        else:
+            assert blocked.read_text(encoding="utf-8") == "keep"

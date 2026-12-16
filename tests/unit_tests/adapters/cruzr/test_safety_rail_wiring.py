@@ -12,11 +12,11 @@ from pathlib import Path
 
 import pytest
 import yaml
-from openjiuwen.core.runner.callback.errors import AbortError
 
 from jiuwensymbiosis.adapters.cruzr.config import CruzrConfig
 from jiuwensymbiosis.adapters.cruzr.env import CruzrEnv
 from jiuwensymbiosis.adapters.cruzr.geometry import LIFTER_LIMITS
+from jiuwensymbiosis.agent.abstractions import AbortError
 from jiuwensymbiosis.rails.safety import SafetyRail
 from tests.helpers import FakeCtx
 from tests.unit_tests.adapters.cruzr import description

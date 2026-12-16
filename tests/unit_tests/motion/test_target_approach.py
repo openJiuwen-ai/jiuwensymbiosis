@@ -3,11 +3,19 @@
 import math
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
 from jiuwensymbiosis.api.base import BaseRobotApi
+from jiuwensymbiosis.motion.approach import (
+    ApproachTuning,
+    approach_continuous_servo,
+    approach_for_grasp,
+    approach_for_place_continuous_servo,
+    approach_target_for_grasp,
+)
 from jiuwensymbiosis.motion.target_approach import TargetApproachTuning, approach_target
 from jiuwensymbiosis.perception.frame import CameraFrame
 from jiuwensymbiosis.perception.scene3d import locate_target
@@ -218,12 +226,30 @@ def test_exhaustion_is_failure_even_if_each_command_reports_success():
     assert result["reason"] == "max_iterations"
     assert not result["ok"] and not result["goal_reached"]
     assert len(result["steps"]) == 2
+    assert result["dispatched"] is True
+
+
+@pytest.mark.parametrize("sent", [True, None])
+def test_driver_managed_recovery_survives_approach_failure(sent):
+    api, scene = make_api(bearing=0.0)
+    navigate = scene.navigate_relative
+
+    def fail_move(dx, dy, turn):
+        if not dx and not turn:
+            return navigate(dx, dy, turn)
+        return {"ok": False, "dispatched": sent, "recovery_managed": True}
+
+    scene.navigate_relative = fail_move
+    result = approach_target(api, "box")
+    assert not result["ok"] and result["dispatched"] is sent and result["recovery_managed"]
 
 
 def test_obstacle_guard_prevents_command_and_too_close_never_reverses():
     api, scene = make_api(bearing=0.0)
     scene.refusal = "depth_obstacle_blocked"
-    assert approach_target(api, "box")["reason"] == "depth_obstacle_blocked"
+    result = approach_target(api, "box")
+    assert result["reason"] == "depth_obstacle_blocked"
+    assert not result.get("dispatched")
     assert scene.commands == [(0.0, 0.0, 0.0)]
     api, scene = make_api(distance=1.0, bearing=0.0)
     assert approach_target(api, "box", 1.5)["reason"] == "too_close"
@@ -630,3 +656,146 @@ def test_scene_reset_during_stationary_retry_is_terminal():
 def test_invalid_observation_retry_budget(value):
     with pytest.raises(ValueError, match="observation retry"):
         TargetApproachTuning(max_observation_retries=value)
+
+
+@pytest.mark.parametrize("single_shot", [False, True])
+@pytest.mark.parametrize("stage", ["before", "driver", "redetect"])
+def test_grasp_approach_reports_dispatch_and_driver_opt_out(single_shot, stage):
+    cfg = ApproachTuning(grasp_arc_enabled=single_shot, grasp_arc_standoff_m=0.1)
+    driver = Mock(return_value={"ok": True})
+    if stage == "driver":
+        driver.return_value = {"ok": False, "reason": "blocked", "dispatched": True, "skip_recovery": True}
+    api = SimpleNamespace(
+        env=SimpleNamespace(cfg=cfg, navigate_relative=driver),
+        locate_for_grasp=Mock(return_value={"ok": False, "reason": "no_detection"}),
+    )
+    target = {"center_mm": [200 if stage == "before" else 1000, 0, 780]}
+    if single_shot:
+        target.update(face_normal=[-0.866, 0.5], face_flatness=0.05)
+    result = approach_for_grasp(api, target)
+    assert not result["ok"]
+    assert bool(result.get("dispatched")) == driver.called == (stage != "before")
+    assert bool(result.get("skip_recovery")) == (stage == "driver")
+    assert api.locate_for_grasp.called == (stage == "redetect")
+
+
+@pytest.mark.parametrize("stage", ["rotate", "creep", "acquired", "legacy_after_turn"])
+def test_search_preserves_motion_before_later_failure(stage):
+    turn = stage in ("rotate", "legacy_after_turn")
+    drive = {"ok": True} if stage == "legacy_after_turn" else {"ok": stage == "acquired", "dispatched": not turn}
+    if not drive["ok"]:
+        drive.update(reason="lidar_blocked", skip_recovery=True)
+    env = SimpleNamespace(
+        start_base_drive=Mock(), base_drive_running=lambda _: False, stop_base_drive=Mock(return_value=drive)
+    )
+    api = SimpleNamespace(
+        env=env,
+        last_detection=None,
+        sweep_for_bearing=Mock(return_value={"found": True, "total_bearing": 0.5 if turn else 0}),
+        rotate_base=Mock(return_value={"ok": True, "dispatched": True}),
+    )
+
+    def detect(name):
+        if not env.stop_base_drive.called:
+            return {"ok": False}
+        api.last_detection = {"ok": True, "center_mm": [100, 0, 0]}
+        return api.last_detection
+
+    api.locate_for_grasp = detect
+    result = approach_target_for_grasp(api)
+    env.stop_base_drive.assert_called_once()
+    assert not result["ok"] and result["dispatched"] is True
+    assert api.rotate_base.call_count == int(turn)
+    if drive["ok"]:
+        assert result["reason"] == "too_close"
+    else:
+        assert result["reason"] == "lidar_blocked" and result["skip_recovery"]
+
+
+@pytest.mark.parametrize("bearing,sent", [(0.5, False), (0.5, True), (0.5, None), (0, None)])
+def test_search_aborts_on_failed_turn_or_unconfirmed_drive(bearing, sent):
+    failure = {"ok": False, "dispatched": sent, "reason": "blocked", "skip_recovery": True}
+    env = SimpleNamespace(
+        start_base_drive=Mock(), base_drive_running=lambda _: False, stop_base_drive=Mock(return_value=failure)
+    )
+    api = SimpleNamespace(
+        env=env,
+        last_detection=None,
+        locate_for_grasp=Mock(return_value={"ok": False}),
+        sweep_for_bearing=Mock(return_value={"found": True, "total_bearing": bearing}),
+        rotate_base=Mock(return_value=failure),
+    )
+    result = approach_target_for_grasp(api)
+    assert not result["ok"] and result["reason"] == "blocked" and result["skip_recovery"]
+    assert result["dispatched"] is sent
+    assert api.rotate_base.called == bool(bearing)
+    assert env.start_base_drive.called == (bearing == 0)
+
+
+@pytest.mark.parametrize(
+    "side,flags",
+    [
+        ("grasp", {"ok": False, "dispatched": True}),
+        ("place", {"ok": False, "dispatched": False}),
+        ("place", {"dispatched": True}),
+    ],
+)
+def test_servo_propagates_worker_failure_before_first_poll(side, flags):
+    stopped = {"reason": "lidar_blocked", "recovery_managed": True, **flags}
+    env = SimpleNamespace(
+        start_base_drive=Mock(), base_drive_running=lambda _: False, stop_base_drive=Mock(return_value=stopped)
+    )
+    api = SimpleNamespace(env=env, locate_for_place=Mock(return_value={"ok": True, "front_x_mm": 800}))
+    if side == "place":
+        result = approach_for_place_continuous_servo(api, "table", None, "on", ApproachTuning())
+    else:
+        result = approach_continuous_servo(api, {"center_mm": [800, 0, 0]}, "box", None)
+    env.stop_base_drive.assert_called_once()
+    assert result["ok"] is False and result["reason"] == "lidar_blocked"
+    assert result["dispatched"] is flags["dispatched"] and result["recovery_managed"]
+
+
+@pytest.mark.parametrize("stop, warn_expected", [({"ok": True, "dispatched": False}, False), ({"ok": True}, True)])
+def test_grasp_poll_does_not_prove_motion(stop, warn_expected, monkeypatch):
+    warn = Mock()
+    monkeypatch.setattr("jiuwensymbiosis.motion.approach.logger.warning", warn)
+    env = SimpleNamespace(
+        start_base_drive=Mock(),
+        base_drive_running=Mock(side_effect=[True, False]),
+        stop_base_drive=Mock(return_value=stop),
+    )
+    api = SimpleNamespace(env=env, locate_for_grasp=Mock(return_value={"ok": False}))
+    result = approach_continuous_servo(api, {"center_mm": [800, 0, 0]}, "box", None)
+    assert result["reason"] == "servo_never_acquired"
+    assert result["iters"] == 1 and result["dispatched"] is stop.get("dispatched")
+    assert warn.called == warn_expected
+
+
+@pytest.mark.parametrize(
+    "stop, reason, dispatched",
+    [
+        (None, "drive_failed", None),
+        ({}, "drive_failed", None),
+        ({"ok": False, "dispatched": 1}, "drive_failed", None),
+        ({"ok": True, "reason": "drive_timeout", "dispatched": True}, "drive_timeout", True),
+        ({"ok": True, "reason": "sigterm", "dispatched": False}, "sigterm", False),
+    ],
+)
+def test_grasp_refuses_missing_or_interrupted_stop(stop, reason, dispatched):
+    env = SimpleNamespace(start_base_drive=Mock(), base_drive_running=lambda _: False, stop_base_drive=lambda _: stop)
+    result = approach_continuous_servo(SimpleNamespace(env=env), {"center_mm": [800, 0, 0]}, "box", None)
+    assert result["ok"] is False
+    assert result["reason"] == reason and result["dispatched"] is dispatched
+
+
+def test_search_keeps_both_reasons_when_half_turn_fails():
+    api = SimpleNamespace(
+        last_detection=None,
+        locate_for_grasp=Mock(return_value={"ok": False}),
+        sweep_for_bearing=Mock(return_value={"found": False}),
+        rotate_base=Mock(return_value={"ok": False, "reason": "rotate_timeout", "dispatched": True}),
+    )
+    result = approach_target_for_grasp(api)
+    api.rotate_base.assert_called_once_with(math.pi)
+    assert result["reason"] == "object_not_found" and result["nav_reason"] == "rotate_timeout"
+    assert not result["ok"] and result["dispatched"] is True

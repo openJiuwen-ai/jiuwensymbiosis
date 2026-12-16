@@ -12,10 +12,9 @@ import textwrap
 from unittest.mock import patch
 
 import pytest
-from openjiuwen.core.common.logging import LogManager, llm_logger
-from openjiuwen.core.common.logging.log_config import configure_log_config, get_log_config_snapshot
 
 from jiuwensymbiosis._openjiuwen_logging import configure_openjiuwen_logging
+from jiuwensymbiosis.agent.abstractions import LogManager, configure_log_config, get_log_config_snapshot, llm_logger
 from jiuwensymbiosis.utils.logging import configure_logging, get_logger
 
 pytestmark = pytest.mark.usefixtures("isolated_framework_logging")
@@ -256,8 +255,8 @@ def test_import_preserves_preconfigured_upstream_backend(backend, console, tmp_p
             os.environ.pop(key, None)
         # Isolate the adapter from pymilvus's unrelated import-time dictConfig.
         import pymilvus
-        from openjiuwen.core.common.logging import LogManager, llm_logger
-        from openjiuwen.core.common.logging.log_config import configure_log_config, get_log_config_snapshot
+        from jiuwensymbiosis.agent.abstractions import LogManager, llm_logger
+        from jiuwensymbiosis.agent.abstractions import configure_log_config, get_log_config_snapshot
         configure_log_config(CONFIG)
         existing = LogManager.get_logger('common')
         strict = LogManager.get_logger('strict')

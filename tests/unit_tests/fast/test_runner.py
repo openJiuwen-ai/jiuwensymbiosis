@@ -25,7 +25,7 @@ from jiuwensymbiosis.agent.fast.realtime.binding import ServoBinding
 from jiuwensymbiosis.agent.fast.realtime.mask_tracking import MaskTargetFilter, MaskTrackingConfig, MaskTrackingState
 from jiuwensymbiosis.agent.fast.realtime.servo import ServoConfig, ServoResult
 from jiuwensymbiosis.agent.fast.runner import TrackingConfig, run_sequence
-from jiuwensymbiosis.agent.fast.sequence import TRACK_DETECT, ActionStep, parse_sequence
+from jiuwensymbiosis.agent.fast.sequence import TRACK_DETECT, ActionStep, LoopStep, parse_sequence
 from jiuwensymbiosis.api.actions import GET_GRASP_INFO_SIMPLE, implements
 from jiuwensymbiosis.api.base import BaseRobotApi
 from jiuwensymbiosis.env.mock import MockArmEnv
@@ -249,7 +249,7 @@ def test_unconfirmed_track_grasp_homes_redetects_and_retries_once(monkeypatch):
     )
     track_calls: list[tuple[str, float]] = []
 
-    def fake_track(_session, object_name, approach_mm, _cfg):
+    def fake_track(_session, object_name, approach_mm, _cfg, _motion):
         track_calls.append((object_name, approach_mm))
         return next(detections)
 
@@ -300,7 +300,7 @@ def test_second_unconfirmed_grasp_returns_home_and_fails(monkeypatch):
     detection = {"x": 100.0, "y": 50.0, "z": 70.0, "position": [100.0, 50.0, 70.0], "grasp_z": 40.0}
     track_calls: list[str] = []
 
-    def fake_track(_session, object_name, _approach_mm, _cfg):
+    def fake_track(_session, object_name, _approach_mm, _cfg, _motion):
         track_calls.append(object_name)
         return dict(detection)
 
@@ -509,6 +509,7 @@ def test_track_grasp_requires_post_descend_detection_before_close():
 
     assert result["ok"] is False
     assert "post-descend" in result["steps"][-1]["reason"]
+    assert api.calls.count(("home",)) == 1
     assert ("close",) not in api.calls
 
 
@@ -670,6 +671,80 @@ def _run_track_grasp(api, cfg, monkeypatch=None):
     )
 
 
+@pytest.mark.parametrize(
+    "floor,step,sent,homes",
+    [
+        (95, 1000, [], 0),  # first approach tick refused
+        (95, 4, [96], 1),  # later tick in the same approach
+        (70, 1000, [90], 1),  # first descent tick refused after approach
+        (70, 10, [90, 80, 70], 1),  # later tick in descent
+    ],
+)
+def test_tracking_retains_motion_before_safety_refusal(floor, step, sent, homes):
+    api = _EyeToHandApi({"banana": {"ok": True, "position": [0, 0, 70], "grasp_z": 50}})
+    api.env = _EyeToHandEnv(api)
+    api.env.z_min_safe = floor
+    commands = []
+
+    def send(pose):
+        commands.append(pose["z"])
+        api.env.servo_to_flange(pose)
+
+    api.servo_to_tip = send
+    servo = ServoConfig(control_hz=100, max_lin_step_mm=step, settle_ticks=1, timeout_s=1)
+    result = _run_track_grasp(api, _tracking_config(servo=servo, first_target_timeout_s=1))
+    assert not result["ok"] and result["steps"][-1]["error_code"] == "safety_rejected"
+    assert commands == sent
+    assert api.calls.count(("home",)) == homes
+    assert ("close",) not in api.calls
+
+
+@pytest.mark.parametrize("whole_attempt", [False, True])
+def test_tracking_distinguishes_wrapped_command_refusal_from_adapter_opt_out(whole_attempt):
+    from jiuwensymbiosis.errors import PreDispatchRefusal
+
+    class SafeStop(RuntimeError):
+        skip_recovery = True
+
+    api = _EyeToHandApi({"banana": {"ok": True, "position": [0, 0, 70], "grasp_z": 50}})
+    api.env = _EyeToHandEnv(api)
+
+    def send(pose):
+        if pose["z"] < 90:
+            cause = SafeStop("hold position") if whole_attempt else PreDispatchRefusal("declined")
+            raise RuntimeError("adapter") from cause
+        api.env.servo_to_flange(pose)
+
+    api.servo_to_tip = send
+    servo = ServoConfig(control_hz=100, max_lin_step_mm=1000, settle_ticks=1, timeout_s=1)
+    result = _run_track_grasp(api, _tracking_config(servo=servo, first_target_timeout_s=1))
+    assert not result["ok"] and "descend failed" in result["steps"][-1]["reason"]
+    assert api.calls.count(("home",)) == int(not whole_attempt)
+    assert ("close",) not in api.calls
+
+
+def test_tracking_refusal_during_post_descend_pose_read_keeps_prior_motion(monkeypatch):
+    from jiuwensymbiosis.errors import PreDispatchRefusal
+
+    api = _EyeToHandApi({"banana": {"ok": True, "position": [0, 0, 70], "grasp_z": 50}})
+    api.env = _EyeToHandEnv(api)
+    wait_for_target = runner_module._wait_post_descend_target
+
+    def refuse_pose():
+        raise PreDispatchRefusal("pose unavailable")
+
+    def post_descend(*args, **kwargs):
+        target = wait_for_target(*args, **kwargs)
+        monkeypatch.setattr(api, "get_pose", refuse_pose)
+        return target
+
+    monkeypatch.setattr(runner_module, "_wait_post_descend_target", post_descend)
+    servo = ServoConfig(control_hz=100, max_lin_step_mm=1000, settle_ticks=1, timeout_s=1)
+    result = _run_track_grasp(api, _tracking_config(servo=servo, first_target_timeout_s=1))
+    assert not result["ok"] and "pose unavailable" in result["steps"][-1]["reason"]
+    assert api.calls.count(("home",)) == 1 and ("close",) not in api.calls
+
+
 def test_track_grasp_approach_failure_skips_descend_and_close(monkeypatch):
     api = _EyeToHandApi({"banana": {"ok": True, "position": [200.0, 150.0, 70.0], "grasp_z": 50.0}})
     api.env = _EyeToHandEnv(api)
@@ -681,20 +756,23 @@ def test_track_grasp_approach_failure_skips_descend_and_close(monkeypatch):
     result = _run_track_grasp(api, _tracking_config(first_target_timeout_s=1.0), monkeypatch)
     assert result["ok"] is False
     assert "approach failed" in result["steps"][-1]["reason"]
+    assert ("home",) not in api.calls
     assert ("close",) not in api.calls
 
 
-def test_track_grasp_descend_failure_skips_close(monkeypatch):
+@pytest.mark.parametrize("moved", [False, True])
+def test_track_grasp_descend_failure_skips_close(monkeypatch, moved):
     api = _EyeToHandApi({"banana": {"ok": True, "position": [200.0, 150.0, 70.0], "grasp_z": 50.0}})
     api.env = _EyeToHandEnv(api)
     _ScriptedServo.script = [
-        ServoResult(True, "reached", 1, 0.01, api.pose, None),  # approach ok
+        ServoResult(True, "reached", 1, 0.01, api.pose, None, dispatched=moved),  # approach ok
         ServoResult(False, "target_lost", 3, 0.1, api.pose, None),  # descend fails
     ]
     monkeypatch.setattr(runner_module, "ServoController", _ScriptedServo)
     result = _run_track_grasp(api, _tracking_config(first_target_timeout_s=1.0), monkeypatch)
     assert result["ok"] is False
     assert "descend failed" in result["steps"][-1]["reason"]
+    assert api.calls.count(("home",)) == int(moved)
     assert ("close",) not in api.calls
 
 
@@ -706,6 +784,7 @@ def test_track_grasp_target_lost_aborts_before_close(monkeypatch):
     result = _run_track_grasp(api, _tracking_config(first_target_timeout_s=1.0), monkeypatch)
     assert result["ok"] is False
     assert "approach failed" in result["steps"][-1]["reason"]
+    assert ("home",) not in api.calls
     assert ("close",) not in api.calls
 
 
@@ -978,6 +1057,14 @@ def test_runner_does_not_repeat_recovery_managed_by_rails():
     assert api.calls == []
 
 
+def test_servo_binding_respects_empty_effective_capabilities():
+    api = _EyeToHandApi({})
+    api.env = _EyeToHandEnv(api)
+    api.env.effective_capabilities = frozenset()
+    with pytest.raises(RuntimeError, match="motion.servo"):
+        ServoBinding(types.SimpleNamespace(api=api, env=api.env))
+
+
 def test_servo_binding_applies_safety_rail_policy_before_dispatch():
     api = _EyeToHandApi({})
     api.env = _EyeToHandEnv(api)
@@ -1075,6 +1162,31 @@ def test_runner_reports_unknown_op_on_robot():
     assert res["ok"] is False and "not available" in res["steps"][-1]["reason"]
 
 
+@pytest.mark.parametrize(
+    ("flags", "recover"),
+    [
+        ({}, False),
+        ({"dispatched": False}, False),
+        ({"dispatched": True}, True),
+        ({"dispatched": True, "skip_recovery": True}, False),
+        ({"dispatched": True, "recovery_managed": True}, False),
+    ],
+)
+@pytest.mark.parametrize("loop", [False, True])
+def test_legacy_executor_cannot_hide_failed_action(flags, recover, loop):
+    api = _FakeApi({})
+    step = LoopStep("get_grasp_info_simple", {"object_name": "box"}) if loop else ActionStep("goto_xyzr")
+
+    def execute(op, params):
+        assert op == ("get_grasp_info_simple" if loop else "goto_xyzr")
+        return {"ok": True, "dispatched": True, "result": {"ok": False, "reason": "failed move", **flags}}
+
+    result = run_sequence(_session(api), [step, ActionStep("close_gripper")], executor=execute)
+    assert not result["ok"] and result["steps_done"] == 1
+    assert "failed move" in result["steps"][0]["reason"]
+    assert api.calls == ([("open",), ("home",)] if recover else [])
+
+
 def test_runner_missing_detection_fails_cleanly():
     api = _FakeApi(_GRASP_OBJ)
     raw = [
@@ -1109,7 +1221,7 @@ def test_runner_aborts_at_bind_step_when_detection_ran_but_returned_not_ok():
     failed = res["steps"][-1]
     assert failed["op"] == "get_grasp_info_simple" and not failed["ok"]
     assert "white box" in failed["reason"] and "no_depth" in failed["reason"]
-    assert ("home",) in api.calls  # safe retreat ran
+    assert api.calls == []  # no motion was dispatched by the failed detection
 
 
 class TestFailedStepCarriesErrorCode:

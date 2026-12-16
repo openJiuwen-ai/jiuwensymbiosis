@@ -84,6 +84,14 @@ KNOWN_CAPABILITIES: frozenset[str] = frozenset(
 DERIVED_CAPABILITIES = frozenset({"planning.reachability"})
 
 
+def env_capabilities(env: Any) -> set[str]:
+    """Read derived and declared capabilities, preserving an explicitly empty set."""
+    caps = getattr(env, "effective_capabilities", None)
+    if caps is None:
+        caps = getattr(env, "capabilities", None) or frozenset()
+    return set(caps)
+
+
 @dataclass
 class RobotObservation:
     """Snapshot of robot+env state at one instant.
@@ -619,7 +627,11 @@ class BaseRobotEnv(ABC):
         )
 
     def stop_base_drive(self, handle: Any) -> dict:
-        """Stop the drive behind ``handle`` and reap its result ``{ok, reason, ...}``. Idempotent."""
+        """Stop and reap idempotently. Return ``{ok, dispatched, ...}`` even on failure.
+
+        Both flags must be boolean. ``dispatched`` records any nonzero motion command for this handle.
+        Approach warns and reports None (unknown) for a missing or non-boolean dispatch flag.
+        """
         raise NotImplementedError(
             f"{self.name}: stop_base_drive not implemented (declare/implement 'motion.base_servo')."
         )

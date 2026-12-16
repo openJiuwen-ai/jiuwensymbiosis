@@ -27,7 +27,7 @@ boundary; vendor SDK integration, calibration, and hardware acceptance belong to
 │                   │  InProcessCodeTool           │  in-process Python execution
 ├──────────────────────────────────────────────────┤
 │  Skill Layer      │  visual_pick/SKILL.md        │  pre-authored workflow documents
-│                   │  visual_place/SKILL.md       │  auto-loaded by SkillUseRail
+│                   │  visual_place/SKILL.md       │  read on demand via SkillUseRail
 │                   │  transport/SKILL.md          │
 ├──────────────────────────────────────────────────┤
 │  API Layer        │  ActionSpec vocabulary       │  action contract (name/capability/pre/effects)
@@ -77,7 +77,7 @@ boundary; vendor SDK integration, calibration, and hardware acceptance belong to
 - An Env's `capabilities` is a **manually declared** frozenset.
 - An Api's `capabilities` is **derived from the actions' specs** (each `@implements` contributes its `ActionSpec`'s
   capability, plus any declared marker-capability class attribute).
-- Tools are gated on **`api.capabilities ∩ env.capabilities`**: a capability the Api has but the Env lacks means its
+- Tools are gated on **`api.capabilities ∩ env.effective_capabilities`**: a capability the Api has but the Env lacks means its
   tool is **never exposed to the LLM at runtime** (`build_robot_tools` enforces the intersection, and
   `validate_adapter` reports an ERROR). `session.describe()`'s `effective_capabilities` is exactly this intersection.
   A marker capability the Env has but the Api lacks (such as `vision.camera`) does not affect the run.

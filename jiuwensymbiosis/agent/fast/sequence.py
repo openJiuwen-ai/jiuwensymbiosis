@@ -1,19 +1,16 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Action-sequence schema + safe expression evaluator for the C1 fast path.
+"""Action-sequence schema and safe expression evaluator for fastagent.
 
-The fast path (design: ``fast_path_single_source_design.md``) has the skill-
-selection LLM emit, in the *same* call, an ordered **action sequence** — the
-deterministic transcription of the selected skills' SKILL.md workflows. A
-generic runner then executes that sequence with NO per-step LLM, passing
-detection results between steps internally.
+Both skill composition and action composition produce ordered steps. The
+runner resolves detection bindings as the sequence executes.
 
 This module is the contract between the LLM (producer) and the runner
 (consumer). It defines:
 
   * ``ActionStep`` — one step: an ``op`` (an ``@implements`` action name, or the
-    compound real-time op ``track_detect``) + ``params`` (literals or symbolic
+    real-time operations ``track_detect`` and ``track_grasp``) + ``params`` (literals or symbolic
     expressions) + optional ``bind`` for detection steps.
   * ``parse_sequence`` — validate a raw ``list[dict]`` (the LLM output) into
     ``list[ActionStep]``, rejecting unknown ops / malformed detection steps.

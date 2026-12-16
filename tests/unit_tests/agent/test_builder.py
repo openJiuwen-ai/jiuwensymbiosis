@@ -106,7 +106,7 @@ def test_tool_allowlist_excludes_other_robot_tools(mock_session, tmp_path, monke
         tool_allowlist=allowed,
         extra_tools=[SimpleNamespace(card=SimpleNamespace(name="extra"))],
     )
-    monkeypatch.setattr(builder, "create_deep_agent", lambda **kwargs: SimpleNamespace(**kwargs))
+    monkeypatch.setattr(builder, "create_agent", lambda **kwargs: SimpleNamespace(**kwargs))
     result = (
         builder.build_robot_agent_config(mock_session, config=config)
         if subagent

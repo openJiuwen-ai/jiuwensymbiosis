@@ -1,19 +1,56 @@
-# coding: utf-8
-# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+"""Shared skill catalogue, capability filtering and lexical recall."""
 
-"""Built-in jiuwensymbiosis skills package.
+from typing import TYPE_CHECKING
 
-Each subdirectory is an openjiuwen ``SkillManager``-compatible skill,
-containing a ``SKILL.md`` file with YAML frontmatter (at minimum a
-``description`` field) followed by a markdown workflow body.
+from jiuwensymbiosis.skills.gating import filter_skills_by_capability
+from jiuwensymbiosis.skills.recall import (
+    DEFAULT_MIN_SCORE,
+    DEFAULT_RECALL_K,
+    RecallPolicy,
+    check_recall_settings,
+    rank_skills,
+)
 
-``SKILLS_DIR`` is passed directly as ``SkillUseRail.skills_dir`` so
-``SkillUseRail`` loads all built-in skills using openjiuwen's standard
-discovery mechanism.
-"""
+if TYPE_CHECKING:
+    from jiuwensymbiosis.skills.registry import (
+        DEFAULT_REGISTRY,
+        SKILLS_DIR,
+        SkillRegistry,
+        SkillSpec,
+        list_skills,
+        load_skill,
+        register_skill,
+        register_skill_dir,
+    )
 
-from pathlib import Path
+__all__ = [
+    "DEFAULT_MIN_SCORE",
+    "DEFAULT_RECALL_K",
+    "DEFAULT_REGISTRY",
+    "SKILLS_DIR",
+    "RecallPolicy",
+    "SkillRegistry",
+    "SkillSpec",
+    "check_recall_settings",
+    "filter_skills_by_capability",
+    "list_skills",
+    "load_skill",
+    "rank_skills",
+    "register_skill",
+    "register_skill_dir",
+]
 
-SKILLS_DIR: Path = Path(__file__).parent
 
-__all__ = ["SKILLS_DIR"]
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
+
+
+def __getattr__(name: str):
+    """Defer the default catalogue's filesystem scan until a registry export is used."""
+    if name not in __all__:
+        raise AttributeError(name)
+    from jiuwensymbiosis.skills import registry
+
+    value = getattr(registry, name)
+    globals()[name] = value
+    return value
