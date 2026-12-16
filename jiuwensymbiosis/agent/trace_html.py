@@ -32,8 +32,10 @@ __all__ = ["render_trace_html"]
 
 def _esc(value: Any) -> str:
     """JSON-encode then HTML-escape an arbitrary trace value for safe display."""
+    from jiuwensymbiosis.trace_io import json_ready
+
     try:
-        s = json.dumps(value, ensure_ascii=False, default=str)
+        s = json.dumps(json_ready(value), ensure_ascii=False, default=str, allow_nan=False)
     except (TypeError, ValueError):
         s = repr(value)
     return html.escape(s)

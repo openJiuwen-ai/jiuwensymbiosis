@@ -32,6 +32,7 @@ import base64
 import io
 import json
 import logging
+import math
 import os
 import time
 from dataclasses import dataclass, field
@@ -41,6 +42,7 @@ from typing import TYPE_CHECKING, Any, Final, Protocol, runtime_checkable
 import numpy as np
 
 from jiuwensymbiosis.agent.abstractions import AgentRail
+from jiuwensymbiosis.trace_io import encode_nonfinite_float, json_ready
 
 if TYPE_CHECKING:
     # TraceLogHandler is defined in utils.logging; imported only for type
@@ -146,14 +148,18 @@ def _json_safe(obj: Any, *, depth: int = 0) -> Any:
     """
     if depth > 8:
         return repr(obj)[:_MAX_OUTPUT_SUMMARY]
-    if obj is None or isinstance(obj, (bool, int, float, str)):
+    if obj is None or isinstance(obj, (bool, int, str)):
         return obj
+    if isinstance(obj, float):
+        if math.isfinite(obj):
+            return obj
+        return encode_nonfinite_float(obj)
     if isinstance(obj, np.ndarray):
         if obj.size > 64:
             return f"<ndarray shape={obj.shape} dtype={obj.dtype}>"
-        return obj.tolist()
+        return _json_safe(obj.tolist(), depth=depth + 1)
     if isinstance(obj, np.generic):
-        return obj.item()
+        return _json_safe(obj.item(), depth=depth + 1)
     if isinstance(obj, bytes):
         try:
             return base64.b64encode(obj).decode("ascii")
@@ -178,7 +184,7 @@ def _summarise_output(value: Any) -> str:
         if isinstance(value, str):
             s = value
         else:
-            s = json.dumps(_json_safe(value), ensure_ascii=False, default=str)
+            s = json.dumps(_json_safe(value), ensure_ascii=False, default=str, allow_nan=False)
     except (TypeError, ValueError):
         s = repr(value)
     if len(s) > _MAX_OUTPUT_SUMMARY:
@@ -345,7 +351,7 @@ class ExecutionTrace:
         }
 
     def to_json(self) -> str:
-        return json.dumps(self.to_dict(), ensure_ascii=False, indent=2, default=str)
+        return json.dumps(json_ready(self.to_dict()), ensure_ascii=False, indent=2, default=str, allow_nan=False)
 
     def run_token(self) -> str:
         """Return the run token shared by the JSON file and its frames subdir.

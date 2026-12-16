@@ -95,6 +95,27 @@ class TestReplay:
         assert rc == 0
         assert "no tool-call steps" in out.getvalue()
 
+    def test_null_entries_returns_1(self, tmp_path):
+        t = _sample_trace()
+        t["entries"] = None
+        p = tmp_path / "null-entries.json"
+        p.write_text(json.dumps(t), encoding="utf-8")
+        assert replay(str(p), out=io.StringIO()) == 1
+
+    def test_non_dict_entry_returns_1(self, tmp_path):
+        t = _sample_trace()
+        t["entries"] = [1]
+        p = tmp_path / "bad-entry.json"
+        p.write_text(json.dumps(t), encoding="utf-8")
+        assert replay(str(p), out=io.StringIO()) == 1
+
+    def test_null_trace_log_returns_1(self, tmp_path):
+        t = _sample_trace()
+        t["trace_log"] = None
+        p = tmp_path / "null-log.json"
+        p.write_text(json.dumps(t), encoding="utf-8")
+        assert replay(str(p), out=io.StringIO()) == 1
+
 
 class TestReplayHtml:
     def test_writes_html_and_prints_path(self, tmp_path):
@@ -129,6 +150,13 @@ class TestReplayHtml:
         p.write_text("{not json", encoding="utf-8")
         rc = replay_html(str(p))
         assert rc == 1
+
+    def test_null_entries_returns_1(self, tmp_path):
+        t = _sample_trace()
+        t["entries"] = None
+        p = tmp_path / "null-entries.json"
+        p.write_text(json.dumps(t), encoding="utf-8")
+        assert replay_html(str(p), out=io.StringIO()) == 1
 
     def test_open_browser_calls_webbrowser(self, tmp_path, monkeypatch):
         import webbrowser

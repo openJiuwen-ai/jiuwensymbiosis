@@ -12,7 +12,7 @@
 |------|------|
 | **结构化记录** | 每轮：`tool_name` / `input_params` / 输出摘要 / `success`/`error` / `duration_s` / `observation` 快照 / Rail 事件 / 关键日志 |
 | **持久化** | 一次 invoke 写一个 JSON 到 `<workspace>/traces/`，视觉帧到 `frames/{run_token}/` |
-| **可回放** | `jiuwensymbiosis-replay <trace.json>` 默认生成 HTML 回放。加 `--open` 在浏览器打开，或用 `--text` 在终端输出时间线 |
+| **可回放** | `jiuwensymbiosis-replay <trace.json>` 默认生成 HTML 回放。加 `--open` 在浏览器打开，或用 `--text` 在终端输出时间线。`--compare OTHER.json` 对比两条 trace |
 | **零侵入** | 不改任何 `@implements`、不改 env、不改其它 rail 的既有行为 |
 | **默认关闭** | `modules.tracing.enabled=False`，关闭时零开销，不破坏既有部署 |
 | **可控开销** | `max_entries` / `max_frames` 截断；帧落盘按帧限 |
@@ -89,11 +89,14 @@ agent = build_robot_agent(session, config)
 jiuwensymbiosis-replay <trace.json>                  # 默认：生成 HTML + 打印可点击路径（不自动开浏览器）
 jiuwensymbiosis-replay <trace.json> --open           # 生成 HTML 后自动用默认浏览器打开
 jiuwensymbiosis-replay <trace.json> --text           # 回退纯文本时间线（帧仅显示路径）
+jiuwensymbiosis-replay A.json --compare B.json       # 对比两条 trace；加 --json 打机器可读报告
 ```
 
 默认行为：在 trace JSON **同目录**写一个**自包含 HTML**（`{run_token}.html`），每一步的 JPEG 帧以 base64 内嵌进页面，与该步的参数 / 错误 / rail 事件 / 日志融在同一张卡片里，并打印文件路径。HTML 不依赖外部图片文件，可移动/分享；目录不可写时回退到系统临时目录。
 
 `--text` 回退到原来的纯文本时间线，帧只打印路径。
+
+`--compare OTHER.json` 不做回放，只报告 `query`、`robot_name`、`success`、`error`、`input_params` 是否一致；字段和退出码见[命令行参考](../reference/cli.md)。
 
 文本时间线输出示例：
 

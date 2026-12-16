@@ -10,12 +10,13 @@ group repeated failures into ``FailureCluster``.
 
 Two non-obvious invariants:
 
-- **Failure detection uses a defensive default**: ``entry.get("success", True)
-  is False or bool(entry.get("error"))``. Missing ``success`` defaults to True
-  so a stale/hand-written trace without the field is not misread as all-failed.
-  ``success`` is normally a trustworthy backfilled field (``trace.py`` after
-  ``on_tool_exception``), but the offline tool eats historical and hand-written
-  fixtures, so it cannot assume the field is present.
+- **Failure detection uses a defensive default** (``trace_io.is_failed_entry``):
+  ``entry.get("success", True) is False or bool(entry.get("error"))``. Missing
+  ``success`` defaults to True so a stale/hand-written trace without the field
+  is not misread as all-failed. ``success`` is normally a trustworthy
+  backfilled field (``trace.py`` after ``on_tool_exception``), but the offline
+  tool eats historical and hand-written fixtures, so it cannot assume the field
+  is present. ``--compare`` uses the same predicate.
 - **``FailureSignature`` is the only frozen dataclass**: it is a cluster key and
   must hash. Other records stay mutable and keep their ``list``/``set`` fields
   as-is (matching the design doc) — no tuple/frozenset contortions elsewhere.
@@ -24,15 +25,17 @@ Two non-obvious invariants:
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from jiuwensymbiosis.trace_io import is_failed_entry, read_trace_json_strict
 from jiuwensymbiosis.utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+# Failure rule lives in trace_io so --compare and this corpus loader cannot drift.
 
 _NUM_RE = re.compile(r"[-+]?\d+\.?\d*")
 
@@ -63,9 +66,11 @@ class TraceCorpus:
 class FailureSignature:
     """Hashable identity of one failed step — the cluster key.
 
-    ``skill_hint`` is reserved for future skill matching; first pass leaves it
-    ``None`` (trace JSON records no active-skill name). ``param_bucket`` is a
-    tuple of ``(field, bucket)`` pairs so the whole signature is hashable.
+    ``skill_hint`` stays ``None`` so clustering remains skill-blind. Optional
+    ``--match-skills`` writes ``SkillPatchProposal.target_skill`` only; it does
+    not fill this field. A later pass that clusters *by* skill may use it.
+    ``param_bucket`` is a tuple of ``(field, bucket)`` pairs so the whole
+    signature is hashable.
     """
 
     skill_hint: str | None
@@ -116,8 +121,8 @@ def load_trace_corpus(paths: list[Path], *, frames_root: Path | None = None) -> 
     for p in paths:
         p = Path(p)
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            data = read_trace_json_strict(p)
+        except (OSError, ValueError, RecursionError) as exc:
             logger.warning("trace_feedback: skipping unreadable trace %s: %s", p, exc)
             continue
         if not isinstance(data, dict):
@@ -146,7 +151,7 @@ def extract_failure_evidence(
         for i, entry in enumerate(entries):
             if not isinstance(entry, dict):
                 continue
-            if not _is_failed(entry):
+            if not is_failed_entry(entry):
                 continue
             before = [e for e in entries[max(0, i - context_steps): i] if isinstance(e, dict)]  # fmt: skip
             after = [e for e in entries[i + 1: i + 1 + context_steps] if isinstance(e, dict)]  # fmt: skip
@@ -154,9 +159,17 @@ def extract_failure_evidence(
     return out
 
 
-def _is_failed(entry: dict) -> bool:
-    # Missing success defaults to True — do not misread a stale/hand-written trace.
-    return entry.get("success", True) is False or bool(entry.get("error"))
+def entry_step(entry: dict) -> int:
+    """1-based TraceRail step, or 0 when the field is missing or non-numeric."""
+    try:
+        return int(entry.get("step") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def entry_tool_name(entry: dict) -> str:
+    """Same ``tool_name`` coercion ``FailureEvidence`` uses."""
+    return str(entry.get("tool_name", ""))
 
 
 def _to_evidence(
@@ -167,17 +180,11 @@ def _to_evidence(
     after: list[dict],
 ) -> FailureEvidence:
     fp = entry.get("frame_path")
-    # step may be None or non-numeric in a hand-written/historical fixture;
-    # default 0 rather than crash the batch (TraceRail writes 1-based ints).
-    try:
-        step = int(entry.get("step") or 0)
-    except (TypeError, ValueError):
-        step = 0
     return FailureEvidence(
         trace_path=rec.path,
         conversation_id=conversation_id,
-        step=step,
-        tool_name=str(entry.get("tool_name", "")),
+        step=entry_step(entry),
+        tool_name=entry_tool_name(entry),
         input_params=entry.get("input_params") or {},
         error=entry.get("error"),
         output_summary=str(entry.get("output_summary", "")),
