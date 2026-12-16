@@ -141,6 +141,7 @@ Piper、SO-101、Cruzr 不提供该能力。
 |---|---|---|---|
 | SafetyRail | ✅ | 开 | Env 具有任一运动能力（cartesian/joint/base/lift/waist）；按声明能力派生检查 |
 | RecoveryRail | ✅ | 开 | Env 具有运动、吸盘或夹爪；失败后尝试 Home 与释放 |
+| StepReachRail | ◐ | 仅工作台对话 | 「对话」页挂载；`goto_xyzr`/`goto_pose`/`move_direction` 单步末端位移超过上限（`gui.chat_max_step_mm`，默认 350 mm）即拒绝（读不到当前位姿时不判断）；`move_joint` 等关节运动不受此限制；仅当本体声明了 `joint_limits` 时才受 SafetyRail 关节软限位检查 |
 | VisualFeedbackRail | ◐ | stepagent 开；fastagent 不支持 | `modules.visual_feedback.enabled=True` 且具有 `vision.camera`；动作后帧进入下一轮上下文 |
 | SkillUseRail | ◐ | 关 | 单机器人 stepagent 下 `modules.skills.enabled=True`；fastagent 不挂载 |
 | TraceRail | ◐ | 关 | `modules.tracing.enabled=True`；记录工具、观测、Rail 事件、日志和可选帧 |

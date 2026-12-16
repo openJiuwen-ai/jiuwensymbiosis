@@ -170,6 +170,26 @@ Maintenance operations intended only for trusted Python workflows should coordin
 Runtime maintenance API; do not expose its leases, arbitrary callbacks, or maintenance calls to browser clients.
 Browser clients should submit Runtime-managed single tasks and read snapshots, events, and artifacts.
 
+**The built-in workbench conversation is the one controlled exception.** Its 「对话」 (Chat) page keeps one session
+connected across many commands instead of submitting single tasks. It is limited to the trusted built-in
+workbench and is not part of the plugin API:
+
+- The application host (`AppHost`), not a page, owns the conversation under a Runtime maintenance lease named
+  `chat_session`, together with the detector sidecars a task run would start. Browser clients receive no lease,
+  callback, or maintenance handle; a page only sends sentences and reads the conversation's events.
+- A dropped browser connection neither ends it nor releases hardware; a reopened page attaches to it again. One page
+  shows it at a time: the page that attached last takes it over, and the earlier page stops offering input. It ends
+  on "■ 结束对话" (End chat), when the page showing it leaves the Chat tab, when a run, rerun, or return-to-start needs
+  the hardware while it is idle, or when the application quits (`AppHost.close` stops it and reports whether it has
+  released the hardware).
+- It reuses the Runtime's log capture and redaction (`runtime/log_capture.py`), teardown protocol
+  (`runtime/session_cleanup.py`) and agent-block rule (`runtime_agent_block`); its turns are not Runtime jobs.
+
+The cost of the exception: its turns and events are not in the job store, so there is no durable record or
+cursor-based replay, and a reopened page does not show earlier messages. It moves into the Runtime once the Runtime
+offers a multi-turn session job (one admission, many submitted turns, durable events). Plugins cannot use this
+exception: they submit Runtime single tasks as described above.
+
 The example HTTP page binds only to `127.0.0.1`, checks `Host` and an exact same-origin `Origin` on writes, and
 does not enable CORS. A plugin using another transport must define its listening scope, write-origin checks, and
 authentication boundary explicitly; do not extend a local-trust assumption into a network service.

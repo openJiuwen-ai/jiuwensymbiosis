@@ -151,6 +151,7 @@ Built-in skills include `visual_pick`, `visual_place`, and `transport`. See the 
 |---|---|---|---|
 | SafetyRail | ✅ | On | Env has any motion capability (cartesian/joint/base/lift/waist); checks derived from declared capability |
 | RecoveryRail | ✅ | On | Motion, suction, or gripper; attempts Home and release after failure |
+| StepReachRail | ◐ | Workbench chat only | Attached by the Chat page; rejects a `goto_xyzr`/`goto_pose`/`move_direction` step that moves the tip further than the cap (`gui.chat_max_step_mm`, 350 mm by default) (not judged when the current pose is unreadable); joint-space motion such as `move_joint` is not capped by it; SafetyRail checks it against joint soft limits only when the body declares `joint_limits` |
 | VisualFeedbackRail | ◐ | On in stepagent; unsupported in fastagent | Requires `modules.visual_feedback.enabled=True` and `vision.camera`; stages a post-action frame |
 | SkillUseRail | ◐ | Off | Single-robot stepagent with `modules.skills.enabled=True`; never attached by fastagent |
 | TraceRail | ◐ | Off | `modules.tracing.enabled=True`; records tools, observations, Rail events, logs, and optional frames |

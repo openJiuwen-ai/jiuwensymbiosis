@@ -43,6 +43,7 @@ _JIUWENSYMBIOSIS_SETTINGS = Path.home() / ".jiuwensymbiosis" / "settings.json"
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "body_motion_constraints",
     "build_robot_agent",
     "build_robot_agent_config",
 ]
@@ -401,6 +402,17 @@ def _maybe_append_skill_rail(rails: list[Any], skills_enabled: bool) -> list[Any
     return rails
 
 
+def body_motion_constraints(desc: dict[str, Any]) -> str:
+    """The prompt line stating a mobile base's motion constraints, or ``""`` for a body without one.
+
+    ``desc`` is ``session.describe()``. A host that writes its own system prompt appends this so
+    the model still knows, for example, that a differential base cannot move sideways.
+    """
+    if "motion.base" not in desc["effective_capabilities"]:
+        return ""
+    return "\nBody motion constraints: " + json.dumps(desc["base_motion"])
+
+
 def _build_system_prompt(session: RobotSession, custom_prompt: str | None, mode: Mode = "hybrid") -> str:
     """Render ``ROBOT_PROMPT_TEMPLATE`` for this session.
 
@@ -415,9 +427,7 @@ def _build_system_prompt(session: RobotSession, custom_prompt: str | None, mode:
     if custom_prompt is not None:
         return custom_prompt
     desc = session.describe()
-    base = ROBOT_PROMPT_TEMPLATE.format(robot_name=desc["name"])
-    if "motion.base" in desc["effective_capabilities"]:
-        base += "\nBody motion constraints: " + json.dumps(desc["base_motion"])
+    base = ROBOT_PROMPT_TEMPLATE.format(robot_name=desc["name"]) + body_motion_constraints(desc)
     if mode not in ("code", "hybrid"):
         return base
     globals_section = _render_globals_section(session)

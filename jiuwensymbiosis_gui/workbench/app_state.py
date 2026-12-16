@@ -11,13 +11,16 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from jiuwensymbiosis.utils.logging import get_logger
 from jiuwensymbiosis_gui.workbench import local_models, registry
 from jiuwensymbiosis_gui.workbench.app_host import AppHost
 from jiuwensymbiosis_gui.workbench.config_model import ConfigModel
 from jiuwensymbiosis_gui.workbench.run_engine import RunEngine, default_workspace
+
+if TYPE_CHECKING:  # chat_engine builds agents; this module stays light enough for every page
+    from jiuwensymbiosis_gui.workbench.chat_engine import ChatEngine
 
 logger = get_logger(__name__)
 
@@ -98,6 +101,23 @@ class AppState:
 
     def is_busy(self) -> bool:
         return self.host.is_busy() or (self.engine is not None and self.engine.is_running())
+
+    # ------------------------------------------------------------------ 对话
+    @property
+    def chat(self) -> ChatEngine | None:
+        """这个进程唯一的对话:由应用宿主持有,刷新页面也还在;放开硬件后为 None。"""
+        engine: ChatEngine | None = self.host.chat  # AppHost holds tools untyped
+        return engine
+
+    def busy_besides_chat(self, chat: ChatEngine) -> bool:
+        """有没有对话以外的占用(任务、工具、别的租约)。有就不该让对话白白让位。"""
+        engine = self.engine
+        return self.host.busy_besides(chat) or (engine is not None and engine.is_running())
+
+    def chat_holding(self) -> bool:
+        """是否有一段对话还连着本体。"""
+        engine = self.chat  # read once: the host drops it as soon as it has let go
+        return engine is not None and engine.is_running()
 
     @property
     def engine(self):

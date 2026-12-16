@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import copy
+import math
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Literal
 
@@ -28,7 +29,12 @@ __all__ = [
     "field_groups_for_config",
     "GROUP_ORDER",
     "ConfigModel",
+    "CHAT_MIN_STEP_MM",
+    "chat_step_limit",
 ]
+
+# Smallest per-step cap ``gui.chat_max_step_mm`` accepts; the form field and the check below share it.
+CHAT_MIN_STEP_MM = 1.0
 
 FieldKind = Literal["text", "str", "int", "float", "bool", "choice"]
 
@@ -147,6 +153,16 @@ FIELD_GROUPS: tuple[FieldSpec, ...] = (
         "安全与反馈",
         help="记录每步用于「历史」页回放。",
         default=False,
+    ),
+    FieldSpec(
+        "gui.chat_max_step_mm",
+        "对话单步上限(mm)",
+        "float",
+        "安全与反馈",
+        help="「对话」页一条指令最多让末端移动多远(goto_xyzr/goto_pose/move_direction),超出即拒绝;关节运动不在其内。",
+        default=350.0,
+        min_value=CHAT_MIN_STEP_MM,
+        step=10.0,
     ),
     # -- 机器人参数(共享:所有本体通用的部署开关) --
     FieldSpec(
@@ -294,6 +310,37 @@ LOCAL_DETECTOR_FIELDS = DETECTOR_FIELDS + (
     FieldSpec("detector.port", "本地服务端口", "int", "视觉服务", default=8114, min_value=1, max_value=65535),
     FieldSpec("detector.startup_timeout_s", "模型启动超时（秒）", "float", "视觉服务", default=300.0, min_value=0.1),
 )
+
+
+def chat_step_limit(config_data: dict[str, Any]) -> float:
+    """StepReachRail's cap from ``gui.chat_max_step_mm`` (mm), or its default; a bad value is an error.
+
+    The value is a number of at least :data:`CHAT_MIN_STEP_MM`, the same range the form offers.
+    """
+    cap = _explicit_chat_step(config_data)
+    if cap is None:
+        from jiuwensymbiosis.rails.step_reach import DEFAULT_MAX_STEP_MM
+
+        return DEFAULT_MAX_STEP_MM
+    return cap
+
+
+def _explicit_chat_step(config_data: dict[str, Any]) -> float | None:
+    """The configured cap, checked; ``None`` when the YAML sets none."""
+    gui = config_data.get("gui")
+    value = gui.get("chat_max_step_mm") if isinstance(gui, dict) else None
+    if value is None:
+        return None
+    message = f"gui.chat_max_step_mm 必须是不小于 {CHAT_MIN_STEP_MM:.0f} 的毫米数，当前为 {value!r}"
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(message)
+    try:
+        cap = float(value)
+    except OverflowError:
+        raise ValueError(message) from None
+    if not math.isfinite(cap) or cap < CHAT_MIN_STEP_MM:
+        raise ValueError(message)
+    return cap
 
 
 def field_groups_for_body(body_key: str) -> tuple[FieldSpec, ...]:
@@ -576,6 +623,10 @@ class ConfigModel:
                 parse_detector_config(self.data)
             except (TypeError, ValueError) as exc:
                 warnings.append(f"视觉服务配置无效：{exc}")
+        try:
+            _explicit_chat_step(self.data)
+        except ValueError as exc:
+            warnings.append(f"对话配置无效：{exc}")
         speed = self.get("env.cfg.low_level.move_speed")
         if isinstance(speed, int | float) and not (0 < speed <= 100):
             warnings.append(f"运动速度 {speed} 超出常规范围 (0, 100]。")

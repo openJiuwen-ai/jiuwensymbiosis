@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import logging
-import math
-import traceback
-from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from jiuwensymbiosis.agent import ModelSpec, RobotAgentConfig, run_robot_task
 from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled
 from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
 from jiuwensymbiosis.errors import error_code
+from jiuwensymbiosis.runtime.log_capture import LogCapture, Sanitizer
+from jiuwensymbiosis.runtime.session_cleanup import settle_deferred, settle_session
 from jiuwensymbiosis.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -22,8 +20,28 @@ if TYPE_CHECKING:
     from jiuwensymbiosis.runtime.resources import ResourceLease
 
 logger = get_logger(__name__)
-_PRIVATE_KEYS = {"api_key", "password", "secret", "token", "access_token", "authorization"}
 _FORBIDDEN_OPTIONS = {"model", "model_spec", "extra_rails", "rails", "workspace", "extra_tools"}
+
+
+def runtime_agent_block(config_data: dict[str, Any]) -> dict[str, Any]:
+    """The YAML ``agent`` block a Runtime host may run: a mapping without host-owned keys.
+
+    The host supplies the model, workspace, rails and tools; the YAML must not. Hosts that
+    build their agent configuration themselves (the workbench conversation) apply the same rule.
+    """
+    agent = config_data.get("agent")
+    if agent is None:
+        return {}
+    if not isinstance(agent, dict):
+        raise TypeError("agent must be a mapping")
+    _reject_host_owned(set(agent))
+    return agent
+
+
+def _reject_host_owned(keys: set[str]) -> None:
+    forbidden = _FORBIDDEN_OPTIONS.intersection(keys)
+    if forbidden:
+        raise ValueError(f"runtime agent options do not accept {sorted(forbidden)}")
 
 
 def build_agent_config(binding, options):
@@ -33,53 +51,12 @@ def build_agent_config(binding, options):
     agent = data.get("agent")
     if agent is not None and not isinstance(agent, dict):
         raise TypeError("agent must be a mapping")
-    forbidden = _FORBIDDEN_OPTIONS.intersection(set(agent or {}) | set(options))
-    if forbidden:
-        raise ValueError(f"runtime agent options do not accept {sorted(forbidden)}")
+    _reject_host_owned(set(agent or {}) | set(options))
     config = RobotAgentConfig.from_dict(agent, overrides=options)
     config.validate(for_execution=True)
     config.model_spec = ModelSpec(**(data.get("model") or {}))
     config.workspace = str(binding.workspace)
     return config
-
-
-class Sanitizer:
-    """Bounded JSON facts with configured credentials removed before persistence."""
-
-    def __init__(self, config):
-        self.secrets = set()
-
-        def collect(value):
-            if isinstance(value, dict):
-                for key, item in value.items():
-                    if str(key).lower() in _PRIVATE_KEYS and isinstance(item, str) and item:
-                        self.secrets.add(item)
-                    else:
-                        collect(item)
-            elif isinstance(value, list):
-                for item in value:
-                    collect(item)
-
-        collect(config)
-
-    def __call__(self, value, depth=0):
-        if depth > 12:
-            return "[depth limit]"
-        if isinstance(value, dict):
-            return {
-                str(k): "[redacted]" if str(k).lower() in _PRIVATE_KEYS else self(v, depth + 1)
-                for k, v in list(value.items())[:1000]
-            }
-        if isinstance(value, (list, tuple)):
-            return [self(v, depth + 1) for v in value[:1000]]
-        if value is None or isinstance(value, (bool, int)):
-            return value
-        if isinstance(value, float) and math.isfinite(value):
-            return value
-        text = value if isinstance(value, str) else repr(value)
-        for secret in self.secrets:
-            text = text.replace(secret, "[redacted]")
-        return text[:16000]
 
 
 class EventEmitter:
@@ -114,37 +91,11 @@ class EventEmitter:
             self.event("step_frame", {"index": index, "artifact": ref})
 
 
-class EventLogHandler(logging.Handler):
+class EventLogHandler(LogCapture):
+    """Publish captured records as this job's ``log`` events."""
+
     def __init__(self, emitter):
-        super().__init__(logging.INFO)
-        self.emitter = emitter
-        self.tail = deque(maxlen=400)
-        self._accepting = True
-
-    def emit(self, record):
-        if not self._accepting:
-            return
-        try:
-            message = record.getMessage()
-            if record.exc_info:
-                message += "\n" + "".join(traceback.format_exception(*record.exc_info)).rstrip()
-            data = self.emitter.sanitize({"level": record.levelname, "name": record.name, "msg": message})
-            self.tail.append(f"{data['level']} {data['name']}: {data['msg']}")
-            self.emitter.event("log", data)
-        except Exception:
-            # event() already closes admission and signals cancellation. Never
-            # recurse into logging from a handler failure.
-            return
-
-    def close(self) -> None:
-        # A logging call may already hold a reference when its logger detaches
-        # us. Serialize with emit() and reject that late call after close.
-        self.acquire()
-        try:
-            self._accepting = False
-        finally:
-            self.release()
-        super().close()
+        super().__init__(lambda data: emitter.event("log", data), emitter.sanitize)
 
 
 @dataclass(frozen=True)
@@ -250,20 +201,7 @@ def run_job(request: JobRequest) -> None:
         # alive to finish cleanup when that helper eventually returns.
         report = CleanupReport(errors=unrecoverable_cleanup)
         try:
-            idle = token.wait_for_idle(runtime.cleanup_timeout)
-            if session is not None:
-                session.disconnect()
-                report = session.cleanup_report()
-                if unrecoverable_cleanup:
-                    report = CleanupReport(
-                        pending_work=report.pending_work,
-                        connected=report.connected,
-                        errors=(*report.errors, *unrecoverable_cleanup),
-                    )
-            if not idle:
-                report = CleanupReport(
-                    pending_work=token.pending_work, connected=report.connected, errors=report.errors
-                )
+            report = settle_session(session, token, runtime.cleanup_timeout, errors=unrecoverable_cleanup)
             if config is not None:
                 trace_root = (
                     Path(config.modules.tracing.dir)
@@ -301,18 +239,7 @@ def run_job(request: JobRequest) -> None:
                 detach_log()
             released = runtime.record_cleanup(job_id, lease, report)
             if not released and report.pending_work:
-                token.wait_for_idle(None)
-                if session is not None:
-                    session.disconnect()
-                    report = session.cleanup_report()
-                else:
-                    report = CleanupReport()
-                if unrecoverable_cleanup:
-                    report = CleanupReport(
-                        pending_work=report.pending_work,
-                        connected=report.connected,
-                        errors=(*report.errors, *unrecoverable_cleanup),
-                    )
+                report = settle_deferred(session, token, errors=unrecoverable_cleanup)
                 if report.released:
                     runtime.store.update(
                         job_id, {"phase": phase}, event_kind="run_finished", event_data=sanitize(outcome)
