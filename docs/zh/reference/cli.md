@@ -14,7 +14,7 @@ jiuwensymbiosis-run --config configs/piper/piper.yaml   --query "把瓶子放到
 | 选项 | 作用 |
 |---|---|
 | `--robot` | 覆盖 config 的 `adapter:` 字段（piper / so101 / cruzr） |
-| `--mock` | 仅 Piper 内存干跑：MockArmEnv + 离线模型；隐含 `--stepagent` |
+| `--mock` | 仅 Piper 内存干跑：`MockArmEnv` + 离线模型；其他本体仍走真实 session（见下）；隐含 `--stepagent` |
 | `--stepagent` | 强制逐 step LLM（单步调试）；默认 `fastagent`（编译一次、无逐 step LLM） |
 | `--voice` / `--voice-text` / `--voice-audio-file` / `--voice-once` / `--no-wake` / `--tts` / `--asr-device` | 语音模式 |
 | `--no-skill` | 关闭技能知识；fastagent 直接组合动作 |
@@ -23,7 +23,7 @@ jiuwensymbiosis-run --config configs/piper/piper.yaml   --query "把瓶子放到
 | `--server-url` / `--model` / `--api-key` | 覆盖 LLM 端点/模型/key |
 | `--max-iter` / `--workspace` / `--debug` | 迭代上限、工作区、日志级别 |
 
-`--mock` 使用离线模型和 Mock 环境；`--control-hz`/`--servo-step-mm` 调 fastagent 实时伺服。
+在 Piper 上，`jiuwensymbiosis-run --mock` 用 `MockArmEnv` 和离线模型。其他本体仍走真实 session（资源准入并 connect），模型仍是离线 mock。`--control-hz`/`--servo-step-mm` 调 fastagent 实时伺服。
 
 Agent 字段与默认值见 [全量配置参考](agent-config.md)。fastagent 默认开启技能规划；`--no-skill` 改为直接组合动作，动作分派器始终保留。
 CLI 从顶层 `model:` 和显式 LLM 参数构造 `ModelSpec`；Python 调用者需自行提供 `model_spec`。
@@ -111,6 +111,58 @@ jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--speci
 **能力。** frontmatter 声明的 `capabilities` 是独立的 requires-any 门，有没有工作流都生效：机器人至少要具备其中一项。声明为空表示通用。工作流不会替换这组声明。工作流另外加一道 all-of 门，读的是它实际调用的动作能力：每一项都必须在机器人上，失败时列出缺的那些。`track_detect` 往这道 all-of 里加上 `motion.servo` 和 `vision.detection`；机器人带 `vision.eye_to_hand` 时这个动作不可用。eye-to-hand 只能走 `track_grasp`。`track_grasp` 的 all-of 是 `motion.servo`、`vision.detection`、`vision.eye_to_hand`，并且还要具备 `grasp.parallel` 或 `grasp.suction` 之一。能力门是必要条件：caps 过了，不表示技能一定能执行。伺服绑定（`get_pose` 再加一个 servo sink）和 tracking 开关无法从 caps 推出，runner 在同一条能力规则上再判断这两项。空的 frontmatter 列表不能让只具备 `vision.detection` 的机器人通过 `close_gripper`。工作流和机器人只有部分交集时，也不能放过声明能力里缺项的技能。两道规则都要通过。省略 `--capabilities` 则不做机器人过滤。
 
 **`--json`。** stdout 是一个 JSON 对象：`{"ok": true|false, "checks": [{"name", "ok", "detail"}, ...]}`，顺序与上面的门禁一致。用法错误是 stderr 上的文本，不是这个对象。不加 `--json` 时，stdout 是 `PASS` 或 `FAIL`，再加每门一行。
+
+## 任务成功判定（jiuwensymbiosis-outcome / jiuwensymbiosis-eval）
+
+```bash
+jiuwensymbiosis-outcome --checks checks.yaml --mock [--run-result run.json] [--json]
+jiuwensymbiosis-eval --suite suite.yaml [--json]
+```
+
+这两条命令都只评 **内存里的 MockArm 会话**，不是真机路径。`jiuwensymbiosis-outcome` 必须带 `--mock`（`--live` 会当成用法错误拒绝）。eval 的每条用例都会建一份已 connect 的 mock env。会话构造在随包的 `jiuwensymbiosis.testing.outcome_session` 里；导入失败时进程退出码 `1`，给出可读原因，不打 traceback。
+
+### jiuwensymbiosis-outcome
+
+`--checks` 是 YAML 或 JSON 文件（`.json` 按 JSON 解析，其余按 YAML）。文档可以是一份 spec 映射、非空 spec 列表，或 `{"checks": <spec 或列表>}` 包装。包装上的 `name` 只在内层是映射时生效；用 `name` 去包一份列表是用法错误，请把 `name` 写在每条 spec 上。`checks` 旁边出现任何额外字段（包括 `require_token`、`sequence_okk` 这类拼写错误）都是用法错误。`checks` 若再和 `require_tokens`、`forbid_tokens`、`sequence_ok` 或 `entity` 同时出现，同样是用法错误：这些字段不会被收下后丢掉。
+
+| 字段 | 含义 |
+|---|---|
+| `name` | 可选，会出现在报告行前缀里。 |
+| `require_tokens` | 必须已经为真的自身状态 token（`payload.held`、`payload.clear`、`payload.stowed`、`body.home`）。缺失或 unknown 都算判定失败。列表里出现重复 token 是用法错误。 |
+| `forbid_tokens` | 必须已经能证明不成立的 token。观测到该 token 会失败；**unknown 也失败**——空观测不能当成「不存在」。只有能被其它 token 排除的项才能 forbid（payload 这一组）。`forbid_tokens: [body.home]` 是用法错误，因为没有任何互斥证据能证明它不在。 |
+| `sequence_ok` | 写了该键时默认 `true`。只有给了 `--run-result` 才会检查；没有 run result 时跳过，记在 `skipped` 里，不进 `passed`。 |
+| `entity` | 一个映射或列表。需要 env 和 api **两侧**都声明 `simulation.truth`。只查存在性时需要 `sim_list_entities`；查位姿时还需要 `sim_get_entity_state`。 |
+
+`entity` 字段：
+
+| 字段 | 含义 |
+|---|---|
+| `name` / `kind` | 至少要有一个。列举时按 `next_offset` 翻页（每页 20 条，最多 64 页 / 1280 行），并把列表返回的 `snapshot_id` 传给 `sim_get_entity_state`。后续页必须沿用同一 snapshot、不能跳 offset、不能重复 `entity_id`。超过页数上限记为判定失败（退出码 `2`），不是用法错误。 |
+| `exists` | 默认 `true`。 |
+| `z_min_mm` / `z_max_mm` | 几何中心高度闭区间，单位毫米。 |
+| `center_mm`（别名 `center`） | 期望几何中心 `[x, y, z]`，单位毫米，必须是有限值。不要同时写 `center_mm` 和 `center`。 |
+| `tolerance_mm` | 相对 `center_mm` 的允许距离。写了中心时默认 `5`。必须为正，且依赖 `center_mm`。位姿约束要求 `exists: true`。 |
+
+位姿只读 `center_m`（米）或测试假数据上的 `center_mm`。没有 `center_m` 就判无法判定；不会用作者坐标系里的 `position_m` 顶替。真值里的 NaN、Inf 或非数值记为判定失败（退出码 `2`），不是用法错误。规格本身不合法（空映射、未知字段、非法或重复 token、同时写两个中心别名、文件里的 `center_mm` 非有限）才是用法错误，退出码 `1`。会话的 env 必须已经 connect；随包 mock 在构造时会 connect env。
+
+`--run-result` 接收 JSON 文件路径。把 `run_sequence` 的返回值写进这个文件，不要在命令行里内联对象。文件内容至少含 `{ok: bool}`。`--json` 时 stdout 只打 `OutcomeReport`：`{ok, failed, passed, skipped}`；日志在 stderr。判定失败时仍然输出这份 JSON，退出码 `2`。
+
+mock 真值场景里只有一个名为 `block` 的物体，几何中心在桌面上方 20 mm（边长 40 mm 的立方体）。
+
+退出码：`0` 规格成立，`2` 判定失败，`1` 用法错误（规格不合法、缺少 `--mock`、使用 `--live`、文件不存在、随包 mock 不可用），`3` 未预期的内部错误。`--help` 退出码 `0`。
+
+### jiuwensymbiosis-eval
+
+`--suite` 是 YAML/JSON 用例列表，或 `{"cases": [...]}`。每条用例：
+
+| 字段 | 含义 |
+|---|---|
+| `name` | 必填，非空。 |
+| `checks` | 必填，格式与 `--checks` 相同。 |
+| `setup.gripper` | 可选，`held` 或 `clear`。 |
+| `sequence` | 可选动作列表，走 `parse_sequence` / `run_sequence`（不调模型，recovery 关闭）。 |
+
+`--json` 时 stdout 是 `EvalReport`：`{ok, passed, failed, cases}`，每条 case 为 `{name, ok, failed, passed}`。某条用例在构造会话、setup、跑序列或判定时抛错，只记该条失败，其余继续，进程退出码 `2`。非法套件/checks 规格是加载阶段的用法错误，退出码 `1`，所有用例都不跑。随包 mock 导入失败仍是整条命令退出码 `1`。未预期的内部错误退出码 `3`。
 
 ## jiuwensymbiosis-memory
 
