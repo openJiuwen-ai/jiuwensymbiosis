@@ -27,7 +27,7 @@ from typing import Any
 from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled
 from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
 from jiuwensymbiosis.api.base import BaseRobotApi
-from jiuwensymbiosis.env.base import DERIVED_CAPABILITIES, BaseRobotEnv
+from jiuwensymbiosis.env.base import DERIVED_CAPABILITIES, BaseRobotEnv, body_capabilities, describe_body
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +39,7 @@ def _env_capabilities(env: Any) -> set[str]:
     SHIPS); reading plain ``capabilities`` here would report a mismatch the gate does
     not see. Falls back for a duck-typed env, matching ``tools/builder.py``.
     """
-    caps = getattr(env, "effective_capabilities", None) or getattr(env, "capabilities", None) or frozenset()
-    return set(caps)
+    return body_capabilities(env)
 
 
 # Cap on how long the connect reaper waits for an abandoned env.connect to finish
@@ -467,13 +466,4 @@ class RobotSession:
     # --------------------------------------------------------------- description
     def describe(self) -> dict[str, Any]:
         """JSON-able summary. ``effective_capabilities`` (env ∩ api) gates tools."""
-        env_caps = _env_capabilities(self.env)
-        api_caps = set(self.api.capabilities)
-        return {
-            "name": self.name,
-            "env": getattr(self.env, "name", type(self.env).__name__),
-            "env_capabilities": sorted(env_caps),
-            "api_capabilities": sorted(api_caps),
-            "effective_capabilities": sorted(env_caps & api_caps),
-            "base_motion": {"supports_lateral": getattr(self.env, "supports_lateral", None)},
-        }
+        return describe_body(self.name, self.env, self.api)

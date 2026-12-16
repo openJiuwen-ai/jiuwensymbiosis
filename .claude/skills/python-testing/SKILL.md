@@ -43,7 +43,7 @@ existing checks. Test configuration and dependencies live in
 | Need | Existing source |
 |---|---|
 | In-memory arm and common fixtures | `jiuwensymbiosis/env/mock.py`, `tests/conftest.py` |
-| API, dual-arm and detector doubles | `tests/mocks/__init__.py` and the implementation modules it exports |
+| API and detector doubles | `tests/mocks/__init__.py`. The dual-arm body is implemented in `jiuwensymbiosis/env/mock_dual_arm.py`; `tests/mocks/mock_dual_arm.py` only re-exports it |
 | Synthetic scenes | `tests/mocks/mock_scene.py` and `tests/mocks/scene_api.py` |
 | Session, callback context, trace sink | `tests/helpers.py`: `make_mock_session`, `FakeCtx`, `RecordingRailSink` |
 | LLM replacement | `jiuwensymbiosis/agent/mock_model.py`: `build_mock_model`, configured through `RobotAgentConfig(model=build_mock_model())` |

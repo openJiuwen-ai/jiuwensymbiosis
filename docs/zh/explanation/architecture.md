@@ -59,7 +59,11 @@ API、Env 和 Driver 是职责分组，具体本体的 `api.py`、`env.py`、`lo
 
 ## 三、Env 层：唯一的硬件契约
 
-`jiuwensymbiosis/env/base.py` 定义硬件接入接口。适配器实现连接、断开和观测，并通过 `low_level` 驱动访问设备。硬件能力由 Env 显式声明，例如当前 `MockArmEnv`：
+`jiuwensymbiosis/env/base.py` 定义硬件接入接口。适配器实现连接、断开和观测，并通过 `low_level` 驱动访问设备。硬件能力由 Env 显式声明。
+
+`env/` 仍然是这一契约。`MockArmEnv` 是内存机械臂。无硬件的移动双臂本体是 `env/mock_dual_arm.py`（`MockDualArmEnv`、`MockDualArmApi`、`MockDualArmSession`）。该模块依赖 env 基类，也依赖 `api`（共享动作词表和 `BaseRobotApi`）、`perception.frame`（`CameraFrame`）和 `utils.geometry`（`make_transform`）。这层反向依赖只停在这一个模块：`mock_dual_arm.py` 可以 import `api`，其他 `env` 模块不行。任何 `env` 模块，包括 `mock_dual_arm.py`，都不得 import adapter 或 `agent`。
+
+例如当前 `MockArmEnv`：
 
 ```python
 capabilities = frozenset(
@@ -116,7 +120,7 @@ capabilities = frozenset(
 
 这些能力描述不同维度，适配器按实际支持情况组合。能力名称本身不保证某个任务可执行：任务还需要对应动作、满足前置条件，并提供必要的传感器和模型数据。
 
-`MockArmEnv` 和 `build_mock_model` 可用于无硬件、无真实 LLM 的逻辑验证。当前 `examples/run_task.py --mock` 的硬件替身仅针对 Piper 路径，并强制使用 `stepagent`；新适配器需提供自己的测试替身。
+`MockArmEnv` 和 `build_mock_model` 可用于无硬件、无真实 LLM 的逻辑验证。当前 `examples/run_task.py --mock` 的硬件替身仅针对 Piper 路径，并强制使用 `stepagent`；新适配器需提供自己的测试替身。没有 Cruzr 和 ROS 时，移动双臂的规划与回归用 `jiuwensymbiosis.env.build_mock_dual_arm_session`（`jiuwensymbiosis/env/mock_dual_arm.py`）。这是普通函数，不是带 `from_yaml` / `from_dict` 的 Builder。它返回内存会话，没有配置，默认未连接，需要 `connect()` 或 `with`；未连接时运动和感知会报错。它不是 YAML 里的真机适配器。`MockDualArmSession` 不是 `RobotSession`。`describe()` 的 `name`、`effective_capabilities`、`base_motion` 是 `build_robot_agent` 从 `RobotSession` 读的键；但 `MockDualArmSession` 不是受支持的 builder 输入（没有 `globals_provider` / `attach_trace_rail`），要用于 agent 须写成 `RobotSession(env, api, name="mock_dual_arm")`。`tests/mocks/mock_dual_arm.py` 只再导出这个模块。
 
 ## 四、API 层：动作契约与 `@implements`
 
