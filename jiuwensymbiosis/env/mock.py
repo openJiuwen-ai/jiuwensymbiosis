@@ -35,6 +35,10 @@ class MockArmEnv(BaseRobotEnv):
             "grasp.parallel",
             "vision.camera",
             "vision.detection",
+            # Fixed top-down camera (see tests/mocks/mock_scene.py: "NOT eye-in-hand").
+            # Do not declare vision.eye_in_hand here. Wrist-camera fixtures use
+            # EyeInHandMockArmEnv below. The runner does not need that marker:
+            # servo plus detection authorizes track_detect unless eye_to_hand is set.
             "manipulation.access",
         }
     )
@@ -209,3 +213,18 @@ class MockArmEnv(BaseRobotEnv):
     def access_open(self) -> dict[str, bool]:
         """Barrier latch for tests. Empty on construction; cleared by ``home`` and ``reset``."""
         return self._access_open
+
+
+class EyeInHandMockArmEnv(MockArmEnv):
+    """Wrist-camera test body. Not the default top-down mock.
+
+    The default ``MockArmEnv`` keeps the fixed top-down camera and does not
+    declare ``vision.eye_in_hand``. This subclass only adds that marker. It
+    does not change the camera geometry. Pair it with ``EyeInHandMockApi``,
+    which reports the object as a base-frame point. Moving the flange alone
+    does not move that point. Distilled skills list the marker; the runner
+    authorizes ``track_detect`` from servo plus detection when
+    ``vision.eye_to_hand`` is absent.
+    """
+
+    capabilities = frozenset(MockArmEnv.capabilities | {"vision.eye_in_hand"})

@@ -97,10 +97,14 @@ class PiperApi(BaseRobotApi):
     # class attr is the only way to declare them (see BaseRobotApi.capabilities). Leaving one
     # out is not cosmetic — the agent gates on ``api.capabilities & env.capabilities``, so an
     # ability the hardware has and the api forgets to claim is silently switched off.
-    #   motion.servo  — servo_to_tip streams non-blocking tip targets, which is what lets the
-    #                   fast path FOLLOW a target that keeps moving instead of aiming once.
-    #   vision.depth   — the wrist camera returns aligned depth.
-    capability = {"motion.servo", "vision.depth"}
+    #   motion.servo        — servo_to_tip streams non-blocking tip targets, which is what lets
+    #                         the fast path FOLLOW a target that keeps moving instead of aiming once.
+    #   vision.depth        — the wrist camera returns aligned depth.
+    #   vision.eye_in_hand  — the camera rides the wrist/flange. A detection is a base-frame
+    #                         point. Tracking adds the target's displacement since entry onto
+    #                         the entry pose. Not a desk-fixed camera (that marker is
+    #                         vision.eye_to_hand).
+    capability = {"motion.servo", "vision.depth", "vision.eye_in_hand"}
 
     def __init__(
         self,

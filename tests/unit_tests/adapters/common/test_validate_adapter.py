@@ -82,6 +82,56 @@ def test_missing_admission_metadata_is_reported(attribute, monkeypatch):
     assert any(code == "S-17" and severity == "ERROR" for code, severity, _ in results)
 
 
+class TestEnvOnlyMarkerCheck:
+    """A-09: eye/servo markers must be on both sides; other env-only markers stay informational."""
+
+    def test_eye_in_hand_env_only_is_a_warning(self):
+        results = va._check_env_only_markers(
+            {"vision.eye_in_hand", "motion.servo", "vision.depth"},
+            {"vision.detection"},
+        )
+        warnings = [msg for code, sev, msg in results if code == "A-09" and sev == va._SEVERITY_WARN]
+        assert len(warnings) == 1
+        assert "vision.eye_in_hand" in warnings[0]
+        assert "motion.servo" in warnings[0]
+        assert "双侧" in warnings[0]
+        assert "规划过滤读 api" in warnings[0]
+        assert "api ∩ env" in warnings[0]
+        assert "不影响运行" not in warnings[0]
+        infos = [msg for code, sev, msg in results if sev == va._SEVERITY_INFO]
+        assert len(infos) == 1
+        assert "vision.depth" in infos[0]
+        assert "不影响运行" in infos[0]
+        assert "vision.eye_in_hand" not in infos[0]
+
+    def test_eye_to_hand_env_only_is_a_warning(self):
+        results = va._check_env_only_markers({"vision.eye_to_hand"}, set())
+        assert results[0][0:2] == ("A-09", va._SEVERITY_WARN)
+        assert "vision.eye_to_hand" in results[0][2]
+        assert "不影响运行" not in results[0][2]
+
+    def test_both_sides_do_not_warn(self):
+        results = va._check_env_only_markers(
+            {"motion.servo", "vision.eye_in_hand", "vision.depth"},
+            {"motion.servo", "vision.eye_in_hand"},
+        )
+        assert all(sev != va._SEVERITY_WARN for _, sev, _ in results)
+        assert any("vision.depth" in msg and "不影响运行" in msg for _, sev, msg in results if sev == va._SEVERITY_INFO)
+
+    def test_no_markers_is_ok(self):
+        results = va._check_env_only_markers({"motion.cartesian"}, {"motion.cartesian"})
+        assert results == [("A-09", va._SEVERITY_INFO, "[OK] 无标记能力")]
+
+    def test_piper_a09_uses_the_split_gate_wording(self):
+        results = va.run_checks("jiuwensymbiosis.adapters.piper")
+        messages = [msg for code, _sev, msg in results if code == "A-09"]
+        assert messages
+        for msg in messages:
+            if "双侧" in msg:
+                assert "规划过滤读 api" in msg
+                assert "api ∩ env" in msg
+
+
 class TestKnownCapabilitiesSingleSource:
     def test_validate_adapter_known_capabilities_matches_base(self):
         assert va.KNOWN_CAPABILITIES == BASE_KNOWN_CAPABILITIES

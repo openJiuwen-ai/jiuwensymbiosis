@@ -73,6 +73,8 @@ capabilities = frozenset(
 )
 ```
 
+The default mock camera is fixed and top-down, so this set does not include `vision.eye_in_hand`. Wrist-camera `track_detect` tests use a separate fixture that declares the marker on both the env and the api.
+
 `BaseRobotEnv` exposes motion, end-effector control, and image acquisition interfaces. Some have default implementations that delegate to the driver; adapters implement interfaces such as `home()`. Drivers implement the protocols in `env/protocol.py` that match their hardware capabilities, such as `CartesianDriver`, `JointDriver`, `BaseDriver`, and `CameraDriver`. A mobile base does not need to implement an arm's Cartesian motion interface.
 
 Safety-envelope properties include `z_min_safe`, `workspace_bounds`, `joint_limits`, `base_step_limits`, `lift_limits`, and `waist_step_limit_rad`. Each defaults to `None`, meaning the corresponding range check is disabled; SafetyRail still performs the relevant type and finiteness checks. A non-`None` but malformed or non-finite value is refused (fail-closed), not degraded to a skip. Adapters supply the limits, and SafetyRail applies them consistently.
@@ -109,6 +111,7 @@ The capability vocabulary is defined in `env/base.py`:
 | `vision.depth` | Depth acquisition |
 | `vision.detection` | Target detection |
 | `vision.eye_to_hand` | Fixed-camera hand–eye geometry |
+| `vision.eye_in_hand` | Camera on the wrist or flange. A detection is a base-frame point; tracking adds the target's displacement since entry onto the entry pose. Not a desk-fixed camera |
 | `vision.search` | Target bearing search; whether the robot moves depends on the action |
 | `planning.reachability` | Model-based reachability checks, derived from the implementation and model |
 | `sorting.command` | Device-specific sorting protocol |
@@ -244,7 +247,7 @@ This diagram expands `fastagent` planning in [stage B of the complete task lifec
 2. **Action composition (Tier 2, `compose_actions`)**: generates a sequence directly from available actions and their contracts. It takes over when the library is empty, the capability gate removes every skill, recall keeps nothing, Tier 1 returns an explicit empty sequence, or Tier 1 still produces no valid sequence after correction retries. The first three reasons stay distinct, so a non-empty library is not reported as empty.
 3. **Sequence validation (`parse_sequence`)**: both tiers use the validator. Validation failures are fed back to the model for correction; if Tier 2 still cannot produce a valid sequence, planning fails.
 
-Task parsing, planning retries, and runtime replanning may add model calls, so one compilation request does not mean one model call for the entire task. Automatically saving successful sequences as new SKILL.md files is not implemented.
+Task parsing, planning retries, and runtime replanning may add model calls, so one compilation request does not mean one model call for the entire task. A successful Tier 2 sequence can be distilled into a new SKILL.md with `jiuwensymbiosis-distill` (or `agent.fast.distill`); the success path does not write files automatically. The sequence is `plan_task`'s `PlanResult.sequence`, or the `sequence` field returned by `run_fast_task`. Frontmatter carries root state tokens. The re-check still passes effector-scoped preconditions, which is what `parse_sequence` looks up. A loop ends on its first detect (the body never runs), on a later detect, or when `max_iters` or the runner hard cap stops after the body without another detect. `provides` lists only tokens every one of those endings leaves true, and `invalidates` lists tokens any ending drops. A body precondition the detect does not establish is `may_require`, not `requires`: zero iterations can still succeed without it. A distilled skill lists `requires_capabilities` (the robot needs all of them). When the runner rule for a step has a none-of set, it also lists `excludes_capabilities` (any one of those drops the skill). Both lists come from that rule. `track_detect` requires `motion.servo` and `vision.detection`, and excludes `vision.eye_to_hand`. `vision.eye_in_hand` marks a wrist camera and is not part of the gate. On a hand-written skill, `capabilities` means any one is enough. When the sequence uses `track_grasp`, distillation sets `capabilities` to `grasp.parallel` and `grasp.suction` (either grasp capability is enough) and does not put that OR into `requires_capabilities`. The skill name is a lowercase identifier; `..`, separators, absolute paths, and a `SKILL.md` symlink are refused. `--write` does not register the directory; call `register_skill_dir` before the next plan.
 
 <a id="runtime-replanning"></a>
 

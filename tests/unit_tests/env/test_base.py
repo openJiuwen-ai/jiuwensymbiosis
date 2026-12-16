@@ -25,6 +25,7 @@ class TestKnownCapabilities:
             "vision.depth",
             "vision.detection",
             "vision.eye_to_hand",
+            "vision.eye_in_hand",
             "sorting.command",
             "speech.tts",
             # Mobility capabilities (P1, 2026-07-15)
@@ -110,6 +111,25 @@ class TestBaseRobotEnvSubclass:
             class BadEnv(BaseRobotEnv):
                 capabilities = frozenset({"telekinesis"})
                 name = "bad"
+
+                def connect(self):
+                    pass
+
+                def disconnect(self):
+                    pass
+
+                def get_observation(self):
+                    return RobotObservation()
+
+                def home(self):
+                    pass
+
+    def test_both_camera_mounts_raise(self):
+        with pytest.raises(ValueError, match="mutually exclusive"):
+
+            class BothMountsEnv(BaseRobotEnv):
+                capabilities = frozenset({"vision.eye_in_hand", "vision.eye_to_hand"})
+                name = "both_mounts"
 
                 def connect(self):
                     pass

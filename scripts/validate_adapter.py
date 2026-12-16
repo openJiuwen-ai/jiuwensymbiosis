@@ -19,8 +19,8 @@
 
 检查项:
     ERROR (必须修复)  — Config/Env/Api 结构不满足框架约定
-    WARN  (建议修复)  — 能力声明与动作实现不一致
-    INFO  (仅供参考)  — 标记能力 / 可选特性
+    WARN  (建议修复)  — 能力声明与动作实现不一致；跟踪标记只写在 env 上
+    INFO  (仅供参考)  — 其余标记能力 / 可选特性
 """
 
 from __future__ import annotations
@@ -135,6 +135,14 @@ _SEVERITY_WARN = "WARN"
 _SEVERITY_INFO = "INFO"
 
 CheckResult = tuple[str, str, str]  # (code, severity, message)
+
+# No action advertises these. The planner filters on api.capabilities. Runtime
+# special-op authorization reads api ∩ env, so an env-only marker does not
+# authorize track_*. track_detect needs motion.servo and vision.detection, and
+# it does not run when vision.eye_to_hand is present. vision.eye_in_hand is a
+# wrist-camera marker, not that gate. Distillation publishes the same all_of
+# and none_of.
+_BILATERAL_MARKERS = frozenset({"vision.eye_in_hand", "vision.eye_to_hand", "motion.servo"})
 
 
 def run_checks(module_str: str) -> list[CheckResult]:
@@ -394,22 +402,30 @@ def run_checks(module_str: str) -> list[CheckResult]:
             results.append(("A-08", _SEVERITY_INFO, "[OK] Api 能力 ⊆ Env.capabilities"))
 
     # ====================================================================
-    # [A-09] Env 有无动作对应的标记能力 .............. INFO
+    # camera mount 互斥：两种相机安装不能同时声明
+    if env_cls is not None:
+        env_caps = set(getattr(env_cls, "capabilities", frozenset()))
+        api_caps = _compute_api_capabilities(api_cls) if api_cls is not None else set()
+        mounts = {"vision.eye_in_hand", "vision.eye_to_hand"}
+        if mounts <= env_caps or mounts <= api_caps:
+            results.append(
+                (
+                    "E-04",
+                    _SEVERITY_ERROR,
+                    "同时声明了 vision.eye_in_hand 和 vision.eye_to_hand，这两种相机安装互斥。",
+                )
+            )
+
+    # [A-09] Env 有无动作对应的标记能力 .............. INFO / WARN
     # ====================================================================
+    # Ordinary env-only markers stay informational. vision.eye_in_hand,
+    # vision.eye_to_hand, and motion.servo have no action, so declare them on
+    # both sides. track_detect needs motion.servo and vision.detection, and is
+    # off when vision.eye_to_hand is present. vision.eye_in_hand is not that gate.
     if env_cls is not None and api_cls is not None:
         env_caps = set(getattr(env_cls, "capabilities", frozenset()))
         api_caps = _compute_api_capabilities(api_cls)
-        marker_caps = env_caps - api_caps
-        if marker_caps:
-            results.append(
-                (
-                    "A-09",
-                    _SEVERITY_INFO,
-                    f"Env 声明了无对应动作的标记能力: {sorted(marker_caps)} (正常现象，不影响运行)",
-                )
-            )
-        else:
-            results.append(("A-09", _SEVERITY_INFO, "[OK] 无标记能力"))
+        results.extend(_check_env_only_markers(env_caps, api_caps))
 
     # ====================================================================
     # [A-10] 声明的能力都有对应动作实现 ............ WARN
@@ -695,6 +711,43 @@ def _missing_members(cls: type, caps: set[str], contract: dict[str, Any]) -> lis
 # ---------------------------------------------------------------------------
 
 
+def _check_env_only_markers(env_caps: set[str], api_caps: set[str]) -> list[CheckResult]:
+    """A-09. Tracking markers that exist only on the env are a warning, not a note.
+
+    Other env-only markers still have no action of their own and do not change
+    what the runner authorizes, so they stay informational.
+    """
+    marker_caps = set(env_caps) - set(api_caps)
+    bilateral = sorted(marker_caps & _BILATERAL_MARKERS)
+    ordinary = sorted(marker_caps - _BILATERAL_MARKERS)
+    results: list[CheckResult] = []
+    if bilateral:
+        results.append(
+            (
+                "A-09",
+                _SEVERITY_WARN,
+                "Env 单侧声明了必须在 env 与 api 双侧声明的标记能力: "
+                f"{bilateral}。规划过滤读 api.capabilities；运行时特殊操作授权读 api ∩ env。"
+                "只写在一侧，两边看到的门会分叉。"
+                "track_detect 需要 motion.servo 与 vision.detection，并且不能带 vision.eye_to_hand。"
+                "vision.eye_in_hand 是腕部相机标记，不是这道运行门的条件。"
+                "蒸馏把运行门里必须全部具备的能力写成 requires_capabilities，把排除项写成 excludes_capabilities。"
+                "motion.servo、vision.eye_to_hand、vision.eye_in_hand 仍要写进 Api.capability，与 Env.capabilities 对齐。",
+            )
+        )
+    if ordinary:
+        results.append(
+            (
+                "A-09",
+                _SEVERITY_INFO,
+                f"Env 声明了无对应动作的标记能力: {ordinary} (正常现象，不影响运行)",
+            )
+        )
+    if not marker_caps:
+        results.append(("A-09", _SEVERITY_INFO, "[OK] 无标记能力"))
+    return results
+
+
 def _compute_api_capabilities(api_cls: type) -> set[str]:
     """What the Api offers — mirrors ``BaseRobotApi.capabilities``.
 
@@ -736,22 +789,6 @@ def _check_capability_actions(api_cls: type) -> list[tuple[str, str, str]]:
         if not any(a in implemented for a in actions):
             results.append((cap, "", f"未实现其下任何动作（该能力的动作有: {', '.join(actions)}）"))
     return results
-
-
-def _api_declared_capabilities(api_cls: type) -> set[str]:
-    """Capabilities the Api advertises: every action's gate, plus any marker attr."""
-    caps: set[str] = set()
-    for cls in api_cls.__mro__:
-        cap = cls.__dict__.get("capability")
-        if isinstance(cap, str):
-            caps.add(cap)
-        elif isinstance(cap, (set, frozenset, list, tuple)):
-            caps.update(cap)
-        for value in cls.__dict__.values():
-            meta = getattr(value, "__tool_meta__", None)
-            if meta is not None and meta.capability:
-                caps.add(meta.capability)
-    return caps
 
 
 def _api_declared_capabilities(api_cls: type) -> set[str]:

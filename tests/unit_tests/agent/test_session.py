@@ -174,13 +174,18 @@ class TestStrictCapabilities:
     def test_env_only_never_raises_even_strict(self):
         # env has a capability the api doesn't declare — that's a feature not
         # surfaced as a tool, not necessarily an error. strict must not fire.
-        env = MockArmEnv()
+        # motion.servo is claimed on both sides (no action advertises it, and the
+        # planner filters on the api). The default mock is top-down, so it does
+        # not declare vision.eye_in_hand. vision.depth is the env-only leftover.
+        class EnvOnlyDepth(MockArmEnv):
+            capabilities = frozenset(set(MockArmEnv.capabilities) | {"vision.depth"})
+
+        env = EnvOnlyDepth()
         api = MockApi(env)
-        # MockArmEnv declares motion.servo; the api implements no servo action, so it
-        # never advertises it. (vision.camera IS on both sides — the api implements
-        # get_image / pixel_to_base_xyz, which are gated on it.)
-        assert "motion.servo" in env.capabilities
-        assert "motion.servo" not in api.capabilities
+        assert "vision.depth" in env.capabilities
+        assert "vision.depth" not in api.capabilities
+        assert "vision.camera" in env.capabilities
+        assert "vision.camera" in api.capabilities
         s = RobotSession(env=env, api=api, name="t", strict_capabilities=True)
         s.connect()
         assert s._connected is True

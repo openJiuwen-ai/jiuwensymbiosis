@@ -215,6 +215,8 @@ jiuwensymbiosis-calibrate-eye-to-hand = "scripts.calibrate.eye_to_hand_calib:mai
 jiuwensymbiosis-actions = "jiuwensymbiosis.cli:actions_main"
 jiuwensymbiosis-skills = "jiuwensymbiosis.cli:skills_main"
 jiuwensymbiosis-state = "jiuwensymbiosis.cli:state_main"
+# Distill a validated sequence into SKILL.md. Separate from the introspection views.
+jiuwensymbiosis-distill = "jiuwensymbiosis.cli:distill_main"
 # Deterministic skill promotion gate: load, contract, reparse, capabilities, name.
 jiuwensymbiosis-canary = "jiuwensymbiosis.agent.fast.canary:canary_main"
 

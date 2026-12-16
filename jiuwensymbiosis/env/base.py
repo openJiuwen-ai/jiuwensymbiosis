@@ -50,6 +50,10 @@ KNOWN_CAPABILITIES: frozenset[str] = frozenset(
         "vision.depth",  # depth stream available
         "vision.detection",  # high-level object detection
         "vision.eye_to_hand",  # camera is fixed in the robot base/world frame
+        # Camera is mounted on the wrist/flange. A detection is a base-frame point;
+        # tracking adds the target's displacement since entry onto the entry pose.
+        # Not a desk-fixed camera.
+        "vision.eye_in_hand",
         # The body can turn/move whatever carries a camera (head, waist or the base
         # itself), so it can look around for a target instead of only seeing what
         # happens to be in front of it. Says nothing about the camera: RGB or RGBD,
@@ -127,6 +131,12 @@ class BaseRobotEnv(ABC):
             raise ValueError(
                 f"{cls.__name__} declares unknown capabilities: {sorted(unknown)}. "
                 f"Add them to KNOWN_CAPABILITIES in jiuwensymbiosis/env/base.py first."
+            )
+        camera_mounts = {"vision.eye_in_hand", "vision.eye_to_hand"}
+        if camera_mounts <= set(cls.capabilities):
+            raise ValueError(
+                f"{cls.__name__} declares both vision.eye_in_hand and vision.eye_to_hand; "
+                "these camera mounts are mutually exclusive"
             )
 
     # --- context manager ---

@@ -353,6 +353,16 @@ def _blocked_access(scene: Any, grounding: Mapping[str, Mapping[str, str]] | Non
     return out
 
 
+def _fast_gate_capabilities(api: Any, env: Any) -> set[str]:
+    """Capabilities both the api and the env declare.
+
+    The planner filters skills on ``api.capabilities`` alone. ``run_fast_task``
+    passes this intersection into special-op authorization, so an env-only
+    marker cannot enable a track op the planner's api view does not have.
+    """
+    return set(env.capabilities) & set(api.capabilities)
+
+
 def _resolve_fast_special_ops(
     caps: frozenset[str] | set[str],
     api: Any,
@@ -360,7 +370,11 @@ def _resolve_fast_special_ops(
     *,
     enabled: bool = True,
 ) -> frozenset[str]:
-    """Derive the authorized fast-path special ops from session capabilities.
+    """Derive the authorized fast-path special ops from the capabilities given.
+
+    ``run_fast_task`` passes ``api.capabilities ∩ env.capabilities``. This
+    function does not intersect again: a caller passes the set it already
+    decided. The planner still filters skills on ``api.capabilities`` alone.
 
     Which op the capabilities allow comes from ``special_ops_for_capabilities``.
     ``vision.eye_to_hand`` authorizes ``track_grasp`` only, and only with a grasp
@@ -448,9 +462,9 @@ def run_fast_task(
     action_sigs = {name: _action_param_sig(fn) for name, fn in action_index.items()}
     skills_md = DEFAULT_REGISTRY.skills_markdown() if config.modules.skills.enabled else []
 
-    caps = set(getattr(session.env, "capabilities", frozenset()))
+    gate_caps = _fast_gate_capabilities(session.api, session.env)
     special_ops = _resolve_fast_special_ops(
-        caps, session.api, session.env, enabled=config.execution.fastagent.tracking.enabled
+        gate_caps, session.api, session.env, enabled=config.execution.fastagent.tracking.enabled
     )
 
     # ① LLM① parse the task → structured intent (targets); ② perceive the scene

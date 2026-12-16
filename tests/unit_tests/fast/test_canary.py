@@ -29,6 +29,8 @@ def _markdown(
     invalidates: list[str] | None = None,
     invalidates_locations: bool = False,
     capabilities: list[str] | None = None,
+    requires_capabilities: list[str] | None = None,
+    excludes_capabilities: list[str] | None = None,
     sequence: list[dict] | None = None,
     body: str | None = None,
 ) -> str:
@@ -43,6 +45,10 @@ def _markdown(
     ]
     if capabilities is not None:
         lines.append("capabilities: [" + ", ".join(capabilities) + "]")
+    if requires_capabilities is not None:
+        lines.append("requires_capabilities: [" + ", ".join(requires_capabilities) + "]")
+    if excludes_capabilities is not None:
+        lines.append("excludes_capabilities: [" + ", ".join(excludes_capabilities) + "]")
     lines.append("requires: [" + ", ".join(requires) + "]")
     lines.append("provides: [" + ", ".join(provides) + "]")
     lines.append("invalidates: [" + ", ".join(invalidates) + "]")
@@ -420,7 +426,13 @@ def test_mixed_workflow_capability_is_all_of() -> None:
             }
         }
     ]
-    markdown = _markdown(capabilities=[], sequence=sequence)
+    markdown = _markdown(
+        capabilities=[],
+        requires=[],
+        provides=[],
+        invalidates=["payload.clear"],
+        sequence=sequence,
+    )
     only_detection = run_canary(markdown=markdown, capabilities=["vision.detection"])
     detection_gate = _checks(only_detection)["capability_gate"]
     assert not only_detection.ok
@@ -494,6 +506,12 @@ def test_directory_name_match_uses_stripped_frontmatter_name(tmp_path) -> None:
         ("provides", "payload.held"),
         ("invalidates", "payload.clear"),
         ("capabilities", "grasp.parallel"),
+        ("requires_capabilities", "vision.eye_in_hand"),
+        ("requires_capabilities", "null"),
+        ("excludes_capabilities", "vision.eye_to_hand"),
+        ("excludes_capabilities", "null"),
+        ("may_require", "payload.clear"),
+        ("may_require", "null"),
     ],
 )
 def test_scalar_frontmatter_field_fails_load(field: str, raw: str) -> None:
@@ -522,6 +540,62 @@ def test_string_invalidates_locations_fails_load(raw: str) -> None:
     assert _checks(result)["load"]["detail"] == "ValueError: frontmatter invalidates_locations must be a bool"
     assert "not run" in _checks(result)["reparse"]["detail"]
     assert "matches" not in _checks(result)["contract_consistency"]["detail"]
+
+
+def test_requires_capabilities_must_name_known_capabilities() -> None:
+    unknown = "---\nname: grasp_block\nrequires_capabilities: [not_a_capability]\n---\n\nProse only.\n"
+    result = run_canary(markdown=unknown)
+    assert not _checks(result)["load"]["ok"]
+    assert "unknown capability" in _checks(result)["load"]["detail"]
+
+    bad_item = "---\nname: grasp_block\nrequires_capabilities: [1]\n---\n\nProse only.\n"
+    item_result = run_canary(markdown=bad_item)
+    assert (
+        _checks(item_result)["load"]["detail"]
+        == "ValueError: frontmatter requires_capabilities must be a list of strings"
+    )
+
+    unknown_excludes = "---\nname: grasp_block\nexcludes_capabilities: [not_a_capability]\n---\n\nProse only.\n"
+    excludes_result = run_canary(markdown=unknown_excludes)
+    assert not _checks(excludes_result)["load"]["ok"]
+    assert "unknown capability" in _checks(excludes_result)["load"]["detail"]
+
+    bad_excludes = "---\nname: grasp_block\nexcludes_capabilities: [1]\n---\n\nProse only.\n"
+    bad_excludes_result = run_canary(markdown=bad_excludes)
+    assert (
+        _checks(bad_excludes_result)["load"]["detail"]
+        == "ValueError: frontmatter excludes_capabilities must be a list of strings"
+    )
+
+    bad_may = "---\nname: grasp_block\nmay_require: [not.a.token]\n---\n\nProse only.\n"
+    may_result = run_canary(markdown=bad_may)
+    assert "unknown state token" in _checks(may_result)["load"]["detail"]
+
+
+def test_requires_capabilities_is_an_all_of_gate() -> None:
+    text = _markdown(sequence=_CLOSE).replace(
+        "requires: [payload.clear]",
+        "requires: [payload.clear]\nrequires_capabilities: [grasp.parallel, vision.detection]",
+    )
+    missing = run_canary(markdown=text, capabilities=["grasp.parallel"])
+    detail = _checks(missing)["capability_gate"]["detail"]
+    assert not _checks(missing)["capability_gate"]["ok"]
+    assert "vision.detection" in detail
+    assert "requires_capabilities" in detail
+
+    present = run_canary(markdown=text, capabilities=["grasp.parallel", "vision.detection"])
+    assert present.ok
+    assert "requires_capabilities" in _checks(present)["capability_gate"]["detail"]
+
+
+def test_both_camera_mounts_fail_the_capability_gate() -> None:
+    result = run_canary(
+        markdown=_markdown(sequence=_CLOSE),
+        capabilities=["grasp.parallel", "vision.eye_in_hand", "vision.eye_to_hand"],
+    )
+    detail = _checks(result)["capability_gate"]["detail"]
+    assert not _checks(result)["capability_gate"]["ok"]
+    assert "mutually exclusive" in detail
 
 
 def test_declared_capabilities_stay_a_gate_beside_the_workflow() -> None:
@@ -673,6 +747,75 @@ def test_special_op_passes_when_required_capabilities_are_present() -> None:
     assert "grasp.suction" in gate["detail"]
 
 
+def test_frontmatter_excludes_capabilities_gate_stands_alone() -> None:
+    """A prose skill with only excludes_capabilities still drops a robot that has one."""
+    text = (
+        "---\n"
+        "name: drop_eye\n"
+        "description: Prose skill with no workflow.\n"
+        "excludes_capabilities: [vision.eye_to_hand]\n"
+        "---\n\n"
+        "Prose only.\n"
+    )
+    blocked = run_canary(
+        markdown=text,
+        capabilities=["motion.servo", "vision.detection", "vision.eye_to_hand"],
+    )
+    gate = _checks(blocked)["capability_gate"]
+    assert not blocked.ok
+    assert not gate["ok"]
+    assert "excludes_capabilities" in gate["detail"]
+    assert "vision.eye_to_hand" in gate["detail"]
+
+    clear = run_canary(markdown=text, capabilities=["motion.servo", "vision.detection"])
+    assert clear.ok
+    detail = _checks(clear)["capability_gate"]["detail"]
+    assert "excludes_capabilities" in detail
+    assert "absent" in detail
+
+    unfiltered = run_canary(markdown=text)
+    assert unfiltered.ok
+    assert "does not filter" in _checks(unfiltered)["capability_gate"]["detail"]
+
+
+def test_workflow_exclusion_is_not_repeated_for_the_same_frontmatter_cap() -> None:
+    """track_detect's none_of and the same frontmatter name are one failure."""
+    sequence = [{"op": "track_detect", "params": {"object_name": "box"}, "bind": "box"}]
+    markdown = _markdown(
+        requires=[],
+        provides=[],
+        invalidates=[],
+        excludes_capabilities=["vision.eye_to_hand"],
+        sequence=sequence,
+    )
+    eye = ["motion.servo", "vision.detection", "vision.eye_to_hand"]
+    result = run_canary(markdown=markdown, special_ops=["track_detect"], capabilities=eye)
+    gate = _checks(result)["capability_gate"]
+    assert not result.ok
+    assert not gate["ok"]
+    assert "track_detect excludes" in gate["detail"]
+    assert "vision.eye_to_hand" in gate["detail"]
+    assert "excludes_capabilities" not in gate["detail"]
+
+    extra = _markdown(
+        requires=[],
+        provides=[],
+        invalidates=[],
+        excludes_capabilities=["vision.eye_to_hand", "vision.camera"],
+        sequence=sequence,
+    )
+    both = run_canary(
+        markdown=extra,
+        special_ops=["track_detect"],
+        capabilities=[*eye, "vision.camera"],
+    )
+    both_gate = _checks(both)["capability_gate"]
+    assert not both_gate["ok"]
+    assert "track_detect excludes" in both_gate["detail"]
+    assert "excludes_capabilities" in both_gate["detail"]
+    assert "present ['vision.camera']" in both_gate["detail"]
+
+
 def test_track_detect_fails_on_eye_to_hand_caps(tmp_path, capsys) -> None:
     """so101-like caps satisfy servo+detection, but eye-to-hand withholds track_detect."""
     sequence = [{"op": "track_detect", "params": {"object_name": "box"}, "bind": "box"}]
@@ -814,7 +957,13 @@ def test_invalidates_locations_mismatch_fails_contract() -> None:
     assert declared.ok
 
 
-def test_loop_contract_must_match_the_body() -> None:
+def test_loop_contract_matches_every_ending() -> None:
+    """One pass would require payload.clear and provide payload.held.
+
+    The first detect can end the loop before close_gripper runs, so that pair
+    is not the skill contract. provides stays empty; payload.clear is only
+    invalidated when the body does run.
+    """
     sequence = [
         {
             "loop": {
@@ -827,8 +976,21 @@ def test_loop_contract_must_match_the_body() -> None:
     assert not _checks(wrong)["contract_consistency"]["ok"]
     assert "provides" in _checks(wrong)["contract_consistency"]["detail"]
 
-    matched = run_canary(
+    single_pass = run_canary(
         markdown=_markdown(sequence=sequence),
+        capabilities=["vision.detection", "grasp.parallel"],
+    )
+    assert not _checks(single_pass)["contract_consistency"]["ok"]
+    assert "requires" in _checks(single_pass)["contract_consistency"]["detail"]
+    assert "provides" in _checks(single_pass)["contract_consistency"]["detail"]
+
+    matched = run_canary(
+        markdown=_markdown(
+            requires=[],
+            provides=[],
+            invalidates=["payload.clear"],
+            sequence=sequence,
+        ),
         capabilities=["vision.detection", "grasp.parallel"],
     )
     assert matched.ok
@@ -855,3 +1017,12 @@ def test_broken_fence_fails_when_no_workflow_list_follows() -> None:
     assert not checks["contract_consistency"]["ok"]
     assert not checks["reparse"]["ok"]
     assert "did not parse" in checks["contract_consistency"]["detail"]
+
+
+def test_canary_does_not_import_distill_or_the_cli() -> None:
+    import jiuwensymbiosis.agent.fast.canary as canary_mod
+    from pathlib import Path
+
+    source = Path(canary_mod.__file__).read_text(encoding="utf-8")
+    assert "agent.fast.distill" not in source
+    assert "jiuwensymbiosis.cli" not in source

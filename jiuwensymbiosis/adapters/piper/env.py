@@ -38,6 +38,10 @@ class PiperEnv(BaseRobotEnv):
             "vision.camera",
             "vision.depth",
             "vision.detection",
+            # Wrist/flange camera. A detection is a base-frame point; tracking
+            # adds the target's displacement since entry onto the entry pose.
+            # Not a desk-fixed camera.
+            "vision.eye_in_hand",
         }
     )
     name = "piper"

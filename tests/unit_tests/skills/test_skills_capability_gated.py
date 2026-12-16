@@ -17,8 +17,7 @@ from jiuwensymbiosis.agent.fast import DEFAULT_REGISTRY
 from jiuwensymbiosis.agent.fast.planner import _filter_skills_md_by_capability
 
 _GRIPPER = ["motion.cartesian", "grasp.parallel", "vision.detection"]
-_DUAL_MOBILE = ["motion.dual_arm", "grasp.paddle", "motion.base", "motion.waist", "motion.lift",
-                "vision.detection"]
+_DUAL_MOBILE = ["motion.dual_arm", "grasp.paddle", "motion.base", "motion.waist", "motion.lift", "vision.detection"]
 _DUAL_FIXED = ["motion.dual_arm", "grasp.paddle", "vision.detection", "vision.depth"]
 
 _GRIPPER_ACTIONS = ("goto_xyzr", "open_gripper", "close_gripper", "get_grasp_info_simple")
@@ -61,6 +60,49 @@ def test_fixed_dual_arm_has_no_mobile_base_steps():
     text = _filtered_text(_DUAL_FIXED)
     assert not any(a in text for a in _BASE_ACTIONS)  # no base → base steps gone
     assert all(a in text for a in _DUAL_ACTIONS)  # dual-arm grasp/place still there
+
+
+def test_requires_capabilities_is_all_and_capabilities_stays_any():
+    """A distilled fixed sequence needs every capability; transport still needs any one."""
+    distilled = {
+        "name": "distilled_pick",
+        "description": "pick",
+        "capabilities": [],
+        "requires_capabilities": ["grasp.parallel", "vision.detection", "motion.cartesian"],
+        "markdown": "---\nname: distilled_pick\n---\n# distilled_pick\n",
+    }
+    handwritten = {
+        "name": "transport",
+        "description": "move",
+        "capabilities": ["motion.base", "motion.waist"],
+        "markdown": "---\nname: transport\n---\n# transport\n",
+    }
+    assert _filter_skills_md_by_capability([distilled], ["vision.detection"]) == []
+    kept = _filter_skills_md_by_capability([distilled], ["grasp.parallel", "vision.detection", "motion.cartesian"])
+    assert [s["name"] for s in kept] == ["distilled_pick"]
+    kept_base = _filter_skills_md_by_capability([handwritten], ["motion.base"])
+    assert [s["name"] for s in kept_base] == ["transport"]
+    assert _filter_skills_md_by_capability([handwritten], ["vision.detection"]) == []
+
+
+def test_excludes_capabilities_drops_when_the_robot_has_any_listed_cap():
+    """Distilled track_detect stays on servo+detection and drops once eye_to_hand is present."""
+    skill = {
+        "name": "distilled_track_detect",
+        "description": "track",
+        "capabilities": [],
+        "requires_capabilities": ["motion.servo", "vision.detection"],
+        "excludes_capabilities": ["vision.eye_to_hand"],
+        "markdown": "---\nname: distilled_track_detect\n---\n# distilled_track_detect\n",
+    }
+    kept = _filter_skills_md_by_capability([skill], ["motion.servo", "vision.detection"])
+    assert [item["name"] for item in kept] == ["distilled_track_detect"]
+    dropped = _filter_skills_md_by_capability(
+        [skill],
+        ["motion.servo", "vision.detection", "vision.eye_to_hand"],
+    )
+    assert dropped == []
+    assert _filter_skills_md_by_capability([skill], []) == [skill]
 
 
 def test_skills_declare_both_branches():

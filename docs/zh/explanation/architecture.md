@@ -73,6 +73,8 @@ capabilities = frozenset(
 )
 ```
 
+默认 mock 的相机是固定顶视，所以上面的集合不含 `vision.eye_in_hand`。腕部相机的 `track_detect` 测试用单独夹具，在 env 和 api 两侧声明该标记。
+
 `BaseRobotEnv` 提供运动、末端控制和图像读取等接口；部分接口有委托驱动的默认实现，`home()` 等接口由适配器实现。Driver 按硬件能力实现 `env/protocol.py` 中对应的协议，如 `CartesianDriver`、`JointDriver`、`BaseDriver`、`CameraDriver`；移动底盘不需要实现机械臂的笛卡尔运动接口。
 
 安全边界属性包括 `z_min_safe`、`workspace_bounds`、`joint_limits`、`base_step_limits`、`lift_limits`、`waist_step_limit_rad`。这些边界默认 `None`，表示不执行对应的范围检查；相关参数的类型和有限数检查仍由 SafetyRail 执行。非 `None` 但畸形或非有限的值会直接拒绝（fail-closed），不会降级为跳过。适配器提供边界数据，SafetyRail 统一应用检查逻辑。
@@ -109,6 +111,7 @@ capabilities = frozenset(
 | `vision.depth` | 深度读取 |
 | `vision.detection` | 目标检测 |
 | `vision.eye_to_hand` | 使用固定相机的手眼几何关系 |
+| `vision.eye_in_hand` | 相机在腕或法兰上。检测是基座系点；跟踪把目标自入场以来的位移加到入场位姿。不是桌面固定相机 |
 | `vision.search` | 目标方位搜索；是否移动机器人由具体动作决定 |
 | `planning.reachability` | 基于机器人模型的可达性检查；由实现和模型派生 |
 | `sorting.command` | 设备专用分拣协议 |
@@ -243,7 +246,7 @@ Fast path 还要求显式提供 `RobotAgentConfig.model_spec`，用于 HTTP 任�
 2. **动作组合（Tier 2，`compose_actions`）**：直接根据可用动作及契约生成序列。在这些情况下接管：技能库是空的、能力门把技能全部滤掉、召回没有命中、Tier 1 返回显式空序列，或 Tier 1 在修正重试后仍未生成有效序列。前三种 reason 彼此不同，都不会把非空技能库说成空库。
 3. **序列校验（`parse_sequence`）**：两级生成过程都使用校验器。校验失败会反馈给模型修正；Tier 2 仍无法得到有效序列时报告规划失败。
 
-任务解析、规划重试和运行时重规划可能带来额外模型调用，因此不能将编译阶段的一次请求理解为整个任务只调用一次模型。自动把成功序列保存成新 SKILL.md 尚未实现。
+任务解析、规划重试和运行时重规划可能带来额外模型调用，因此不能将编译阶段的一次请求理解为整个任务只调用一次模型。成功的 Tier 2 序列可通过 `jiuwensymbiosis-distill`（或 `agent.fast.distill`）蒸馏为新的 SKILL.md；成功路径不会自动写文件。序列就是 `plan_task` 返回的 `PlanResult.sequence`，或 `run_fast_task` 结果里的 `sequence`。写出的 frontmatter 使用根状态 token；复查时仍传入带效应器作用域的前置条件，与 `parse_sequence` 的查找一致。循环有三种成功结束方式：第一次 detect 没有目标（循环体不跑）、之后某次 detect 结束，或者 `max_iters` 或运行器硬上限在循环体之后停下、不再 detect。`provides` 只列出这三种结束都会留下的 token，`invalidates` 列出任一结束会丢掉的 token。detect 建立不了、但循环体真跑起来又需要的前置写成 `may_require`，不写入 `requires`：零轮执行用不到它，仍然可以成功。蒸馏技能用 `requires_capabilities` 表示这条固定序列需要全部具备的能力。运行门里有排除项时，另外写 `excludes_capabilities`：机器人具备其中任一项就丢掉该技能。这两份名单都来自同一条运行门。`track_detect` 需要 `motion.servo` 和 `vision.detection`，并排除 `vision.eye_to_hand`。`vision.eye_in_hand` 只表示腕部相机，不是这道门的条件。手写技能的 `capabilities` 仍是有其中任一即可。序列用了 `track_grasp` 时，蒸馏把 `capabilities` 设为 `grasp.parallel` 与 `grasp.suction`（有其中任一夹持能力即可），这组 OR 不写入 `requires_capabilities`。技能名必须是小写标识符；含 `..`、路径分隔符或绝对路径的名字会被拒绝。`SKILL.md` 若是符号链接，写盘时也会拒绝。`--write` 不会注册目录，下次规划前要自己调用 `register_skill_dir`。
 
 <a id="runtime-replanning"></a>
 

@@ -92,9 +92,9 @@ class So101Api(BaseRobotApi):
     # ability the hardware has and the api forgets to claim is silently switched off.
     #   motion.servo        — servo_to_tip streams non-blocking tip targets, so the fast path
     #                         can FOLLOW a moving target rather than aim once.
-    #   vision.eye_to_hand  — the camera is bolted to the desk, not the wrist, so a detection
-    #                         is already an ABSOLUTE base-frame point; tracking uses that
-    #                         directly instead of the eye-in-hand relative correction.
+    #   vision.eye_to_hand  — the camera is bolted to the desk, not the wrist. A detection
+    #                         is an absolute base-frame point, and track_grasp uses that
+    #                         point. This is not the wrist relative tracker.
     #   vision.depth        — the D405 returns aligned depth.
     # planning.reachability is NOT declared here: it is derived from whether the body can
     # actually answer (a judge on the Api ∩ a URDF + arm_chains on the Env). This body holds

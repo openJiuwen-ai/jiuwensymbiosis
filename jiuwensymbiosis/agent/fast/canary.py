@@ -25,9 +25,12 @@ from typing import Any, TextIO
 
 from jiuwensymbiosis.agent.fast.registry import (
     SkillSpec,
+    _frontmatter_capability_set,
+    _frontmatter_may_require,
     _frontmatter_tokens,
     _parse_frontmatter,
 )
+from jiuwensymbiosis.agent.fast.state_contract import derive_state_contract
 from jiuwensymbiosis.agent.fast.sequence import (
     KNOWN_SPECIAL_OPS,
     SPECIAL_OP_CAPS,
@@ -35,6 +38,7 @@ from jiuwensymbiosis.agent.fast.sequence import (
     LoopStep,
     SequenceError,
     parse_sequence,
+    reject_conflicting_camera_mounts,
 )
 from jiuwensymbiosis.api.actions import ACTIONS
 from jiuwensymbiosis.api.decorators import ActionSpec, ToolMeta
@@ -45,7 +49,7 @@ from jiuwensymbiosis.api.state import (
     scoped_payload,
     validate_tokens,
 )
-from jiuwensymbiosis.skills import SKILLS_DIR
+from jiuwensymbiosis.skills import BUILTIN_SKILL_NAMES, SKILLS_DIR
 from jiuwensymbiosis.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -54,9 +58,6 @@ EXIT_OK = 0
 EXIT_USAGE = 1
 EXIT_FAILED = 2
 
-# Catalogue names shipped under ``jiuwensymbiosis/skills``. A user skill may not take one
-# unless the caller opts in, or the directory is the packaged original.
-BUILTIN_SKILL_NAMES: frozenset[str] = frozenset({"visual_pick", "visual_place", "transport"})
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 _FENCE_RE = re.compile(r"```json\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 
@@ -137,7 +138,10 @@ def run_canary(
     has ``vision.eye_to_hand``. Eye-to-hand caps authorize ``track_grasp`` only.
     ``track_grasp`` contributes ``motion.servo``, ``vision.detection``, and
     ``vision.eye_to_hand``, and requires either ``grasp.parallel`` or
-    ``grasp.suction``. The caps check is necessary only: servo binding and the
+    ``grasp.suction``. Frontmatter ``excludes_capabilities`` is that same
+    exclusion when the skill has no workflow, and any extra name the workflow
+    did not already report. A capability the workflow exclusion already failed
+    is not reported again. The caps check is necessary only: servo binding and the
     tracking switch cannot be inferred from capabilities.
 
     Checks do not raise for a failed gate. A missing or non-string frontmatter
@@ -196,7 +200,7 @@ def canary_main(argv: list[str] | None = None, out: TextIO | None = None) -> int
     parser.add_argument(
         "--allow-builtin",
         action="store_true",
-        help="Allow a skill outside the packaged catalogue to use visual_pick, visual_place, or transport.",
+        help="Allow a skill outside the packaged catalogue to reuse a built-in skill name.",
     )
     parser.add_argument(
         "--special-ops",
@@ -219,7 +223,7 @@ def canary_main(argv: list[str] | None = None, out: TextIO | None = None) -> int
         out.write(f"error: not found: {path}\n")
         return EXIT_USAGE
 
-    from jiuwensymbiosis.cli import _machine_output
+    from jiuwensymbiosis.utils.machine_output import _machine_output
 
     with _machine_output(args.json) as report_out:
         try:
@@ -410,7 +414,10 @@ def _spec_from_meta(meta: Mapping[str, Any], *, name: str, md_path: Path) -> Ski
         description=str(meta.get("description", "")),
         md_path=md_path,
         capabilities=frozenset(str(cap) for cap in caps),
+        requires_capabilities=_frontmatter_capability_set(meta, "requires_capabilities", owner=name),
+        excludes_capabilities=_frontmatter_capability_set(meta, "excludes_capabilities", owner=name),
         requires=_frontmatter_tokens(dict(meta), "requires", owner=name),
+        may_require=_frontmatter_may_require(meta, owner=name),
         provides=_frontmatter_tokens(dict(meta), "provides", owner=name),
         invalidates=_frontmatter_tokens(dict(meta), "invalidates", owner=name),
         invalidates_locations=bool(meta.get("invalidates_locations", False)),
@@ -535,8 +542,8 @@ def _compare_contract(spec: SkillSpec, derived: _Derived, special_ops: frozenset
         if not derived.has_ordinary:
             # A pure special workflow has no four-field contract. Authorization is schema only.
             return True, f"special ops [{shown}] authorized; contract skipped, schema only"
-        # Mixed workflow: special steps stay out of the four fields. The derived
-        # contract is the ordinary steps, and it must still match the declaration.
+        # Mixed workflow: ordinary steps and special-op motion both feed the four
+        # fields. The declaration has to match that simulation.
     declared = {
         "requires": set(spec.requires),
         "provides": set(spec.provides),
@@ -638,8 +645,10 @@ def _capability_gate(
     ``workflow_any`` holds grasp groups: the robot needs one member of each.
     ``workflow_none`` names caps a special op cannot run beside. ``track_detect``
     excludes ``vision.eye_to_hand``; that mount authorizes ``track_grasp`` only.
-    The caps gate is necessary only. Servo binding and the tracking switch cannot
-    be inferred from capabilities.
+    Frontmatter ``excludes_capabilities`` is the same kind of exclusion. A name
+    ``workflow_none`` already failed is not repeated. The frontmatter list still
+    applies when there is no workflow. The caps gate is necessary only. Servo
+    binding and the tracking switch cannot be inferred from capabilities.
     An empty declared list does not admit ``close_gripper``. Every rule must pass.
 
     An empty robot set does not filter, matching ``_filter_skills_md_by_capability``
@@ -649,10 +658,22 @@ def _capability_gate(
     if not robot_caps:
         return _check("capability_gate", True, "no robot capabilities supplied; registry does not filter")
 
+    try:
+        reject_conflicting_camera_mounts(robot_caps)
+    except ValueError as exc:
+        return _check("capability_gate", False, str(exc))
+
     problems: list[str] = []
     declared = spec.capabilities
     if declared and declared.isdisjoint(robot_caps):
         problems.append(f"declared requires any of {sorted(declared)}; robot has {sorted(robot_caps)}")
+    if spec.requires_capabilities:
+        missing_required = sorted(spec.requires_capabilities - robot_caps)
+        if missing_required:
+            problems.append(
+                f"requires_capabilities needs all of {sorted(spec.requires_capabilities)}; "
+                f"missing {missing_required}; robot has {sorted(robot_caps)}"
+            )
     if workflow_caps:
         missing = sorted(workflow_caps - robot_caps)
         if missing:
@@ -663,18 +684,32 @@ def _capability_gate(
         needed = frozenset(group)
         if needed.isdisjoint(robot_caps):
             problems.append(f"workflow requires any of {sorted(needed)}; robot has {sorted(robot_caps)}")
+    reported_excluded: set[str] = set()
     for op, forbidden in workflow_none:
         blocked = sorted(frozenset(forbidden) & robot_caps)
         if blocked:
+            reported_excluded.update(blocked)
             problems.append(
                 f"{op} excludes {blocked}; eye-to-hand caps authorize track_grasp only; robot has {sorted(robot_caps)}"
+            )
+    if spec.excludes_capabilities:
+        # Skip names the workflow exclusion already named, so one missing mount
+        # is not written twice. Names only the frontmatter lists still fail.
+        fresh = sorted((spec.excludes_capabilities & robot_caps) - reported_excluded)
+        if fresh:
+            problems.append(
+                f"excludes_capabilities forbids {sorted(spec.excludes_capabilities)}; "
+                f"present {fresh}; robot has {sorted(robot_caps)}"
             )
     if problems:
         return _check("capability_gate", False, "; ".join(problems))
 
-    if not declared and not workflow_caps and not workflow_any:
-        return _check("capability_gate", True, "skill capabilities empty; applies to any robot")
-    if workflow_caps is None and not workflow_any:
+    if not declared and not workflow_caps:
+        if not workflow_any and not spec.requires_capabilities and not spec.excludes_capabilities:
+            return _check("capability_gate", True, "skill capabilities empty; applies to any robot")
+    no_workflow_requirement = workflow_caps is None and not workflow_any
+    no_skill_requirement = not spec.requires_capabilities and not spec.excludes_capabilities
+    if no_workflow_requirement and no_skill_requirement:
         return _check("capability_gate", True, f"overlap {sorted(declared & robot_caps)}")
 
     parts: list[str] = []
@@ -682,6 +717,10 @@ def _capability_gate(
         parts.append(f"declared overlap {sorted(declared & robot_caps)}")
     else:
         parts.append("declared capabilities empty")
+    if spec.requires_capabilities:
+        parts.append(f"requires_capabilities {sorted(spec.requires_capabilities)} all present")
+    if spec.excludes_capabilities:
+        parts.append(f"excludes_capabilities {sorted(spec.excludes_capabilities)} absent")
     if workflow_caps:
         parts.append(f"workflow caps {sorted(workflow_caps)} all present")
     elif workflow_caps is not None:
@@ -726,22 +765,38 @@ class _Derived:
 def _derive_contract(raw: Sequence[Any], ops: Mapping[str, Any], special_ops: frozenset[str]) -> _Derived:
     """Simulate the sequence with the same effects ``parse_sequence`` applies.
 
-    When the workflow parses, the steps are the ones ``parse_sequence`` returned
-    (one pass of each loop, effector kept on the step). A sequence that fails
-    that parse is still simulated from the raw ops so an illegal parameter can
-    fail reparse without hiding a contract mismatch. Known special ops are
-    recorded and are not treated as an empty contract. Their capability rule is
-    ``SPECIAL_OP_CAPS``: all-of caps join the workflow gate, grasp stays an
-    any-of group, and ``track_detect`` excludes ``vision.eye_to_hand``. They do
-    not contribute the four contract fields.
+    State fields come from :func:`derive_state_contract`, including every
+    successful ending of a loop: the first detect can stop before the body, a
+    later detect can end after the body, and the iteration cap can stop after
+    the body without another detect. ``provides`` is the tokens every ending
+    still holds. A sequence with no loop has one ending, so those fields stay
+    what a straight simulation already produced.
 
-    Pre-conditions are tokens no earlier step established. Provides are tokens the
-    end state gained. Invalidates are tokens that were true at some point and are
-    not true at the end. ``invalidates_locations`` is true if any step moves the body.
+    Capability rules still walk one pass of each loop, body included. When the
+    workflow parses, that walk uses the steps ``parse_sequence`` returned. A
+    sequence that fails that parse is still walked from the raw ops so an
+    illegal parameter can fail reparse without hiding a contract mismatch.
+    Known special ops are recorded and are not treated as an empty contract.
+    Their capability rule is ``SPECIAL_OP_CAPS``: all-of caps join the workflow
+    gate, grasp stays an any-of group, and ``track_detect`` excludes
+    ``vision.eye_to_hand``. State effects of those ops (pre-scan, dropping
+    ``body.home``, stale locations) come from ``derive_state_contract``.
     """
     parsed = _parsed_steps(raw, ops, special_ops)
     pairs = _steps_as_pairs(parsed) if parsed is not None else _iter_ops(raw)
-    return _accumulate(pairs, ops)
+    derived = _accumulate(pairs, ops)
+    state = derive_state_contract(raw, ops)
+    return _Derived(
+        requires=state.requires,
+        provides=state.provides,
+        invalidates=state.invalidates,
+        invalidates_locations=state.invalidates_locations,
+        capabilities=derived.capabilities,
+        any_of=derived.any_of,
+        none_of=derived.none_of,
+        special_ops=derived.special_ops,
+        has_ordinary=derived.has_ordinary,
+    )
 
 
 def _parsed_steps(
