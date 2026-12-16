@@ -17,6 +17,7 @@ class AppHost:
         self._lock = threading.RLock()
         self._closing = False
         self.current_engine = None
+        self._chat = None
 
     def runtime(self, workspace):
         key = str(Path(workspace).expanduser().resolve())
@@ -43,6 +44,25 @@ class AppHost:
                 (start or tool.start)()
             finally:
                 self._prune_tools()
+
+    def start_chat(self, engine, start=None):
+        """Own the workbench conversation like any tool, and keep it findable from every page.
+
+        A page reload or a dropped browser connection does not end it; quitting does (``close``).
+        """
+        self.start_tool(engine, start)
+        with self._lock:
+            self._chat = engine
+
+    @property
+    def chat(self):
+        """The conversation this process owns, until it has released the hardware; otherwise None."""
+        with self._lock:
+            engine = self._chat
+            if engine is not None and engine.can_dispose():
+                self._chat = None
+                return None
+            return engine
 
     def is_busy(self):
         with self._lock:

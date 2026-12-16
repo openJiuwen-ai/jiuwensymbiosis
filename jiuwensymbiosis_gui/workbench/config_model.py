@@ -148,6 +148,16 @@ FIELD_GROUPS: tuple[FieldSpec, ...] = (
         help="记录每步用于「历史」页回放。",
         default=False,
     ),
+    FieldSpec(
+        "gui.chat_max_step_mm",
+        "对话单步上限(mm)",
+        "float",
+        "安全与反馈",
+        help="「对话」页一条指令最多让末端移动多远(goto_xyzr/goto_pose/move_direction),超出即拒绝;关节运动不在其内。",
+        default=350.0,
+        min_value=1.0,
+        step=10.0,
+    ),
     # -- 机器人参数(共享:所有本体通用的部署开关) --
     FieldSpec(
         "gui.disable_vision",

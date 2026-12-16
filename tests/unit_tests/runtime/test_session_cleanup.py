@@ -63,7 +63,7 @@ def test_errors_are_carried_into_both_passes():
 
 def test_with_cleanup_errors_keeps_the_report_when_there_is_nothing_to_add():
     report = CleanupReport(pending_work=("x",), connected=True)
-    assert with_cleanup_errors(report, ()) is report
+    assert with_cleanup_errors(report, ()) == report
     merged = with_cleanup_errors(report, ["late"])
     assert merged.pending_work == ("x",) and merged.connected and merged.errors == ("late",)
 

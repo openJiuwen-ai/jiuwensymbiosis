@@ -103,9 +103,13 @@ python -m jiuwensymbiosis_gui --gui workbench
 #   「运行」 page has 回到起始位: after a run, drive the arm back to the joints it
 #   was at when that run connected.
 #   「对话」 page (ChatEngine) keeps one session connected under one maintenance
-#   lease and runs each sentence as a stepagent turn (tool mode, CHAT_PROMPT_TEMPLATE,
-#   StepReachRail); stopping, leaving the page or the browser disconnecting ends it and
-#   releases the arm. Its session lifecycle shares runtime/session_cleanup.py with the worker.
+#   lease owned by AppHost and runs each sentence as a stepagent turn (tool mode, skills
+#   off, CHAT_PROMPT_TEMPLATE, StepReachRail capped by gui.chat_max_step_mm). Ending it,
+#   leaving the page, an idle yield to a run, or quitting releases the arm; a dropped
+#   browser connection does not, and a reopened page re-attaches (the last page to attach
+#   shows it; earlier pages stop taking input). A documented controlled
+#   exception to Runtime single tasks (docs/*/how-to/add-gui.md); it shares
+#   runtime/log_capture.py and runtime/session_cleanup.py with the worker.
 
 # Hand-eye calibration CLI (same workflows the GUI wizard drives)
 jiuwensymbiosis-calibrate-hand-eye --config <runtime.yaml> --collect-poses tmp/wp.npz
@@ -200,11 +204,11 @@ There is no second decorator for "a tool only this body has". Both agent paths b
 2. **RecoveryRail** — On a motion, grasp, or manipulation failure, auto-homes + releases the end-effector to return to a safe state. The release step goes through a generic `release_effector()` hook; a confirmed payload suppresses only the release, and homing still runs (preferring the payload-aware `recovery_home()` hook when the body provides one). A confirmed payload is preserved only for a `motion` tag.
 3. **VisualFeedbackRail** — Captures a camera frame after every motion, grasp, or manipulation action, and injects it into agent context for VLM result verification.
 4. **DiagnosisRail** — Online failure-feedback (Trace Feedback Loop P1): after a failed step, stages a compact diagnosis (current params + relevant recent history + system state) and flushes it into the next LLM turn via `before_model_call`; gated by `modules.diagnosis.enabled` (requires `modules.tracing.enabled`). Lives in `jiuwensymbiosis/rails/diagnosis.py`.
-5. **SkillUseRail** — Loads built-in `SKILL.md` docs and appends `RobotControlTool`; attached only when `RobotAgentConfig.modules.skills.enabled=True`. (`rails/__init__.py` re-exports SafetyRail / RecoveryRail / VisualFeedbackRail / DiagnosisRail; `SkillUseRail` comes from openjiuwen, re-exported via `agent/abstractions.py` and attached in `agent/builder.py`.)
+5. **SkillUseRail** — Loads built-in `SKILL.md` docs and appends `RobotControlTool`; attached only when `RobotAgentConfig.modules.skills.enabled=True`. (`rails/__init__.py` re-exports SafetyRail / RecoveryRail / VisualFeedbackRail / DiagnosisRail / StepReachRail; `SkillUseRail` comes from openjiuwen, re-exported via `agent/abstractions.py` and attached in `agent/builder.py`.)
 
 Note: `TraceRail` (see "Execution Trace & Replay" below) is another parallel rail that lives in `jiuwensymbiosis/agent/trace.py` — **not** under `rails/` — and is gated by `modules.tracing.enabled` rather than a safety flag.
 
-Note: `StepReachRail` (`rails/step_reach.py`) caps how far one `goto_xyzr` / `goto_pose` / `move_direction` call may move the tip (350 mm by default). It is not attached by the builder: only the workbench 「对话」 page adds it through `extra_rails`, because conversational targets come from free text while card-task targets are taught. It complements SafetyRail (is this point legal?) by asking how far it is from the current pose. Joint-space motion (`move_joint`, `move_named_joint`) is not capped by it; SafetyRail checks it against joint soft limits only when the body declares `joint_limits`.
+Note: `StepReachRail` (`rails/step_reach.py`) caps how far one `goto_xyzr` / `goto_pose` / `move_direction` call may move the tip (350 mm by default; the workbench reads `gui.chat_max_step_mm`). It is exported from `rails/` but not attached by the builder: only the workbench 「对话」 page adds it through `extra_rails`, because conversational targets come from free text while card-task targets are taught. It complements SafetyRail (is this point legal?) by asking how far it is from the current pose. Joint-space motion (`move_joint`, `move_named_joint`) is not capped by it; SafetyRail checks it against joint soft limits only when the body declares `joint_limits`.
 
 Rails are enabled/disabled via `RobotAgentConfig` flags and gated by session capabilities (e.g., VisualFeedbackRail requires `vision.camera`; SafetyRail attaches when **any** of `motion.cartesian` / `motion.joint` / `motion.base` / `motion.lift` / `motion.waist` is present, so joint-only arms and gripperless mobile bodies both get a pre-check).
 
@@ -356,7 +360,7 @@ jiuwensymbiosis/          # Main package
                           #   state.py (state vocabulary), memory.py (ExecutionMemory), world_state.py
   env/                    # BaseRobotEnv, MockArmEnv, KNOWN_CAPABILITIES, protocol.py (driver Protocols)
   tools/                  # build_robot_tools, RobotControlTool, InProcessCodeTool
-  rails/                  # SafetyRail, RecoveryRail, VisualFeedbackRail, DiagnosisRail
+  rails/                  # SafetyRail, RecoveryRail, VisualFeedbackRail, DiagnosisRail, StepReachRail
   skills/                 # Built-in SKILL.md files (visual_pick, visual_place, transport)
   spatial/                # Immutable survey evidence, offline reconstruction and inspection
   perception/             # Body-agnostic vision: frame, calibration, object_geometry, scene3d
@@ -378,6 +382,7 @@ jiuwensymbiosis/          # Main package
     bindings.py           # Immutable source-aware config and adapter resource identities
     jobs.py / worker.py   # Headless single-task submission, cancellation and cleanup
     session_cleanup.py    # Teardown protocol (wait for in-flight work, disconnect, retry) shared with the GUI chat
+    log_capture.py        # Credential-redacting log capture with a bounded tail, shared with the GUI chat
     resources.py          # Local process/file-lock admission and conservative recovery records
     events.py / store.py / artifacts.py  # Facts, durable cursor reads and bounded previews
   serving/                # Visual perception server subprocess (GroundingDINO + SAM2)

@@ -54,7 +54,6 @@ __all__ = [
     "TracingConfig",
     "LoggingConfig",
     "ROBOT_PROMPT_TEMPLATE",
-    "CHAT_PROMPT_TEMPLATE",
     "build_model",
 ]
 
@@ -73,21 +72,6 @@ ROBOT_PROMPT_TEMPLATE = (
     "(get_grasp_info_simple / analyze_scene)的 object_name 参数；用户不会、也不需要再单独传物体参数。"
     "开始任何动作前先回到 home 位姿；视觉检测应在 home 高度进行以获得清晰深度。"
     "完成或失败时简洁汇报最终结果。"
-)
-
-# The same robot, addressed by an operator in conversation rather than handed one task.
-# Two things must differ from ROBOT_PROMPT_TEMPLATE, and both follow from what a turn is:
-# a turn is often a question, not a job — "where is the arm" must not move anything — and
-# a turn that does move is a nudge from where the arm already stands, so the task prompt's
-# unconditional "home first" would undo the operator's own setup on every turn.
-CHAT_PROMPT_TEMPLATE = (
-    "你是 {robot_name} 的操作助手，通过对话接受现场操作员的指令。"
-    "请使用提供的工具完成查询、感知、运动、抓取和释放，从工具描述中读取每个工具的参数和返回值。"
-    "**只问不做的就不要动机械臂**：问位置、问状态、问能不能，用读取类工具查了如实回答即可。"
-    "**要动就从当前位置动**：除非操作员明确要求回初始位、或这一步本身要求，否则不要擅自先回 home。"
-    "要操作的目标由操作员的话决定：自己从话里识别出要检测/操作的目标，作为检测工具的 object_name 参数。"
-    "回答用中文，先说做了什么、读到什么，再给结论；数值带单位。"
-    "做不到、缺条件、或工具报错时直接说明缺什么，不要假装完成。"
 )
 
 

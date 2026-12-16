@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Callable
 from typing import Any
@@ -31,14 +32,31 @@ from typing import Any
 import markdown2
 from nicegui import ui
 
+from jiuwensymbiosis.utils.logging import get_logger
 from jiuwensymbiosis_gui.workbench.chat_engine import ChatEngine
 from jiuwensymbiosis_gui.workbench.diagnostics import Diagnosis, diagnose
 from jiuwensymbiosis_gui.workbench.run_status import STATUS_COLORS
 
+logger = get_logger(__name__)
+
 __all__ = ["ChatView"]
 
-_CHECK_ICONS = {"running": "⏳", "ok": "✅", "fail": "❌"}
-_CHECK_CLASSES = {"running": "text-gray-600", "ok": "text-green-700", "fail": "text-red-700"}
+_CHECK_ICONS = {"running": "⏳", "ok": "✅", "fail": "❌", "stopped": "⏹"}
+_CHECK_CLASSES = {
+    "running": "text-gray-600",
+    "ok": "text-green-700",
+    "fail": "text-red-700",
+    "stopped": "text-gray-600",
+}
+
+# Enter sends, Shift+Enter breaks the line; the Enter that confirms an IME candidate (Chinese
+# input) is part of typing, not a send.
+_ENTER_SENDS_JS = "(e) => { if (e.isComposing || e.keyCode === 229) return; e.preventDefault(); emit(); }"
+
+# Model text may carry an image link (for example echoed from a tool result); rendering it
+# would make the browser fetch an arbitrary URL on its own, so only its alt text is kept.
+_RENDERED_IMAGE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+_IMAGE_PLACEHOLDER = "[图片未加载]"
 
 # 一行工具调用的灰度。正文是黑的,这些是"顺带发生的事",不该和答话抢注意力。
 _MUTED = "text-sm text-gray-500"
@@ -81,6 +99,14 @@ class ChatView:
         self._think_last = 0.0
         # 正在流式落地的答话(纯文本);``assistant`` 到了换成渲染好的 markdown。
         self._live_answer: Any = None
+        # The thought this model call already settled from its stream (an answer started); the
+        # whole ``thinking`` that follows fills it in instead of adding a second one.
+        self._streamed_thought: Any = None
+        # The step whose picture is on the camera (None = live), and the step still owed its
+        # post-action frame: ``step_finished`` arrives before that frame does.
+        self._viewed_step: int | None = None
+        self._frame_owed_to: int | None = None
+        self._dedicated_frames: set[int] = set()
         # Whether this conversation got connected, so its end reads "stopped midway", not "never started".
         self._was_ready = False
 
@@ -102,13 +128,16 @@ class ChatView:
             "log": self._on_log,
             "turn_finished": self._on_turn_finished,
             "chat_finished": self._on_chat_finished,
+            "cleanup_wait": self._on_cleanup_wait,
+            "gap": self._on_gap,
         }
 
         self._build()
         ui.timer(0.1, self._drain)
         ui.timer(0.5, self._tick)
-        # Closing or reloading the browser tab ends the conversation too: nobody is left watching it.
-        ui.context.client.on_disconnect(lambda: self.release_hardware(wait=False))
+        # A dropped browser connection only stops this page from showing the conversation; the
+        # application host keeps it, and a reopened page attaches to it again (resume).
+        ui.context.client.on_disconnect(self._detach)
 
     # ------------------------------------------------------------------ 布局
     def _build(self) -> None:
@@ -155,8 +184,8 @@ class ChatView:
                         .classes("w-full")
                         .props("borderless autogrow dense input-class=text-sm")
                     )
-                    # ``.exact`` = 没有按任何修饰键:于是回车发送、Shift+回车换行。
-                    self._input.on("keydown.enter.exact.prevent", self._send)
+                    # ``.exact`` = 没有按任何修饰键:于是回车发送、Shift+回车换行;输入法选词的回车不算。
+                    self._input.on("keydown.enter.exact", self._send, js_handler=_ENTER_SENDS_JS)
                     with ui.row().classes("w-full items-center justify-end"):
                         self._send_btn = (
                             ui.button("发送", on_click=self._send).props("dense color=primary").classes("w-28")
@@ -191,40 +220,66 @@ class ChatView:
         self._narration.set_text("正在连接机械臂…")
         self._start_btn.disable()
         self._stop_btn.enable()
+        engine.viewer = self
         engine.start()
 
-    def release_hardware(self, *, wait: bool = True) -> bool:
-        """结束对话并放开机械臂(离开本页、开跑任务、客户端断开时调用;幂等)。
+    def resume(self, engine: ChatEngine) -> None:
+        """接回应用宿主仍持有的对话(页面刷新或重开后):之前的消息不再显示,之后的照常。
 
-        返回是否确实放开了。正在跑的那一轮会在下一个执行点被放弃 —— 一段无人看管的
-        对话没有"让它自己跑完"这一说,它会一直攥着机械臂,而运行页的批次不是这样。
+        接回的那一页成为唯一显示它的页面;先前显示它的页面随即停用输入(见 ``_drain``)。
+        对话已结束、只是机械臂还没确认放开时不假装它还在进行,如实说明。
         """
+        self._reset()
+        if not engine.is_running():
+            self._set_badge("失败")
+            self._narration.set_text("上一段对话已结束，但机械臂未确认放开；资源仍被保留，请稍后再试或重启程序")
+            return
+        self._engine = engine
+        self._was_ready = engine.is_ready()
+        self._running = True
+        self._t0 = time.monotonic()
+        self._set_badge("运行中")
+        self._narration.set_text("已接回进行中的对话（之前的消息不在此页显示）")
+        self._start_btn.disable()
+        self._stop_btn.enable()
+        self._set_input_enabled(engine.accepts_text())
+        engine.viewer = self
+
+    def _detach(self) -> None:
+        """浏览器断开:本页不再显示这段对话,对话本身由应用宿主继续持有。"""
         engine = self._engine
-        if engine is None:
-            return True
-        released = engine.shutdown(wait=wait)
-        if released:
-            self._finish_ui()
-        return released
+        if engine is not None and engine.viewer is self:
+            engine.viewer = None
 
-    def is_holding_hardware(self) -> bool:
-        """是否还连着本体(供上层判断要不要先放开)。"""
-        return self._engine is not None and self._engine.is_running()
+    def is_showing(self, engine: Any) -> bool:
+        """本页是否正显示 ``engine`` 这段对话(只有它能因离开本页而结束对话)。"""
+        return engine is not None and engine.viewer is self and self._engine is engine
 
-    def is_turn_active(self) -> bool:
-        """是否有一轮正在跑(机械臂可能正在动)。"""
-        return self._engine is not None and self._engine.is_turn_active()
+    def _lose_view(self) -> None:
+        """另一页接回了这段对话:本页不再显示它,也不再从这里发话或结束它。"""
+        self._engine = None
+        self._settle_pending()
+        self._running = False
+        self._set_input_enabled(False)
+        self._stop_btn.disable()
+        self._start_btn.enable()
+        self._set_badge("已在别处")
+        self._narration.set_text("这段对话已在另一个页面接回，本页不再显示；刷新本页可接回")
 
     def _reset(self) -> None:
         self._rows.clear()
         self._details.clear()
         self._step_frames.clear()
+        self._dedicated_frames.clear()
+        self._viewed_step = None
+        self._frame_owed_to = None
         self._latest_uri = ""
         self._viewing_past = False
         self._last_assistant = ""
         self._pending = None
         self._think_t0 = None
         self._live_answer = None
+        self._streamed_thought = None
         self._check_chips.clear()
         self._checks_host.clear()
         self._checks_row.set_visibility(False)
@@ -242,10 +297,17 @@ class ChatView:
         engine = self._engine
         if engine is None:
             return
+        if engine.viewer is not self:  # another page has taken this conversation over
+            self._lose_view()
+            return
         for tag, payload in engine.drain():
             handler = self._dispatch.get(tag)
-            if handler is not None:
+            if handler is None:
+                continue
+            try:
                 handler(payload)
+            except Exception:  # one bad event must not drop the rest (``turn_finished`` among them)
+                logger.exception("chat view failed to apply %s", tag)
 
     # ------------------------------------------------------------------ 事件
     def _on_chat_started(self, meta: dict) -> None:
@@ -291,6 +353,7 @@ class ChatView:
             return
         self._pending_t0 = time.monotonic()
         self._think_t0 = None
+        self._streamed_thought = None
         with self._stream:
             with ui.column().classes("w-full gap-0") as self._pending:
                 self._pending_head = ui.label("等待模型 0s").classes(_MUTED)
@@ -316,7 +379,7 @@ class ChatView:
         self._stream.remove(self._pending)
         self._pending = None
         if streamed and not superseded:
-            self._add_thought(streamed, elapsed)
+            self._streamed_thought = self._add_thought(streamed, elapsed)
         return elapsed
 
     def _on_thinking_delta(self, piece: str) -> None:
@@ -340,10 +403,19 @@ class ChatView:
         self._autoscroll()
 
     def _on_thinking(self, text: str) -> None:
-        """一段思考整个落地,换掉流式过程里那份,留在它发生的位置上。"""
-        self._add_thought(str(text), self._settle_pending(superseded=True))
+        """一段思考整个落地,换掉流式过程里那份,留在它发生的位置上。
 
-    def _add_thought(self, text: str, elapsed: float | None) -> None:
+        答话先开始吐字时,流式的那份已就地留成一条思考;整段到了只补全它,不再加第二条。
+        """
+        elapsed = self._settle_pending(superseded=True)
+        if self._streamed_thought is not None:
+            self._streamed_thought.set_text(str(text))
+            self._streamed_thought = None
+            return
+        self._add_thought(str(text), elapsed)
+
+    def _add_thought(self, text: str, elapsed: float | None) -> Any:
+        """Add a collapsed thought to the stream; returns its body label."""
         with self._stream:
             with ui.column().classes("w-full gap-0"):
                 row = ui.row().classes("items-center gap-2 cursor-pointer")
@@ -356,6 +428,7 @@ class ChatView:
         body.set_visibility(False)
         row.on("click", lambda _e: self._toggle_thought(header, body))
         self._autoscroll()
+        return body
 
     def _on_assistant(self, text: str) -> None:
         """整段答话落地,换掉流式过程里那份纯文本 —— 两者是同一段,定稿才排版。"""
@@ -367,8 +440,10 @@ class ChatView:
         # Model text can echo tool or perception content, so raw HTML in it is escaped, not rendered
         # (ui.markdown passes it through); same rendering as the simulation page's replies.
         rendered = markdown2.markdown(self._last_assistant, safe_mode="escape", extras=["tables", "fenced-code-blocks"])
+        # Raw HTML is escaped above, so any <img> left came from markdown image syntax.
+        rendered = _RENDERED_IMAGE.sub(_IMAGE_PLACEHOLDER, str(rendered))
         with self._stream:
-            ui.html(str(rendered)).classes("nicegui-markdown w-full text-sm leading-relaxed")
+            ui.html(rendered).classes("nicegui-markdown w-full text-sm leading-relaxed")
         self._autoscroll()
 
     def _on_step_started(self, info: dict) -> None:
@@ -400,20 +475,32 @@ class ChatView:
         detail = self._details.get(idx)
         if detail is not None:
             detail.set_text(self._format_detail(info, running=False))
-        self._step_frames[idx] = self._latest_uri
+        # 动作后的画面紧随其后才到;先用此刻的画面占位,到了再换(见 _on_frame)。
+        self._step_frames.setdefault(idx, self._latest_uri)
+        self._frame_owed_to = idx
         # 这一步的结果要回模型手里,所以下一次调用马上就来。
         self._arm_pending()
 
     def _on_frame(self, uri: str) -> None:
         self._latest_uri = uri
+        owed, self._frame_owed_to = self._frame_owed_to, None
+        if owed is not None and owed not in self._dedicated_frames:
+            self._show_step_frame(owed, uri)
         if not self._viewing_past:
             self._camera.set_source(uri)
 
     def _on_step_frame(self, payload: dict) -> None:
+        """一步的专属画面(检测叠加图)优先于动作后的实时帧;正在看这一步就立即换上。"""
         idx = int(payload.get("index", -1))
         uri = payload.get("uri", "")
         if idx >= 0 and uri:
-            self._step_frames[idx] = uri
+            self._dedicated_frames.add(idx)
+            self._show_step_frame(idx, uri)
+
+    def _show_step_frame(self, idx: int, uri: str) -> None:
+        self._step_frames[idx] = uri
+        if self._viewed_step == idx:
+            self._camera.set_source(uri)
 
     def _on_narration(self, text: str) -> None:
         self._narration.set_text(text)
@@ -436,20 +523,37 @@ class ChatView:
         self._narration.set_text(_IDLE)
         if not info.get("ok"):
             error = str(info.get("error", ""))
+            code = str(info.get("error_code") or "")
             with self._stream:
-                ui.label(_brief(error)).classes("w-full text-sm text-red-600 whitespace-pre-wrap")
+                ui.label(_brief(error, code=code)).classes("w-full text-sm text-red-600 whitespace-pre-wrap")
             self._log.push(f"ERROR 对话轮次失败: {error}")
-            self._show_diagnosis(diagnose(error, code=str(info.get("error_code") or "")))
+            self._show_diagnosis(diagnose(error, code=code))
             self._autoscroll()
-            self._set_input_enabled(True)
+            self._set_input_enabled(self._accepts_text())
             return
         # 最后一次 LLM 文本通常就是最终回答;一模一样再排一遍是重复,不是强调。
         output = _final_output(info.get("result"))
         if output and output != self._last_assistant:
             self._on_assistant(output)
-        self._set_input_enabled(True)
+        # A stop may have landed while this turn was finishing: then the input stays off.
+        self._set_input_enabled(self._accepts_text())
+
+    def _on_cleanup_wait(self, info: dict) -> None:
+        pending = "、".join(str(item) for item in info.get("pending_work", []))
+        self._narration.set_text(f"正在等待进行中的硬件调用结束（{pending}），之后放开机械臂…")
+
+    def _on_gap(self, payload: dict) -> None:
+        """事件队列溢出丢了旧事件:如实提示,并按引擎此刻的状态重设输入框(可能丢了 chat_ready)。"""
+        self._log.push(f"WARNING 界面事件流有缺口，已丢弃 {int(payload.get('dropped', 0))} 条旧事件。")
+        if self._running:
+            self._set_input_enabled(self._accepts_text())
+
+    def _accepts_text(self) -> bool:
+        engine = self._engine
+        return engine is not None and engine.accepts_text()
 
     def _on_chat_finished(self, info: dict) -> None:
+        self._settle_pending()
         self._finish_ui()
         if info.get("ok"):
             self._set_badge("已停止")
@@ -497,6 +601,9 @@ class ChatView:
         text = (self._input.value or "").strip()
         if engine is None or not text:
             return
+        if engine.viewer is not self:  # another page took the conversation over since the last drain
+            self._lose_view()
+            return
         if not engine.ask(text):
             ui.notify("上一轮还没跑完。", type="warning")
             return
@@ -514,10 +621,12 @@ class ChatView:
         frame = self._step_frames.get(idx)
         if frame:
             self._camera.set_source(frame)
+            self._viewed_step = idx
             self._viewing_past = True
             self._live_btn.set_visibility(True)
 
     def _back_to_live(self) -> None:
+        self._viewed_step = None
         self._viewing_past = False
         self._live_btn.set_visibility(False)
         if self._latest_uri:

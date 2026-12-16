@@ -634,6 +634,19 @@ class TestSafetyRailStringToolArgs:
                 None,
             ),
             ({"z_floor_mm": 50.0}, "goto_xyzr", "not-json{", None),
+            # Cut short: openjiuwen closes the open brackets and runs it, so it is judged repaired.
+            (
+                {"xy_bounds_mm": (0, -300, 500, 300)},
+                "goto_xyzr",
+                '{"x": 600, "y": 0, "z": 200, "r": 0',
+                "out of bounds",
+            ),
+            (
+                {"z_floor_mm": 50.0},
+                "robot_control",
+                '{"action": "goto_xyzr", "params": {"x": 100, "y": 0, "z": 30, "r": 0',
+                "below z_floor",
+            ),
         ],
         ids=[
             "direct-z-low",
@@ -647,6 +660,8 @@ class TestSafetyRailStringToolArgs:
             "robot-control-nested-pose-x-out",
             "nested-pose-safe",
             "malformed",
+            "truncated-x-out",
+            "truncated-robot-control-z-low",
         ],
     )
     async def test_string_args_policy(self, mock_session, rail_kwargs, tool_name, tool_args, error_match):

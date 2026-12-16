@@ -264,6 +264,17 @@ GUI 直接编辑分组字段，不隐式启用 tracing。任务定义中的 `age
 `logging.dir`、`logging.motion_dir` 以及显式的 `modules.tracing.dir` 相对进程当前工作目录解析；不按 YAML 文件位置重定位。
 `workspace` 优先级仍为显式值、`JIUWENSYMBIOSIS_WORKSPACE`、用户 settings、默认目录；Runtime 使用其绑定工作区。
 
+### 工作台对话页
+
+对话页读取所选本体与任务的同一份 YAML，并与「运行」一样优先使用「模型」页的统一模型设置。它只按对话的运行方式覆盖以下字段，安全、恢复、追踪、日志等其余设置沿用 YAML：
+
+- `execution.mode` 固定为 `stepagent`，`execution.stepagent.mode` 固定为 `tool`，系统提示词为对话专用模板；本体具有 `motion.base` 时附上底盘运动约束。不提供进程内代码工具，因为它会绕过按动作名判断的 Rail。
+- `modules.skills.enabled` 固定为 false：任务技能流程以 `home` 开始，对话的一轮不应在未要求时回到 Home。
+- `modules.visual_feedback.enabled` 缺省或为 null 时关闭，不取执行模式默认值；YAML 中写了的值照常校验，非布尔值报错。
+- 单步末端位移上限取 `gui.chat_max_step_mm`（毫米，默认 350，须为不小于 1 的有限数，与配置表单一致），由 `StepReachRail` 执行。
+
+`agent` 配置块按 Runtime 任务的规则检查：必须是映射，不能包含 `workspace`、`model` 等由宿主提供的键。覆盖后的配置在连接硬件前校验。因此，任务本身为 fastagent 且显式开启视觉反馈的 YAML 也能开始对话；`gui.chat_max_step_mm` 无效时直接报错。
+
 ### 随仓配置的本体伺服参数
 
 框架缺省仍为 30 Hz / 6 mm。以下 YAML 在 `execution.fastagent.tracking.servo` 中显式覆盖：

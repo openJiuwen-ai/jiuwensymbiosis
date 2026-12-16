@@ -19,10 +19,11 @@ Why it must stay connected instead of reconnecting per turn:
   "raise it another 5mm" mean something. Destroy the agent and it is all gone.
 
 Threading follows the other workbench engines: one background thread runs the whole
-session, the UI pushes text through ``ask`` and pulls events through ``drain``, and
-only those two queues cross threads. The session holds a Runtime maintenance lease
-for its entire duration, so it owns the hardware from start to stop — the same door
-the task runner uses.
+session, the UI pushes text through ``ask`` and pulls events through ``drain``. Besides
+those two queues the page thread only reads the status flags, sets ``viewer``, and stops
+the session through its cancel token and ``loop.call_soon_threadsafe``. The session
+holds a Runtime maintenance lease for its entire duration, so it owns the hardware from
+start to stop — the same door the task runner uses.
 
 **One way out, and it always gets out.** ``request_stop`` ends the whole
 conversation, not just the current turn: stopping goes through the session-level
@@ -35,12 +36,20 @@ per session means stop = end conversation = release hardware, the same act as
 Each turn's agent loop runs on **one** event loop for the whole session, not one
 ``asyncio.run`` per turn: the agent's internal asyncio primitives bind to the loop
 of their first await, and a fresh loop blows up on turn two with "bound to a
-different event loop".
+different event loop". A turn runs as a task on that loop, so a stop cancels it even
+while it waits on a slow model response, instead of waiting for the next chunk.
+
+Ownership: this is the workbench's one controlled exception to "browser clients submit
+Runtime single tasks" (see the GUI plugin guide). The trusted built-in workbench starts
+it under a Runtime maintenance lease, and the application host (``AppHost``), not a
+page, owns it: a dropped browser connection does not end it; a reopened page attaches
+to it again, and only the page that attached last (``viewer``) shows it. Logs are captured and redacted with the runtime's ``LogCapture``, and the
+release follows the runtime's teardown protocol (``runtime/session_cleanup.py``).
 
 Event tags: ``chat_started`` / ``check`` / ``chat_ready`` / ``turn_started`` /
 ``thinking_delta`` / ``thinking`` / ``answer_delta`` / ``assistant`` /
 ``step_started`` / ``step_finished`` / ``frame`` / ``step_frame`` / ``narration`` /
-``safety_event`` / ``log`` / ``turn_finished`` / ``chat_finished``. The ``*_delta``
+``safety_event`` / ``log`` / ``turn_finished`` / ``cleanup_wait`` / ``chat_finished``. The ``*_delta``
 events are fragments the model is emitting right now; ``thinking`` / ``assistant``
 are the same passage landed whole — process vs. final text.
 """
@@ -49,23 +58,23 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import logging
+import math
 import queue
-import traceback
 import uuid
-from collections import deque
 from dataclasses import asdict
-from threading import Thread
+from threading import Lock, Thread
 from typing import Any
 
-from jiuwensymbiosis.agent import CHAT_PROMPT_TEMPLATE, ModelSpec, RobotAgentConfig, build_robot_agent
+from jiuwensymbiosis.agent import ModelSpec, RobotAgentConfig, build_robot_agent
+from jiuwensymbiosis.agent.builder import body_motion_constraints
 from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled
 from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
 from jiuwensymbiosis.errors import error_code
-from jiuwensymbiosis.rails.step_reach import StepReachRail
+from jiuwensymbiosis.rails.step_reach import DEFAULT_MAX_STEP_MM, RAIL_NAME, StepReachRail
 from jiuwensymbiosis.runtime.events import TaskEventRail
+from jiuwensymbiosis.runtime.log_capture import LogCapture, Sanitizer
 from jiuwensymbiosis.runtime.session_cleanup import settle_deferred, settle_session, with_cleanup_errors
-from jiuwensymbiosis.runtime.worker import Sanitizer
+from jiuwensymbiosis.runtime.worker import runtime_agent_block
 from jiuwensymbiosis.utils.logging import get_logger
 from jiuwensymbiosis_gui.workbench import imaging
 from jiuwensymbiosis_gui.workbench.diagnostics import Diagnosis, diagnose
@@ -80,7 +89,23 @@ from jiuwensymbiosis_gui.workbench.run_engine import execution_config
 
 logger = get_logger(__name__)
 
-__all__ = ["ChatEngine"]
+__all__ = ["CHAT_PROMPT_TEMPLATE", "ChatEngine", "chat_agent_config", "chat_step_limit"]
+
+# The same robot, addressed by an operator in conversation rather than handed one task.
+# Two things must differ from the task prompt, and both follow from what a turn is: a turn
+# is often a question, not a job — "where is the arm" must not move anything — and a turn
+# that does move is a nudge from where the arm already stands, so the task prompt's
+# unconditional "home first" would undo the operator's own setup on every turn. This is
+# prompt guidance; the enforced limits are the rails (SafetyRail, StepReachRail).
+CHAT_PROMPT_TEMPLATE = (
+    "你是 {robot_name} 的操作助手，通过对话接受现场操作员的指令。"
+    "请使用提供的工具完成查询、感知、运动、抓取和释放，从工具描述中读取每个工具的参数和返回值。"
+    "**只问不做的就不要动机械臂**：问位置、问状态、问能不能，用读取类工具查了如实回答即可。"
+    "**要动就从当前位置动**：除非操作员明确要求回初始位、或这一步本身要求，否则不要擅自先回 home。"
+    "要操作的目标由操作员的话决定：自己从话里识别出要检测/操作的目标，作为检测工具的 object_name 参数。"
+    "回答用中文，先说做了什么、读到什么，再给结论；数值带单位。"
+    "做不到、缺条件、或工具报错时直接说明缺什么，不要假装完成。"
+)
 
 # Inbox poll period. Far below human reaction, so a sent sentence is picked up at once.
 _INBOX_POLL_S = 0.05
@@ -90,8 +115,8 @@ _INBOX_POLL_S = 0.05
 # only one disconnect remains. Timing out returns False honestly rather than parking
 # the event loop on it.
 _SHUTDOWN_JOIN_S = 6.0
-# Text-log capture shared with the runtime worker: same bound, same redaction habit.
-_LOG_TAIL_LINES = 400
+# Smallest per-step cap ``gui.chat_max_step_mm`` accepts; the configuration form uses the same floor.
+_MIN_STEP_MM = 1.0
 
 
 class _ChatEmitter:
@@ -188,35 +213,8 @@ class _ChatRail(TaskEventRail):
         """Report the failed step, and surface the conversation's reach-cap rejections as safety facts."""
         await super().on_tool_exception(ctx)
         error = str(getattr(ctx, "exception", "") or "")
-        if "StepReachRail" in error:
-            self.emitter.safety_event({"rail": "StepReachRail", "kind": "reject", "detail": error})
-
-
-class _EventLogHandler(logging.Handler):
-    """Queue ``jiuwensymbiosis`` records for the view and keep a tail for diagnosis."""
-
-    def __init__(self, events: BoundedEventQueue, sanitize: Sanitizer, level: int = logging.INFO) -> None:
-        super().__init__(level)
-        self._events = events
-        self._sanitize = sanitize
-        self._buffer: deque[str] = deque(maxlen=_LOG_TAIL_LINES)
-
-    def emit(self, record: logging.LogRecord) -> None:
-        try:
-            msg = record.getMessage()
-            if record.exc_info:
-                # Carry the traceback: without it a diagnosis only ever sees the message
-                # and failures collapse into bare "KeyError('object')" noise.
-                msg = f"{msg}\n{''.join(traceback.format_exception(*record.exc_info)).rstrip()}"
-            msg = str(self._sanitize(msg))  # configured credentials never reach the page
-            self._buffer.append(f"{record.levelname} {record.name}: {msg}")
-            self._events.put(("log", {"level": record.levelname, "name": record.name, "msg": msg}))
-        except Exception:  # a handler must never re-enter logging (it would recurse)
-            self.handleError(record)
-
-    def log_tail(self) -> str:
-        """Recent records as text, for ``diagnose`` to read precisely."""
-        return "\n".join(self._buffer)
+        if RAIL_NAME in error:
+            self.emitter.safety_event({"rail": RAIL_NAME, "kind": "reject", "detail": error})
 
 
 class ChatEngine:
@@ -228,7 +226,6 @@ class ChatEngine:
         config_data: dict[str, Any],
         *,
         workspace: str,
-        config_source: Any = None,
         model_spec: ModelSpec | None = None,
         admission: MaintenanceOwner | None = None,
         disable_vision: bool = False,
@@ -238,16 +235,16 @@ class ChatEngine:
         self._config_data = copy.deepcopy(config_data)
         self._disable_vision = disable_vision
         self._workspace = workspace
-        self._config_source = config_source
         self._model_spec = copy.deepcopy(model_spec)
         self._admission = admission
-        self._sanitize = self._sanitizer()  # configured credentials never reach the page
+        self._sanitize = self._sanitizer()  # configured credentials are redacted from logs and errors
         self.events: BoundedEventQueue = BoundedEventQueue()
         self._inbox: queue.Queue[str] = queue.Queue()
         self._thread: Thread | None = None
         self._stop = False
-        self._turn_active = False
+        self._turn_active = False  # set when a sentence is accepted, cleared when its turn ends
         self._ready = False
+        self._accept_lock = Lock()  # makes "accepts text" and "a turn is now pending" one step
         # Session-scoped (not per-turn) — see "One way out" in the module docstring.
         self._cancel = CancelToken()
         # One id for the whole conversation: the context pool keys history off it.
@@ -258,10 +255,17 @@ class ChatEngine:
         # Seams for tests: production resolves these from the modules above.
         self._session_factory: Any = None
         self._agent_factory: Any = None
-        # How the session ended. Preflight failures write it on the spot; ``_run``'s
-        # finally is the only place that emits ``chat_finished``, so the view switches
-        # back to "not running" exactly once.
+        # How the session ended. Preflight failures write it on the spot. Once a worker runs,
+        # ``_run``'s finally is the only place that emits ``chat_finished`` (``start`` emits it
+        # only when no worker starts), so the view switches back to "not running" exactly once.
         self._outcome: dict[str, Any] | None = None
+        # The session's event loop and the running turn, so a stop from another thread can
+        # cancel the turn even while it waits on the model.
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._turn_task: asyncio.Task[dict[str, Any]] | None = None
+        self._max_step_mm = DEFAULT_MAX_STEP_MM
+        # The page currently showing this conversation; only it drains the event queue.
+        self.viewer: Any = None
 
     @property
     def body_key(self) -> str:
@@ -283,24 +287,57 @@ class ChatEngine:
             return
         self._stop = False
         self._outcome = None
-        self._thread = Thread(target=self._run, name="jiuwen-gui-chat", daemon=True)
-        self._thread.start()
+        # A restart is a new conversation: its own token (a stopped one stays set), its own
+        # history key, and nothing left over from the last one's inbox.
+        self._cancel = CancelToken()
+        self._conversation_id = f"chat-{uuid.uuid4().hex[:8]}"
+        self._inbox = queue.Queue()
+        thread = Thread(target=self._run, name="jiuwen-gui-chat", daemon=True)
+        try:
+            thread.start()
+        except RuntimeError as exc:  # no thread, no session: report the end instead of hanging "running"
+            self.events.put(("chat_finished", {"ok": False, "error": f"对话线程无法启动: {exc}"}))
+            return
+        self._thread = thread
 
     def ask(self, text: str) -> bool:
         """Send one sentence; refuse when the session is not ready or a turn is still running."""
-        if not text.strip() or not self._ready or self._turn_active or self._stop:
+        if not text.strip():
             return False
-        self._inbox.put(text)
+        with self._accept_lock:
+            if not self.accepts_text():
+                return False
+            self._turn_active = True  # a second sentence before the worker picks this one up waits
+            self._inbox.put(text)
         return True
+
+    def accepts_text(self) -> bool:
+        """Connected, between turns, and not stopping."""
+        return self._ready and not self._turn_active and not self._stop
 
     def stop(self) -> None:
         """Application-host shutdown hook (``AppHost.close``): the same as :meth:`request_stop`."""
         self.request_stop()
 
     def request_stop(self) -> None:
-        """End the whole conversation and release the hardware; the live turn aborts at its next checkpoint."""
+        """End the whole conversation and release the hardware.
+
+        A turn waiting on the model is cancelled at once. A tool call already running finishes
+        its current command; no further tool or model call starts after it.
+        """
         self._stop = True
         self._cancel.set()
+        self._cancel_turn()
+
+    def _cancel_turn(self) -> None:
+        """Cancel the running turn's task from any thread, so a stop never waits for the next model chunk."""
+        loop, task = self._loop, self._turn_task
+        if loop is None or task is None:
+            return
+        try:
+            loop.call_soon_threadsafe(task.cancel)
+        except RuntimeError:  # the loop closed in between: that turn is already over
+            logger.debug("conversation loop already closed; nothing to cancel")
 
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
@@ -348,22 +385,27 @@ class ChatEngine:
     # ------------------------------------------------------------------ worker
     def _run(self) -> None:
         """The whole session: admit → connect → build agent → serve turns → disconnect."""
-        log = get_logger("jiuwensymbiosis")
-        handler = _EventLogHandler(self.events, self._sanitize)
-        log.addHandler(handler)
+        # The framework's records plus this engine's own (its failures log under the GUI namespace).
+        loggers = (get_logger("jiuwensymbiosis"), logger)
+        handler = LogCapture(lambda data: self.events.put(("log", data)), self._sanitize)
+        for log in loggers:
+            log.addHandler(handler)
         session = None
         hardware_error: HardwareCleanupError | None = None
         try:
             self.events.put(("chat_started", {"body": self._body_key, "conversation_id": self._conversation_id}))
+            self._max_step_mm = chat_step_limit(self._config_data)
             agent_cfg = self._build_agent_config()
             # Apply logging before connecting: connect itself logs (sidecar startup, device
             # opens) and those lines are exactly what a failed connection needs.
             handler.setLevel(agent_cfg.logging.level.upper())
             agent_cfg.logging.configure()
+            self._cancel.raise_if_set()  # stopped before the worker ran: take no lease, open nothing
             self._check_begin("connect", "连接本体")
             # Bound before connect: a failed or cancelled connect still leaves the session's own
             # cleanup evidence (and its abandoned connect helper) to the release decision below.
-            session = self._open_session(agent_cfg)
+            session = self._open_session()
+            agent_cfg.prepare_session(session)
             session.connect()
             self._cancel.raise_if_set()  # a stop during connect must not build the agent and go ready
             self._check_ok()
@@ -371,9 +413,11 @@ class ChatEngine:
             if sensor_failure is not None:
                 self._fail_preflight(sensor_failure, handler)
                 return
+            self._cancel.raise_if_set()
             self._serve(session, agent_cfg)
         except RunCancelled:
             logger.info("对话已由用户停止")
+            self._check_end_current("stopped")
         except HardwareCleanupError as exc:
             # Session construction/connect can fail before a usable session exists, so the
             # rollback failure becomes lease evidence rather than a lost traceback.
@@ -404,12 +448,15 @@ class ChatEngine:
                 released, report = self._finish_admission(report)
                 if not released and report.pending_work:
                     # A helper (an abandoned connect, an inference call) is still running: keep the
-                    # lease, wait for it to return, then disconnect and account again.
+                    # lease, say so on the page, wait for it to return, then disconnect and account again.
+                    self.events.put(("cleanup_wait", {"pending_work": list(report.pending_work)}))
                     logger.warning("等待进行中的硬件调用结束后再断开: %s", ", ".join(report.pending_work))
                     report = self._settle(session, errors, deferred=True)
                     released, report = self._finish_admission(report)
             finally:
-                log.removeHandler(handler)
+                for log in loggers:
+                    log.removeHandler(handler)
+                handler.close()
             if hardware_error is not None:
                 self._outcome = {
                     "ok": False,
@@ -436,9 +483,15 @@ class ChatEngine:
         """
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
+        self._loop = loop
         try:
             self._serve_rails(session, agent_cfg)
+            # The chat prompt replaces the builder's, so carry the body's motion constraints over.
+            agent_cfg.execution.stepagent.system_prompt = (agent_cfg.execution.stepagent.system_prompt or "") + (
+                body_motion_constraints(session.describe())
+            )
             agent = self._build_agent(session, agent_cfg)
+            self._cancel.raise_if_set()  # a stop while the agent was built must not open the input
             self._ready = True
             self.events.put(("chat_ready", {"body": self._body_key}))
             while not self._stop:
@@ -449,18 +502,23 @@ class ChatEngine:
                 self._turn(loop, agent, text)
         finally:
             self._ready = False
+            self._loop = None
+            _close_loop(loop)
             asyncio.set_event_loop(None)
-            loop.close()
 
     def _turn(self, loop: asyncio.AbstractEventLoop, agent: Any, text: str) -> None:
         """Run one turn; tool calls, thoughts and prose stream out through the rail."""
-        self._turn_active = True
+        self._turn_active = True  # already set by ``ask``; kept for callers that queue directly
         self.events.put(("turn_started", {"text": text}))
+        task = loop.create_task(self._drive(agent, text))
+        self._turn_task = task
+        if self._stop:  # a stop that landed before the task existed
+            task.cancel()
         try:
-            result = loop.run_until_complete(self._drive(agent, text))
-        except RunCancelled:
+            result = loop.run_until_complete(task)
+        except (RunCancelled, asyncio.CancelledError):
             self.events.put(("turn_finished", {"ok": True, "stopped": True}))
-            raise
+            raise RunCancelled("conversation stopped") from None
         except Exception as exc:
             logger.exception("对话轮次失败")
             self.events.put(
@@ -474,9 +532,20 @@ class ChatEngine:
                 )
             )
         else:
-            self.events.put(("turn_finished", {"ok": True, "result": result}))
+            self.events.put(("turn_finished", self._turn_outcome(result)))
         finally:
-            self._turn_active = False
+            self._turn_task = None
+            with self._accept_lock:
+                self._turn_active = False
+
+    def _turn_outcome(self, result: dict[str, Any]) -> dict[str, Any]:
+        """A finished turn's event. openjiuwen reports a failed turn (endpoint down, rejected key,
+        iteration limit) as an answer with ``result_type == "error"``, so that is a failure here too."""
+        if result.get("result_type") == "error":
+            error = str(result.get("output") or "对话轮次失败")
+            logger.warning("对话轮次失败: %s", error)
+            return {"ok": False, "error": self._sanitize(error), "error_code": result.get("error_code")}
+        return {"ok": True, "result": self._sanitize(result)}
 
     async def _drive(self, agent: Any, text: str) -> dict[str, Any]:
         """Drive one turn, streaming thought fragments out; return that turn's result.
@@ -521,7 +590,7 @@ class ChatEngine:
         return result
 
     # ------------------------------------------------------------------ preflight
-    def _check_sensors(self, session: Any, handler: _EventLogHandler) -> Diagnosis | None:
+    def _check_sensors(self, session: Any, handler: LogCapture) -> Diagnosis | None:
         """A body declaring ``vision.camera`` must produce a frame; push the first one when it does."""
         env = session.env
         caps = getattr(env, "effective_capabilities", None) or getattr(env, "capabilities", None) or frozenset()
@@ -554,12 +623,15 @@ class ChatEngine:
             self._current_check = None
 
     def _check_fail_current(self) -> None:
+        self._check_end_current("fail")
+
+    def _check_end_current(self, status: str) -> None:
         if self._current_check is not None:
             key, label = self._current_check
-            self.events.put(("check", {"key": key, "label": label, "status": "fail"}))
+            self.events.put(("check", {"key": key, "label": label, "status": status}))
             self._current_check = None
 
-    def _fail_preflight(self, diagnosis: Diagnosis | None, handler: _EventLogHandler) -> None:
+    def _fail_preflight(self, diagnosis: Diagnosis | None, handler: LogCapture) -> None:
         """Prepare the "preflight failed" outcome; ``_run``'s finally emits it."""
         diag = diagnosis or Diagnosis(title="运行前检查未通过", cause="")
         self._outcome = {
@@ -572,41 +644,17 @@ class ChatEngine:
 
     # ------------------------------------------------------------------ internals
     def _build_agent_config(self) -> RobotAgentConfig:
-        """Turn the UI selection into an agent config; construction connects nothing.
+        """The conversation's agent config (see :func:`chat_agent_config`); construction connects nothing."""
+        return chat_agent_config(
+            self._config_data, body_key=self._body_key, workspace=self._workspace, model_spec=self._model_spec
+        )
 
-        Conversation mode overrides four settings, all local to this session — the card
-        task path is untouched:
-
-        - ``system_prompt`` becomes ``CHAT_PROMPT_TEMPLATE``. The task prompt's
-          "home before any motion" is wrong in a conversation: when the operator says
-          "raise 10mm" the arm should not first drive back to the origin.
-        - ``mode="tool"``. ``hybrid`` hands the model an in-process Python tool, and one
-          call to it bypasses every action-name-based rail (``StepReachRail`` included).
-          Conversation input is free text; that surface stays closed.
-        - ``execution.mode="stepagent"``: a conversation is per-step LLM orchestration by
-          definition — there is no task to compile into a cached sequence.
-        - ``visual_feedback`` off unless the config enables it explicitly. Not a
-          preference: that rail pushes a camera frame into context after every motion
-          (its own docs say "Requires a VLM"), and a text-only model answers 400. Worse,
-          the frame stays in the session history, so every later turn fails too.
-        """
-        agent_block = dict(self._config_data.get("agent") or {})
-        agent_cfg = RobotAgentConfig.from_dict(agent_block)
-        agent_cfg.model_spec = self._model_spec or ModelSpec(**(self._config_data.get("model") or {}))
-        agent_cfg.workspace = self._workspace
-        agent_cfg.execution.mode = "stepagent"
-        agent_cfg.execution.stepagent.mode = "tool"
-        agent_cfg.execution.stepagent.system_prompt = CHAT_PROMPT_TEMPLATE.format(robot_name=self._body_key)
-        if not _enabled(agent_block, "visual_feedback"):
-            agent_cfg.modules.visual_feedback.enabled = False
-        agent_cfg.validate()
-        return agent_cfg
-
-    def _open_session(self, agent_cfg: RobotAgentConfig) -> Any:
+    def _open_session(self) -> Any:
         """Admit the hardware with its perception sidecars and build the (unconnected) session.
 
         The session runs the agent, so it takes the detector services a task run would
-        (``include_sidecars``) and the connection-time settings the runtime worker applies.
+        (``include_sidecars``); the caller applies the connection-time settings the runtime
+        worker applies once the session is bound for cleanup.
         """
         if self._admission is None:
             raise ValueError("对话需要 Runtime 维护租约")
@@ -615,7 +663,6 @@ class ChatEngine:
         )
         session = (self._session_factory or self._binding.build_session)()
         session.cancel_token = self._cancel
-        agent_cfg.prepare_session(session)
         return session
 
     def _settle(self, session: Any, errors: tuple[str, ...], *, deferred: bool = False) -> CleanupReport:
@@ -646,7 +693,7 @@ class ChatEngine:
         """Install the conversation's rails: step facts/prose plus the reach cap."""
         emitter = _ChatEmitter(self)
         agent_cfg.extra_rails = list(agent_cfg.extra_rails or []) + [
-            StepReachRail(session),
+            StepReachRail(session, max_step_mm=self._max_step_mm),
             _ChatRail(emitter, session, should_stop=lambda: self._stop),
         ]
 
@@ -671,10 +718,82 @@ class ChatEngine:
         return released, report
 
 
-def _enabled(agent_block: dict[str, Any], name: str) -> bool:
-    """Whether ``agent.modules.<name>.enabled`` is explicitly true in the raw config block."""
-    modules = agent_block.get("modules")
-    if not isinstance(modules, dict):
-        return False
-    switch = modules.get(name)
-    return isinstance(switch, dict) and bool(switch.get("enabled"))
+def chat_agent_config(
+    config_data: dict[str, Any], *, body_key: str, workspace: str, model_spec: ModelSpec | None
+) -> RobotAgentConfig:
+    """The agent configuration a conversation runs with; the page's preflight and the engine share it.
+
+    The task YAML is normalized before it is parsed, so every default resolves for what actually
+    runs, never for the task's own execution mode:
+
+    - ``execution.mode`` stepagent in ``tool`` mode with :data:`CHAT_PROMPT_TEMPLATE`. A
+      conversation is per-step LLM work, and ``hybrid``'s in-process code tool would bypass every
+      action-name rail (StepReachRail included).
+    - skills off. Task skill workflows start with ``home``, which a turn must not do unasked.
+    - visual feedback only when the YAML sets it: an absent or null switch is off rather than
+      the stepagent default, because it pushes a frame after every motion and needs a vision
+      model (a text-only endpoint rejects it and every later turn). Any value the YAML does set
+      is validated as usual.
+
+    The agent block is checked like a Runtime task's (``runtime_agent_block``): a mapping without
+    host-owned keys such as ``workspace`` or ``model``.
+    """
+    agent = copy.deepcopy(runtime_agent_block(config_data))
+    execution = _section(agent, "execution", "agent")
+    stepagent = _section(execution, "stepagent", "agent.execution")
+    stepagent.update(mode="tool", system_prompt=CHAT_PROMPT_TEMPLATE.format(robot_name=body_key))
+    execution.update(mode="stepagent", stepagent=stepagent)
+    modules = _section(agent, "modules", "agent")
+    modules["skills"] = {**_section(modules, "skills", "agent.modules"), "enabled": False}
+    feedback = _section(modules, "visual_feedback", "agent.modules")
+    if feedback.get("enabled") is None:
+        feedback["enabled"] = False
+    modules["visual_feedback"] = feedback
+    agent.update(execution=execution, modules=modules)
+    config = RobotAgentConfig.from_dict(agent)
+    config.model_spec = model_spec or ModelSpec(**(config_data.get("model") or {}))
+    config.workspace = workspace
+    config.validate(for_execution=True)
+    return config
+
+
+def chat_step_limit(config_data: dict[str, Any]) -> float:
+    """StepReachRail's cap from ``gui.chat_max_step_mm`` (mm), or its default; a bad value is an error.
+
+    The value is a number of at least 1 mm, the same range the configuration form offers.
+    """
+    gui = config_data.get("gui")
+    value = gui.get("chat_max_step_mm") if isinstance(gui, dict) else None
+    if value is None:
+        return DEFAULT_MAX_STEP_MM
+    message = f"gui.chat_max_step_mm 必须是不小于 {_MIN_STEP_MM:.0f} 的毫米数，当前为 {value!r}"
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(message)
+    try:
+        cap = float(value)
+    except OverflowError:
+        raise ValueError(message) from None
+    if not math.isfinite(cap) or cap < _MIN_STEP_MM:
+        raise ValueError(message)
+    return cap
+
+
+def _close_loop(loop: asyncio.AbstractEventLoop) -> None:
+    """Cancel what the agent left on the session's loop, let it unwind, then close the loop."""
+    pending = [task for task in asyncio.all_tasks(loop) if not task.done()]
+    for task in pending:
+        task.cancel()
+    if pending:
+        loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+    loop.run_until_complete(loop.shutdown_asyncgens())
+    loop.close()
+
+
+def _section(parent: dict[str, Any], key: str, path: str) -> dict[str, Any]:
+    """A copy of one nested config block; absent or null is empty, anything but a mapping is an error."""
+    value = parent.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise TypeError(f"{path}.{key} must be a mapping")
+    return dict(value)

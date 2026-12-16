@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from jiuwensymbiosis.agent.lifecycle import CleanupReport
+from jiuwensymbiosis.runtime.session_cleanup import with_cleanup_errors
 
 __all__ = [
     "BoundedEventQueue",
@@ -162,14 +163,8 @@ def cleanup_report_for(session: Any) -> CleanupReport:
 
 
 def append_cleanup_errors(report: CleanupReport, errors: tuple[str, ...] | list[str]) -> CleanupReport:
-    """Return a copy of ``report`` carrying additional uncertainty evidence."""
-    if not errors:
-        return report
-    return CleanupReport(
-        pending_work=report.pending_work,
-        errors=(*report.errors, *errors),
-        connected=report.connected,
-    )
+    """Return a copy of ``report`` carrying additional uncertainty evidence (the runtime's one rule)."""
+    return with_cleanup_errors(report, errors)
 
 
 def cleanup_report_message(report: CleanupReport) -> str:

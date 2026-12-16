@@ -1,0 +1,58 @@
+# coding: utf-8
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""coerce_tool_args: rails judge the arguments the executor will actually run."""
+
+from __future__ import annotations
+
+import pytest
+
+from jiuwensymbiosis.rails.tool_args import coerce_tool_args
+
+_SAMPLES = [
+    '{"x": 1, "y": 2}',
+    '{"x": 1, "y": 2',
+    '{"action": "goto_xyzr", "params": {"x": 1',
+    '{"pose": {"x": 1, "y": [1, 2',
+    '  {"x": 1  ',
+    '{"label": "a } b", "x": 1',
+    '{"label": "quote \\\\" inside", "x": 1',
+    '{"label": "unterminated',
+    '{"x": 1}}',
+    '{"x": [1}',
+    "not-json{",
+    "[1, 2",
+    "",
+    "   ",
+]
+
+
+@pytest.mark.parametrize("raw", _SAMPLES)
+def test_matches_the_executor_parser(raw):
+    """Drift guard: the rails must read exactly what openjiuwen's executor will run."""
+    ability_manager = pytest.importorskip("openjiuwen.core.single_agent.ability_manager")
+    parse = getattr(ability_manager.AbilityManager, "_parse_tool_arguments_with_repair", None)
+    if parse is None:
+        pytest.skip("this openjiuwen version does not repair tool arguments")
+    try:
+        executed, _repaired = parse(raw)
+    except ValueError:
+        executed = None  # the executor refuses to run it
+    expected = executed if isinstance(executed, dict) else {}
+    assert coerce_tool_args(raw) == expected
+
+
+def test_arguments_cut_short_are_read_with_their_brackets_closed():
+    assert coerce_tool_args('{"action": "goto_xyzr", "params": {"x": 900') == {
+        "action": "goto_xyzr",
+        "params": {"x": 900},
+    }
+
+
+@pytest.mark.parametrize("value", [None, "", "[1, 2]", '"text"', "not-json{", '{"a": "open', 42])
+def test_anything_that_is_not_an_object_becomes_empty(value):
+    assert coerce_tool_args(value) == {}
+
+
+def test_deep_nesting_never_raises():
+    assert coerce_tool_args("[" * 100_000) == {}

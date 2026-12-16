@@ -22,7 +22,7 @@ from nicegui import app, ui
 from jiuwensymbiosis.agent.config import ModelSpec
 from jiuwensymbiosis_gui.workbench import ABOUT_TEXT, APP_NAME, registry
 from jiuwensymbiosis_gui.workbench.app_state import AppState, ConfigLoadError
-from jiuwensymbiosis_gui.workbench.chat_engine import ChatEngine
+from jiuwensymbiosis_gui.workbench.chat_engine import ChatEngine, chat_agent_config, chat_step_limit
 from jiuwensymbiosis_gui.workbench.config_model import ConfigModel
 from jiuwensymbiosis_gui.workbench.maintenance import MaintenanceOwner
 from jiuwensymbiosis_gui.workbench.pages.chat_view import ChatView
@@ -53,6 +53,10 @@ _DROP_JS = (
     " if (!f || !/\\.ya?ml$/i.test(f.name) || f.size > 2000000) return;"
     " emit({name: f.name, text: await f.text()}); }"
 )
+
+
+def _chat_turn_busy(who: str) -> str:
+    return f"「对话」页正在执行一轮指令，请先到那一页点「■ 结束对话」再{who}。"
 
 
 class Layout:
@@ -91,6 +95,7 @@ class Layout:
             self._model_tab = ui.tab("模型")
             self._settings_tab = ui.tab("设置")
 
+        self._on_chat_tab = False  # leaving the chat tab (not any tab change) is what ends a conversation
         with ui.tab_panels(self._tabs, value=self._home_tab, on_change=self._on_nav).classes("w-full grow") as panels:
             with ui.tab_panel(self._home_tab):
                 self._home = HomeView(
@@ -115,6 +120,9 @@ class Layout:
                 )
             with ui.tab_panel(self._chat_tab):
                 self._chat = ChatView(on_start=self._start_chat, on_stop=self._stop_chat)
+                owned = self._state.chat
+                if owned is not None:  # a reload re-attaches to the conversation the host still owns
+                    self._chat.resume(owned)
             with ui.tab_panel(self._tools_tab):
                 self._tools = ToolsView(self._state, on_open_config=self._open_config_field)
             with ui.tab_panel(self._simulation_tab):
@@ -246,9 +254,7 @@ class Layout:
         """
         from jiuwensymbiosis_gui.workbench.app import spawn_replacement
 
-        # 对话平时连着本体,接替进程要重连硬件,先让它让出来。
-        self._chat.release_hardware()
-        # 释放相机/CAN,免得接替进程重连硬件时被占用。
+        # 释放对话、相机与 CAN(``host.close`` 停下它们并报告是否放开),免得接替进程重连硬件时被占用。
         if not self._state.host.close()["closed"]:
             ui.notify("硬件仍在收尾，暂时不能重启。请等待或核对占用记录后重试。", type="warning")
             return
@@ -266,7 +272,6 @@ class Layout:
         """
         from jiuwensymbiosis_gui.workbench.app import clear_instance_marker
 
-        self._chat.release_hardware()
         if not self._state.host.close()["closed"]:
             ui.notify("硬件仍在收尾，暂时不能退出。请等待或核对占用记录后重试。", type="warning")
             return
@@ -290,9 +295,13 @@ class Layout:
         if val != _TOOLS:
             # 离开工具页即请求停掉相机预览,释放 RealSense/CAN,免得正常运行时相机被占用。
             self._tools.release_hardware(wait=False)
-        if val not in (_CHAT, self._chat_tab):
-            # 离开对话页同样放开机械臂:对话只属于它自己的页面,没人看着就不该继续攥着。
-            self._chat.release_hardware(wait=False)
+        left_chat = self._on_chat_tab and val not in (_CHAT, self._chat_tab)
+        self._on_chat_tab = val in (_CHAT, self._chat_tab)
+        engine = self._state.chat
+        if left_chat and engine is not None and self._chat.is_showing(engine):
+            # 离开对话页同样放开机械臂:没人看着的对话不该继续攥着。只有正显示它的那一页离开才算,
+            # 别的页面切标签不会结束另一页上的对话。
+            engine.shutdown(wait=False)
         if val == _HISTORY:
             self._history.set_workspace(self._state.workspace)
         elif val == _CONFIG:
@@ -350,8 +359,6 @@ class Layout:
         self._start_run(self._state.current_task)
 
     def _start_run(self, task_key: str) -> None:
-        if not self._hardware_free_for("运行", "已有任务在运行,请等待其结束或先停止。"):
-            return
         if not self._models.ready:
             ui.notify("正在恢复统一模型设置，请稍后再试。", type="warning")
             return
@@ -366,6 +373,9 @@ class Layout:
             selected_model = self._models.selected(ModelSpec(**(model.data.get("model") or {})))
         except (TypeError, ValueError) as exc:
             ui.notify(str(exc), type="negative")
+            return
+        # 自身条件都满足了才让空闲对话让位:配置有误时不该白白结束对话。
+        if not self._hardware_free_for("运行", "已有任务在运行,请等待其结束或先停止。"):
             return
         # 开始正常运行前,确保工具页已放开相机与机械臂(阻塞等待)。放不开就不开跑:标定的
         # 自动采集阶段中途停不下来,硬上会变成两边同时占相机、同时对机械臂下指令。
@@ -407,8 +417,6 @@ class Layout:
         engine = self._state.engine
         if engine is None:
             return
-        if not self._hardware_free_for("重新执行", "已有任务在运行,请等待其结束或先停止。"):
-            return
         if not self._models.ready:
             ui.notify("正在恢复统一模型设置，请稍后再试。", type="warning")
             return
@@ -418,6 +426,8 @@ class Layout:
             selected_model = self._models.selected(ModelSpec(**(model.data.get("model") or {})))
         except (TypeError, ValueError) as exc:
             ui.notify(str(exc), type="negative")
+            return
+        if not self._hardware_free_for("重新执行", "已有任务在运行,请等待其结束或先停止。"):
             return
         source = self._state.current_config_file or registry.get_body(engine.body_key).config_path()
         fresh = engine.rerun_with(
@@ -447,15 +457,16 @@ class Layout:
 
         闲着的对话直接结束而不是拦人:它只是连着在等下一句话,没有什么"跑完"可等,
         拦下来只会逼人多跑一趟对话页。正在跑一轮就不一样 —— 机械臂可能在动,得由看得见
-        它的人去停。
+        它的人去停。对话归应用宿主所有,所以结束的是宿主手里那一段,与本页是否显示它无关。
         """
-        if not self._state.chat_holding():
+        engine = self._state.chat
+        if engine is None or not engine.is_running():
             return True
-        if self._state.chat_turn_active():
-            ui.notify(f"「对话」页正在执行一轮指令，请先到那一页点「■ 结束对话」再{who}。", type="negative")
+        if engine.is_turn_active():
+            ui.notify(_chat_turn_busy(who), type="negative")
             return False
-        if not self._chat.release_hardware():
-            ui.notify("「对话」页还在放开机械臂，稍候再试。", type="negative")
+        if not engine.shutdown():
+            ui.notify("「对话」还在放开机械臂，稍候再试。", type="negative")
             return False
         ui.notify("已结束对话并放开机械臂。", type="info", timeout=2000)
         return True
@@ -484,8 +495,10 @@ class Layout:
             return
         try:
             model = self._state.config_for(body_key, task_key)
-            model.validate_agent()
             selected_model = self._models.selected(ModelSpec(**(model.data.get("model") or {})))
+            # Check what the conversation will run with, not the task's own mode and defaults.
+            chat_agent_config(model.data, body_key=body_key, workspace=self._state.workspace, model_spec=selected_model)
+            chat_step_limit(model.data)
         except (TypeError, ValueError) as exc:
             ui.notify(str(exc), type="negative")
             return
@@ -504,7 +517,6 @@ class Layout:
             body_key,
             model.data,
             workspace=self._state.workspace,
-            config_source=config_source,
             model_spec=selected_model,
             admission=MaintenanceOwner(
                 self._state.host.runtime(self._state.workspace),
@@ -514,14 +526,17 @@ class Layout:
             ),
             disable_vision=bool(model.get("gui.disable_vision")),
         )
-        self._state.chat = engine
         self._goto(self._chat_tab)
-        # The application host owns it like any tool: quitting stops it and waits for its release.
-        self._state.host.start_tool(engine, lambda: self._chat.attach(engine))
+        # The application host owns it: a page reload re-attaches; quitting stops it and reports its release.
+        try:
+            self._state.host.start_chat(engine, lambda: self._chat.attach(engine))
+        except RuntimeError as exc:  # the application is closing
+            ui.notify(f"无法开始对话：{exc}", type="negative")
 
     def _stop_chat(self) -> None:
-        if self._state.chat is not None:
-            self._state.chat.request_stop()
+        engine = self._state.chat
+        if engine is not None:
+            engine.request_stop()
 
     # ------------------------------------------------------------------ 回到起始位
     def _remember_start_pose(self, joints: list[float]) -> None:
@@ -531,8 +546,17 @@ class Layout:
             self._state.remember_start_pose(engine.body_key, joints, config_source=engine.config_source)
 
     def _confirm_return_to_start(self) -> None:
-        """点「回到起始位」:先把拦不住的情况说清楚,能走再弹确认框。"""
-        if not self._hardware_free_for("回位", "有任务正在运行，请先停止再回位。"):
+        """点「回到起始位」:先把拦不住的情况说清楚,能走再弹确认框。
+
+        这里只判断、不让位:用户可能在确认框里点取消,空闲对话要到确认之后才结束。
+        """
+        engine = self._state.chat
+        if engine is not None and engine.is_running():
+            if engine.is_turn_active():
+                ui.notify(_chat_turn_busy("回位"), type="negative")
+                return
+        elif self._state.is_busy():
+            ui.notify("有任务正在运行，请先停止再回位。", type="warning")
             return
         if self._state.start_pose_joints() is None:
             ui.notify("换过本体或配置文件后，上次的起始姿态就不适用了；重新跑一次即可。", type="warning")
@@ -545,6 +569,9 @@ class Layout:
         joints = self._state.start_pose_joints()
         engine = self._state.engine
         if joints is None or engine is None:
+            return
+        # 确认框开着的这段时间里别处可能开了对话或任务:真正动之前再过一次同一道门。
+        if not self._hardware_free_for("回位", "有任务正在运行，请先停止再回位。"):
             return
         # 与开跑同一道门:回位同样要独占机械臂。
         if not self._tools.release_hardware():

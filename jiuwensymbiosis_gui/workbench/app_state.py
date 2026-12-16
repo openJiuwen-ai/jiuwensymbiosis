@@ -11,13 +11,16 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from jiuwensymbiosis.utils.logging import get_logger
 from jiuwensymbiosis_gui.workbench import local_models, registry
 from jiuwensymbiosis_gui.workbench.app_host import AppHost
 from jiuwensymbiosis_gui.workbench.config_model import ConfigModel
 from jiuwensymbiosis_gui.workbench.run_engine import RunEngine, default_workspace
+
+if TYPE_CHECKING:  # chat_engine builds agents; this module stays light enough for every page
+    from jiuwensymbiosis_gui.workbench.chat_engine import ChatEngine
 
 logger = get_logger(__name__)
 
@@ -44,8 +47,6 @@ class AppState:
         self.current_config_file: str | None = None
         self._engine: RunEngine | None = None
         self._engine_template = None
-        # 当前这段对话的引擎;类型不标注,免得 app_state 依赖 chat_engine。
-        self.chat: Any = None
         # 上次开跑时机械臂所在的关节角,连同它属于哪个 (本体, 配置文件) 一起记。
         # 供运行页「回到起始位」;换本体或换配置即失效——拿 A 配置的姿态喂 B 配置,
         # 关节数与限位都可能对不上。
@@ -102,14 +103,16 @@ class AppState:
         return self.host.is_busy() or (self.engine is not None and self.engine.is_running())
 
     # ------------------------------------------------------------------ 对话
-    # 类型不标注,免得 app_state 依赖 chat_engine(后者要 import 它)。
+    @property
+    def chat(self) -> ChatEngine | None:
+        """这个进程唯一的对话:由应用宿主持有,刷新页面也还在;放开硬件后为 None。"""
+        engine: ChatEngine | None = self.host.chat  # AppHost holds tools untyped
+        return engine
+
     def chat_holding(self) -> bool:
         """是否有一段对话还连着本体。"""
-        return self.chat is not None and self.chat.is_running()
-
-    def chat_turn_active(self) -> bool:
-        """那段对话是否正跑着一轮(机械臂可能正在动)。"""
-        return self.chat is not None and self.chat.is_turn_active()
+        engine = self.chat  # read once: the host drops it as soon as it has let go
+        return engine is not None and engine.is_running()
 
     @property
     def engine(self):

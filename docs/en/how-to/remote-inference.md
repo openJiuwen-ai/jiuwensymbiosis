@@ -149,7 +149,7 @@ before selecting them.
 The workbench's vision settings switch between modes. Remote mode shows its URL and total timeout, with an explicit readiness check button. It does not prompt for local weights. Local mode shows model, device
 and startup settings. The disable-vision switch overrides both new and legacy settings.
 Hardware maintenance and calibration sessions start no detector process, contact no
-inference server.
+inference server. The Chat page's session is the exception: like a task run, it starts the local detector process.
 
 Legacy `api_servers` detector entries remain temporarily supported with a warning.
 Explicit `spawn: false` selects remote mode; other existing detector

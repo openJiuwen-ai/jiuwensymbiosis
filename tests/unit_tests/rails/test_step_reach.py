@@ -16,8 +16,8 @@ import pytest
 from openjiuwen.core.runner.callback.errors import AbortError
 
 from jiuwensymbiosis.errors import SafetyViolationError
-from jiuwensymbiosis.rails.step_reach import DEFAULT_MAX_STEP_MM, StepReachRail
-from tests.helpers import FakeCtx
+from jiuwensymbiosis.rails.step_reach import DEFAULT_MAX_STEP_MM, RAIL_NAME, StepReachRail
+from tests.helpers import FakeCtx, RecordingRailSink
 
 
 class _Api:
@@ -112,6 +112,52 @@ def test_out_of_range_relative_steps_are_rejected_not_waved_through(tool_args):
 def test_an_out_of_range_target_coordinate_is_rejected():
     with pytest.raises(AbortError):
         _call(_rail(), "goto_xyzr", '{"x": ' + _HUGE + ', "y": 0, "z": 0}')
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "tool_args"),
+    [
+        ("goto_xyzr", '{"x": 900, "y": 0, "z": 0'),
+        ("robot_control", '{"action": "goto_xyzr", "params": {"x": 900, "y": 0, "z": 0'),
+        ("move_direction", '{"direction": "x", "distance_mm": 5000'),
+    ],
+    ids=["direct", "robot-control", "relative"],
+)
+def test_arguments_cut_short_are_judged_as_the_executor_repairs_them(tool_name, tool_args):
+    """openjiuwen closes the open brackets and runs the call, so the rail must not read it as "no params"."""
+    with pytest.raises(AbortError):
+        _call(_rail(), tool_name, tool_args)
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "tool_args"),
+    [
+        ("goto_xyzr", '{"x": NaN, "y": 0, "z": 0}'),
+        ("move_direction", '{"direction": "x", "distance_mm": NaN}'),
+    ],
+)
+def test_nan_is_rejected_not_waved_through(tool_name, tool_args):
+    """A tool takes NaN as a float; leaving it unjudged would hand the motion a NaN target."""
+    with pytest.raises(AbortError):
+        _call(_rail(), tool_name, tool_args)
+
+
+def test_a_pose_whose_fields_cannot_be_read_counts_as_unreadable():
+    class _BrokenPose:
+        @property
+        def x(self):
+            raise RuntimeError("stale reading")
+
+    _call(_rail(_BrokenPose()), "goto_xyzr", {"x": 9000.0, "y": 0.0, "z": 0.0})
+
+
+def test_a_rejection_is_reported_to_the_trace():
+    sink = RecordingRailSink()
+    rail = StepReachRail(SimpleNamespace(api=_Api({"x": 0.0, "y": 0.0, "z": 0.0})), trace_sink=sink)
+    with pytest.raises(AbortError):
+        _call(rail, "goto_xyzr", '{"x": 900, "y": 0, "z": 0}')
+    assert [(name, kind, ok) for name, kind, _detail, ok in sink.events] == [(RAIL_NAME, "reject", False)]
+    assert sink.events[0][2]["tool_name"] == "goto_xyzr"
 
 
 def test_a_non_finite_current_pose_counts_as_unreadable():

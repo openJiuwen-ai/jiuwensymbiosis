@@ -149,7 +149,15 @@ class TaskEventRail(AgentRail):
         )
 
     async def after_tool_call(self, ctx: Any) -> None:
-        """Emit a completed step and any associated frame fact."""
+        """Emit a completed step and any associated frame fact.
+
+        openjiuwen fires this hook after every call, including one that raised (after
+        ``on_tool_exception`` already closed the step) and one stopped before it ran. Only a
+        step this rail opened and nobody closed is reported, so a failed step is never
+        overwritten by an empty "success".
+        """
+        if not ctx.extra.get(_OPEN_KEY):
+            return
         name, params = _extract(ctx)
         index, duration = self._close(ctx)
         result = getattr(getattr(ctx, "inputs", None), "tool_result", None)

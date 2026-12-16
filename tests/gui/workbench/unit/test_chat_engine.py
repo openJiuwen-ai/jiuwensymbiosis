@@ -16,11 +16,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from jiuwensymbiosis.agent import CHAT_PROMPT_TEMPLATE
 from jiuwensymbiosis.agent.lifecycle import CleanupReport
 from jiuwensymbiosis.runtime.jobs import Runtime
+from jiuwensymbiosis_gui.workbench import chat_engine as chat_engine_mod
 from jiuwensymbiosis_gui.workbench import registry
-from jiuwensymbiosis_gui.workbench.chat_engine import ChatEngine
+from jiuwensymbiosis_gui.workbench.chat_engine import (
+    CHAT_PROMPT_TEMPLATE,
+    ChatEngine,
+    chat_agent_config,
+    chat_step_limit,
+)
 from jiuwensymbiosis_gui.workbench.maintenance import MaintenanceOwner
 
 
@@ -40,10 +45,11 @@ class _Env:
 
 
 class _Session:
-    """A session double that records connect/disconnect and nothing else."""
+    """A session double that records connect/disconnect; it reports connected until disconnected."""
 
-    def __init__(self, env=None):
+    def __init__(self, env=None, *, describe=None):
         self.env = env or _Env()
+        self._describe = describe or {"name": "piper", "effective_capabilities": [], "base_motion": {}}
         self.api = SimpleNamespace()
         self.cancel_token = None
         self.motion_log_dir = None
@@ -56,8 +62,11 @@ class _Session:
     def disconnect(self):
         self.disconnected = True
 
+    def describe(self):
+        return dict(self._describe)
+
     def cleanup_report(self):
-        return CleanupReport()
+        return CleanupReport(connected=self.connected and not self.disconnected)
 
     def __enter__(self):
         self.connect()
@@ -173,6 +182,8 @@ def test_config_is_forced_into_conversation_shape(tmp_path):
     engine, _session, _agent, _admission = _engine(tmp_path)
     config = engine._build_agent_config()
     assert config.execution.mode == "stepagent"
+    # Task skill workflows start with ``home``; a conversation moves from where the arm stands.
+    assert config.modules.skills.enabled is False
     # A conversation is per-step LLM work; there is no task to compile.
     assert config.execution.stepagent.mode == "tool"
     assert config.execution.stepagent.system_prompt == CHAT_PROMPT_TEMPLATE.format(robot_name="piper")
@@ -255,8 +266,8 @@ def test_a_failed_connect_keeps_the_lease_until_its_helper_returns(tmp_path):
     assert first.pending_work == ("env.connect cleanup",) and not first.released
     assert last.released and len(admission.finished) == 2
     assert session.disconnects == 2  # once per pass, the second after the helper returned
-    finished = [data for kind, data in engine.drain() if kind == "chat_finished"]
-    assert finished and finished[0]["ok"] is False and not finished[0].get("cleanup_blocked")
+    kinds = [kind for kind, _data in engine.drain()]
+    assert "cleanup_wait" in kinds and kinds.index("cleanup_wait") < kinds.index("chat_finished")
 
 
 def test_stopping_during_a_turn_ends_the_session_and_releases(tmp_path):
@@ -282,12 +293,12 @@ class _LoopRecordingAgent(_Agent):
     def __init__(self):
         super().__init__()
         self.gate.set()
-        self.loops: list[int] = []
+        self.loops: list[object] = []
 
     async def stream(self, inputs):
         import asyncio
 
-        self.loops.append(id(asyncio.get_running_loop()))
+        self.loops.append(asyncio.get_running_loop())  # the loop itself: a closed loop's id can be reused
         async for chunk in super().stream(inputs):
             yield chunk
 
@@ -306,7 +317,7 @@ def test_turns_share_one_conversation_and_one_event_loop(tmp_path):
     assert _wait(engine, lambda: not engine.is_running())
 
     assert {call["conversation_id"] for call in agent.calls} == {engine.conversation_id}
-    assert len(set(agent.loops)) == 1
+    assert len(agent.loops) == 2 and agent.loops[1] is agent.loops[0]
 
 
 def test_disabled_vision_is_stripped_and_perception_sidecars_are_requested(tmp_path):
@@ -380,3 +391,284 @@ def test_the_engine_offers_the_application_host_stop_hook(tmp_path):
     engine.stop()  # what AppHost.close calls
     assert _wait(engine, lambda: not engine.is_running())
     assert engine.can_dispose()
+
+
+def test_a_fastagent_task_with_explicit_visual_feedback_is_a_valid_conversation(tmp_path):
+    """Normalized before parsing: the task's fastagent mode cannot reject what the conversation runs."""
+    config = {
+        **_CONFIG,
+        "agent": {"execution": {"mode": "fastagent"}, "modules": {"visual_feedback": {"enabled": True}}},
+    }
+    agent_cfg = chat_agent_config(config, body_key="piper", workspace=str(tmp_path), model_spec=None)
+    assert agent_cfg.execution.mode == "stepagent" and agent_cfg.modules.visual_feedback.enabled is True
+
+
+def test_a_stepagent_task_without_a_visual_feedback_key_keeps_it_off(tmp_path):
+    """stepagent would default it on; a conversation turns it on only when the YAML says so."""
+    config = {**_CONFIG, "agent": {"execution": {"mode": "stepagent"}}}
+    agent_cfg = chat_agent_config(config, body_key="piper", workspace=str(tmp_path), model_spec=None)
+    assert agent_cfg.modules.visual_feedback.enabled is False and agent_cfg.modules.skills.enabled is False
+
+
+def test_the_step_limit_comes_from_the_gui_config():
+    assert chat_step_limit({}) == 350.0
+    assert chat_step_limit({"gui": {"chat_max_step_mm": 120}}) == 120.0
+    assert chat_step_limit({"gui": {"chat_max_step_mm": 1}}) == 1.0  # the configuration form's floor
+    for bad in (0, 0.5, -5, "far", "120", True, float("inf"), float("nan"), 10**400):
+        with pytest.raises(ValueError):
+            chat_step_limit({"gui": {"chat_max_step_mm": bad}})
+
+
+def _ready_engine_capturing_config(tmp_path, *, config=None, session=None):
+    captured = {}
+    engine, session, agent, admission = _engine(tmp_path, config=config, session=session)
+    engine._agent_factory = lambda _session, cfg: (captured.update(cfg=cfg), agent)[1]
+    engine.start()
+    assert _wait(engine, engine.is_ready)
+    engine.request_stop()
+    assert _wait(engine, lambda: not engine.is_running())
+    return captured["cfg"]
+
+
+def test_the_reach_rail_uses_the_configured_cap(tmp_path):
+    from jiuwensymbiosis.rails.step_reach import StepReachRail
+
+    cfg = _ready_engine_capturing_config(tmp_path, config={**_CONFIG, "gui": {"chat_max_step_mm": 120}})
+    rails = [rail for rail in cfg.extra_rails if isinstance(rail, StepReachRail)]
+    assert len(rails) == 1 and rails[0].max_step_mm == 120.0
+
+
+def test_a_mobile_base_keeps_its_motion_constraints_in_the_chat_prompt(tmp_path):
+    """The chat prompt replaces the builder's, which is where a base's constraints were stated."""
+    describe = {"name": "cruzr", "effective_capabilities": ["motion.base"], "base_motion": {"supports_lateral": False}}
+    cfg = _ready_engine_capturing_config(tmp_path, session=_Session(describe=describe))
+    prompt = cfg.execution.stepagent.system_prompt
+    assert prompt.startswith(CHAT_PROMPT_TEMPLATE.format(robot_name="piper"))
+    assert prompt.endswith('Body motion constraints: {"supports_lateral": false}')
+
+
+class _ModelThatNeverAnswers(_Agent):
+    """The model endpoint hangs: the stream awaits forever after its first thought."""
+
+    async def stream(self, inputs):
+        import asyncio
+
+        self.calls.append(dict(inputs))
+        yield SimpleNamespace(type="llm_reasoning", payload={"content": "想"})
+        await asyncio.sleep(3600)
+
+
+def test_stop_cancels_a_turn_waiting_on_the_model(tmp_path):
+    """A stop must not wait for the next chunk: the turn is cancelled and the lease released."""
+    agent = _ModelThatNeverAnswers()
+    engine, session, _agent, admission = _engine(tmp_path, agent=agent)
+    engine.start()
+    assert _wait(engine, engine.is_ready)
+    assert engine.ask("右臂在哪")
+    assert _wait(engine, lambda: len(agent.calls) == 1)
+    engine.request_stop()
+    assert _wait(engine, lambda: not engine.is_running(), timeout=3.0)
+
+    assert ("turn_finished", {"ok": True, "stopped": True}) in engine.drain()
+    assert session.disconnected and admission.finished[-1].released
+
+
+def test_a_restarted_engine_is_not_born_cancelled(tmp_path):
+    engine, _session, _agent, _admission = _engine(tmp_path)
+    engine.start()
+    assert _wait(engine, engine.is_ready)
+    engine.request_stop()
+    assert _wait(engine, lambda: not engine.is_running())
+    engine.start()
+    assert _wait(engine, engine.is_ready)  # a reused stopped token would cancel the connect at once
+    engine.request_stop()
+    assert _wait(engine, lambda: not engine.is_running())
+
+
+def test_a_thread_that_cannot_start_reports_the_end(tmp_path, monkeypatch):
+    class _NoThread:
+        def __init__(self, **_kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(chat_engine_mod, "Thread", _NoThread)
+    engine, _session, _agent, _admission = _engine(tmp_path)
+    engine.start()
+
+    assert not engine.is_running()
+    finished = [data for kind, data in engine.drain() if kind == "chat_finished"]
+    assert finished and finished[0]["ok"] is False
+
+
+class _ErrorAnswerAgent(_Agent):
+    """openjiuwen reports a failed invoke (endpoint down, bad key) as an ``error`` answer."""
+
+    async def stream(self, inputs):
+        self.calls.append(dict(inputs))
+        yield SimpleNamespace(
+            type="answer", payload={"output": "Error code: 401 - invalid key", "result_type": "error"}
+        )
+
+
+def test_an_error_answer_is_a_failed_turn_not_a_reply(tmp_path):
+    engine, _session, _agent, _admission = _engine(tmp_path, agent=_ErrorAnswerAgent())
+    engine.start()
+    assert _wait(engine, engine.is_ready)
+    assert engine.ask("右臂在哪")
+    assert _wait(engine, lambda: not engine.is_turn_active())
+    engine.request_stop()
+    assert _wait(engine, lambda: not engine.is_running())
+
+    finished = [data for kind, data in engine.drain() if kind == "turn_finished"]
+    assert len(finished) == 1 and finished[0]["ok"] is False
+    assert "401" in finished[0]["error"]
+
+
+@pytest.mark.parametrize("switch", ["false", 1, "no"])
+def test_a_visual_feedback_switch_that_is_not_a_bool_is_rejected(tmp_path, switch):
+    """Only an explicit setting enables it, and a malformed one is an error, never "on"."""
+    config = {**_CONFIG, "agent": {"modules": {"visual_feedback": {"enabled": switch}}}}
+    with pytest.raises((TypeError, ValueError)):
+        chat_agent_config(config, body_key="piper", workspace=str(tmp_path), model_spec=None)
+
+
+def test_a_null_visual_feedback_switch_stays_off(tmp_path):
+    config = {
+        **_CONFIG,
+        "agent": {"execution": {"mode": "stepagent"}, "modules": {"visual_feedback": {"enabled": None}}},
+    }
+    agent_cfg = chat_agent_config(config, body_key="piper", workspace=str(tmp_path), model_spec=None)
+    assert agent_cfg.modules.visual_feedback.enabled is False
+
+
+@pytest.mark.parametrize(
+    ("agent", "error"),
+    [
+        ({"workspace": "/elsewhere"}, ValueError),  # host-owned, as for a Runtime task
+        ({"model": {"model_name": "x"}}, ValueError),
+        ([], TypeError),
+        ({"execution": "stepagent"}, TypeError),
+        ({"modules": {"skills": True}}, TypeError),
+    ],
+)
+def test_an_agent_block_a_runtime_task_would_reject_is_rejected(tmp_path, agent, error):
+    with pytest.raises(error):
+        chat_agent_config({**_CONFIG, "agent": agent}, body_key="piper", workspace=str(tmp_path), model_spec=None)
+
+
+class _HeldThread:
+    """A worker thread that runs only when the test says so."""
+
+    started: list["_HeldThread"] = []
+    ident = 1
+
+    def __init__(self, target, name, daemon):
+        self._target = target
+        self._alive = False
+        _HeldThread.started.append(self)
+
+    def start(self):
+        self._alive = True
+
+    def is_alive(self):
+        return self._alive
+
+    def join(self, timeout=None):
+        return None
+
+    def run_now(self):
+        try:
+            self._target()
+        finally:
+            self._alive = False
+
+
+def test_a_stop_before_the_worker_runs_takes_no_lease_and_opens_nothing(tmp_path, monkeypatch):
+    _HeldThread.started.clear()
+    monkeypatch.setattr(chat_engine_mod, "Thread", _HeldThread)
+    engine, session, agent, admission = _engine(tmp_path)
+    engine.start()
+    engine.request_stop()
+    _HeldThread.started[0].run_now()
+
+    assert admission.acquired == 0 and not session.connected
+    assert [kind for kind, _data in engine.drain()][-1] == "chat_finished"
+
+
+class _StopDuringPreflightEnv(_Env):
+    capabilities = frozenset({"motion.cartesian", "vision.camera"})
+
+    def __init__(self):
+        super().__init__(rgb=None)
+        self.engine = None
+
+    def get_observation(self):
+        self.engine.request_stop()  # the operator presses stop while the camera check runs
+        import numpy as np
+
+        return SimpleNamespace(rgb=np.zeros((4, 4, 3), dtype=np.uint8), joints=[0.0])
+
+
+def test_a_stop_during_the_camera_check_builds_no_agent(tmp_path):
+    env = _StopDuringPreflightEnv()
+    engine, session, _agent, admission = _engine(tmp_path, session=_Session(env))
+    env.engine = engine
+    built: list[object] = []
+    engine._agent_factory = lambda _session, _cfg: built.append(_cfg)
+    engine.start()
+    assert _wait(engine, lambda: not engine.is_running())
+
+    kinds = [kind for kind, _data in engine.drain()]
+    assert built == [] and "chat_ready" not in kinds
+    assert session.disconnected and admission.finished[-1].released
+
+
+def test_a_second_sentence_before_the_first_is_picked_up_is_refused(tmp_path):
+    engine, _session, agent, _admission = _engine(tmp_path)
+    engine.start()
+    assert _wait(engine, engine.is_ready)
+    assert engine.ask("往左 5 毫米")
+    assert not engine.ask("再往左 5 毫米")  # one turn at a time, even before the worker wakes
+    agent.gate.set()
+    engine.request_stop()
+    assert _wait(engine, lambda: not engine.is_running())
+
+
+def test_a_restarted_engine_is_a_new_conversation(tmp_path):
+    engine, _session, agent, _admission = _engine(tmp_path)
+    agent.gate.set()
+    engine.start()
+    assert _wait(engine, engine.is_ready)
+    first_id = engine.conversation_id
+    engine.request_stop()
+    assert _wait(engine, lambda: not engine.is_running())
+    engine._inbox.put("上一段对话没来得及处理的话")
+    engine._lease = None  # the fake admission does not clear it; the previous session was released
+
+    engine.start()
+    assert _wait(engine, engine.is_ready)
+    assert _wait(engine, lambda: engine.ask("新的一句"))
+    assert _wait(engine, lambda: len(agent.calls) >= 1)
+    engine.request_stop()
+    assert _wait(engine, lambda: not engine.is_running())
+    assert engine.conversation_id != first_id
+    assert [call["query"] for call in agent.calls] == ["新的一句"]
+
+
+def test_the_engine_s_own_failure_reaches_the_page_log(tmp_path):
+    engine, _session, _agent, _admission = _engine(tmp_path)
+
+    def broken(_session, _cfg):
+        raise RuntimeError("agent build failed")
+
+    engine._agent_factory = broken
+    engine.start()
+    assert _wait(engine, lambda: not engine.is_running())
+
+    events = engine.drain()
+    messages = [data["msg"] for kind, data in events if kind == "log"]
+    assert any(message.startswith("对话会话失败") for message in messages)
+    finished = [data for kind, data in events if kind == "chat_finished"][-1]
+    assert "对话会话失败" in finished["log_tail"]

@@ -278,3 +278,30 @@ def test_summary_is_truncated_only_after_limit():
     summary = summarize_output("x" * 17000)
     assert len(summary) == 16001
     assert summary.endswith("…")
+
+
+async def test_a_failed_step_is_not_overwritten_by_the_after_hook():
+    """openjiuwen fires after_tool_call even after the call raised; the failure must stand."""
+    emitter = _Emitter()
+    rail = TaskEventRail(emitter, _Session(rgb="frame"))
+    ctx = _Ctx(_Inputs("goto_xyzr", {"x": 900}), exception=RuntimeError("rejected"))
+
+    await rail.before_tool_call(ctx)
+    await rail.on_tool_exception(ctx)
+    await rail.after_tool_call(ctx)
+
+    finished = [data for kind, data in emitter.events if kind == "step_finished"]
+    assert [item["ok"] for item in finished] == [False]
+    assert [kind for kind, _data in emitter.events].count("frame") == 0
+
+
+async def test_a_step_stopped_before_it_ran_reports_nothing():
+    emitter = _Emitter()
+    rail = TaskEventRail(emitter, _Session(rgb="frame"), should_stop=lambda: True)
+    ctx = _Ctx(_Inputs("goto_xyzr", {"x": 1}))
+
+    await rail.before_tool_call(ctx)
+    await rail.after_tool_call(ctx)
+
+    assert ctx.forced is not None
+    assert emitter.events == []

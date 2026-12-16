@@ -10,11 +10,13 @@ up on it, so disconnecting first would tear the transport down under that helper
 and report a release that is not true. Both functions therefore wait for the
 cancel token's in-flight work before they disconnect.
 
-``settle_session`` is the bounded first pass: it never blocks a host longer than
-``timeout``; when the wait expires the report carries the pending work and the
-host must keep its reservation. ``settle_deferred`` is the second pass a host runs
-after recording such a blocked report: it waits without bound for the helpers,
-then disconnects again. ``runtime/worker.py`` (single tasks) and the workbench
+``settle_session`` is the bounded first pass: it waits at most ``timeout`` for that
+work, then disconnects whatever is idle (the disconnect itself takes as long as the
+teardown does). A session handed to it must skip teardown for resources whose work is
+still pending, as ``RobotSession`` does; when the wait expired the report carries the
+pending work and the host must keep its reservation. ``settle_deferred`` is the second
+pass a host runs after recording such a blocked report: it waits without bound for the
+helpers, then disconnects again. ``runtime/worker.py`` (single tasks) and the workbench
 conversation engine (one session, many turns) both follow this protocol.
 """
 
