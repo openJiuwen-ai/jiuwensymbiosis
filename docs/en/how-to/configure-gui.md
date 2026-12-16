@@ -7,7 +7,7 @@ edit the configuration, and run it with one click, with an execution view clear 
 
 ![GUI home: six tabs, body selection with capability tags, task cards and run/configure buttons](../../images/gui-home.png)
 
-The tabs across the top switch between **Home / Configuration / Run / Tools / History / Models / Settings**
+The tabs across the top switch between pages such as **Home / Configuration / Run / Chat / Simulation / Tools / History / Models / Settings**
 (the screenshot shows an older six-tab layout). **Home**, shown above, is
 the main entry point: pick the **body** from the dropdown on the left (e.g. *Piper 6-axis arm*), select a **task** card
 in the middle, and act on the current task with "▶ Run / ⚙ Configure" below — one click on Run starts the task.
@@ -33,13 +33,15 @@ in the middle, and act on the current task with "▶ Run / ⚙ Configure" below 
 
 ## 1. Feature overview
 
-The interface has seven pages (switched by the top tabs):
+The main pages (switched by the top tabs):
 
 | Page | Purpose |
 |---|---|
 | **Home** | Pick the body (e.g. *Piper 6-axis arm*) and a task card, then act on the current task with "▶ Run / ⚙ Configure". |
 | **Configuration** | Common fields grouped by category as forms + a "raw YAML" fallback (two-way synchronized). |
 | **Run** | Live monitoring: camera view + a one-line current action + a step-by-step timeline on the right (click a step for the raw tool call/arguments); a bottom drawer holds raw logs, safety events, and error diagnosis. |
+| **Chat** | Hold a conversation with the selected body and configuration: the body stays connected for the whole session, each sentence is one agent turn, and steps and camera frames stream in. The chat-specific prompt guides the model to answer questions without moving and to start motion from where the arm stands; this is prompt guidance, not an enforced guarantee. A `goto_xyzr` / `goto_pose` / `move_direction` step that moves the tip further than the cap (`StepReachRail`, 350 mm by default, configurable as `gui.chat_max_step_mm` under "Configuration → 安全与反馈") is rejected so the model splits it; joint-space motion is outside it. A conversation always uses stepagent tool mode (no in-process code tool) with skills off; visual feedback is on only when the configuration enables it explicitly. See [Agent configuration](../reference/agent-config.md#workbench-chat-page) for the override rules; the Configuration page still shows switches such as visual feedback and skills for the task's own execution mode, and the chat overrides them by those rules. On "■ 结束对话" a turn waiting on the model is cancelled at once, while a hardware command already running finishes first and no further command is sent. Start it with "💬 开始对话" on Home or "▶ 开始对话" on this page. "■ 结束对话", leaving the page, or quitting the application ends it and releases the arm; starting a run, rerun or return-to-start while it is idle makes it yield the hardware first. A dropped or reloaded browser page does not end it; reopening the page re-attaches (earlier messages are not shown again). Only the page that attached last shows it; an earlier page stops accepting input. |
+| **Simulation** | Load a scene and robot in Genesis or MuJoCo, watch the video, move the robot by hand and drive it with the Agent; see the [Simulation Guide](simulaiton-guide.md). |
 | **Tools** | Task-independent operations: perception testing (click-to-reproject), a four-step hand-eye wizard (requires `pip install -e ".[calib]"`), and hardware control for releasing torque, hand-posing the arm, and restoring it (only for drivers implementing `HandGuidingDriver`). |
 | **History** | Lists recorded execution traces and **replays** them in the browser with the built-in self-contained HTML (camera frames included). |
 | **Models** | Select and apply a shared model connection; saved credentials use the system credential store. |

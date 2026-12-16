@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from jiuwensymbiosis.agent.lifecycle import CleanupReport
+from jiuwensymbiosis.runtime.session_cleanup import with_cleanup_errors
 
 __all__ = [
     "BoundedEventQueue",
@@ -79,7 +80,8 @@ class MaintenanceOwner:
     Engines pass the final config snapshot they will execute. Preparation freezes
     environment-derived defaults and adapter-owned resource identities before a
     thread starts. Maintenance bindings omit detector sidecars because these
-    tools connect their camera/robot session directly.
+    tools connect their camera/robot session directly; a conversation session,
+    which runs the agent and its perception, asks for them with ``include_sidecars``.
     """
 
     runtime: Any
@@ -101,8 +103,9 @@ class MaintenanceOwner:
         operation: str,
         *,
         stop=None,
+        include_sidecars: bool = False,
     ) -> tuple[Any, Any]:
-        """Prepare actual execution config and reserve its complete device set."""
+        """Prepare actual execution config and reserve its complete device set (and sidecars when asked)."""
         from jiuwensymbiosis.runtime.bindings import prepare_binding
 
         config_snapshot = dict(config_snapshot)
@@ -114,7 +117,7 @@ class MaintenanceOwner:
             self.config_source,
             config_snapshot=config_snapshot,
             workspace=self.workspace,
-            include_sidecars=False,
+            include_sidecars=include_sidecars,
         )
         lease = self.runtime.acquire_maintenance(binding, operation, stop=stop)
         return binding, lease
@@ -160,14 +163,8 @@ def cleanup_report_for(session: Any) -> CleanupReport:
 
 
 def append_cleanup_errors(report: CleanupReport, errors: tuple[str, ...] | list[str]) -> CleanupReport:
-    """Return a copy of ``report`` carrying additional uncertainty evidence."""
-    if not errors:
-        return report
-    return CleanupReport(
-        pending_work=report.pending_work,
-        errors=(*report.errors, *errors),
-        connected=report.connected,
-    )
+    """Return a copy of ``report`` carrying additional uncertainty evidence (the runtime's one rule)."""
+    return with_cleanup_errors(report, errors)
 
 
 def cleanup_report_message(report: CleanupReport) -> str:

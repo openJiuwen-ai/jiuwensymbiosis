@@ -24,7 +24,7 @@ from jiuwensymbiosis_gui.workbench.registry import TaskDef, get_body
 
 logger = get_logger(__name__)
 
-__all__ = ["RunEngine", "QueueLogHandler", "default_workspace"]
+__all__ = ["RunEngine", "QueueLogHandler", "default_workspace", "execution_config"]
 
 
 def default_workspace() -> str:
@@ -51,6 +51,23 @@ def strip_vision_services(config_data: dict[str, Any]) -> dict[str, Any]:
     if isinstance(low_level, dict):
         low_level.pop("camera_serial", None)
     data.pop("camera_serial", None)  # 兼容极少数把 camera_serial 放平铺顶层的配置
+    return data
+
+
+def execution_config(
+    config_data: dict[str, Any], *, body_key: str, model_spec: ModelSpec | None, disable_vision: bool
+) -> dict[str, Any]:
+    """界面选择落成真正执行用的配置副本:按开关剥视觉服务、核对 adapter、换上统一选定的模型。
+
+    「运行」与「对话」共用,两条路径对同一份配置得到同一个执行快照。
+    """
+    data = strip_vision_services(config_data) if disable_vision else copy.deepcopy(config_data)
+    adapter = get_body(body_key).adapter
+    if data.get("adapter", adapter) != adapter:
+        raise ValueError("配置中的 adapter 与当前选择的本体不一致，请重新选择本体和配置。")
+    data.setdefault("adapter", adapter)
+    if model_spec is not None:
+        data["model"] = asdict(model_spec)
     return data
 
 
@@ -191,17 +208,12 @@ class RunEngine:
             self._return_operation.join(timeout)
 
     def _real_session_config(self):
-        data = self._config.data
-        if self._config.get("gui.disable_vision"):
-            data = strip_vision_services(data)
-        data = copy.deepcopy(data)
-        adapter = get_body(self._body_key).adapter
-        if data.get("adapter", adapter) != adapter:
-            raise ValueError("配置中的 adapter 与当前选择的本体不一致，请重新选择本体和配置。")
-        data.setdefault("adapter", adapter)
-        if self._model_spec is not None:
-            data["model"] = asdict(self._model_spec)
-        return data
+        return execution_config(
+            self._config.data,
+            body_key=self._body_key,
+            model_spec=self._model_spec,
+            disable_vision=bool(self._config.get("gui.disable_vision")),
+        )
 
     def start_return_to(self, joints):
         if self.is_running() or self._job_id is None:

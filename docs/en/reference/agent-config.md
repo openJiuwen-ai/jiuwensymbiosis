@@ -264,6 +264,17 @@ Task defaults and the runtime YAML's agent settings are merged before checking m
 Relative logging, motion-artifact and explicit trace directories are relative to the process working directory, not the YAML location.
 Workspace precedence remains explicit value, `JIUWENSYMBIOSIS_WORKSPACE`, user settings, then default. Runtime uses the binding workspace.
 
+### Workbench Chat page
+
+The Chat page reads the same YAML as the selected body and task and, like Run, prefers the unified model settings from the Models page. It overrides only the fields below for how a conversation runs; safety, recovery, tracing, logging and the other settings come from the YAML:
+
+- `execution.mode` is `stepagent` with `execution.stepagent.mode` set to `tool` and a chat-specific system prompt; bodies with `motion.base` also get their base-motion constraints. The in-process code tool is not offered because it would bypass rails that judge by action name.
+- `modules.skills.enabled` is false: task skill workflows start with `home`, which a conversation turn should not do unasked.
+- `modules.visual_feedback.enabled` is off when absent or null, never from the execution-mode default; a value the YAML does set is validated as usual, so a non-boolean is an error.
+- The per-step tip displacement cap is `gui.chat_max_step_mm` (millimetres, default 350, a finite number of at least 1, as in the configuration form), enforced by `StepReachRail`.
+
+The `agent` block is checked as for a Runtime task: it must be a mapping without host-owned keys such as `workspace` or `model`. The overridden configuration is validated before any hardware connects. A task YAML in fastagent mode with visual feedback explicitly enabled can therefore start a conversation, and an invalid `gui.chat_max_step_mm` is reported up front.
+
 ### Body-specific servo settings in shipped configurations
 
 Framework defaults remain 30 Hz / 6 mm. These YAML files explicitly override `execution.fastagent.tracking.servo`:

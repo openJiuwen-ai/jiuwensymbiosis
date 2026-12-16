@@ -17,6 +17,7 @@ class AppHost:
         self._lock = threading.RLock()
         self._closing = False
         self.current_engine = None
+        self._chat = None
 
     def runtime(self, workspace):
         key = str(Path(workspace).expanduser().resolve())
@@ -44,6 +45,25 @@ class AppHost:
             finally:
                 self._prune_tools()
 
+    def start_chat(self, engine, start=None):
+        """Own the workbench conversation like any tool, and keep it findable from every page.
+
+        A page reload or a dropped browser connection does not end it; quitting does (``close``).
+        """
+        self.start_tool(engine, start)
+        with self._lock:
+            self._chat = engine
+
+    @property
+    def chat(self):
+        """The conversation this process owns, until it has released the hardware; otherwise None."""
+        with self._lock:
+            engine = self._chat
+            if engine is not None and engine.can_dispose():
+                self._chat = None
+                return None
+            return engine
+
     def is_busy(self):
         with self._lock:
             self._prune_tools()
@@ -52,6 +72,23 @@ class AppHost:
                 or bool(self._tools)
                 or any(runtime.get_runtime_state()["busy"] for runtime in self._runtimes.values())
             )
+
+    def busy_besides(self, tool):
+        """Busy for a reason other than ``tool`` itself: another tool, another lease, or closing.
+
+        ``tool`` may expose ``operation_id`` (the Runtime lease it holds); that lease is not counted.
+        """
+        own = getattr(tool, "operation_id", None)
+        with self._lock:
+            self._prune_tools()
+            if self._closing or any(other is not tool for other in self._tools):
+                return True
+            runtimes = list(self._runtimes.values())
+        return any(
+            record.get("operation_id") is None or record.get("operation_id") != own
+            for runtime in runtimes
+            for record in runtime.get_runtime_state()["operations"]
+        )
 
     @property
     def is_closing(self):

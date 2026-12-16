@@ -349,3 +349,14 @@ def test_field_groups_for_config_omits_detector_fields_when_absent():
 def test_detector_fields_declared_in_group_order():
     for spec in DETECTOR_FIELDS:
         assert spec.group in GROUP_ORDER
+
+
+@pytest.mark.parametrize("bad", [0, -5, 0.5, True, "350"])
+def test_validate_flags_a_chat_step_limit_the_chat_would_refuse(bad):
+    """The config page warns as soon as the value is wrong, not only when a chat is started."""
+    cm = ConfigModel.from_dict({"gui": {"chat_max_step_mm": bad}})
+    assert any("chat_max_step_mm" in w for w in cm.validate())
+
+
+def test_validate_accepts_a_sensible_chat_step_limit():
+    assert ConfigModel.from_dict({"gui": {"chat_max_step_mm": 120}}).validate() == []
