@@ -31,7 +31,10 @@ __all__ = ["settle_deferred", "settle_session", "with_cleanup_errors"]
 
 
 def with_cleanup_errors(report: CleanupReport, errors: tuple[str, ...] | list[str]) -> CleanupReport:
-    """Return ``report`` with extra uncertainty evidence (for example an unconfirmed rollback)."""
+    """Return ``report`` with extra uncertainty evidence (for example an unconfirmed rollback).
+
+    With nothing to add, ``report`` itself is returned.
+    """
     if not errors:
         return report
     return CleanupReport(

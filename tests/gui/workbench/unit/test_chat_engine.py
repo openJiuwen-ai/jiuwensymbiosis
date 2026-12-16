@@ -20,12 +20,8 @@ from jiuwensymbiosis.agent.lifecycle import CleanupReport
 from jiuwensymbiosis.runtime.jobs import Runtime
 from jiuwensymbiosis_gui.workbench import chat_engine as chat_engine_mod
 from jiuwensymbiosis_gui.workbench import registry
-from jiuwensymbiosis_gui.workbench.chat_engine import (
-    CHAT_PROMPT_TEMPLATE,
-    ChatEngine,
-    chat_agent_config,
-    chat_step_limit,
-)
+from jiuwensymbiosis_gui.workbench.chat_engine import CHAT_PROMPT_TEMPLATE, ChatEngine, chat_agent_config
+from jiuwensymbiosis_gui.workbench.config_model import chat_step_limit
 from jiuwensymbiosis_gui.workbench.maintenance import MaintenanceOwner
 
 
@@ -672,3 +668,25 @@ def test_the_engine_s_own_failure_reaches_the_page_log(tmp_path):
     assert any(message.startswith("对话会话失败") for message in messages)
     finished = [data for kind, data in events if kind == "chat_finished"][-1]
     assert "对话会话失败" in finished["log_tail"]
+
+
+def test_a_finished_turn_is_announced_only_once_the_engine_accepts_text_again(tmp_path):
+    """The page reopens its input on ``turn_finished`` by asking ``accepts_text``; it must say yes then."""
+    engine, _session, agent, _admission = _engine(tmp_path)
+    agent.gate.set()
+    seen: list[bool] = []
+    put = engine.events.put
+
+    def recording_put(item):
+        if item[0] == "turn_finished":
+            seen.append(engine.accepts_text())
+        put(item)
+
+    engine.events.put = recording_put
+    engine.start()
+    assert _wait(engine, engine.is_ready)
+    assert engine.ask("右臂在哪")
+    assert _wait(engine, lambda: bool(seen))
+    engine.request_stop()
+    assert _wait(engine, lambda: not engine.is_running())
+    assert seen[0] is True

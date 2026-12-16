@@ -175,3 +175,9 @@ def test_an_unexpected_evaluation_error_rejects_instead_of_letting_the_call_run(
     with pytest.raises(AbortError) as caught:
         _call(rail, "goto_xyzr", {"x": 1.0, "y": 0.0, "z": 0.0})
     assert isinstance(caught.value.cause, SafetyViolationError)
+
+
+@pytest.mark.parametrize("cap", [0, -1, float("nan"), float("inf"), True, "350", 10**400])
+def test_a_cap_that_is_not_a_positive_number_is_refused(cap):
+    with pytest.raises(ValueError):
+        StepReachRail(SimpleNamespace(api=_Api({"x": 0.0, "y": 0.0, "z": 0.0})), max_step_mm=cap)

@@ -19,7 +19,7 @@ Design:
   ``after_invoke`` — one disk write per run.
 - Rail events are pushed by the other rails via the :class:`TraceEventSink`
   Protocol (``trace_sink`` constructor arg on SafetyRail / RecoveryRail /
-  VisualFeedbackRail). TraceRail implements it.
+  VisualFeedbackRail / StepReachRail). TraceRail implements it.
 - Log lines are captured by :class:`~jiuwensymbiosis.utils.logging.TraceLogHandler`
   bound to this rail; no business code changes needed.
 
@@ -63,8 +63,8 @@ _MAX_OUTPUT_SUMMARY = 2000  # truncate verbose tool outputs in the trace JSON
 class TraceEventSink(Protocol):
     """Sink that other rails push structured events to.
 
-    The three built-in rails accept an optional ``trace_sink`` and call
-    ``record_rail_event`` at their key points so the trace records *real*
+    SafetyRail, RecoveryRail, VisualFeedbackRail and StepReachRail accept an optional
+    ``trace_sink`` and call ``record_rail_event`` at their key points so the trace records *real*
     outcomes (e.g. did RecoveryRail's home() succeed) instead of the TraceRail
     guessing from exceptions. ``record_rail_event`` attaches to the current
     entry (``entries[-1]``) — correct for rails firing synchronously within a

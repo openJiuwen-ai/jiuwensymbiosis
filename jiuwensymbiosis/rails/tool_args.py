@@ -49,15 +49,19 @@ def coerce_tool_args(value: Any) -> dict[str, Any]:
 
 def _loads_as_executed(text: str) -> Any:
     """Parse like the executor: strict JSON first, then with open brackets closed; ``None`` if neither."""
-    try:
-        return json.loads(text)
-    except (ValueError, RecursionError):
-        pass
+    parsed = _json_or_none(text)
+    if parsed is not None:
+        return parsed
     repaired = _close_open_brackets(text)
     if repaired is None or repaired == text:
         return None
+    return _json_or_none(repaired)
+
+
+def _json_or_none(text: str) -> Any:
+    """``json.loads``, with ``None`` for text that is not JSON (or nests too deeply to parse)."""
     try:
-        return json.loads(repaired)
+        return json.loads(text)
     except (ValueError, RecursionError):
         return None
 

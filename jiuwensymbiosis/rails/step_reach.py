@@ -85,9 +85,15 @@ class StepReachRail(AgentRail):
         injects it when tracing is on, as for ``SafetyRail``.
         """
         super().__init__()
-        cap = float(max_step_mm)
+        message = f"{RAIL_NAME}: max_step_mm must be a positive number, got {max_step_mm!r}"
+        if isinstance(max_step_mm, bool) or not isinstance(max_step_mm, int | float):
+            raise ValueError(message)
+        try:
+            cap = float(max_step_mm)
+        except OverflowError:
+            raise ValueError(message) from None
         if not math.isfinite(cap) or cap <= 0.0:
-            raise ValueError(f"{RAIL_NAME}: max_step_mm must be a positive number, got {max_step_mm!r}")
+            raise ValueError(message)
         self.session = session
         self.max_step_mm = cap
         self.trace_sink = trace_sink
@@ -145,7 +151,9 @@ class StepReachRail(AgentRail):
 
         A failed pose read never blocks motion: not judging a step is the safe
         default, and refusing to move because a read failed would strangle the
-        very turns that most need to work.
+        very turns that most need to work. "Unreadable" covers a getter that raises,
+        a pose whose fields raise or are missing, and a non-finite reading; in each
+        case this rail does not judge the step and the other rails still apply.
         """
         api = getattr(self.session, "api", None)
         getter = getattr(api, "get_pose", None)

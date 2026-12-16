@@ -65,8 +65,9 @@ class Sanitizer:
 class LogCapture(logging.Handler):
     """Capture records for one host: sanitize each, publish it, and keep a bounded text tail.
 
-    ``publish`` receives ``{"level", "name", "msg"}`` after sanitizing. A failing publish never
-    re-enters logging (that would recurse); the host owns what a sink failure means.
+    ``publish`` receives ``{"level", "name", "msg"}`` after sanitizing. A failure while capturing
+    goes to :meth:`logging.Handler.handleError` (a traceback on stderr, the standard handler
+    contract) and never re-enters logging, which would recurse.
     """
 
     def __init__(
@@ -93,8 +94,8 @@ class LogCapture(logging.Handler):
             data = self._sanitize({"level": record.levelname, "name": record.name, "msg": message})
             self.tail.append(f"{data['level']} {data['name']}: {data['msg']}")
             self._publish(data)
-        except Exception:
-            return
+        except Exception:  # reported by the standard handler path, never through logging itself
+            self.handleError(record)
 
     def log_tail(self) -> str:
         """Recent records as text, for failure diagnosis."""

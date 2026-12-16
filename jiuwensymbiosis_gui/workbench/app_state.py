@@ -109,6 +109,11 @@ class AppState:
         engine: ChatEngine | None = self.host.chat  # AppHost holds tools untyped
         return engine
 
+    def busy_besides_chat(self, chat: ChatEngine) -> bool:
+        """有没有对话以外的占用(任务、工具、别的租约)。有就不该让对话白白让位。"""
+        engine = self.engine
+        return self.host.busy_besides(chat) or (engine is not None and engine.is_running())
+
     def chat_holding(self) -> bool:
         """是否有一段对话还连着本体。"""
         engine = self.chat  # read once: the host drops it as soon as it has let go

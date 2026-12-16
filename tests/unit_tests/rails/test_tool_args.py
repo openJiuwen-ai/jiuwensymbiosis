@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+import re
+from importlib import metadata
+
 import pytest
 
 from jiuwensymbiosis.rails.tool_args import coerce_tool_args
@@ -33,6 +36,11 @@ def test_matches_the_executor_parser(raw):
     ability_manager = pytest.importorskip("openjiuwen.core.single_agent.ability_manager")
     parse = getattr(ability_manager.AbilityManager, "_parse_tool_arguments_with_repair", None)
     if parse is None:
+        # Seen on 0.1.15 and 0.1.17. If a newer release renames or drops it, the rails may no longer
+        # read what the executor runs: re-check coerce_tool_args against that release, then update this.
+        release = tuple(int(part) for part in re.findall(r"\d+", metadata.version("openjiuwen"))[:3])
+        if release >= (0, 1, 15):
+            pytest.fail("openjiuwen changed how it parses tool arguments; re-check coerce_tool_args")
         pytest.skip("this openjiuwen version does not repair tool arguments")
     try:
         executed, _repaired = parse(raw)

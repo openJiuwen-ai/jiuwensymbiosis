@@ -43,8 +43,9 @@ Ownership: this is the workbench's one controlled exception to "browser clients 
 Runtime single tasks" (see the GUI plugin guide). The trusted built-in workbench starts
 it under a Runtime maintenance lease, and the application host (``AppHost``), not a
 page, owns it: a dropped browser connection does not end it; a reopened page attaches
-to it again, and only the page that attached last (``viewer``) shows it. Logs are captured and redacted with the runtime's ``LogCapture``, and the
-release follows the runtime's teardown protocol (``runtime/session_cleanup.py``).
+to it again, and only the page that attached last (``viewer``) shows it. Logs are
+captured and redacted with the runtime's ``LogCapture``, and the release follows the
+runtime's teardown protocol (``runtime/session_cleanup.py``).
 
 Event tags: ``chat_started`` / ``check`` / ``chat_ready`` / ``turn_started`` /
 ``thinking_delta`` / ``thinking`` / ``answer_delta`` / ``assistant`` /
@@ -58,7 +59,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import math
 import queue
 import uuid
 from dataclasses import asdict
@@ -77,6 +77,7 @@ from jiuwensymbiosis.runtime.session_cleanup import settle_deferred, settle_sess
 from jiuwensymbiosis.runtime.worker import runtime_agent_block
 from jiuwensymbiosis.utils.logging import get_logger
 from jiuwensymbiosis_gui.workbench import imaging
+from jiuwensymbiosis_gui.workbench.config_model import chat_step_limit
 from jiuwensymbiosis_gui.workbench.diagnostics import Diagnosis, diagnose
 from jiuwensymbiosis_gui.workbench.humanize import friendly_label, narration
 from jiuwensymbiosis_gui.workbench.maintenance import (
@@ -89,7 +90,7 @@ from jiuwensymbiosis_gui.workbench.run_engine import execution_config
 
 logger = get_logger(__name__)
 
-__all__ = ["CHAT_PROMPT_TEMPLATE", "ChatEngine", "chat_agent_config", "chat_step_limit"]
+__all__ = ["CHAT_PROMPT_TEMPLATE", "ChatEngine", "chat_agent_config"]
 
 # The same robot, addressed by an operator in conversation rather than handed one task.
 # Two things must differ from the task prompt, and both follow from what a turn is: a turn
@@ -115,8 +116,6 @@ _INBOX_POLL_S = 0.05
 # only one disconnect remains. Timing out returns False honestly rather than parking
 # the event loop on it.
 _SHUTDOWN_JOIN_S = 6.0
-# Smallest per-step cap ``gui.chat_max_step_mm`` accepts; the configuration form uses the same floor.
-_MIN_STEP_MM = 1.0
 
 
 class _ChatEmitter:
@@ -271,6 +270,11 @@ class ChatEngine:
     def body_key(self) -> str:
         """The body this conversation drives."""
         return self._body_key
+
+    @property
+    def operation_id(self) -> str | None:
+        """The Runtime operation holding this conversation's lease, while it is held."""
+        return getattr(self._lease, "operation_id", None)
 
     @property
     def conversation_id(self) -> str:
@@ -495,48 +499,55 @@ class ChatEngine:
             self._ready = True
             self.events.put(("chat_ready", {"body": self._body_key}))
             while not self._stop:
-                try:
-                    text = self._inbox.get(timeout=_INBOX_POLL_S)
-                except queue.Empty:
-                    continue
-                self._turn(loop, agent, text)
+                text = self._next_sentence()
+                if text is not None:
+                    self._turn(loop, agent, text)
         finally:
             self._ready = False
             self._loop = None
             _close_loop(loop)
             asyncio.set_event_loop(None)
 
+    def _next_sentence(self) -> str | None:
+        """The next sentence from the page, or ``None`` after one poll period without one."""
+        try:
+            return self._inbox.get(timeout=_INBOX_POLL_S)
+        except queue.Empty:
+            return None
+
     def _turn(self, loop: asyncio.AbstractEventLoop, agent: Any, text: str) -> None:
-        """Run one turn; tool calls, thoughts and prose stream out through the rail."""
+        """Run one turn; tool calls, thoughts and prose stream out through the rail.
+
+        ``turn_finished`` is published only after the turn stops counting as active, so a page
+        that reacts to it by asking ``accepts_text`` sees the input open again.
+        """
         self._turn_active = True  # already set by ``ask``; kept for callers that queue directly
         self.events.put(("turn_started", {"text": text}))
         task = loop.create_task(self._drive(agent, text))
         self._turn_task = task
         if self._stop:  # a stop that landed before the task existed
             task.cancel()
+        finished: dict[str, Any] | None = None
         try:
             result = loop.run_until_complete(task)
         except (RunCancelled, asyncio.CancelledError):
-            self.events.put(("turn_finished", {"ok": True, "stopped": True}))
+            finished = {"ok": True, "stopped": True}
             raise RunCancelled("conversation stopped") from None
         except Exception as exc:
             logger.exception("对话轮次失败")
-            self.events.put(
-                (
-                    "turn_finished",
-                    {
-                        "ok": False,
-                        "error": self._sanitize(f"{type(exc).__name__}: {exc}"),
-                        "error_code": error_code(exc),
-                    },
-                )
-            )
+            finished = {
+                "ok": False,
+                "error": self._sanitize(f"{type(exc).__name__}: {exc}"),
+                "error_code": error_code(exc),
+            }
         else:
-            self.events.put(("turn_finished", self._turn_outcome(result)))
+            finished = self._turn_outcome(result)
         finally:
             self._turn_task = None
             with self._accept_lock:
                 self._turn_active = False
+            if finished is not None:
+                self.events.put(("turn_finished", finished))
 
     def _turn_outcome(self, result: dict[str, Any]) -> dict[str, Any]:
         """A finished turn's event. openjiuwen reports a failed turn (endpoint down, rejected key,
@@ -755,27 +766,6 @@ def chat_agent_config(
     config.workspace = workspace
     config.validate(for_execution=True)
     return config
-
-
-def chat_step_limit(config_data: dict[str, Any]) -> float:
-    """StepReachRail's cap from ``gui.chat_max_step_mm`` (mm), or its default; a bad value is an error.
-
-    The value is a number of at least 1 mm, the same range the configuration form offers.
-    """
-    gui = config_data.get("gui")
-    value = gui.get("chat_max_step_mm") if isinstance(gui, dict) else None
-    if value is None:
-        return DEFAULT_MAX_STEP_MM
-    message = f"gui.chat_max_step_mm 必须是不小于 {_MIN_STEP_MM:.0f} 的毫米数，当前为 {value!r}"
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        raise ValueError(message)
-    try:
-        cap = float(value)
-    except OverflowError:
-        raise ValueError(message) from None
-    if not math.isfinite(cap) or cap < _MIN_STEP_MM:
-        raise ValueError(message)
-    return cap
 
 
 def _close_loop(loop: asyncio.AbstractEventLoop) -> None:

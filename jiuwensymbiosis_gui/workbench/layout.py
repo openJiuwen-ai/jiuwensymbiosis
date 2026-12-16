@@ -22,8 +22,8 @@ from nicegui import app, ui
 from jiuwensymbiosis.agent.config import ModelSpec
 from jiuwensymbiosis_gui.workbench import ABOUT_TEXT, APP_NAME, registry
 from jiuwensymbiosis_gui.workbench.app_state import AppState, ConfigLoadError
-from jiuwensymbiosis_gui.workbench.chat_engine import ChatEngine, chat_agent_config, chat_step_limit
-from jiuwensymbiosis_gui.workbench.config_model import ConfigModel
+from jiuwensymbiosis_gui.workbench.chat_engine import ChatEngine, chat_agent_config
+from jiuwensymbiosis_gui.workbench.config_model import ConfigModel, chat_step_limit
 from jiuwensymbiosis_gui.workbench.maintenance import MaintenanceOwner
 from jiuwensymbiosis_gui.workbench.pages.chat_view import ChatView
 from jiuwensymbiosis_gui.workbench.pages.config_view import ConfigView
@@ -440,35 +440,41 @@ class Layout:
         self._run.attach(fresh)
 
     # ------------------------------------------------------------------ 对话
-    def _hardware_free_for(self, who: str, busy_message: str) -> bool:
-        """开跑、重跑、回位共用的一道门:先让空闲对话放开硬件,再判忙;拦下时总给出提示。
+    def _hardware_obtainable(self, who: str, busy_message: str) -> bool:
+        """``who`` 能不能拿到硬件,只判断、不动手;拦下时总给出提示。
 
-        顺序不能反:对话的租约本身就让宿主显示为忙,先判忙会把"空闲对话自动让位"挡在门外。
+        唯一可以让位的是空闲对话:它只是连着在等下一句话,没有什么"跑完"可等,拦下来只会逼人
+        多跑一趟对话页。正在跑一轮就不一样 —— 机械臂可能在动,得由看得见它的人去停。对话以外
+        还有占用时也不让位,否则对话白白结束、操作照样被拒。对话的租约本身让宿主显示为忙,所以
+        这里看的是"对话以外"的占用。
         """
-        if not self._release_chat(who):
-            return False
-        if self._state.is_busy():
+        chat = self._state.chat
+        if chat is not None and chat.is_running():
+            if chat.is_turn_active():
+                ui.notify(_chat_turn_busy(who), type="negative")
+                return False
+            busy = self._state.busy_besides_chat(chat)
+        else:
+            busy = self._state.is_busy()
+        if busy:
             ui.notify(busy_message, type="warning")
             return False
         return True
 
-    def _release_chat(self, who: str) -> bool:
-        """结束对话、放开机械臂,好让 ``who`` 用它。正在跑一轮时不硬来,返回 False。
-
-        闲着的对话直接结束而不是拦人:它只是连着在等下一句话,没有什么"跑完"可等,
-        拦下来只会逼人多跑一趟对话页。正在跑一轮就不一样 —— 机械臂可能在动,得由看得见
-        它的人去停。对话归应用宿主所有,所以结束的是宿主手里那一段,与本页是否显示它无关。
-        """
-        engine = self._state.chat
-        if engine is None or not engine.is_running():
-            return True
-        if engine.is_turn_active():
-            ui.notify(_chat_turn_busy(who), type="negative")
+    def _hardware_free_for(self, who: str, busy_message: str) -> bool:
+        """开跑、重跑、回位共用的一道门:能拿到才让空闲对话放开硬件(对话归应用宿主所有,
+        结束的是宿主手里那一段,与本页是否显示它无关),之后再确认无人占用。"""
+        if not self._hardware_obtainable(who, busy_message):
             return False
-        if not engine.shutdown():
-            ui.notify("「对话」还在放开机械臂，稍候再试。", type="negative")
+        chat = self._state.chat
+        if chat is not None and chat.is_running():
+            if not chat.shutdown():
+                ui.notify("「对话」还在放开机械臂，稍候再试。", type="negative")
+                return False
+            ui.notify("已结束对话并放开机械臂。", type="info", timeout=2000)
+        if self._state.is_busy():
+            ui.notify(busy_message, type="warning")
             return False
-        ui.notify("已结束对话并放开机械臂。", type="info", timeout=2000)
         return True
 
     def _start_chat_from_home(self) -> None:
@@ -513,24 +519,24 @@ class Layout:
             return
         body = registry.get_body(body_key)
         config_source = Path(self._state.current_config_file) if self._state.current_config_file else body.config_path()
-        engine = ChatEngine(
-            body_key,
-            model.data,
-            workspace=self._state.workspace,
-            model_spec=selected_model,
-            admission=MaintenanceOwner(
-                self._state.host.runtime(self._state.workspace),
-                config_source,
-                self._state.workspace,
-                adapter=body.adapter,
-            ),
-            disable_vision=bool(model.get("gui.disable_vision")),
-        )
         self._goto(self._chat_tab)
         # The application host owns it: a page reload re-attaches; quitting stops it and reports its release.
         try:
+            engine = ChatEngine(
+                body_key,
+                model.data,
+                workspace=self._state.workspace,
+                model_spec=selected_model,
+                admission=MaintenanceOwner(
+                    self._state.host.runtime(self._state.workspace),
+                    config_source,
+                    self._state.workspace,
+                    adapter=body.adapter,
+                ),
+                disable_vision=bool(model.get("gui.disable_vision")),
+            )
             self._state.host.start_chat(engine, lambda: self._chat.attach(engine))
-        except RuntimeError as exc:  # the application is closing
+        except RuntimeError as exc:  # the application is closing (its runtime or its host refuses)
             ui.notify(f"无法开始对话：{exc}", type="negative")
 
     def _stop_chat(self) -> None:
@@ -550,13 +556,7 @@ class Layout:
 
         这里只判断、不让位:用户可能在确认框里点取消,空闲对话要到确认之后才结束。
         """
-        engine = self._state.chat
-        if engine is not None and engine.is_running():
-            if engine.is_turn_active():
-                ui.notify(_chat_turn_busy("回位"), type="negative")
-                return
-        elif self._state.is_busy():
-            ui.notify("有任务正在运行，请先停止再回位。", type="warning")
+        if not self._hardware_obtainable("回位", "有任务正在运行，请先停止再回位。"):
             return
         if self._state.start_pose_joints() is None:
             ui.notify("换过本体或配置文件后，上次的起始姿态就不适用了；重新跑一次即可。", type="warning")

@@ -54,7 +54,8 @@ _CHECK_CLASSES = {
 _ENTER_SENDS_JS = "(e) => { if (e.isComposing || e.keyCode === 229) return; e.preventDefault(); emit(); }"
 
 # Model text may carry an image link (for example echoed from a tool result); rendering it
-# would make the browser fetch an arbitrary URL on its own, so only its alt text is kept.
+# would make the browser fetch an arbitrary URL on its own, so the image is replaced by a
+# placeholder (its URL and alt text are dropped).
 _RENDERED_IMAGE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
 _IMAGE_PLACEHOLDER = "[图片未加载]"
 
@@ -231,6 +232,10 @@ class ChatView:
         """
         self._reset()
         if not engine.is_running():
+            self._engine = None
+            self._running = False
+            self._set_input_enabled(False)
+            self._stop_btn.disable()
             self._set_badge("失败")
             self._narration.set_text("上一段对话已结束，但机械臂未确认放开；资源仍被保留，请稍后再试或重启程序")
             return
@@ -246,7 +251,10 @@ class ChatView:
         engine.viewer = self
 
     def _detach(self) -> None:
-        """浏览器断开:本页不再显示这段对话,对话本身由应用宿主继续持有。"""
+        """浏览器断开:本页不再显示这段对话,对话本身由应用宿主继续持有。
+
+        之后若是这一页自己重连回来(而不是别的页面接回),``_drain`` 会把它认领回来。
+        """
         engine = self._engine
         if engine is not None and engine.viewer is self:
             engine.viewer = None
@@ -254,6 +262,18 @@ class ChatView:
     def is_showing(self, engine: Any) -> bool:
         """本页是否正显示 ``engine`` 这段对话(只有它能因离开本页而结束对话)。"""
         return engine is not None and engine.viewer is self and self._engine is engine
+
+    def _still_viewing(self, engine: ChatEngine) -> bool:
+        """本页是否仍显示 ``engine``;被别的页面接回就停用本页并返回 False。
+
+        ``viewer`` 为空说明是本页自己断开时清掉的,而本页又回来了:认领回来,而不是当成被接管。
+        """
+        if engine.viewer is None:
+            engine.viewer = self
+        elif engine.viewer is not self:
+            self._lose_view()
+            return False
+        return True
 
     def _lose_view(self) -> None:
         """另一页接回了这段对话:本页不再显示它,也不再从这里发话或结束它。"""
@@ -297,8 +317,7 @@ class ChatView:
         engine = self._engine
         if engine is None:
             return
-        if engine.viewer is not self:  # another page has taken this conversation over
-            self._lose_view()
+        if not self._still_viewing(engine):
             return
         for tag, payload in engine.drain():
             handler = self._dispatch.get(tag)
@@ -601,8 +620,7 @@ class ChatView:
         text = (self._input.value or "").strip()
         if engine is None or not text:
             return
-        if engine.viewer is not self:  # another page took the conversation over since the last drain
-            self._lose_view()
+        if not self._still_viewing(engine):
             return
         if not engine.ask(text):
             ui.notify("上一轮还没跑完。", type="warning")

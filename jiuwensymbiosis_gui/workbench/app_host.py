@@ -73,6 +73,23 @@ class AppHost:
                 or any(runtime.get_runtime_state()["busy"] for runtime in self._runtimes.values())
             )
 
+    def busy_besides(self, tool):
+        """Busy for a reason other than ``tool`` itself: another tool, another lease, or closing.
+
+        ``tool`` may expose ``operation_id`` (the Runtime lease it holds); that lease is not counted.
+        """
+        own = getattr(tool, "operation_id", None)
+        with self._lock:
+            self._prune_tools()
+            if self._closing or any(other is not tool for other in self._tools):
+                return True
+            runtimes = list(self._runtimes.values())
+        return any(
+            record.get("operation_id") is None or record.get("operation_id") != own
+            for runtime in runtimes
+            for record in runtime.get_runtime_state()["operations"]
+        )
+
     @property
     def is_closing(self):
         return self._closing

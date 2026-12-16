@@ -782,3 +782,74 @@ class TestChatPage:
         view._drain()
 
         assert view._send_btn.enabled  # turn_finished was still applied
+
+    def test_the_same_page_reconnecting_keeps_its_conversation(self, layout):
+        """A drop clears the viewer; when this very page comes back it is not "taken over elsewhere"."""
+        view = layout._chat
+        chat = _HostChat()
+        view.resume(chat)
+        view._detach()  # the browser connection dropped
+        assert chat.viewer is None
+
+        view._drain()  # the page is back and polls again
+        assert chat.viewer is view
+        assert view._send_btn.enabled and view._stop_btn.enabled
+
+        view._input.set_value("再抬高 5 毫米")
+        view._send()
+        assert chat.asked == ["再抬高 5 毫米"]
+
+    def test_a_gap_resyncs_the_input_with_the_engine(self, layout):
+        view = layout._chat
+        chat = _HostChat()
+        view.resume(chat)
+        view._set_input_enabled(False)  # the chat_ready / turn_finished that would reopen it was dropped
+
+        view._on_gap({"dropped": 3})
+
+        assert view._send_btn.enabled
+        assert "3" in "\n".join(line.text for line in view._log.descendants())
+
+    def test_waiting_for_a_hardware_call_is_named_on_the_page(self, layout):
+        view = layout._chat
+        view._on_cleanup_wait({"pending_work": ["detector.infer"]})
+        assert "detector.infer" in view._narration.text
+
+    def test_an_idle_chat_is_not_ended_when_something_else_holds_the_hardware(self, layout):
+        """对话以外还有占用时不让位:否则对话白白结束,运行照样被拒。"""
+        from unittest.mock import Mock
+
+        state = layout._state
+        _select_task(state)
+        chat = state.host._chat = _HostChat()
+        other = Mock()
+        other.can_dispose.return_value = False
+        state.host._tools.append(other)  # e.g. a calibration still winding down
+        layout._tools.release_hardware = lambda **kw: True
+        layout._run.attach = lambda engine: None
+
+        layout._start_run(state.current_task)
+        layout._confirm_return_to_start()
+
+        assert chat.shutdowns == [] and state.engine is None
+        assert not layout._return_dialog.value
+
+    def test_a_closing_application_refuses_a_new_chat_with_a_message(self, layout, monkeypatch):
+        from nicegui import ui
+
+        state = layout._state
+        _select_task(state)
+        layout._tools.release_hardware = lambda **kw: True
+        monkeypatch.setattr(state, "prime_detector_models", lambda *_a: [])
+        notes: list[str] = []
+        monkeypatch.setattr(ui, "notify", lambda message, **_kw: notes.append(str(message)))
+
+        def closing(_workspace):
+            raise RuntimeError("application is closing")
+
+        monkeypatch.setattr(state.host, "runtime", closing)
+
+        layout._start_chat()
+
+        assert any("application is closing" in note for note in notes)
+        assert state.chat is None
