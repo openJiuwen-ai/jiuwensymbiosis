@@ -269,11 +269,12 @@ GUI 直接编辑分组字段，不隐式启用 tracing。任务定义中的 `age
 对话页读取所选本体与任务的同一份 YAML，并与「运行」一样优先使用「模型」页的统一模型设置。它只按对话的运行方式覆盖以下字段，安全、恢复、追踪、日志等其余设置沿用 YAML：
 
 - `execution.mode` 固定为 `stepagent`，`execution.stepagent.mode` 固定为 `tool`，系统提示词为对话专用模板；本体具有 `motion.base` 时附上底盘运动约束。不提供进程内代码工具，因为它会绕过按动作名判断的 Rail。
+- `execution.stepagent.parallel_tool_calls` 固定为 false：builder 对会运动的本体（以及与 tracing 同时开启时）拒绝并行调用，但要到连接硬件之后才检查；对话页也逐步显示步骤。引擎检查它构建出的 agent，若同时执行一次回复里的多个调用，就不开始对话。
 - `modules.skills.enabled` 固定为 false：任务技能流程以 `home` 开始，对话的一轮不应在未要求时回到 Home。
 - `modules.visual_feedback.enabled` 缺省或为 null 时关闭，不取执行模式默认值；YAML 中写了的值照常校验，非布尔值报错。
-- 单步末端位移上限取 `gui.chat_max_step_mm`（毫米，默认 350，须为不小于 1 的有限数，与配置表单一致），由 `StepReachRail` 执行。
+- 单次 `goto_xyzr` / `goto_pose` / `move_direction` 调用的末端位移上限取 `gui.chat_max_step_mm`（毫米，默认 350，须为不小于 1 的有限数，与配置表单一致），由 `StepReachRail` 执行。距离按每次调用单独判断。拒绝一次后，同一轮里之后所有调用让机器人或其所持物体运动的动作（`ActionSpec` 标签含 `motion` / `grasp` / `manipulation`，包括关节运动）都被 `StepReachRail` 拒绝，并要求模型请操作员确认目标；操作员的下一句话开始新的一轮，不再带着这次拒绝。
 
-`agent` 配置块按 Runtime 任务的规则检查：必须是映射，不能包含 `workspace`、`model` 等由宿主提供的键。覆盖后的配置在连接硬件前校验。因此，任务本身为 fastagent 且显式开启视觉反馈的 YAML 也能开始对话；`gui.chat_max_step_mm` 无效时直接报错。
+`agent` 配置块按 Runtime 任务的规则检查：必须是映射，不能包含 `workspace`、`model` 等由宿主提供的键。覆盖后的配置在连接硬件前校验，包括 builder 之后还会再查的模块组合（诊断需要 tracing；并行调用已固定关闭）。因此，任务本身为 fastagent 且显式开启视觉反馈的 YAML 也能开始对话；`gui.chat_max_step_mm` 无效时直接报错。
 
 ### 随仓配置的本体伺服参数
 

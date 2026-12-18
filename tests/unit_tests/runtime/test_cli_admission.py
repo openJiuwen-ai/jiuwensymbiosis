@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -138,6 +139,158 @@ def test_unconfirmed_cleanup_keeps_resources_blocked(tmp_path: Path) -> None:
             manager.acquire(binding.resources)
     finally:
         _clear_blocked(manager)
+
+
+class _ConfiguredBinding(_Binding):
+    """A binding that carries the configuration it was prepared from, as ``BindingSnapshot`` does."""
+
+    def __init__(self, events: list[Any], session: _Session, config: dict[str, Any]) -> None:
+        super().__init__(events, session)
+        self.config = config
+
+    def config_data(self) -> dict[str, Any]:
+        return json.loads(json.dumps(self.config))
+
+
+def test_a_blocked_cli_cleanup_quoting_a_configured_credential_leaves_none_in_the_resource_records(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """A blocked record outlives the command; every Runtime sharing the directory, and the operator, read it."""
+    from jiuwensymbiosis.runtime.__main__ import main
+
+    events: list[Any] = []
+    report = CleanupReport(errors=("driver close failed at https://user:sensitive-key@arm.local",), connected=True)
+    binding = _ConfiguredBinding(events, _Session(events, report), {"env": {"cfg": {"password": "sensitive-key"}}})
+    manager = ResourceManager(tmp_path)
+    monkeypatch.setenv("JIUWENSYMBIOSIS_RUNTIME_DIR", str(manager.directory))
+
+    try:
+        with pytest.raises(ResourceBlockedError) as blocked:
+            with admitted_session(binding, resource_manager=manager, operation="cli-state"):
+                pass
+        capsys.readouterr()
+        assert main(["resources"]) == 0
+        shown = json.dumps(manager.records(), ensure_ascii=False) + capsys.readouterr().out + str(blocked.value)
+    finally:
+        _clear_blocked(manager)
+
+    assert "driver close failed" in shown and "sensitive-key" not in shown
+
+
+def test_a_blocked_calibration_cli_cleanup_quoting_a_configured_credential_leaves_none_in_the_resource_records(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    """The hand-eye calibration CLI redacts with the YAML it loaded the session from, as the other CLIs do."""
+    from scripts.calibrate import hand_eye_calib
+
+    config = tmp_path / "calibration.yaml"
+    config.write_text("detector:\n  api_key: sensitive-key\n", encoding="utf-8")
+    events: list[Any] = []
+    session = _Session(events, CleanupReport(errors=("driver close failed with sensitive-key",), connected=True))
+    session.env = SimpleNamespace(cfg=SimpleNamespace(can_port="can_fixture"))
+    spec = SimpleNamespace(
+        package="jiuwensymbiosis.adapters.fixture",
+        session_factory=SimpleNamespace(resource_keys=lambda cfg: (f"can:{cfg.can_port}",)),
+        make_calibration_device=lambda env: SimpleNamespace(camera_mount="eye_in_hand", env=env),
+    )
+    monkeypatch.setattr(hand_eye_calib, "clear_proxy_env", lambda: None)
+    monkeypatch.setattr(hand_eye_calib, "configure_logging", lambda _debug: None)
+    monkeypatch.setattr(hand_eye_calib, "load_adapter_spec_and_session", lambda _path: (spec, session))
+    monkeypatch.setattr(
+        hand_eye_calib,
+        "workflow_dependencies",
+        lambda _spec, _args, *, live: SimpleNamespace(options=object(), adapter_package=spec.package),
+    )
+    monkeypatch.setattr(hand_eye_calib, "collect_waypoints", lambda *_args, **_kwargs: None)
+    manager = ResourceManager(tmp_path / "resources")
+    argv = ["--collect-poses", str(tmp_path / "poses.npz"), "--config", str(config)]
+
+    try:
+        assert hand_eye_calib.main(argv, resource_manager=manager) == hand_eye_calib.EXIT_ERROR
+        records = manager.records()
+    finally:
+        _clear_blocked(manager)
+
+    assert records[0]["state"] == "blocked"
+    shown = json.dumps(records, ensure_ascii=False) + caplog.text
+    assert "driver close failed" in shown and "sensitive-key" not in shown
+
+
+def _exception_chain(error: BaseException) -> list[BaseException]:
+    """``error`` and every exception reachable through ``__cause__`` and ``__context__``."""
+    chain: list[BaseException] = []
+    pending: list[BaseException | None] = [error]
+    while pending:
+        current = pending.pop()
+        if current is not None and all(current is not seen for seen in chain):
+            chain.append(current)
+            pending += [current.__cause__, current.__context__]
+    return chain
+
+
+@pytest.mark.parametrize("quoted_by", ["the failed release", "the failed task"])
+def test_a_blocked_error_chains_no_configured_credential(tmp_path: Path, quoted_by: str) -> None:
+    """The session's own exception, or its failed release, may quote the configuration: the ``ResourceBlockedError``
+    carries it only as a redacted stand-in, so neither its cause and context chain nor its printed traceback holds the
+    credential, while the reason still shows."""
+    import traceback
+
+    events: list[Any] = []
+
+    class _QuotingSession(_Session):
+        def disconnect(self) -> None:
+            super().disconnect()
+            if quoted_by == "the failed release":
+                raise RuntimeError("release refused at https://user:sensitive-key@arm.local")
+
+    report = CleanupReport(errors=("torque restore failed",), connected=True)
+    binding = _ConfiguredBinding(
+        events, _QuotingSession(events, report), {"env": {"cfg": {"password": "sensitive-key"}}}
+    )
+    manager = ResourceManager(tmp_path)
+
+    try:
+        with pytest.raises(ResourceBlockedError) as blocked:
+            with admitted_session(binding, resource_manager=manager):
+                raise ValueError("task failed at https://user:sensitive-key@arm.local")
+    finally:
+        _clear_blocked(manager)
+
+    chain = _exception_chain(blocked.value)
+    printed = "".join(traceback.format_exception(blocked.value))
+    assert all("sensitive-key" not in f"{type(error).__name__}: {error}" for error in chain)
+    assert "sensitive-key" not in printed
+    assert ("release refused" if quoted_by == "the failed release" else "task failed") in printed
+
+
+def test_a_redaction_that_fails_withholds_the_texts_and_still_finishes_the_lease(tmp_path: Path) -> None:
+    """The binding's configuration cannot be read, so its credentials cannot be redacted: the recorded and raised
+    texts are withheld instead of shown as they are, the lease is still finished (blocked), and the blocked error is
+    still what ends the operation, the task's own failure its cause by type only."""
+    from jiuwensymbiosis.runtime.admission import _WITHHELD
+
+    events: list[Any] = []
+    report = CleanupReport(errors=("driver close failed with sensitive-key",), connected=True)
+
+    class _Unreadable(_Binding):
+        def config_data(self) -> dict[str, Any]:
+            raise OSError("configuration vanished")
+
+    manager = _RecordingManager(tmp_path, events)
+
+    try:
+        with pytest.raises(ResourceBlockedError) as blocked:
+            with admitted_session(_Unreadable(events, _Session(events, report)), resource_manager=manager):
+                raise ValueError("task failed with sensitive-key")
+        records = manager.records()
+    finally:
+        _clear_blocked(manager)
+
+    assert ("finish", CleanupReport(errors=(_WITHHELD,), connected=True)) in events
+    assert records[0]["state"] == "blocked" and records[0]["cleanup"]["errors"] == [_WITHHELD]
+    assert str(blocked.value.__cause__) == f"ValueError: {_WITHHELD}"
+    shown = str(blocked.value) + "".join(str(error) for error in _exception_chain(blocked.value))
+    assert "sensitive-key" not in shown and "configuration vanished" not in shown
 
 
 def test_domain_recovery_failure_blocks_even_when_session_reports_clean(tmp_path: Path) -> None:
@@ -397,6 +550,44 @@ def test_simulated_piper_cli_does_not_admit_physical_resources(monkeypatch) -> N
         == 0
     )
     assert events == ["connect", "disconnect"]
+
+
+@pytest.mark.parametrize("given_by", ["--api-key", "$OPENJIUWEN_API_KEY"])
+def test_the_task_cli_redacts_the_model_key_it_was_given(tmp_path: Path, monkeypatch, given_by: str) -> None:
+    """A model key from the command line or the environment is not in the binding's configuration; a blocked cleanup
+    quoting it still leaves it out of the resource records and the raised error (``jiuwensymbiosis-run`` runs this
+    same script)."""
+    from jiuwensymbiosis.runtime import bindings
+
+    script = Path(__file__).resolve().parents[3] / "examples" / "run_task.py"
+    spec = spec_from_file_location("_run_task_redaction_test", script)
+    assert spec is not None and spec.loader is not None
+    run_task = module_from_spec(spec)
+    spec.loader.exec_module(run_task)
+    events: list[Any] = []
+    report = CleanupReport(errors=("driver close failed with sk-cli-only-key",), connected=True)
+    binding = _ConfiguredBinding(events, _Session(events, report), {"adapter": "piper"})
+    agent = {"execution": {"mode": "stepagent"}, "logging": {"motion_dir": str(tmp_path / "motion")}}
+    monkeypatch.setattr(run_task, "_load_yaml", lambda _path: {"adapter": "piper", "agent": agent})
+    monkeypatch.setattr(bindings, "prepare_binding", lambda *_args, **_kwargs: binding)
+    monkeypatch.setattr(run_task, "run_robot_task", lambda *_args, **_kwargs: {"ok": True})
+    argv = ["--config", "configs/piper/piper.yaml", "--query", "test"]
+    monkeypatch.delenv("OPENJIUWEN_API_KEY", raising=False)
+    if given_by == "--api-key":
+        argv += ["--api-key", "sk-cli-only-key"]
+    else:
+        monkeypatch.setenv("OPENJIUWEN_API_KEY", "sk-cli-only-key")
+    manager = ResourceManager(tmp_path / "resources")
+
+    try:
+        with pytest.raises(ResourceBlockedError) as blocked:
+            run_task.main(argv, resource_manager=manager)
+        records = manager.records()
+    finally:
+        _clear_blocked(manager)
+
+    shown = json.dumps(records, ensure_ascii=False) + str(blocked.value)
+    assert "driver close failed" in shown and "sk-cli-only-key" not in shown
 
 
 @pytest.mark.parametrize("explicit", [False, True])

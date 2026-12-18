@@ -108,11 +108,13 @@ finally:
 
 重跑或编辑后执行时，应将配置快照和它当前的来源路径一起交给 `prepare_binding()`，不要沿用另一份配置的来源目录。设备相关环境变量在有效配置构建时捕获，驱动和子进程也必须使用捕获值；例如 Cruzr 的 `ros_domain_id` 未显式配置时取当时的 `ROS_DOMAIN_ID`（默认 0）。
 
-`request_id` 用于网络重试去重，同一 ID 携带不同内容会冲突。处理准入错误时要区分 `ResourceBusyError`（资源目前正在使用）和 `ResourceBlockedError`（上次收尾未确认）；blocked 状态需要检查并确认真实清理，不能删除占用记录来强行继续。取消是协作式停止，收到取消请求后仍需等待清理结果。
+`request_id` 用于网络重试去重，同一 ID 携带不同内容会冲突。处理准入错误时要区分 `ResourceBusyError`（资源目前正在使用）和 `ResourceBlockedError`（上次收尾未确认），捕获这两个基类就够了；它们的子类 `ProcessSlotBusyError` / `ProcessSlotBlockedError` 进一步说明占用者是本程序的另一个操作（占着本进程唯一的硬件槽，或它的收尾未确认，不论经由哪个 Runtime），而不是别的程序。这四个异常都由 `jiuwensymbiosis.runtime` 导出，供插件捕获；blocked 状态需要检查并确认真实清理，不能删除占用记录来强行继续。取消是协作式停止，收到取消请求后仍需等待清理结果。
 
 任务终态和 `run_finished` 表示执行结果；资源可复用以任务快照的 `cleanup.released=true` 为准。Runtime 在释放前完成产物登记、结果保存和任务日志 handler 移除。启动取消且清理已确认可正常释放；无法确认子进程退出或力矩恢复时保持 blocked，并保留具体原因和人工处理指引。
 
 事件读取使用 `read_events(job_id, after_seq, limit)`，通过 `next_seq` 续读。每个 job 最多保留最近 10,000 条事件；`gap=true` 表示游标之前的事件已过期，应重新读取当前 job snapshot。Runtime 还提供 `latest_frame()` 和 `read_artifact()` 读取不透明预览/trace 引用：每个 job 至多存 128 个 step frame，每个 artifact 读取上限为 32 MiB。前端应按需读取，并限制自己持有的预览缓存。
+
+事件、日志和结果中的文本都已脱敏，Runtime 任务和工作台维护租约写进资源占用记录的收尾证据（`get_runtime_state()`、`python -m jiuwensymbiosis.runtime resources`）同样已脱敏：名为凭据的字段（`api_key`、`token` 等）整个隐去，这些字段在配置里的取值出现在文本中时替换为标记，不论长短，去掉首尾空白后的取值和 Python `repr()` 转义后的写法（反斜杠、控制字符、引号）同样替换。标记通常为 `[redacted]`；标记本身绝不含任何已配置的凭据，含有时 `Sanitizer` 依次改用 `<redacted>`、`[REDACTED]`，再不行就用凭据里都不出现的字符组成（`Sanitizer.marker`）。脱敏的对象是每个字符串值，以及 null、布尔值、整数和有限浮点数以外的其他值的 `repr()` 文本；映射的键原样保留（只有名为凭据的键整个隐去它的值），所以不要把凭据写进键里。被脱敏的文本中，凭据都会被替换，凭据在正文里相互重叠时也是如此（重叠的几处合起来覆盖的那一段替换为一个标记）；只有凭据本身含有标记里的字符时，标记边上的正文与标记拼在一起才可能又写出它。只有表示“未设置”的占位值（空串或空白，或 `ModelSpec` 默认的 `EMPTY`，不区分大小写）不在正文里替换。单条文本超过 16000 字符时先脱敏、再只截一次，保留前 16000 字符并以截断标记结尾，截断标记通常为 `…[truncated]`，按同一规则选取（`Sanitizer.truncated`）；前端据此判断内容不完整，不要把它当成原文的一部分。步骤输出摘要（`summarize_output`）按同样方式截断。官方 CLI 经自己的准入（`admitted_session`：`jiuwensymbiosis-run`、`jiuwensymbiosis-state`、`jiuwensymbiosis-calibrate-hand-eye`）写入的记录（`resources` 同样会列出它们）按准入时 binding 的配置以同样方式脱敏（手眼标定 CLI 用它建会话所读的那份 YAML），`jiuwensymbiosis-run` 还加上它实际使用的模型设置（包括 `--api-key` 或 `$OPENJIUWEN_API_KEY` 给出的 key）。无法脱敏的文本不写出原文；收尾未确认时抛出的 `ResourceBlockedError` 只以脱敏后的替身携带会话自己的异常。
 
 读取上限不保证 UI 延迟。展示侧自行负责帧解码与编码；现有工作台暂在 UI 轮询中同步处理，如实测卡顿再移到展示侧线程池，不阻塞核心动作线程。
 
@@ -121,8 +123,8 @@ finally:
 **内置工作台的对话是唯一的受控例外。** 它的「对话」页在多条指令之间保持同一个会话连接，而不是逐条提交单次任务。这只限于可信的内置工作台，不属于插件接口：
 
 - 对话由应用宿主（`AppHost`）而不是页面持有，使用名为 `chat_session` 的 Runtime 维护租约，并像任务运行一样带上检测服务 sidecar。浏览器拿不到租约、回调或维护句柄；页面只发送语句、读取对话事件。
-- 浏览器断开既不结束对话，也不释放硬件；重新打开的页面会接回它。同一时刻只有一个页面显示它：最后接回的页面接管，之前的页面停止接受输入。点「■ 结束对话」、显示它的页面离开「对话」页、在对话空闲时开始运行/重新执行/回到起始位，或退出程序（`AppHost.close` 停止它，并报告它是否已释放硬件）时结束。
-- 它复用 Runtime 的日志捕获与脱敏（`runtime/log_capture.py`）、收尾协议（`runtime/session_cleanup.py`）和 agent 配置块规则（`runtime_agent_block`）；它的每一轮不是 Runtime job。
+- 浏览器断开既不结束对话，也不释放硬件；重新打开的页面会接回它。同一时刻只有一个页面显示它：最后接回的页面接管，之前的页面保留已显示的内容，但不再接收、显示新的事件，也不再接受输入。任何已打开页面的「对话」页上的「■ 结束对话」都结束宿主持有的这段对话，无论该页是否显示它。点「■ 结束对话」、显示它的页面离开「对话」页、在对话空闲时开始运行/重新执行/回到起始位或「工具」页的工具（感知测试、手眼标定、硬件控制），或退出程序（`AppHost.close` 停止它，并报告它是否已释放硬件）时结束。某一轮意外失败时（agent 自己给出的错误答复只算这一轮失败，不在此列）它也像点「■ 结束对话」一样结束：agent 可能还在执行这一轮的一部分，而没有公开接口能指出是哪一部分，所以对话的事件循环上的任务全部取消、机械臂释放，页面说明原因。对话的 agent 逐个执行模型同一次回复里的工具调用（`parallel_tool_calls` 关闭）：停止与单次运动上限在每个调用执行前判断，只有后面的调用等着当前这个时，才拦得住同一回复中后面的运动。引擎在开放输入之前检查它构建出的 agent，若同时执行这些调用，就放开已占用的一切。对话正在执行一轮或正在结束、或者本程序里的其他操作占着硬件时，这些操作被拒绝，对话保持原样；这项操作自身的准备失败（配置或引擎、「工具」页放不开、起始姿态已不属于这次运行）时同样在对话让位之前拒绝。这道门只看本进程里的占用者，以本进程的 Runtime 实际持有的租约为准，不看占用记录里写的 pid（pid 会被复用，容器里的程序可能都是 PID 1）；别的程序（命令行、另一个工作台）占着同一设备时，由 Runtime 按设备的准入拒绝，页面提示写明是哪台设备；过门之后、准入之前本程序别的操作抢先占用时，提示说明是本程序的另一个操作。因为门只算本进程，空闲的对话会先让位；之后若别的程序占着这次操作需要的另一台设备，准入仍会拒绝，而对话已经结束。
+- 它复用 Runtime 的日志捕获与脱敏（`runtime/log_capture.py`；页面显示的步骤、答话、安全事件和错误同样脱敏，相机画面除外；模型文本和操作员的话不截短，日志记录沿用 Runtime 对单条文本的上限，步骤输出是 Runtime 的摘要；流式答话片段按累积文本脱敏，密钥跨片段时连开头也不会显示；凭据取值不论长短都在正文里替换为 `Sanitizer` 的标记（包括去掉首尾空白后的取值，以及 Python `repr()` 转义后的写法），只有占位值（如 `ModelSpec` 默认的 `EMPTY`）除外，名为凭据的字段整个隐去；步骤输出先脱敏、再只截一次，以截断标记结尾）、收尾协议（`runtime/session_cleanup.py`）和 agent 配置块规则（`runtime_agent_block`）；它的每一轮不是 Runtime job。`jiuwensymbiosis.runtime` 导出的这些名字（`TaskEventRail`、`LogCapture`、`Sanitizer`、`settle_session`、`settle_deferred`、`with_cleanup_errors`、`runtime_agent_block`）只供这类受信的进程内宿主使用（本工作台的对话和维护工具），可能随 worker 变化，不属于插件接口，插件不应导入。`jiuwensymbiosis.agent.abstractions` 为对话导出的三个宿主函数也是如此：对话只经它们读 rail 上下文、检查自己构建出的 agent，不直接接触 openjiuwen。它们是 `force_finish_requested`（钩子是否要求 agent 结束）、`write_stream_chunk`（往本次调用的 stream 写一块）和 `tool_calls_run_one_at_a_time`（agent 是否逐个执行同一次回复里的工具调用），只供受信的进程内宿主复用，不属于插件接口。
 
 这一例外的代价：每一轮和事件都不进 job store，没有持久记录，也不能按游标回看；重新打开的页面看不到之前的消息。Runtime 提供多轮会话任务（一次准入、多次提交、事件持久化）后，对话页迁回 Runtime。插件不能使用这一例外，仍按上文提交 Runtime 单次任务。
 

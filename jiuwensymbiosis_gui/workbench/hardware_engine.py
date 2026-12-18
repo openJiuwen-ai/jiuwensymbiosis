@@ -32,13 +32,15 @@ from threading import Thread
 from typing import Any
 
 from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
+from jiuwensymbiosis.runtime import with_cleanup_errors
 from jiuwensymbiosis.utils.logging import get_logger
+from jiuwensymbiosis_gui.workbench import operations
 from jiuwensymbiosis_gui.workbench.maintenance import (
     BoundedEventQueue,
     MaintenanceOwner,
-    append_cleanup_errors,
     cleanup_report_for,
     cleanup_report_message,
+    failure_reason,
     finish_admission,
 )
 from jiuwensymbiosis_gui.workbench.run_engine import QueueLogHandler
@@ -153,6 +155,14 @@ class HardwareEngine:
         self._active_session: Any = None
 
     # ------------------------------------------------------------------ 控制
+    def prepare(self) -> None:
+        """Freeze the binding the session connects with, touching no hardware (once); raises why it cannot.
+
+        The page prepares before it claims the hardware, so a configuration that cannot run ends nothing.
+        """
+        if self._admission is not None and self._binding is None:
+            self._binding = self._admission.prepare(self._setup.config_data)
+
     def start(self) -> None:
         """起线程:连接 → 报告示教方式 → 等确认 → 松力矩。幂等。"""
         if self.is_running():
@@ -165,13 +175,11 @@ class HardwareEngine:
         self._active_session = None
         if self._admission is not None:
             try:
-                self._binding, self._lease = self._admission.acquire(
-                    self._setup.config_data, "hardware_guiding", stop=self.stop
-                )
+                self.prepare()
+                self._lease = self._admission.admit(self._binding, operations.HARDWARE_GUIDING, stop=self.stop)
             except Exception as exc:
-                self._binding = None
                 self._lease = None
-                self._emit("error", {"reason": f"{type(exc).__name__}: {exc}", "fatal": False})
+                self._emit("error", {"reason": failure_reason(exc), "fatal": False})
                 return
         self._thread = Thread(target=self._run, name="jiuwen-gui-hardware", daemon=True)
         try:
@@ -260,9 +268,9 @@ class HardwareEngine:
             self._guiding = False
             report = cleanup_report_for(self._active_session)
             if recovery_error is not None:
-                report = append_cleanup_errors(report, [f"torque recovery state is unknown: {recovery_error}"])
+                report = with_cleanup_errors(report, [f"torque recovery state is unknown: {recovery_error}"])
             if hardware_cleanup_error is not None:
-                report = append_cleanup_errors(report, [f"hardware cleanup unconfirmed: {hardware_cleanup_error}"])
+                report = with_cleanup_errors(report, [f"hardware cleanup unconfirmed: {hardware_cleanup_error}"])
             released, report = finish_admission(self._admission, self._lease, report)
             if released:
                 self._lease = None
@@ -383,8 +391,8 @@ def _read_observation(env: Any) -> tuple[list[float] | None, dict[str, float] | 
     named = extra.get("joint_positions") if isinstance(extra, dict) else None
     if isinstance(named, dict):
         names = [str(name) for name in named]
-        joints = [float(value) for value in named.values()]
-        return (joints or None), getattr(obs, "pose", None), names
+        values = [float(value) for value in named.values()]
+        return (values or None), getattr(obs, "pose", None), names
     joints = list(obs.joints) if getattr(obs, "joints", None) is not None else None
     return joints, getattr(obs, "pose", None), None
 

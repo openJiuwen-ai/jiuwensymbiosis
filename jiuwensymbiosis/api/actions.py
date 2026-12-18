@@ -46,6 +46,7 @@ from functools import wraps
 from typing import Any
 
 from jiuwensymbiosis.api.decorators import (
+    MOVING_TAGS,
     ActionSpec,
     ToolMeta,
     UnknownCapability,
@@ -72,10 +73,18 @@ from jiuwensymbiosis.contracts import (
     TargetLocationResult,
 )
 
-# ``ActionSpec`` / ``UnknownCapability`` are defined next to ``ToolMeta`` (api/decorators.py)
+# ``ActionSpec`` / ``UnknownCapability`` / ``MOVING_TAGS`` are defined next to ``ToolMeta`` (api/decorators.py)
 # so the contract type and the carrier that holds one live together; this module is the
 # vocabulary built out of them. Re-exported because that is where every reader looks.
-__all__ = ["ACTIONS", "ActionSpec", "ContractViolation", "UnknownCapability", "implements", "planner_vocabulary"]
+__all__ = [
+    "ACTIONS",
+    "MOVING_TAGS",
+    "ActionSpec",
+    "ContractViolation",
+    "UnknownCapability",
+    "implements",
+    "planner_vocabulary",
+]
 
 
 def _register(*specs: ActionSpec) -> dict[str, ActionSpec]:

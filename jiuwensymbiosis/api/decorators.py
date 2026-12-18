@@ -50,7 +50,7 @@ import inspect
 import logging
 import types
 import typing
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, get_args, get_origin, get_type_hints
 
@@ -62,6 +62,11 @@ logger = logging.getLogger(__name__)
 
 class UnknownCapability(ValueError):
     """A spec declared a capability outside ``KNOWN_CAPABILITIES``."""
+
+
+# ``ActionSpec.tags`` of the actions that move the robot or what it holds. RecoveryRail recovers after such
+# an action fails (its default watch set); StepReachRail's latch refuses them after a refused motion.
+MOVING_TAGS = frozenset({"motion", "grasp", "manipulation"})
 
 
 @dataclass(frozen=True)
@@ -99,7 +104,8 @@ class ActionSpec:
             the thing it acts on — a door, a lid, a stacked crate, a lock. Only the
             barrier side declares anything; which steps reach *through* a barrier is
             derived from the sequence (see ``api/state.py``).
-        tags: rail triggers (``VisualFeedbackRail`` / ``RecoveryRail`` watch these).
+        tags: rail triggers (``VisualFeedbackRail`` / ``RecoveryRail`` watch these;
+            :data:`MOVING_TAGS` are the ones that move the robot or what it holds).
             NOT a visibility mechanism — that is ``planner_visible``.
         planner_visible: whether the action enters the planner's vocabulary. ``False``
             for bring-up / calibration / diagnostic actions, which stay callable
@@ -234,6 +240,31 @@ class ToolMeta:
         of only one robot means the action is not the same action there.
         """
         return self.description
+
+
+def implemented_actions(api: Any) -> Iterator[tuple[str, ToolMeta]]:
+    """Each action ``api`` implements as ``(attribute name, ToolMeta)``, as the tool layer binds it.
+
+    Walks ``type(api).__mro__`` and yields, once per attribute name, the first ``@implements``-decorated
+    definition, so a subclass's decorated override wins. A tool is named ``meta.name``, which need not be the
+    attribute name. ``build_robot_tools``, ``RobotControlTool`` and the rails' ``action_tags`` read this.
+
+    An override that does not repeat the decorator is yielded with its base's ``ToolMeta`` and reached by
+    ``getattr(api, attribute)``: tool emission, ``robot_control`` dispatch, StepReachRail's latch and RecoveryRail
+    take it for that action. Whatever reads ``__tool_meta__`` off the method itself does not: execution memory
+    (``begin_action`` / ``record_action``), introspection (``jiuwensymbiosis-actions``), the fast planner's
+    contracts and VisualFeedbackRail. Repeat ``@implements`` on an override.
+    """
+    seen: set[str] = set()
+    for cls in type(api).__mro__:
+        for attr_name, attr_value in cls.__dict__.items():
+            if attr_name in seen or not callable(attr_value):
+                continue
+            meta = getattr(attr_value, "__tool_meta__", None)
+            if meta is None:
+                continue
+            seen.add(attr_name)
+            yield attr_name, meta
 
 
 _BASIC_TYPES = {

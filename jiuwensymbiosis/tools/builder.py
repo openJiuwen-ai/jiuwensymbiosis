@@ -19,6 +19,7 @@ from collections.abc import Callable
 from typing import Any
 
 from jiuwensymbiosis.agent.abstractions import LocalFunction, ToolCard
+from jiuwensymbiosis.api.decorators import implemented_actions
 from jiuwensymbiosis.tools.dispatch import current_dispatch
 from jiuwensymbiosis.tools.robot_control_tool import _effective_capabilities, invoke_action
 
@@ -76,38 +77,26 @@ def build_robot_tools(
         ImportError: if openjiuwen is not installed.
     """
     effective_caps = _effective_capabilities(api, env)
-    api_type = type(api)
 
     tools: list[Any] = []
-    seen: set[str] = set()
-    # Walk MRO so subclass overrides are preferred but base-class decorators are still picked up.
-    for cls in api_type.__mro__:
-        for attr_name, attr_value in cls.__dict__.items():
-            if attr_name in seen:
-                continue
-            if not callable(attr_value):
-                continue
-            meta = getattr(attr_value, "__tool_meta__", None)
-            if meta is None:
-                continue
-            seen.add(attr_name)
+    # Subclass overrides are preferred but base-class decorators are still picked up (implemented_actions).
+    for attr_name, meta in implemented_actions(api):
+        if allow is not None and meta.name not in allow:
+            continue
+        if deny is not None and meta.name in deny:
+            continue
+        if planner_only and not meta.planner_visible:
+            continue
+        if meta.capability and meta.capability not in effective_caps:
+            continue
 
-            if allow is not None and meta.name not in allow:
-                continue
-            if deny is not None and meta.name in deny:
-                continue
-            if planner_only and not meta.planner_visible:
-                continue
-            if meta.capability and meta.capability not in effective_caps:
-                continue
-
-            bound = getattr(api, attr_name)  # bound method on the api instance
-            card = ToolCard(
-                name=meta.name,
-                description=meta.full_description(),
-                input_params=meta.input_params,
-            )
-            tools.append(LocalFunction(card=card, func=_recording(api, bound)))
+        bound = getattr(api, attr_name)  # bound method on the api instance
+        card = ToolCard(
+            name=meta.name,
+            description=meta.full_description(),
+            input_params=meta.input_params,
+        )
+        tools.append(LocalFunction(card=card, func=_recording(api, bound)))
 
     return tools
 
@@ -117,26 +106,17 @@ def list_tool_meta(api: Any, *, env: Any = None) -> list[dict]:
     actually instantiating openjiuwen objects. Useful in tests and for logging.
     """
     effective_caps = _effective_capabilities(api, env)
-    api_type = type(api)
     out: list[dict] = []
-    seen: set[str] = set()
-    for cls in api_type.__mro__:
-        for attr_name, attr_value in cls.__dict__.items():
-            if attr_name in seen or not callable(attr_value):
-                continue
-            meta = getattr(attr_value, "__tool_meta__", None)
-            if meta is None:
-                continue
-            seen.add(attr_name)
-            if meta.capability and meta.capability not in effective_caps:
-                continue
-            out.append(
-                {
-                    "name": meta.name,
-                    "description": meta.full_description(),
-                    "capability": meta.capability,
-                    "tags": list(meta.tags),
-                    "input_params": meta.input_params,
-                }
-            )
+    for _attr_name, meta in implemented_actions(api):
+        if meta.capability and meta.capability not in effective_caps:
+            continue
+        out.append(
+            {
+                "name": meta.name,
+                "description": meta.full_description(),
+                "capability": meta.capability,
+                "tags": list(meta.tags),
+                "input_params": meta.input_params,
+            }
+        )
     return out

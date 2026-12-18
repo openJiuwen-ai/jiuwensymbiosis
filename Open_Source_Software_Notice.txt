@@ -553,6 +553,17 @@ Copyright (c) 2021 Zauberzeug GmbH
 
 License: MIT License
 Please see above
+Software: markdown2 2.5.5 (declared >=2.4.7,!=2.4.11,<3; license and copyright checked against 2.5.5)
+Copyright notice:
+Copyright (c) 2012 Trent Mick
+Copyright (c) 2010 ActiveState Software Inc.
+Copyright (c) 2007-2008 ActiveState Corp.
+Original Showdown code copyright (c) 2007 John Fraser
+Modifications and bugfixes (c) 2009 Dana Robinson
+Modifications and bugfixes (c) 2009-2014 Stack Exchange Inc.
+
+License: MIT License
+Please see above
 Software: torchvision 0.26.0
 Copyright notice:
 Copyright (c) Soumith Chintala 2016

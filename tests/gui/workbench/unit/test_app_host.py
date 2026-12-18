@@ -1,7 +1,11 @@
 import gc
+import threading
 import weakref
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
+
+import pytest
 
 from jiuwensymbiosis.agent.lifecycle import HardwareCleanupError
 from jiuwensymbiosis.runtime import CleanupReport, Runtime
@@ -74,7 +78,11 @@ def test_completed_tools_are_collectable_after_host_poll(tmp_path):
 def test_return_construction_with_failed_rollback_keeps_resource_blocked(tmp_path):
     runtime = Runtime(tmp_path / "ws", resource_directory=tmp_path / "locks")
     host = AppHost()
-    binding = SimpleNamespace(resources=("device:fake",), build_session=Mock(side_effect=HardwareCleanupError("open")))
+    binding = SimpleNamespace(
+        resources=("device:fake",),
+        build_session=Mock(side_effect=HardwareCleanupError("open")),
+        config_data=lambda: {},  # the unconfirmed release is recorded redacted with the admitted config
+    )
     operation = host.return_to(runtime, binding, [1.0], lambda *_: None)
     operation.join(2)
     lease = operation._lease
@@ -90,5 +98,86 @@ def test_return_construction_with_failed_rollback_keeps_resource_blocked(tmp_pat
     finally:
         # The fake constructor acquired no hardware; restore the process slot.
         runtime.finish_maintenance(lease, CleanupReport())
+        assert host.close()["closed"]
+        runtime.store.close()
+
+
+class _RuntimeAdmission:
+    """A tool's admission straight onto a real Runtime, so its lease is one the host lists."""
+
+    def __init__(self, runtime):
+        self.runtime = runtime
+        self.binding = SimpleNamespace(resources=("device:fake",), config_data=lambda: {})
+
+    def prepare(self, _config_snapshot):
+        return self.binding
+
+    def admit(self, binding, operation, *, stop=None):
+        return self.runtime.acquire_maintenance(binding, operation, stop=stop)
+
+    def finish(self, lease, report):
+        return bool(self.runtime.finish_maintenance(lease, report))
+
+
+def _tool(kind, runtime, worker):
+    """A tool of ``kind`` whose worker thread runs ``worker``; returns it, its start and its operation."""
+    from jiuwensymbiosis_gui.workbench import operations
+    from jiuwensymbiosis_gui.workbench.app_host import ReturnToStart
+    from jiuwensymbiosis_gui.workbench.board_print import BoardParams
+    from jiuwensymbiosis_gui.workbench.calibration_engine import CalibrationEngine, CalibrationSetup
+    from jiuwensymbiosis_gui.workbench.hardware_engine import HardwareEngine, HardwareSetup
+    from jiuwensymbiosis_gui.workbench.perception_engine import PerceptionEngine
+
+    admission = _RuntimeAdmission(runtime)
+    if kind == "perception":
+        tool = PerceptionEngine(Mock, admission=admission, config_snapshot={"adapter": "fake"})
+        tool._run = worker
+        return tool, tool.start, operations.PERCEPTION_PREVIEW
+    if kind == "hardware":
+        tool = HardwareEngine(HardwareSetup(build_session=Mock, config_data={"env": {}}), admission=admission)
+        tool._run = worker
+        return tool, tool.start, operations.HARDWARE_GUIDING
+    if kind == "calibration":
+        setup = CalibrationSetup(
+            adapter_module="jiuwensymbiosis.adapters.so101",
+            config_data={"env": {"cfg": {"low_level": {"port": "/dev/ttyACM0"}}}},
+            board=BoardParams(),
+            out_path=Path(runtime.workspace) / "calib.json",
+            waypoint_path=Path(runtime.workspace) / "wp.npz",
+            calibration_profile={"output_relpath": "so101/calib.json", "profile": {}, "env_overrides": {}},
+        )
+        tool = CalibrationEngine(setup, admission=admission)
+        tool._run_teaching = worker
+        return tool, tool.start_teaching, operations.CALIBRATION_TEACHING
+    tool = ReturnToStart(runtime, admission.binding, [0.0], lambda *_: None)
+    tool._run = worker
+    return tool, tool.start, operations.RETURN_TO_START
+
+
+@pytest.mark.parametrize("kind", ["perception", "hardware", "calibration", "return"])
+def test_every_tool_holds_its_lease_when_the_host_has_started_it(tmp_path, kind):
+    """A tool takes its lease inside its start, under the host's lock: the gate never meets one started without it.
+
+    So the gate names the tool as the holder, never as an operation winding down.
+    """
+    from jiuwensymbiosis_gui.workbench import operations
+
+    runtime = Runtime(tmp_path / "ws", resource_directory=tmp_path / "locks")
+    host = AppHost()
+    host._runtimes[str(Path(runtime.workspace).resolve())] = runtime
+    release = threading.Event()
+    tool, start, operation = _tool(kind, runtime, lambda: release.wait(5))
+    try:
+        host.start_tool(tool, start)
+
+        assert [record["operation"] for record in host.operations()] == [operation]
+        refusal = AppState(host=host).hardware_refusal("运行")
+        assert refusal is not None and refusal.startswith(operations.LABELS[operation])
+    finally:
+        release.set()
+        tool.join(5)
+        lease = tool._lease
+        if lease is not None and not lease.released:  # a stand-in worker does not finish its own admission
+            runtime.finish_maintenance(lease, CleanupReport())
         assert host.close()["closed"]
         runtime.store.close()

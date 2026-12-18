@@ -17,7 +17,9 @@ from jiuwensymbiosis.agent.cancel import CancelToken
 from jiuwensymbiosis.agent.lifecycle import CleanupReport
 from jiuwensymbiosis.runtime.artifacts import ArtifactStore
 from jiuwensymbiosis.runtime.bindings import default_workspace
+from jiuwensymbiosis.runtime.log_capture import Sanitizer
 from jiuwensymbiosis.runtime.resources import ResourceLease, ResourceManager
+from jiuwensymbiosis.runtime.session_cleanup import redacted_report
 from jiuwensymbiosis.runtime.store import JobStore
 
 if TYPE_CHECKING:
@@ -51,7 +53,9 @@ class Runtime:
         self.cleanup_timeout = float(cleanup_timeout)
         self._bindings: dict[str, BindingSnapshot] = {}
         self._operations: dict[str, tuple[threading.Thread, CancelToken, ResourceLease]] = {}
-        self._maintenance: dict[str, tuple[ResourceLease, Callable[[], Any] | None]] = {}
+        # A maintenance lease with its stop hook and the binding it was admitted with (its config redacts the
+        # cleanup evidence recorded for it).
+        self._maintenance: dict[str, tuple[ResourceLease, Callable[[], Any] | None, BindingSnapshot]] = {}
         self._lock = threading.RLock()
         self._closing = False
         self._storage_error: str | None = None
@@ -253,11 +257,19 @@ class Runtime:
             if self._closing:
                 raise RuntimeClosedError("runtime is closing")
             lease = self.resources.acquire(binding.resources, operation=operation)
-            self._maintenance[lease.operation_id] = (lease, stop)
+            self._maintenance[lease.operation_id] = (lease, stop, binding)
             return lease
 
     def finish_maintenance(self, lease: ResourceLease, report: CleanupReport) -> bool:
+        """Release what ``report`` confirms; an unconfirmed release is recorded with its texts redacted.
+
+        The redaction is a ``Sanitizer`` of the config the lease was admitted with, as a task's facts are
+        redacted with its binding's: a cleanup error may quote that config.
+        """
         with self._lock:
+            entry = self._maintenance.get(lease.operation_id)
+            if entry is not None and (report.errors or report.pending_work):
+                report = redacted_report(report, Sanitizer(entry[2].config_data()))
             released = self.resources.finish(lease, report)
             if released:
                 self._maintenance.pop(lease.operation_id, None)
@@ -271,7 +283,7 @@ class Runtime:
         for _thread, token, _lease in operations:
             token.set()
         errors = []
-        for _lease, stop in maintenance:
+        for _lease, stop, _binding in maintenance:
             if stop is not None:
                 try:
                     stop()
@@ -288,14 +300,28 @@ class Runtime:
         state["closed"] = (
             not errors
             and all(lease.released for _, _, lease in operations)
-            and all(lease.released for lease, _ in maintenance)
+            and all(lease.released for lease, _, _ in maintenance)
             and not any(thread.is_alive() for thread, _, _ in operations)
         )
         # Keep the read side available for final snapshots / repeated close().
         # SQLite owns no hardware; callers may dispose the Runtime after closure.
         return state
 
-    def record_cleanup(self, job_id: str, lease: ResourceLease, report: CleanupReport) -> bool:
+    def record_cleanup(
+        self,
+        job_id: str,
+        lease: ResourceLease,
+        report: CleanupReport,
+        *,
+        sanitize: Callable[[Any], Any] | None = None,
+    ) -> bool:
+        """Release what ``report`` confirms and record the outcome on the job and in the resource records.
+
+        ``sanitize`` redacts the report's texts as it does the job's other events, before either record is
+        written: a cleanup error may quote config, and an unconfirmed release persists it in the resource records.
+        """
+        if sanitize is not None:
+            report = redacted_report(report, sanitize)
         released = self.resources.finish(lease, report)
         cleanup = {**asdict(report), "released": released}
         self.store.update(job_id, {"cleanup": cleanup}, event_kind="cleanup", event_data=cleanup)

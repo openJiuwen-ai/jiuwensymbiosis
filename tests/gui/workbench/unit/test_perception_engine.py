@@ -40,11 +40,15 @@ class _Admission:
         self.calls: list[tuple[dict[str, Any], str, Any]] = []
         self.reports: list[CleanupReport] = []
 
-    def acquire(self, config_snapshot, operation, *, stop=None):
-        self.calls.append((config_snapshot, operation, stop))
+    def prepare(self, config_snapshot):
+        self.snapshot = config_snapshot
+        return self.binding
+
+    def admit(self, _binding, operation, *, stop=None):
+        self.calls.append((self.snapshot, operation, stop))
         if self.error is not None:
             raise self.error
-        return self.binding, object()
+        return object()
 
     def finish(self, _lease, report: CleanupReport) -> bool:
         self.reports.append(report)

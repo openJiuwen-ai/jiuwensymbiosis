@@ -20,6 +20,7 @@ from jiuwensymbiosis.utils.logging import get_logger
 from jiuwensymbiosis_gui.workbench import humanize, imaging
 from jiuwensymbiosis_gui.workbench.app_host import AppHost
 from jiuwensymbiosis_gui.workbench.config_model import ConfigModel
+from jiuwensymbiosis_gui.workbench.maintenance import failure_reason
 from jiuwensymbiosis_gui.workbench.registry import TaskDef, get_body
 
 logger = get_logger(__name__)
@@ -177,17 +178,31 @@ class RunEngine:
             model_spec=model_spec,
         )
 
+    def prepare(self):
+        """Freeze the run's binding, which touches no hardware; whether it could (a failure is reported on start).
+
+        A caller prepares before it takes the hardware, so a configuration that cannot run ends nothing.
+        """
+        if self._binding is None and self._start_failure is None:
+            try:
+                self._binding = self._runtime.prepare_binding(self._source, config_snapshot=self._real_session_config())
+            except Exception as exc:
+                self._start_failure = {"ok": False, "error": failure_reason(exc)}
+        return self._start_failure is None
+
     def start(self):
         if self._started:
             return
         self._started = True
+        if not self.prepare():
+            self._local_events.put(("run_finished", self._start_failure))
+            return
         try:
-            self._binding = self._runtime.prepare_binding(self._source, config_snapshot=self._real_session_config())
             query = self._config.get("env.cfg.prompt") or self._task.default_query
             job = self._runtime.submit_task(self._binding.binding_id, self._request_id, str(query))
             self._job_id = job["job_id"]
         except Exception as exc:
-            self._start_failure = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            self._start_failure = {"ok": False, "error": failure_reason(exc)}
             self._local_events.put(("run_finished", self._start_failure))
 
     def request_stop(self):
@@ -215,12 +230,26 @@ class RunEngine:
             disable_vision=bool(self._config.get("gui.disable_vision")),
         )
 
-    def start_return_to(self, joints):
-        if self.is_running() or self._job_id is None:
-            return
+    def return_refusal(self, joints):
+        """Why ``joints`` cannot be returned to now, in the operator's words; ``None`` when it can.
+
+        The target must be the start pose this engine's run observed, with the run's own binding. A caller
+        asks before taking the hardware; :meth:`start_return_to` asks again.
+        """
+        if self.is_running():
+            return "运行或回位还没结束，结束后再回位。"
+        if self._job_id is None:
+            return "这次运行没有开始，没有可回到的起始姿态；重新运行一次即可。"
         pose = self._runtime.get_job(self._job_id).get("start_pose")
         if not pose or pose["binding_id"] != self._binding.binding_id or list(joints) != pose["joints"]:
-            raise ValueError("return target must match the original job binding and observation")
+            return "记下的起始姿态与上次运行对不上了，重新运行一次即可。"
+        return None
+
+    def start_return_to(self, joints):
+        """Return to ``joints`` under a maintenance lease; ``ValueError`` (the refusal) when it cannot."""
+        refusal = self.return_refusal(joints)
+        if refusal is not None:
+            raise ValueError(refusal)
         binding = self._binding.without_sidecars()
         self._return_operation = self._host.return_to(
             self._runtime, binding, joints, lambda kind, data: self._local_events.put((kind, data))

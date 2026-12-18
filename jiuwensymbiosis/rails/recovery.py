@@ -17,7 +17,7 @@ this working for loops that deliver plain dicts.
 
 Notes:
 - Only triggers for tools whose tags include "motion", "grasp", or
-  "manipulation", to avoid reacting to vision/diagnostic exceptions.
+  "manipulation" (``MOVING_TAGS``), to avoid reacting to vision/diagnostic exceptions.
 - Recovery actions themselves are NOT railed (they wrap the env directly,
   not the api), so a recovery failure is logged but does not crash the
   rail.
@@ -49,8 +49,9 @@ from typing import Any
 from jiuwensymbiosis.agent.abstractions import AgentRail
 from jiuwensymbiosis.agent.observation import unwrap_tool_output
 from jiuwensymbiosis.agent.trace import TraceEventSink
+from jiuwensymbiosis.api.actions import MOVING_TAGS
 from jiuwensymbiosis.errors import find_skip_recovery_exception
-from jiuwensymbiosis.rails.tool_args import coerce_tool_args
+from jiuwensymbiosis.rails.tool_args import action_tags, coerce_tool_args
 from jiuwensymbiosis.tools.dispatch import dispatch_for, recovery_allowed
 
 logger = logging.getLogger(__name__)
@@ -199,7 +200,7 @@ class RecoveryRail(AgentRail):
         super().__init__()
         self.session = session
         self.also_release_grip = also_release_grip
-        self.watch_tags = frozenset(watch_tags) if watch_tags else frozenset({"motion", "grasp", "manipulation"})
+        self.watch_tags = frozenset(watch_tags) if watch_tags else MOVING_TAGS
         self.trace_sink = trace_sink
 
     async def on_tool_exception(self, ctx: Any) -> None:
@@ -269,7 +270,7 @@ class RecoveryRail(AgentRail):
         if not self._is_watched(tool_name, tool_args=tool_args):
             return
         effective_name = self._effective_tool_name(tool_name, tool_args=tool_args)
-        effective_tags = self._effective_tags(effective_name)
+        effective_tags = action_tags(self.session, effective_name)
         holding_payload = read_holding_payload(self.session)
         preserve_payload = holding_payload is True and "motion" in effective_tags
         if preserve_payload:
@@ -344,21 +345,7 @@ class RecoveryRail(AgentRail):
         entry point still trigger recovery.
         """
         effective_name = self._effective_tool_name(tool_name, tool_args=tool_args)
-        api = getattr(self.session, "api", None)
-        if api is None:
-            return False
-        method = getattr(api, effective_name, None)
-        meta = getattr(method, "__tool_meta__", None)
-        if meta is None:
-            return False
-        return bool(set(meta.tags) & self.watch_tags)
-
-    def _effective_tags(self, effective_name: str) -> set[str]:
-        """Return the effective API method's robot-tool tags."""
-        api = getattr(self.session, "api", None)
-        method = getattr(api, effective_name, None) if api is not None else None
-        meta = getattr(method, "__tool_meta__", None)
-        return set(getattr(meta, "tags", ()))
+        return not self.watch_tags.isdisjoint(action_tags(self.session, effective_name))
 
     @staticmethod
     def _effective_tool_name(tool_name: str, *, tool_args: Any = None) -> str:

@@ -27,6 +27,7 @@ import json
 import re
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 import markdown2
@@ -65,21 +66,45 @@ _MUTED_FAIL = "text-sm text-red-600"
 
 # 连着、没在动、可以说下一句 —— 相机下方那条叙述在这个状态下的说法,只此一份。
 _IDLE = "已连接，等待指令"
+# 本页没在显示宿主正进行的那段对话(被别的页面接回,或本页从没显示过它)时的说法。已显示的旧消息留在本页。
+_ELSEWHERE = (
+    "有一段对话正在进行，本页不再接收、显示它的新消息，也不能在此发话；仍可在此点「■ 结束对话」结束它，刷新本页可接回。"
+)
+# 对话已被要求结束、还在放开机械臂。
+_STOPPING = "正在结束…"
+_STOPPING_ELSEWHERE = "有一段对话正在结束并放开机械臂…"
+# 对话已结束但机械臂没确认放开。宿主此时拒绝退出和重启,所以不提"重启程序"。
+_UNRELEASED = "上一段对话已结束，但机械臂未确认放开，资源仍被保留，此时也不能重启或退出；请检查机械臂与连接的实际状态，核对占用记录。"
+# 机械臂未确认放开时，诊断卡在原因之后附上的最近日志行数（含释放尝试记下的日志），和多出的一步。
+_RELEASE_TAIL_LINES = 20
+_CHECK_RELEASE = "检查机械臂与连接的实际状态，确认已停下、放开后，核对占用记录再开始。"
 
 
 class ChatView:
-    """对话页视图。``on_start`` 请求开始一段对话(上层负责要回硬件)。"""
+    """对话页视图。``on_start`` 请求开始一段对话(上层负责要回硬件)。
+
+    ``on_stop`` 结束的是应用宿主手里那段对话,``host_chat`` 读出它;所以任何页面都能结束它,
+    哪怕本页没在显示(被别的页面接回,或本页打开时还没有对话)。
+    """
 
     def __init__(
         self,
         *,
         on_start: Callable[[], None],
         on_stop: Callable[[], None] = lambda: None,
+        host_chat: Callable[[], ChatEngine | None] = lambda: None,
     ) -> None:
         """搭建状态条、画面、对话流与输入框,并挂上拉取事件的定时器。"""
         self._on_start = on_start
         self._on_stop = on_stop
+        self._host_chat = host_chat
         self._engine: ChatEngine | None = None
+        # The host's conversation this page mirrors while it shows none of its own, and the
+        # (conversation, phase) last put on screen for it; see ``_follow_host``.
+        self._followed: Any = None
+        self._following: tuple[Any, str] | None = None
+        # This page has shown that its conversation is ending (the controls are off until it ends).
+        self._stopping_shown = False
         self._running = False
         self._t0 = 0.0
         self._rows: dict[int, Any] = {}
@@ -137,7 +162,9 @@ class ChatView:
         ui.timer(0.1, self._drain)
         ui.timer(0.5, self._tick)
         # A dropped browser connection only stops this page from showing the conversation; the
-        # application host keeps it, and a reopened page attaches to it again (resume).
+        # application host keeps it, and a reopened page attaches to it again (resume). NiceGUI 2.x
+        # calls this only once the page failed to reconnect in time (and then deletes the page);
+        # NiceGUI 3 calls it on every drop, after which the same page may come back.
         ui.context.client.on_disconnect(self._detach)
 
     # ------------------------------------------------------------------ 布局
@@ -216,6 +243,7 @@ class ChatView:
         self._engine = engine
         self._was_ready = False
         self._running = True
+        self._stopping_shown = False
         self._t0 = time.monotonic()
         self._set_badge("运行中")
         self._narration.set_text("正在连接机械臂…")
@@ -227,21 +255,20 @@ class ChatView:
     def resume(self, engine: ChatEngine) -> None:
         """接回应用宿主仍持有的对话(页面刷新或重开后):之前的消息不再显示,之后的照常。
 
-        接回的那一页成为唯一显示它的页面;先前显示它的页面随即停用输入(见 ``_drain``)。
+        接回的那一页成为唯一显示它的页面;先前显示它的页面随即停用输入,但仍能结束它(见 ``_drain``)。
         对话已结束、只是机械臂还没确认放开时不假装它还在进行,如实说明。
         """
         self._reset()
         if not engine.is_running():
             self._engine = None
             self._running = False
-            self._set_input_enabled(False)
-            self._stop_btn.disable()
-            self._set_badge("失败")
-            self._narration.set_text("上一段对话已结束，但机械臂未确认放开；资源仍被保留，请稍后再试或重启程序")
+            self._followed, self._following = engine, (engine, "unreleased")
+            self._show_followed(engine, "unreleased")
             return
         self._engine = engine
         self._was_ready = engine.is_ready()
         self._running = True
+        self._stopping_shown = False
         self._t0 = time.monotonic()
         self._set_badge("运行中")
         self._narration.set_text("已接回进行中的对话（之前的消息不在此页显示）")
@@ -249,11 +276,14 @@ class ChatView:
         self._stop_btn.enable()
         self._set_input_enabled(engine.accepts_text())
         engine.viewer = self
+        if engine.is_stopping():
+            self._show_stopping()
 
     def _detach(self) -> None:
         """浏览器断开:本页不再显示这段对话,对话本身由应用宿主继续持有。
 
-        之后若是这一页自己重连回来(而不是别的页面接回),``_drain`` 会把它认领回来。
+        NiceGUI 2.x 只在页面超时未重连、随即被删除时调用这里;NiceGUI 3 每次断开都会调用,
+        之后同一页可能回来 —— 那时 ``_still_viewing`` 把它认领回来,而不是当成被别的页面接管。
         """
         engine = self._engine
         if engine is not None and engine.viewer is self:
@@ -266,7 +296,7 @@ class ChatView:
     def _still_viewing(self, engine: ChatEngine) -> bool:
         """本页是否仍显示 ``engine``;被别的页面接回就停用本页并返回 False。
 
-        ``viewer`` 为空说明是本页自己断开时清掉的,而本页又回来了:认领回来,而不是当成被接管。
+        ``viewer`` 为空说明是本页自己断开时清掉的,而本页又回来了(NiceGUI 3 的断开语义):认领回来。
         """
         if engine.viewer is None:
             engine.viewer = self
@@ -276,15 +306,65 @@ class ChatView:
         return True
 
     def _lose_view(self) -> None:
-        """另一页接回了这段对话:本页不再显示它,也不再从这里发话或结束它。"""
+        """另一页接回了这段对话:本页不再显示它、也不再从这里发话,但仍能结束它(见 ``_follow_host``)。"""
         self._engine = None
         self._settle_pending()
         self._running = False
         self._set_input_enabled(False)
+        self._following = None
+        self._follow_host()
+
+    def _follow_host(self) -> None:
+        """While this page shows no conversation of its own, mirror the one the host owns.
+
+        It is followed by identity, not by a running flag: one conversation can end and the next start
+        between two polls. This page's own conversation does not count — its end event arrives before
+        its thread exits, and that outcome stays as shown. Once the followed conversation has let go,
+        its outcome is shown once and the page is left alone.
+        """
+        chat = self._host_chat()
+        if chat is not None and chat is not self._engine:
+            self._followed = chat
+            phase = ("stopping" if chat.is_stopping() else "running") if chat.is_running() else "unreleased"
+        elif self._followed is not None:
+            chat, phase, self._followed = self._followed, "released", None
+        else:
+            return
+        if self._following == (chat, phase):
+            return
+        self._following = (chat, phase)
+        self._show_followed(chat, phase)
+
+    def _show_followed(self, chat: Any, phase: str) -> None:
+        """Put the followed conversation's ``phase`` on screen; only a running one can be ended from here."""
+        self._set_input_enabled(False)
+        self._stop_btn.set_enabled(phase == "running")
+        self._start_btn.set_enabled(phase in ("unreleased", "released"))
+        if phase in ("running", "stopping"):
+            self._set_badge("已在别处")
+            self._narration.set_text(_ELSEWHERE if phase == "running" else _STOPPING_ELSEWHERE)
+            return
+        outcome = getattr(chat, "outcome", None) or {}
+        if phase == "unreleased" or outcome.get("cleanup_blocked"):
+            self._set_badge("失败")
+            self._narration.set_text(_UNRELEASED)
+        elif outcome.get("ok"):
+            self._set_badge("已停止")
+            self._narration.set_text("对话已结束，机械臂已放开")
+        else:
+            self._set_badge("失败")
+            self._narration.set_text("对话因出错结束，机械臂已放开；原因显示在显示它的页面上")
+
+    def _show_stopping(self) -> None:
+        """This page's conversation was asked to end (here or elsewhere): nothing more can be sent or ended."""
+        self._stopping_shown = True
+        self._set_input_enabled(False)
         self._stop_btn.disable()
-        self._start_btn.enable()
-        self._set_badge("已在别处")
-        self._narration.set_text("这段对话已在另一个页面接回，本页不再显示；刷新本页可接回")
+        self._narration.set_text(_STOPPING)
+
+    def _stopping(self) -> bool:
+        engine = self._engine
+        return engine is not None and engine.is_stopping()
 
     def _reset(self) -> None:
         self._rows.clear()
@@ -315,18 +395,20 @@ class ChatView:
 
     def _drain(self) -> None:
         engine = self._engine
-        if engine is None:
-            return
-        if not self._still_viewing(engine):
-            return
-        for tag, payload in engine.drain():
-            handler = self._dispatch.get(tag)
-            if handler is None:
-                continue
-            try:
-                handler(payload)
-            except Exception:  # one bad event must not drop the rest (``turn_finished`` among them)
-                logger.exception("chat view failed to apply %s", tag)
+        if engine is not None and self._still_viewing(engine):
+            for tag, payload in engine.drain():
+                handler = self._dispatch.get(tag)
+                if handler is None:
+                    continue
+                try:
+                    handler(payload)
+                except Exception:  # one bad event must not drop the rest (``turn_finished`` among them)
+                    logger.exception("chat view failed to apply %s", tag)
+            # Ended from another page or by the host: show it here as well, before its end event comes.
+            if self._running and not self._stopping_shown and engine.is_stopping():
+                self._show_stopping()
+        if not self._running:  # this page shows no running conversation; one may run elsewhere
+            self._follow_host()
 
     # ------------------------------------------------------------------ 事件
     def _on_chat_started(self, meta: dict) -> None:
@@ -347,9 +429,11 @@ class ChatView:
 
     def _on_chat_ready(self, _info: dict) -> None:
         self._was_ready = True
-        self._narration.set_text(_IDLE)
+        if not self._stopping():
+            self._narration.set_text(_IDLE)
         self._stream.clear()
-        self._set_input_enabled(True)
+        # A stop may already be on its way (pressed while connecting): then the input stays off.
+        self._set_input_enabled(self._accepts_text())
 
     def _on_turn_started(self, info: dict) -> None:
         self._set_input_enabled(False)
@@ -366,9 +450,9 @@ class ChatView:
     def _arm_pending(self) -> None:
         """在流末尾挂一条走秒的「思考中」,等这一次模型调用出结果。
 
-        叙述一并改口:上一步的动作已经做完了,机械臂此刻没在动。
+        叙述一并改口:上一步的动作已经做完了,机械臂此刻没在动。结束中不会再有模型调用,不挂。
         """
-        if self._pending is not None:
+        if self._pending is not None or self._stopping():
             return
         self._pending_t0 = time.monotonic()
         self._think_t0 = None
@@ -522,7 +606,8 @@ class ChatView:
             self._camera.set_source(uri)
 
     def _on_narration(self, text: str) -> None:
-        self._narration.set_text(text)
+        if not self._stopping():  # a step announced before the stop must not cover "正在结束…"
+            self._narration.set_text(text)
 
     def _on_safety_event(self, info: dict) -> None:
         detail = info.get("detail", "")
@@ -535,11 +620,16 @@ class ChatView:
 
     def _on_turn_finished(self, info: dict) -> None:
         self._settle_pending()
-        self._live_answer = None
+        live, self._live_answer = self._live_answer, None
         if info.get("stopped"):
+            if live is not None:  # the stop cut this reply off: it stays, but does not read as a full answer
+                with self._stream:
+                    ui.label("（对话已结束，这段回答没有说完）").classes(_MUTED)
             return
         # 叙述写的是"它正在做什么",最后停在这一轮最后一步上;轮次结束后那句话就不成立了。
-        self._narration.set_text(_IDLE)
+        # 已在结束时它说的是"正在结束…",那句仍然成立。
+        if not self._stopping():
+            self._narration.set_text(_IDLE)
         if not info.get("ok"):
             error = str(info.get("error", ""))
             code = str(info.get("error_code") or "")
@@ -583,20 +673,25 @@ class ChatView:
         if info.get("cleanup_blocked"):
             self._narration.set_text("对话已结束，但机械臂未确认放开，原因见下方「错误诊断」")
         elif self._was_ready:
-            self._narration.set_text("对话中途结束，原因见下方「错误诊断」")
+            self._narration.set_text("对话中途结束，机械臂已放开；原因见下方「错误诊断」")
         else:
             self._narration.set_text("对话未能开始，原因见下方「错误诊断」")
         preflight = info.get("preflight")
-        self._show_diagnosis(
+        log_tail = str(info.get("log_tail", ""))
+        diagnosis = (
             preflight
             if isinstance(preflight, Diagnosis)
-            else diagnose(error, str(info.get("log_tail", "")), code=str(info.get("error_code") or ""))
+            else diagnose(error, log_tail, code=str(info.get("error_code") or ""))
         )
+        if info.get("cleanup_blocked"):
+            diagnosis = _with_unconfirmed_release(diagnosis, str(info.get("cleanup_reason") or ""), log_tail)
+        self._show_diagnosis(diagnosis)
         self._log.push(f"ERROR 对话失败: {error}")
 
     def _finish_ui(self) -> None:
         """把界面切回"未开始":这里是对话结束后唯一还能操作的状态。"""
         self._running = False
+        self._followed = self._following = None
         self._set_input_enabled(False)
         self._stop_btn.disable()
         self._start_btn.enable()
@@ -610,9 +705,11 @@ class ChatView:
             self._start_btn.enable()
 
     def _on_stop_clicked(self) -> None:
-        self._stop_btn.disable()
-        self._set_input_enabled(False)
-        self._narration.set_text("正在结束…")
+        if self._running:
+            self._show_stopping()
+        else:  # ending the host's conversation shown elsewhere: _follow_host takes it from here
+            self._stop_btn.disable()
+            self._narration.set_text(_STOPPING_ELSEWHERE)
         self._on_stop()
 
     def _send(self) -> None:
@@ -622,8 +719,9 @@ class ChatView:
             return
         if not self._still_viewing(engine):
             return
-        if not engine.ask(text):
-            ui.notify("上一轮还没跑完。", type="warning")
+        asked = engine.ask(text)
+        if not asked:
+            ui.notify(asked.reason, type="warning")
             return
         self._input.set_value("")
 
@@ -701,6 +799,20 @@ class ChatView:
             lines.append(f"状态:{'成功' if info.get('ok') else '失败'}   用时:{info.get('duration_s', 0.0):.2f}s")
             lines.append(f"返回:{info.get('output', '')}" if info.get("ok") else f"错误:{info.get('error', '')}")
         return "\n".join(lines)
+
+
+def _with_unconfirmed_release(diagnosis: Diagnosis, reason: str, log_tail: str) -> Diagnosis:
+    """``diagnosis`` plus why the arm may still be held and the last records of the attempt to release it.
+
+    Whichever card explains how the conversation ended (a preflight's, one looked up by error code, one matched
+    from the text), an unconfirmed release is the more urgent fact, so it joins that card instead of being left
+    to the raw log.
+    """
+    cause = f"{diagnosis.cause}\n机械臂未确认放开：{reason or '原因未知'}".strip()
+    tail = log_tail.strip().splitlines()[-_RELEASE_TAIL_LINES:]
+    if tail:
+        cause += "\n最近的日志：\n" + "\n".join(tail)
+    return replace(diagnosis, cause=cause, steps=(*diagnosis.steps, _CHECK_RELEASE))
 
 
 def _brief(error_text: str, *, code: str = "") -> str:
