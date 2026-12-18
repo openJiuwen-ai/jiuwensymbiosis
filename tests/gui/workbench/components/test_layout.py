@@ -168,27 +168,41 @@ def test_a_tool_winding_down_is_waited_for_before_the_run_is_judged(layout, monk
     assert released and notes == [] and len(started) == 1 and state.engine is started[0]
 
 
-def _a_running_preview(layout) -> list[bool]:
-    """Run a perception preview on the 「工具」 page, owned by the host; return the list its ``stop`` appends to."""
-    stops: list[bool] = []
-    preview = SimpleNamespace(
-        is_running=lambda: not stops,
-        stop=lambda: stops.append(True),
-        join=lambda timeout=None: None,
-        can_dispose=lambda: bool(stops),
+def _a_tool_still_running(layout, monkeypatch) -> list[bool]:
+    """A 「工具」 page tool running on while the operator is on another page, owned by the host; returns the ``wait`` of
+    every release the 「工具」 page is asked for.
+
+    Every entry point that prepares is on another page, and leaving the 「工具」 page has already asked its tool to
+    stop, so the tool still running then is one that cannot be interrupted on request (calibration's automatic
+    capture); its double ignores ``stop``. A tab change runs ``_on_nav`` as in production (it asks the 「工具」 page to
+    let go without waiting) once ``ui.run_javascript``, which it calls first to stop the simulation video, works.
+    """
+    tool = SimpleNamespace(
+        is_running=lambda: True, stop=lambda: None, join=lambda timeout=None: None, can_dispose=lambda: False
     )
-    layout._tools._engine = preview
-    layout._state.host._tools.append(preview)  # as AppHost.start_tool owns it
-    return stops
+    layout._tools._engine = tool
+    layout._state.host._tools.append(tool)  # as AppHost.start_tool owns it
+    releases: list[bool] = []
+    release = layout._tools.release_hardware
+
+    def recording_release(*, wait: bool = True) -> bool:
+        releases.append(wait)
+        return release(wait=wait)
+
+    layout._tools.release_hardware = recording_release
+    monkeypatch.setattr(ui, "run_javascript", lambda *_a, **_kw: None)
+    return releases
 
 
 @pytest.mark.parametrize("failure", ["lacking local models", "unbindable", "closing"])
 def test_a_run_whose_preparation_fails_leaves_the_tools_page_s_tool_running(layout, monkeypatch, failure):
     """Every preparation that touches nothing comes before the 「工具」 page is asked to let go: one that fails says
-    why, and the tool there (here the perception preview) keeps running."""
+    why, the page never asks for the waited release that hands the hardware over, and the tool there keeps running.
+    Showing the reason on the run page navigates there, which asks the 「工具」 page to let go without waiting, as
+    leaving it for any page does."""
     state = layout._state
     _select_task(state)
-    stops = _a_running_preview(layout)
+    releases = _a_tool_still_running(layout, monkeypatch)
     helped: list[list[str]] = []
     layout._run.show_model_help = helped.append
     attached: list = []
@@ -212,45 +226,90 @@ def test_a_run_whose_preparation_fails_leaves_the_tools_page_s_tool_running(layo
 
     layout._start_run(state.current_task)
 
-    assert stops == [] and layout._tools.is_previewing()
+    assert layout._tools.is_previewing() and state.chat is None
     if failure == "lacking local models":
-        assert helped == [["GroundingDINO"]] and attached == [] and notes == []
+        assert helped == [["GroundingDINO"]] and attached == [] and notes == [] and releases == [False]
     elif failure == "unbindable":  # the run page shows why, as for any run that could not start
         engine = attached[0]
         engine.start()
         [(kind, data)] = engine.drain()
         assert kind == "run_finished" and "adapter 配置无法解析" in data["error"] and notes == []
+        assert releases == [False]
     else:
-        assert attached == [] and len(notes) == 1 and "application is closing" in notes[0]
+        assert attached == [] and len(notes) == 1 and "application is closing" in notes[0] and releases == []
 
 
-@pytest.mark.parametrize("failure", ["lacking local models", "closing"])
+@pytest.mark.parametrize("failure", ["lacking local models", "unbindable", "closing"])
 def test_a_chat_whose_preparation_fails_leaves_the_tools_page_s_tool_running(layout, monkeypatch, failure):
-    """「开始对话」 too prepares (local models, its engine) before the 「工具」 page is asked to let go: a failure
-    says why, and the tool there keeps running."""
+    """「开始对话」 too prepares (local models, its engine and its frozen binding) before the 「工具」 page is asked to
+    let go: a failure says why, the page never asks for the waited release, and the tool there keeps running. One
+    whose binding cannot be frozen leaves the current page and run as they are."""
+    from jiuwensymbiosis.runtime import bindings
+
     state = layout._state
     _select_task(state)
-    stops = _a_running_preview(layout)
+    releases = _a_tool_still_running(layout, monkeypatch)
     helped: list[list[str]] = []
     layout._run.show_model_help = helped.append
     notes: list[str] = []
     monkeypatch.setattr(ui, "notify", lambda message, **_kw: notes.append(str(message)))
     if failure == "lacking local models":
         monkeypatch.setattr(state, "prime_detector_models", lambda *_a: ["GroundingDINO"])
+    elif failure == "unbindable":
+
+        def unbindable(*_args, **_kwargs):
+            raise ValueError("adapter 配置无法解析")
+
+        monkeypatch.setattr(bindings, "prepare_binding", unbindable)
     else:
 
         def closing(_workspace):
             raise RuntimeError("application is closing")
 
         monkeypatch.setattr(state.host, "runtime", closing)
+    shown = (layout._tabs.value, state.engine)
 
     layout._start_chat()
 
-    assert stops == [] and layout._tools.is_previewing() and state.chat is None
+    assert layout._tools.is_previewing() and state.chat is None
     if failure == "lacking local models":
-        assert helped == [["GroundingDINO"]] and notes == []
+        assert helped == [["GroundingDINO"]] and notes == [] and releases == [False]
+    elif failure == "unbindable":
+        assert helped == [] and notes == ["无法开始对话：ValueError: adapter 配置无法解析"] and releases == []
+        assert (layout._tabs.value, state.engine) == shown
     else:
-        assert helped == [] and notes == ["无法开始对话：application is closing"]
+        assert helped == [] and notes == ["无法开始对话：application is closing"] and releases == []
+
+
+@pytest.mark.parametrize("entry", ["run", "rerun"])
+def test_an_unbindable_run_while_the_application_closes_is_refused_and_keeps_the_finished_run(
+    layout, monkeypatch, entry
+):
+    """A closing application starts nothing: a run whose binding cannot be frozen is refused as closing, like one
+    that could start, instead of replacing the finished run on the run page with a failure."""
+    state = layout._state
+    _select_task(state)
+    layout._tools.release_hardware = lambda **kw: True
+    attached: list = []
+    layout._run.attach = attached.append
+    layout._start_run(state.current_task)
+    finished = state.engine
+
+    def unbindable(*_args, **_kwargs):
+        raise ValueError("adapter 配置无法解析")
+
+    monkeypatch.setattr(state.host.runtime(state.workspace), "prepare_binding", unbindable)
+    notes: list[str] = []
+    monkeypatch.setattr(ui, "notify", lambda message, **_kw: notes.append(str(message)))
+    state.host.close(timeout=0)
+
+    if entry == "rerun":
+        layout._rerun()
+    else:
+        layout._start_run(state.current_task)
+
+    assert state.engine is finished and state.host.current_engine is finished and attached == [finished]
+    assert notes == [f"程序正在退出或重启，暂时不能{'重新执行' if entry == 'rerun' else '运行'}。"]
 
 
 def test_a_rerun_while_the_application_closes_is_refused_and_keeps_the_finished_run(layout, monkeypatch):
@@ -1007,6 +1066,38 @@ class TestChatPage:
 
         assert not view._stop_btn.enabled and view._start_btn.enabled
         assert view._badge.text == "失败" and "中途结束，机械臂已放开" in view._narration.text
+
+    @pytest.mark.parametrize("ending", ["preflight", "known error code"])
+    def test_an_unconfirmed_release_joins_the_card_that_explains_the_ending(self, layout, ending):
+        """A preflight's card and one looked up by error code are shown as they are, except that an unconfirmed
+        release adds why the arm may still be held and the last log lines, the release attempt's among them."""
+        from jiuwensymbiosis_gui.workbench.chat_engine import _CLEANUP_UNCONFIRMED
+        from jiuwensymbiosis_gui.workbench.diagnostics import Diagnosis, diagnose
+
+        view = layout._chat
+        chat = layout._state.host._chat = HostChat()
+        view.resume(chat)
+        reason = "session teardown failed: RuntimeError: bus refused the release"
+        info = {
+            "ok": False,
+            "cleanup_blocked": True,
+            "cleanup_reason": reason,
+            "log_tail": "INFO jiuwensymbiosis.test: connected\nWARNING jiuwensymbiosis.test: releasing: still clamped",
+        }
+        if ending == "preflight":
+            card = Diagnosis(title="相机没有画面", cause="相机连上了，但取不到画面。", steps=("检查相机连线。",))
+            info.update(error=f"{card.title}:{card.cause}{_CLEANUP_UNCONFIRMED}{reason}", preflight=card)
+        else:
+            card = diagnose("", code="no_camera")
+            info.update(error=f"no frame{_CLEANUP_UNCONFIRMED}{reason}", error_code="no_camera")
+        chat.drain = lambda: [("chat_finished", info)]
+
+        view._drain()
+
+        shown = view._diag_cause.text
+        assert view._diag_title.text == f"❌ {card.title}" and shown.startswith(card.cause)
+        assert f"机械臂未确认放开：{reason}" in shown and "releasing: still clamped" in shown
+        assert all(step in view._diag_steps.content for step in card.steps)
 
     def test_a_conversation_ended_from_another_page_stops_offering_input_and_end_here(self, layout):
         """Ended elsewhere (another page, a run taking the arm): this page says so before the end event."""

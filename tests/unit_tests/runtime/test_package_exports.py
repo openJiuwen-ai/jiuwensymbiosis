@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 
 def test_a_trusted_host_reuses_the_worker_s_own_pieces_from_the_package():
     """The workbench conversation and maintenance tools take these from the package, not from its modules: a
@@ -23,16 +25,22 @@ def test_a_trusted_host_reuses_the_worker_s_own_pieces_from_the_package():
     assert namespace["runtime_agent_block"] is worker.runtime_agent_block
 
 
-def test_importing_the_package_loads_no_rail_or_openjiuwen():
-    """The host-only event rail and agent-block rule load on first use, so a plain import stays light."""
+@pytest.mark.parametrize(
+    ("module", "absent"),
+    [
+        ("jiuwensymbiosis.runtime", ("openjiuwen", "jiuwensymbiosis.rails")),
+        ("jiuwensymbiosis.runtime.events", ("jiuwensymbiosis.rails",)),
+    ],
+)
+def test_importing_the_package_loads_no_rail_or_openjiuwen(module, absent):
+    """The host-only event rail and agent-block rule load on first use, so a plain import stays light; the event
+    rail's own module loads the rails package only when it first reads a call's arguments."""
     import subprocess
     import sys
     from pathlib import Path
 
     script = (
-        "import sys, jiuwensymbiosis.runtime\n"
-        "loaded = sorted(m for m in sys.modules if m.startswith(('openjiuwen', 'jiuwensymbiosis.rails')))\n"
-        "print(loaded)\n"
+        f"import sys, {module}\nloaded = sorted(m for m in sys.modules if m.startswith({absent!r}))\nprint(loaded)\n"
     )
     root = Path(__file__).resolve().parents[3]
     child = subprocess.run(

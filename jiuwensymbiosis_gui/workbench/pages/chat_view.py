@@ -27,6 +27,7 @@ import json
 import re
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 import markdown2
@@ -74,6 +75,9 @@ _STOPPING = "正在结束…"
 _STOPPING_ELSEWHERE = "有一段对话正在结束并放开机械臂…"
 # 对话已结束但机械臂没确认放开。宿主此时拒绝退出和重启,所以不提"重启程序"。
 _UNRELEASED = "上一段对话已结束，但机械臂未确认放开，资源仍被保留，此时也不能重启或退出；请检查机械臂与连接的实际状态，核对占用记录。"
+# 机械臂未确认放开时，诊断卡在原因之后附上的最近日志行数（含释放尝试记下的日志），和多出的一步。
+_RELEASE_TAIL_LINES = 20
+_CHECK_RELEASE = "检查机械臂与连接的实际状态，确认已停下、放开后，核对占用记录再开始。"
 
 
 class ChatView:
@@ -673,11 +677,15 @@ class ChatView:
         else:
             self._narration.set_text("对话未能开始，原因见下方「错误诊断」")
         preflight = info.get("preflight")
-        self._show_diagnosis(
+        log_tail = str(info.get("log_tail", ""))
+        diagnosis = (
             preflight
             if isinstance(preflight, Diagnosis)
-            else diagnose(error, str(info.get("log_tail", "")), code=str(info.get("error_code") or ""))
+            else diagnose(error, log_tail, code=str(info.get("error_code") or ""))
         )
+        if info.get("cleanup_blocked"):
+            diagnosis = _with_unconfirmed_release(diagnosis, str(info.get("cleanup_reason") or ""), log_tail)
+        self._show_diagnosis(diagnosis)
         self._log.push(f"ERROR 对话失败: {error}")
 
     def _finish_ui(self) -> None:
@@ -791,6 +799,20 @@ class ChatView:
             lines.append(f"状态:{'成功' if info.get('ok') else '失败'}   用时:{info.get('duration_s', 0.0):.2f}s")
             lines.append(f"返回:{info.get('output', '')}" if info.get("ok") else f"错误:{info.get('error', '')}")
         return "\n".join(lines)
+
+
+def _with_unconfirmed_release(diagnosis: Diagnosis, reason: str, log_tail: str) -> Diagnosis:
+    """``diagnosis`` plus why the arm may still be held and the last records of the attempt to release it.
+
+    Whichever card explains how the conversation ended (a preflight's, one looked up by error code, one matched
+    from the text), an unconfirmed release is the more urgent fact, so it joins that card instead of being left
+    to the raw log.
+    """
+    cause = f"{diagnosis.cause}\n机械臂未确认放开：{reason or '原因未知'}".strip()
+    tail = log_tail.strip().splitlines()[-_RELEASE_TAIL_LINES:]
+    if tail:
+        cause += "\n最近的日志：\n" + "\n".join(tail)
+    return replace(diagnosis, cause=cause, steps=(*diagnosis.steps, _CHECK_RELEASE))
 
 
 def _brief(error_text: str, *, code: str = "") -> str:

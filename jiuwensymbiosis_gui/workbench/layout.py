@@ -383,7 +383,7 @@ class Layout:
         # 933MB 卡住);找不到就直接展示「错误诊断」引导用户定位/换镜像,而非空跑到超时。
         missing = self._state.prime_detector_models(body_key, task_key)
         if missing:
-            if not self._task_keeps_run_page("运行"):
+            if not self._run_page_kept("运行"):
                 self._goto(self._run_tab)
                 self._run.show_model_help(missing)
             return
@@ -427,23 +427,26 @@ class Layout:
 
         A prepared engine claims the hardware, so an idle conversation yields only for a run that can start.
         One whose binding could not be frozen touches no hardware and becomes the current run, so that the run
-        page shows why; an idle conversation and the 「工具」 page are left alone. Only a running task keeps the
-        run page: then the click is refused with the gate's message, and that task stays the current run, which
-        its 「停止」 still reaches.
+        page shows why; an idle conversation and the 「工具」 page are left alone. A running task, or a closing
+        application, keeps the run page (:meth:`_run_page_kept`): then the click is refused with the gate's
+        message, and the current run stays, a running task's 「停止」 still reaching it.
         """
         if engine.prepare():
             return self._state.claim_hardware(who, ui.notify)
-        return not self._task_keeps_run_page(who)
+        return not self._run_page_kept(who)
 
-    def _task_keeps_run_page(self, who: str) -> bool:
-        """Whether a running task (or its return to start) keeps the run page; if so the gate's refusal names it.
+    def _run_page_kept(self, who: str) -> bool:
+        """Whether the run page keeps what it shows; if so the gate's refusal says why.
 
-        Asked before a failed preparation is shown there, which would replace that task's display.
+        Asked before a failed preparation is shown there, which would replace that display. A running task (or its
+        return to start) keeps it, and so does a closing application, which starts nothing: the refusal names that
+        task, or says the application is closing.
         """
         engine = self._state.engine
-        if engine is None or not engine.is_running():
+        running = engine is not None and engine.is_running()
+        if not running and not self._state.host.is_closing:
             return False
-        self._hardware_held(who)  # held by that task: the refusal names it
+        self._hardware_held(who)  # the refusal names the task, or the closing application
         return True
 
     def _hardware_held(self, who: str) -> bool:
@@ -524,11 +527,12 @@ class Layout:
             ui.notify(str(exc), type="negative")
             return
         # Every check and preparation that touches nothing comes first, as for a run (configuration, local models,
-        # the engine): one that fails says why and leaves the 「工具」 page's tool and the hardware as they are.
+        # the engine and its frozen binding): one that fails says why and leaves the 「工具」 page's tool and the
+        # hardware as they are.
         # 与「运行」同样先把已下好的本地视觉模型交给检测器,缺了就给同一份指引,不让对话卡在联网下载上。
         missing = self._state.prime_detector_models(body_key, task_key)
         if missing:
-            if not self._task_keeps_run_page("开始对话"):
+            if not self._run_page_kept("开始对话"):
                 self._goto(self._run_tab)
                 self._run.show_model_help(missing)
             return
@@ -550,6 +554,11 @@ class Layout:
             )
         except RuntimeError as exc:  # the application is closing: its host refuses a new Runtime
             ui.notify(f"无法开始对话：{exc}", type="negative")
+            return
+        try:
+            engine.prepare()  # its binding, frozen without touching the hardware, as a run's is
+        except Exception as exc:  # the configuration cannot be bound (adapter, device identities): nothing yields
+            ui.notify(f"无法开始对话：{failure_reason(exc)}", type="negative")
             return
         # Only now does the 「工具」 page let go (waited for), and then the gate judges whoever else holds the hardware.
         if not self._tools.release_hardware():

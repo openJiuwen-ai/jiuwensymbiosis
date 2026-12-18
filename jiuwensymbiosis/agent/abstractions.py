@@ -5,7 +5,8 @@
 
 The host helpers cover what a host reads beyond the hook API: whether a hook asked the agent to finish
 (:func:`force_finish_requested`), writing into the invocation's stream (:func:`write_stream_chunk`), and whether
-an agent runs the tool calls of one model reply one at a time (:func:`tool_calls_run_one_at_a_time`).
+an agent runs the tool calls of one model reply one at a time (:func:`tool_calls_run_one_at_a_time`). They serve
+trusted in-process hosts such as the workbench conversation and are not plugin API (see the GUI plugin guide).
 """
 
 # ruff: noqa: F401 - Internal Core bindings are intentionally excluded from __all__.

@@ -267,6 +267,37 @@ def test_a_credential_is_redacted_as_repr_writes_it_and_without_surrounding_whit
     assert sanitize(f"key={core};") == "key=[redacted];"
 
 
+def test_the_configuration_is_searched_once_per_container_and_to_a_bounded_depth():
+    """A container met again is searched once: a cycle ends, and so does a shared container met along 2**60 paths.
+    Nesting far deeper than any configuration does not exhaust the interpreter's recursion, and a credential at a
+    realistic depth is still found."""
+    import threading
+
+    shared = {"api_key": "shared-key"}
+    config: dict = {"a": shared, "b": [shared, shared]}
+    config["itself"] = config
+    config["b"].append(config["b"])
+    nested = config.setdefault("nested", {})
+    for _ in range(30):
+        nested = nested.setdefault("next", {})
+    nested["token"] = "nested-key"
+    deep = config.setdefault("deep", {})
+    for _ in range(5 * sys.getrecursionlimit()):
+        deep = deep.setdefault("next", {})
+    level: dict = {}
+    for _ in range(60):
+        level = {"left": level, "right": level}
+    config["paths"] = level
+    built: list = []
+
+    search = threading.Thread(target=lambda: built.append(Sanitizer(config)), daemon=True)
+    search.start()
+    search.join(30)
+
+    assert built, "searching the configuration did not end"
+    assert built[0]("shared-key and nested-key") == f"{REDACTED} and {REDACTED}"
+
+
 def test_records_are_sanitized_before_they_are_published_or_kept():
     published: list[dict] = []
     capture = LogCapture(published.append, Sanitizer({"api_key": "s3cret"}), tail_lines=2)

@@ -113,22 +113,28 @@ class _Binding:
 
 
 class _Admission:
-    """Maintenance lease double; counts acquire/finish so release is observable."""
+    """Maintenance lease double; counts prepare/admit/finish so binding and release are observable."""
 
     def __init__(self, binding):
         self._binding = binding
+        self.prepared = 0
         self.acquired = 0
         self.finished: list[CleanupReport] = []
         self.stop = None
         self.config_snapshot = None
         self.include_sidecars = None
 
-    def acquire(self, config_snapshot, operation, *, stop=None, include_sidecars=False):
-        self.acquired += 1
-        self.stop = stop
+    def prepare(self, config_snapshot, *, include_sidecars=False):
+        self.prepared += 1
         self.config_snapshot = dict(config_snapshot)
         self.include_sidecars = include_sidecars
-        return self._binding, SimpleNamespace(released=False)
+        return self._binding
+
+    def admit(self, binding, operation, *, stop=None):
+        assert binding is self._binding, "only a prepared binding is admitted"
+        self.acquired += 1
+        self.stop = stop
+        return SimpleNamespace(released=False)
 
     def finish(self, lease, report):
         # Like the Runtime: only a clear report releases the reservation.
@@ -357,6 +363,24 @@ def test_core_agent_streams_two_turns_and_closes_with_chat(tmp_path):
     assert "reply-1" in requests[1]
     (agent,) = agents
     agent.close.assert_awaited_once()
+
+
+def test_a_prepared_conversation_takes_no_lease_and_its_worker_only_admits_that_binding(tmp_path):
+    """The page prepares before the 「工具」 page lets go: preparing freezes the binding, sidecars included, and touches
+    nothing; the worker then admits that binding instead of preparing another."""
+    engine, session, _agent, admission = _engine(tmp_path)
+
+    engine.prepare()
+    prepared = (admission.prepared, admission.acquired, admission.include_sidecars, session.connected)
+    engine.start()
+    try:
+        assert _wait(engine, engine.is_ready)
+    finally:
+        engine.request_stop()
+        assert _wait(engine, lambda: not engine.is_running())
+
+    assert prepared == (1, 0, True, False)
+    assert admission.prepared == 1 and admission.acquired == 1
 
 
 def test_disabled_vision_is_stripped_and_perception_sidecars_are_requested(tmp_path):
@@ -868,6 +892,32 @@ def test_an_ordinary_failed_turn_and_an_unconfirmed_cleanup_are_both_on_the_page
     assert "releasing the gripper: still clamped" in end["log_tail"]
 
 
+@pytest.mark.parametrize("ending", ["stopped while idle", "stopped during a turn"])
+def test_an_unconfirmed_release_after_a_stop_carries_the_release_attempt_and_its_reason(tmp_path, ending):
+    """No failure wrote an outcome before the release: the ending still carries a log tail, read after the release
+    attempt, holding what that attempt logged and why the release is not confirmed, and the reason on its own."""
+    session = _SessionFailingItsRelease()
+    engine, _session, agent, _admission = _engine(tmp_path, session=session)
+    engine.start()
+    try:
+        assert _wait(engine, engine.is_ready)
+        if ending == "stopped during a turn":
+            assert engine.ask("右臂在哪")
+            assert _wait(engine, lambda: len(agent.calls) == 1)
+        engine.request_stop()
+        agent.gate.set()
+        assert _wait(engine, lambda: not engine.is_running())
+    finally:
+        agent.gate.set()
+        engine.request_stop()
+        engine.join(5)
+
+    end = next(data for tag, data in engine.drain() if tag == "chat_finished")
+    assert end["ok"] is False and end["cleanup_blocked"] and "bus refused the release" in end["cleanup_reason"]
+    assert "releasing the gripper: still clamped" in end["log_tail"]
+    assert f"机械臂未确认放开：{end['cleanup_reason']}" in end["log_tail"]
+
+
 def test_a_failed_turn_is_announced_with_the_input_closed(tmp_path):
     """The page reopens its input on ``turn_finished`` when the engine still accepts text; a sentence sent then
     would wait in an inbox nobody reads any more."""
@@ -1044,8 +1094,9 @@ def test_log_capture_ends_before_the_lease_is_given_back(tmp_path):
     assert "a record of the next operation" not in messages
 
 
-def test_the_builder_accepts_what_the_chat_checked_before_connecting(tmp_path):
-    """The builder refuses parallel tool calls for a body that moves, and only once the hardware is connected."""
+def test_the_chat_config_turns_parallel_tool_calls_off_so_the_builder_accepts_a_moving_body(tmp_path):
+    """The task's YAML asks for parallel tool calls, which the builder refuses for a body that moves (and only once
+    the hardware is connected): the conversation's agent config turns them off, so the builder accepts it."""
     from jiuwensymbiosis.agent import build_robot_agent
     from jiuwensymbiosis.agent.mock_model import build_mock_model
     from tests.helpers import make_mock_session
@@ -1275,8 +1326,9 @@ def test_stopping_during_an_action_reports_that_step_once_and_asks_the_model_not
 
 
 def test_a_stop_during_the_first_of_two_calls_in_one_reply_leaves_the_second_unannounced(tmp_path):
-    """One reply asks for two moves; the stop lands while the first runs. The first step still finishes as it
-    ran; the second is neither announced nor opened, nor reported as a second end of the first."""
+    """One reply asks for two moves; the stop lands while the first is still held. The turn ends without waiting for
+    it: that step is reported as not waited for, the second call is neither announced nor opened, and the model is
+    asked nothing more. The hardware is let go only once the first move returns."""
     from tests.gui.workbench.scripted_agent import ScriptedEndpoint, script, scripted_chat, until
     from tests.helpers import make_mock_session
 
@@ -1290,6 +1342,9 @@ def test_a_stop_during_the_first_of_two_calls_in_one_reply_leaves_the_second_una
         assert engine.ask("往前挪两次")
         assert move.started.wait(20)
         engine.request_stop()
+        seen: list = []  # the move is still held: the turn ends without its result
+        assert until(lambda: (seen.extend(engine.drain()), any(tag == "turn_finished" for tag, _ in seen))[1])
+        still_held = engine.is_running() and not session.cleanup_report().released
         move.release.set()
         assert until(lambda: not engine.is_running())
     finally:
@@ -1297,11 +1352,52 @@ def test_a_stop_during_the_first_of_two_calls_in_one_reply_leaves_the_second_una
         engine.request_stop()
         engine.join(10)
 
-    events = _shown(engine.drain())
+    events = _shown(seen) + _shown(engine.drain())
     steps = [(tag, data["index"], data.get("ok")) for tag, data in events if tag in ("step_started", "step_finished")]
-    assert steps == [("step_started", 1, None), ("step_finished", 1, True)]
+    assert steps == [("step_started", 1, None), ("step_finished", 1, False)] and still_held
+    finished = next(data for tag, data in events if tag == "step_finished")
+    assert finished["error"] == chat_engine_mod._NOT_WAITED
     assert [tag for tag, _ in events].count("narration") == 1 and move.calls == 1
     assert ScriptedEndpoint.requests == 1
+    assert session.cleanup_report().released and engine.outcome == {"ok": True}
+
+
+@pytest.mark.parametrize("closing", ["not run", "not waited for"])
+def test_a_step_a_stop_closes_reads_like_one_the_runtime_rail_closes(closing):
+    """A stop's own report of a step carries the plain-language label the step opened with, and the keys of a step
+    the runtime rail closes after a cancellation, so the page's header keeps the step's words."""
+    import asyncio
+
+    from jiuwensymbiosis.agent.session import RunCancelled
+
+    delivered: list = []
+    emitter = chat_engine_mod._ChatEmitter(lambda value: value)
+    facts = chat_engine_mod._FactQueue(delivered.append)
+    rail = chat_engine_mod._ChatRail(emitter, None, should_stop=lambda: True, facts=facts)
+
+    def call():
+        args = '{"x": 210, "y": 0, "z": 250}'
+        inputs = SimpleNamespace(tool_name="goto_xyzr", tool_args=args, tool_result=None, tool_msg=None)
+        return SimpleNamespace(
+            inputs=inputs, extra={}, exception=RunCancelled("stopped"), request_force_finish=lambda _request: None
+        )
+
+    cancelled, stopped = call(), call()
+    rail._start(cancelled)
+    rail._finish(cancelled, interrupted=True)  # the runtime rail's report of a call cancelled under it
+    rail._start(stopped)
+    if closing == "not run":
+        rail._skip(stopped)
+    else:
+        rail.acting = True
+        asyncio.run(rail.on_tool_exception(stopped))
+
+    shown = delivered + emitter.take()
+    started = [data for tag, data in shown if tag == "step_started"]
+    reference, finished = [data for tag, data in shown if tag == "step_finished"]
+    assert finished["label"] == started[1]["label"] == reference["label"] == "移动机械臂"
+    assert set(finished) == set(reference) and finished["output"] == "" and finished["ok"] is False
+    assert finished["error"] == (chat_engine_mod._NOT_RUN if closing == "not run" else chat_engine_mod._NOT_WAITED)
 
 
 def test_the_second_move_of_one_reply_is_judged_from_where_the_first_left_the_arm(tmp_path):

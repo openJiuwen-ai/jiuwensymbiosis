@@ -17,7 +17,6 @@ from typing import Any
 from jiuwensymbiosis.agent.abstractions import AgentRail
 from jiuwensymbiosis.agent.observation import action_observation, begin_action_observation, tool_call_outcome
 from jiuwensymbiosis.api.actions import ACTIONS
-from jiuwensymbiosis.rails.tool_args import coerce_tool_args, dispatched_action
 from jiuwensymbiosis.runtime.log_capture import MAX_TEXT, TRUNCATED, Sanitizer, truncate_text
 from jiuwensymbiosis.utils.logging import get_logger
 
@@ -53,8 +52,11 @@ def _extract(ctx: Any) -> tuple[str, dict[str, Any]]:
 
     A JSON string cut short is repaired the way the executor repairs it before running
     (``coerce_tool_args``), and a ``robot_control`` call is the action it dispatches
-    (``dispatched_action``), so the step shows what ran.
+    (``dispatched_action``), so the step shows what ran. Imported here, not with the module: importing this module
+    must not load the rails package (every rail and what it imports).
     """
+    from jiuwensymbiosis.rails.tool_args import coerce_tool_args, dispatched_action
+
     inputs = getattr(ctx, "inputs", None)
     name = getattr(inputs, "tool_name", "") or ""
     return dispatched_action(name, coerce_tool_args(getattr(inputs, "tool_args", None)))

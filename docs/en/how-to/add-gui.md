@@ -182,7 +182,9 @@ the text is incomplete; it is not part of the original. A step's output (`summar
 Records that the official CLIs write through their own admission (`admitted_session`: `jiuwensymbiosis-run`,
 `jiuwensymbiosis-state`, `jiuwensymbiosis-calibrate-hand-eye`), which `resources` lists too, are redacted the same way
 with the configuration of the binding they were admitted with (for the hand-eye calibration CLI, the YAML it loaded
-the session from).
+the session from) and, for `jiuwensymbiosis-run`, the model settings it runs with (a key from `--api-key` or
+`$OPENJIUWEN_API_KEY` included). A text that cannot be redacted is withheld, and the `ResourceBlockedError` raised
+when the release is not confirmed carries the session's own exception only as a redacted stand-in.
 
 The read limit does not guarantee UI latency. Display decoding and encoding belong to the plugin. The workbench
 currently handles frames synchronously during UI polling; move this work to a display-side thread pool if measured
@@ -236,7 +238,12 @@ workbench and is not part of the plugin API:
   `jiuwensymbiosis.runtime` exports these names (`TaskEventRail`, `LogCapture`, `Sanitizer`, `settle_session`,
   `settle_deferred`, `with_cleanup_errors`, `runtime_agent_block`) for trusted in-process hosts such as this
   workbench (its conversation and its maintenance tools). They may change with the worker and are not part of the
-  plugin API: a plugin does not import them.
+  plugin API: a plugin does not import them. The same holds for the three host helpers
+  `jiuwensymbiosis.agent.abstractions` exports for the conversation, which reads its rail context and checks the
+  agent it built only through them, never through openjiuwen: `force_finish_requested` (whether a hook asked the
+  agent to finish), `write_stream_chunk` (write into the invocation's stream) and `tool_calls_run_one_at_a_time`
+  (whether the agent runs one reply's tool calls one at a time). They are trusted in-process host helpers, not
+  plugin API.
 
 The cost of the exception: its turns and events are not in the job store, so there is no durable record or
 cursor-based replay, and a reopened page does not show earlier messages. It moves into the Runtime once the Runtime

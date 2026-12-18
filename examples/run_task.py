@@ -29,6 +29,7 @@ import os
 import sys
 import uuid
 from contextlib import AbstractContextManager
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, cast
 
@@ -494,6 +495,8 @@ def main(argv: list[str] | None = None, *, resource_manager=None) -> int:
             resource_manager=resource_manager,
             operation="cli-task",
             configure_session=agent_cfg.prepare_session,
+            # The model settings as run: --api-key / $OPENJIUWEN_API_KEY are not in the binding's configuration.
+            redact_config={"model": asdict(spec)},
         )
 
     with session_scope as session:

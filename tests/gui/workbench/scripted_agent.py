@@ -97,9 +97,12 @@ class SessionAdmission:
     def __init__(self, session: Any) -> None:
         self._session = session
 
-    def acquire(self, _snapshot, _operation, *, stop=None, include_sidecars=False):
-        lease = SimpleNamespace(released=False, operation_id="op-chat")
-        return SimpleNamespace(build_session=lambda: self._session), lease
+    def prepare(self, _snapshot, *, include_sidecars=False):
+        return SimpleNamespace(build_session=lambda: self._session)
+
+    @staticmethod
+    def admit(_binding, _operation, *, stop=None):
+        return SimpleNamespace(released=False, operation_id="op-chat")
 
     @staticmethod
     def finish(_lease, report):

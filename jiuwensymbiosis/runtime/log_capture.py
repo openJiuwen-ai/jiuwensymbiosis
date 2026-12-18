@@ -40,6 +40,10 @@ PLACEHOLDER_SECRETS = frozenset({"", "empty"})
 # Default bound on one text value.
 MAX_TEXT = 16000
 
+# How deep ``config``'s mappings and lists are searched for credentials: far deeper than a configuration nests,
+# far below the interpreter's recursion limit.
+_CONFIG_DEPTH = 100
+
 # What replaces a credential and what ends a text cut to its bound, normally. A Sanitizer uses the first of
 # its candidates that holds none of its credential forms (``Sanitizer.marker`` / ``Sanitizer.truncated``):
 # a marker that held one would put that credential back into the text it was redacted from.
@@ -53,7 +57,8 @@ class Sanitizer:
     """Bounded JSON facts with configured credentials removed before persistence.
 
     A field named like a credential (``api_key``, ``token``, ...) is redacted whole, whatever it holds. The
-    string values such fields hold in ``config`` are replaced wherever they occur in text, however short,
+    string values such fields hold in ``config`` (its mappings and lists, searched 100 levels deep, a container
+    met again, shared or in a cycle, searched once) are replaced wherever they occur in text, however short,
     except a placeholder (:data:`PLACEHOLDER_SECRETS`): as configured, without surrounding whitespace, and as
     ``repr()`` writes either (``secrets`` holds every such form). Both replacements write ``marker``, normally
     :data:`REDACTED`. The text is redacted before it is cut: a text longer than ``max_text`` characters keeps
@@ -77,20 +82,24 @@ class Sanitizer:
     def __init__(self, config, *, max_text: int | None = MAX_TEXT):
         self.max_text = max_text
         self.secrets: set[str] = set()
+        searched: set[int] = set()  # containers already searched: a shared one is searched once, a cycle ends
 
-        def collect(value):
-            if isinstance(value, dict):
-                for key, item in value.items():
-                    if str(key).lower() in _PRIVATE_KEYS and isinstance(item, str):
-                        if item.strip().lower() not in PLACEHOLDER_SECRETS:
-                            self.secrets.update(_written_forms(item))
-                    else:
-                        collect(item)
-            elif isinstance(value, list):
+        def collect(value, depth):
+            if not isinstance(value, (dict, list)) or depth > _CONFIG_DEPTH or id(value) in searched:
+                return
+            searched.add(id(value))
+            if isinstance(value, list):
                 for item in value:
-                    collect(item)
+                    collect(item, depth + 1)
+                return
+            for key, item in value.items():
+                if str(key).lower() in _PRIVATE_KEYS and isinstance(item, str):
+                    if item.strip().lower() not in PLACEHOLDER_SECRETS:
+                        self.secrets.update(_written_forms(item))
+                else:
+                    collect(item, depth + 1)
 
-        collect(config)
+        collect(config, 0)
         fill = _absent_characters(self.secrets)
         self.marker = _first_free(_REDACTED_CANDIDATES, self.secrets) or next(fill) * 3
         self.truncated = _first_free(_TRUNCATED_CANDIDATES, self.secrets) or next(fill) * 3

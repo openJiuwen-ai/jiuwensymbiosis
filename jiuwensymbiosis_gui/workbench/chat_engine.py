@@ -179,6 +179,9 @@ _TURN_FAILED = "这一轮执行出错，对话已结束："
 # Joins the cleanup's reason to a failure the conversation already ended with, when the release is not confirmed.
 _CLEANUP_UNCONFIRMED = "；机械臂未确认放开："
 
+# Why a conversation cannot start without a Runtime maintenance lease.
+_NO_ADMISSION = "对话需要 Runtime 维护租约"
+
 # Why a conversation whose agent runs one reply's tool calls concurrently ends before its input opens (see "One call
 # at a time").
 _CALLS_RUN_TOGETHER = (
@@ -449,10 +452,17 @@ class _ChatRail(TaskEventRail):
     def _skip(self, ctx: Any) -> None:
         """Keep the opened step's action from running and close the step as not run."""
         ctx.request_force_finish({"output": "stopped", "result_type": "stopped"})
+        self._close_opened(ctx, _NOT_RUN)
+
+    def _close_opened(self, ctx: Any, error: str) -> None:
+        """Close the opened step as failed with ``error`` and no result.
+
+        The fact has the keys the runtime rail gives a finished step (``output`` empty, ``error`` set) and passes the
+        emitter's ``step_finished``, so it carries the same plain-language label as the step it closes.
+        """
         index, duration = self._close(ctx)
-        self.emitter.step_finished(
-            {**self.emitter.opened, "index": index, "ok": False, "duration_s": duration, "error": _NOT_RUN}
-        )
+        fact = {**self.emitter.opened, "index": index, "ok": False, "duration_s": duration, "output": ""}
+        self.emitter.step_finished({**fact, "error": error})
 
     async def after_tool_call(self, ctx: Any) -> None:
         """Report the finished step and its frame."""
@@ -471,10 +481,7 @@ class _ChatRail(TaskEventRail):
         acting, self.acting = self.acting, False
         try:
             if acting and self._stopped() and _stopped_waiting(getattr(ctx, "exception", None)):
-                index, duration = self._close(ctx)
-                self.emitter.step_finished(
-                    {**self.emitter.opened, "index": index, "ok": False, "duration_s": duration, "error": _NOT_WAITED}
-                )
+                self._close_opened(ctx, _NOT_WAITED)
                 return
             await super().on_tool_exception(ctx)
             error = str(getattr(ctx, "exception", "") or "")
@@ -589,6 +596,19 @@ class ChatEngine:
         return self._finished
 
     # ------------------------------------------------------------------ control
+    def prepare(self) -> None:
+        """Freeze the binding the conversation connects with, sidecars included; once, touching no hardware.
+
+        Takes no lease, and raises why the configuration cannot be bound. The page prepares before the 「工具」 page
+        lets go and before the gate, as for a run, so a configuration that cannot run ends nothing; the worker then
+        only admits this binding (it prepares only when the page did not).
+        """
+        if self._binding is not None:
+            return
+        if self._admission is None:
+            raise ValueError(_NO_ADMISSION)
+        self._binding = self._admission.prepare(self._real_session_config(), include_sidecars=True)
+
     def start(self) -> None:
         """Start the worker: admit hardware → connect → build the agent → wait for text."""
         if self.is_running():
@@ -819,29 +839,34 @@ class ChatEngine:
                     if report.released:
                         _detach_log(handler, loggers)
                     released, report = self._finish_admission(report)
+                if not released:  # part of the log tail the page shows, after what the release attempt logged
+                    logger.warning("机械臂未确认放开：%s", self._sanitize(cleanup_report_message(report)))
             finally:
                 _detach_log(handler, loggers)
-            if self._outcome is not None:
-                # The outcome was written before the release was tried; its log tail now also holds that attempt.
-                self._outcome["log_tail"] = handler.log_tail()
-            self._events_finished(released, report)
+            self._events_finished(released, report, handler.log_tail())
 
-    def _events_finished(self, released: bool, report: CleanupReport) -> None:
+    def _events_finished(self, released: bool, report: CleanupReport, log_tail: str) -> None:
         """Publish the single terminal event, carrying cleanup uncertainty when there is any.
 
-        An unconfirmed release adds its reason to the error the conversation ended with, so the page shows both.
+        An unconfirmed release adds its reason to the error the conversation ended with, so the page shows both, and
+        on its own as ``cleanup_reason``. ``log_tail`` is read once the release was tried, so it holds what that
+        attempt logged and, when it is not confirmed, why: an outcome written before the release (a failure) carries
+        it, and so does every ending whose release is not confirmed, a stop or a normal end included.
         """
         outcome = dict(self._outcome or {"ok": True})
+        if self._outcome is not None or not released:
+            outcome["log_tail"] = log_tail
         if not released:
             outcome["ok"] = False
             reason = cleanup_report_message(report)
             outcome["error"] = f"{outcome['error']}{_CLEANUP_UNCONFIRMED}{reason}" if "error" in outcome else reason
             outcome["cleanup_blocked"] = True
+            outcome["cleanup_reason"] = reason
         self._publish_finished(outcome)
 
     def _publish_finished(self, outcome: dict[str, Any]) -> None:
         """Record and publish ``chat_finished``; its texts are redacted (a cleanup error may quote config)."""
-        for key in ("error", "log_tail"):
+        for key in ("error", "cleanup_reason", "log_tail"):
             if key in outcome:
                 outcome[key] = self._sanitize(outcome[key])
         self._finished = outcome
@@ -1076,17 +1101,17 @@ class ChatEngine:
         )
 
     def _open_session(self) -> Any:
-        """Admit the hardware with its perception sidecars and build the (unconnected) session.
+        """Admit the prepared binding (:meth:`prepare`) and build the (unconnected) session.
 
-        The session runs the agent, so it takes the detector services a task run would
+        The session runs the agent, so its binding takes the detector services a task run would
         (``include_sidecars``); the caller applies the connection-time settings the runtime
         worker applies once the session is bound for cleanup.
         """
-        if self._admission is None:
-            raise ValueError("对话需要 Runtime 维护租约")
-        self._binding, self._lease = self._admission.acquire(
-            self._real_session_config(), operations.CHAT_SESSION, stop=self.request_stop, include_sidecars=True
-        )
+        admission = self._admission
+        if admission is None:
+            raise ValueError(_NO_ADMISSION)
+        self.prepare()  # done by the page before it took the hardware; only a host that did not leaves it to here
+        self._lease = admission.admit(self._binding, operations.CHAT_SESSION, stop=self.request_stop)
         session = (self._session_factory or self._binding.build_session)()
         session.cancel_token = self._cancel
         return session
