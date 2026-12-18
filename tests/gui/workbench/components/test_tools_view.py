@@ -17,6 +17,7 @@ from jiuwensymbiosis_gui.workbench.pages import calibration_view
 from jiuwensymbiosis_gui.workbench.pages.calibration_view import _DOUBLE_TAP_S
 from jiuwensymbiosis_gui.workbench.pages.tools_view import _TOOLS, ToolsView
 from tests.gui.workbench.events import dispatch_event
+from tests.gui.workbench.host_chat import HostChat
 
 
 @pytest.fixture(autouse=True)
@@ -977,3 +978,259 @@ class TestMetricsMatchTheGate:
         )
 
         assert not any("限" in row for row in self._rows(wizard))
+
+
+class TestHardwareHolder:
+    """The tools take the hardware through the same gate as a run, judged at the click.
+
+    An idle conversation yields; a conversation running a turn, or any other holder, refuses —
+    and then the conversation is left as it was.
+    """
+
+    @pytest.fixture
+    def chat(self, tools, monkeypatch):
+        chat = HostChat()
+        tools._state.host._tools.append(chat)  # what AppHost.start_chat does
+        tools._state.host._chat = chat
+        return chat
+
+    @pytest.fixture
+    def notes(self, monkeypatch):
+        notes: list[str] = []
+        monkeypatch.setattr(ui, "notify", lambda message, **_kw: notes.append(str(message)))
+        return notes
+
+    @pytest.fixture
+    def started(self, tools, monkeypatch):
+        started: list[object] = []
+        monkeypatch.setattr(tools._state.host, "start_tool", lambda tool, start=None: started.append(tool))
+        return started
+
+    @pytest.fixture
+    def preview_ready(self, tools):
+        """The preview's own conditions hold: a body and task, a camera and a hand-eye calibration."""
+        state = tools._state
+        state.current_body = registry.list_bodies()[0].key
+        state.current_task = registry.list_tasks()[0].key
+        config = state.config_for(state.current_body, state.current_task)
+        config.set("env.cfg.low_level.camera_serial", "000000000000")
+        config.set("env.cfg.low_level.calib_path", "calibration.json")
+
+    def test_the_start_button_is_not_held_off_by_a_conversation(self, tools, chat, preview_ready):
+        """Entering the page right after leaving the chat tab: that conversation is still letting go."""
+        chat.stopping = True
+        tools.refresh()
+        assert tools._start_btn.enabled and not tools._banner.visible
+
+    def test_an_idle_conversation_yields_to_the_perception_preview(self, tools, chat, notes, started, preview_ready):
+        tools._start()
+
+        assert chat.shutdowns == [True] and len(started) == 1
+        assert any("已结束对话" in note for note in notes)
+
+    def test_a_conversation_running_a_turn_keeps_the_arm(self, tools, chat, notes, started, preview_ready):
+        chat.turn_active = True
+        tools._start()
+
+        assert chat.shutdowns == [] and started == []
+        assert len(notes) == 1 and "「对话」页正在执行一轮指令" in notes[0]
+
+    def test_another_holder_refuses_without_ending_the_conversation(self, tools, chat, notes, started, preview_ready):
+        from jiuwensymbiosis.agent.lifecycle import CleanupReport
+
+        runtime = tools._state.host.runtime(tools._state.workspace)
+        lease = runtime.acquire_maintenance(SimpleNamespace(resources=("device:arm",)), "return_to_start")
+        try:
+            tools._start()
+        finally:
+            runtime.finish_maintenance(lease, CleanupReport())
+
+        assert chat.shutdowns == [] and started == []
+        assert len(notes) == 1 and "「运行」页的回到起始位" in notes[0]
+
+    def test_an_idle_conversation_yields_to_calibration(self, tools, chat, notes):
+        tools._state.current_body = "so101"
+        tools._calibration.refresh()
+
+        assert tools._calibration._new_engine() is not None
+        assert chat.shutdowns == [True]
+
+    @pytest.mark.parametrize("running", [False, True], ids=["finished", "running"])
+    def test_a_refused_calibration_keeps_the_last_stage_s_engine(self, tools, chat, notes, running):
+        """The last stage's temporary profile goes before the claim, unless its worker still reads it; a refused
+        claim leaves that engine, with its results, on the page."""
+        closed: list[bool] = []
+        last = SimpleNamespace(close=lambda: closed.append(True), is_running=lambda: running)
+        tools._calibration._engine = last
+        chat.turn_active = True
+        tools._state.current_body = "so101"
+        tools._calibration.refresh()
+
+        assert tools._calibration._new_engine() is None
+        assert tools._calibration._engine is last and closed == ([] if running else [True])
+
+    def test_a_granted_calibration_closes_the_last_stage_s_engine(self, tools, chat, notes):
+        closed: list[bool] = []
+        tools._calibration._engine = SimpleNamespace(close=lambda: closed.append(True), is_running=lambda: False)
+        tools._state.current_body = "so101"
+        tools._calibration.refresh()
+
+        assert tools._calibration._new_engine() is not None
+        assert closed == [True]
+
+    def test_a_preview_that_cannot_start_leaves_an_idle_conversation_alone(
+        self, tools, chat, notes, started, monkeypatch
+    ):
+        """Its own conditions come first: without a camera serial nothing would start, so nothing yields."""
+        monkeypatch.delenv("CAMERA_SERIAL", raising=False)
+        state = tools._state
+        state.current_body = registry.list_bodies()[0].key
+        state.current_task = registry.list_tasks()[0].key
+        state.config_for(state.current_body, state.current_task).set("env.cfg.low_level.calib_path", "c.json")
+
+        tools._start()
+
+        assert chat.shutdowns == [] and started == []
+        assert len(notes) == 1 and "camera_serial" in notes[0]
+
+    def test_a_calibration_that_cannot_start_leaves_an_idle_conversation_alone(self, tools, chat, notes):
+        tools._state.current_body = None
+
+        assert tools._calibration._new_engine() is None
+        assert chat.shutdowns == [] and len(notes) == 1 and "本体" in notes[0]
+
+    @staticmethod
+    def _closing(_workspace):
+        raise RuntimeError("application is closing")
+
+    @pytest.mark.parametrize("failure", ["z_correction", "closing"])
+    def test_a_preview_whose_preparation_fails_leaves_an_idle_conversation_alone(
+        self, tools, chat, notes, started, preview_ready, monkeypatch, failure
+    ):
+        """Everything the preview needs is prepared before an idle conversation yields."""
+        state = tools._state
+        if failure == "z_correction":
+            state.config_for(state.current_body, state.current_task).set("env.cfg.low_level.z_correction_mm", "3mm")
+            with pytest.raises(ValueError):
+                tools._start()
+        else:
+            monkeypatch.setattr(state.host, "runtime", self._closing)
+            tools._start()
+            assert len(notes) == 1 and "application is closing" in notes[0]
+
+        assert chat.shutdowns == [] and chat.is_ready() and started == []
+
+    @pytest.mark.parametrize("failure", ["directory", "closing"])
+    def test_a_calibration_whose_preparation_fails_leaves_an_idle_conversation_alone(
+        self, tools, chat, notes, started, monkeypatch, tmp_path, failure
+    ):
+        """The stage's directories and admission are prepared before an idle conversation yields."""
+        tools._state.current_body = "so101"
+        tools._calibration.refresh()
+        if failure == "directory":
+            (tmp_path / "calibration").write_text("a file where the calibration directory goes", encoding="utf-8")
+            with pytest.raises(OSError):
+                tools._calibration._start_teaching()
+        else:
+            monkeypatch.setattr(tools._state.host, "runtime", self._closing)
+            tools._calibration._start_teaching()
+            assert len(notes) == 1 and "application is closing" in notes[0]
+
+        assert chat.shutdowns == [] and chat.is_ready() and started == []
+
+    @staticmethod
+    def _unbindable(monkeypatch):
+        """``prepare_binding`` fails for a local reason, as an adapter it cannot resolve does."""
+        from jiuwensymbiosis.runtime import bindings
+
+        def unbindable(*_args, **_kwargs):
+            raise ValueError("adapter 配置无法解析")
+
+        monkeypatch.setattr(bindings, "prepare_binding", unbindable)
+
+    def test_a_preview_whose_binding_cannot_be_frozen_leaves_an_idle_conversation_alone(
+        self, tools, chat, notes, started, preview_ready, monkeypatch
+    ):
+        """The binding is frozen before the claim, touching no hardware: the reason is told, nothing yields."""
+        self._unbindable(monkeypatch)
+
+        tools._start()
+
+        assert chat.shutdowns == [] and chat.is_ready() and started == [] and tools._engine is None
+        assert len(notes) == 1 and "adapter 配置无法解析" in notes[0]
+
+    def test_a_calibration_whose_binding_cannot_be_frozen_leaves_an_idle_conversation_alone(
+        self, tools, chat, notes, started, monkeypatch
+    ):
+        closed: list[bool] = []
+        last = SimpleNamespace(close=lambda: closed.append(True), is_running=lambda: False)
+        tools._calibration._engine = last
+        tools._state.current_body = "so101"
+        tools._calibration.refresh()
+        self._unbindable(monkeypatch)
+
+        tools._calibration._start_teaching()
+
+        assert chat.shutdowns == [] and chat.is_ready() and started == []
+        assert tools._calibration._engine is last and closed == []
+        assert len(notes) == 1 and "adapter 配置无法解析" in notes[0]
+
+    def test_calibration_does_not_end_a_conversation_running_a_turn(self, tools, chat, notes):
+        chat.turn_active = True
+        tools._state.current_body = "so101"
+        tools._calibration.refresh()
+
+        assert tools._calibration._new_engine() is None
+        assert chat.shutdowns == [] and any("「对话」页正在执行一轮指令" in note for note in notes)
+
+
+class TestAnotherProgramHoldsTheDevice:
+    """Another program's device is the Runtime admission's to refuse; each tool says which device it is."""
+
+    def test_the_perception_test_says_which_device_is_held(self, tools, other_program):
+        state = tools._state
+        state.current_body = registry.list_bodies()[0].key
+        state.current_task = registry.list_tasks()[0].key
+        config = state.config_for(state.current_body, state.current_task)
+        config.set("env.cfg.low_level.camera_serial", "000000000000")
+        config.set("env.cfg.low_level.calib_path", "calibration.json")
+
+        tools._start()
+        tools._drain()
+
+        shown = tools._banner.text
+        assert other_program.held and other_program.held[0] in shown and "Error" not in shown
+
+    def test_hand_eye_calibration_says_which_device_is_held(self, tools, other_program):
+        tools._state.current_body = "so101"
+        tools._calibration.refresh()
+
+        tools._calibration._start_teaching()
+        tools._calibration._drain()
+
+        shown = tools._calibration._teach_status.text
+        assert other_program.held and other_program.held[0] in shown and "Error" not in shown
+
+    def test_the_perception_test_says_when_this_workbench_holds_the_hardware(self, tools, another_operation_here):
+        state = tools._state
+        state.current_body = registry.list_bodies()[0].key
+        state.current_task = registry.list_tasks()[0].key
+        config = state.config_for(state.current_body, state.current_task)
+        config.set("env.cfg.low_level.camera_serial", "000000000000")
+        config.set("env.cfg.low_level.calib_path", "calibration.json")
+
+        tools._start()
+        tools._drain()
+
+        shown = tools._banner.text
+        assert "本程序的另一个操作" in shown and "命令行" not in shown
+
+    def test_hand_eye_calibration_says_when_this_workbench_holds_the_hardware(self, tools, another_operation_here):
+        tools._state.current_body = "so101"
+        tools._calibration.refresh()
+
+        tools._calibration._start_teaching()
+        tools._calibration._drain()
+
+        shown = tools._calibration._teach_status.text
+        assert "本程序的另一个操作" in shown and "命令行" not in shown

@@ -29,7 +29,7 @@ from jiuwensymbiosis.utils.logging import get_logger
 from jiuwensymbiosis_gui.workbench import registry
 from jiuwensymbiosis_gui.workbench.app_state import AppState, ConfigLoadError
 from jiuwensymbiosis_gui.workbench.hardware_engine import HardwareEngine, HardwareSetup
-from jiuwensymbiosis_gui.workbench.maintenance import MaintenanceOwner
+from jiuwensymbiosis_gui.workbench.maintenance import MaintenanceOwner, failure_reason
 
 logger = get_logger(__name__)
 
@@ -173,8 +173,6 @@ class HardwareView:
         """返回第一条阻塞原因(中文引导);全部通过返回 None。"""
         if self._state.current_body is None or self._state.current_task is None:
             return "请先在主页选择一个本体与任务(决定用哪个本体与配置)。"
-        if self._state.is_busy():
-            return "有任务正在运行，请先到「运行」页停止，再操作硬件。"
         return None
 
     # ================================================================== 动作
@@ -194,17 +192,31 @@ class HardwareView:
         except ConfigLoadError as exc:
             ui.notify(str(exc), type="negative")
             return
-        admission = MaintenanceOwner(
-            self._state.host.runtime(self._state.workspace), config_source, self._state.workspace, adapter=body.adapter
+        try:
+            runtime = self._state.host.runtime(self._state.workspace)
+        except RuntimeError as exc:  # the application is closing: its host refuses a new Runtime
+            ui.notify(f"无法操作硬件：{exc}", type="negative")
+            return
+        engine = HardwareEngine(
+            HardwareSetup(build_session=body.build_real_session, config_data=config_data),
+            admission=MaintenanceOwner(runtime, config_source, self._state.workspace, adapter=body.adapter),
         )
-        self._engine = HardwareEngine(
-            HardwareSetup(build_session=body.build_real_session, config_data=config_data), admission=admission
-        )
+        try:
+            engine.prepare()  # its binding, frozen without touching the hardware, as a run's is
+        except Exception as exc:  # the configuration cannot be bound (adapter, device identities): nothing yields
+            ui.notify(f"无法操作硬件：{failure_reason(exc)}", type="negative")
+            return
+        # Judged at the click, once this tool is ready to start: an idle conversation yields.
+        if not self._state.claim_hardware("操作硬件", ui.notify):
+            return
+        self._engine = engine
         self._reset_readout()
         self._btn_connect.disable()
         self._blocker.set_visibility(False)
         self._status.set_text("正在连接…")
-        self._state.host.start_tool(self._engine)
+        # Only the Runtime's admission inside ``start`` can still refuse (a device another program holds); the
+        # engine reports it on this page.
+        self._state.host.start_tool(engine)
 
     def _confirm(self) -> None:
         """用户已读过警示:放行工作线程去松力矩。"""
@@ -263,6 +275,8 @@ class HardwareView:
         self._hint.set_visibility(True)
         self._show_gate(dangerous)
         self._status.set_text("" if dangerous else "已断开。")
+        if not dangerous and self._precondition_block() is None:  # nothing to do here: it disconnects at once
+            self._btn_connect.enable()
 
     def _on_state(self, payload: dict) -> None:
         self._render_joints(payload)
@@ -294,7 +308,10 @@ class HardwareView:
         self._hint.set_visibility(False)
         self._status.set_text("力矩已恢复，已断开。机械臂停在你摆的位置。")
         self._status.style("color:#15803d;")
-        self.refresh()
+        # The engine reports done before its thread has let go, so refresh() still sees it active; the
+        # button comes back now and a click too early is refused by the hardware gate, not ignored.
+        if self._precondition_block() is None:
+            self._btn_connect.enable()
 
     def _on_error(self, payload: dict) -> None:
         reason = str(payload.get("reason", ""))

@@ -10,7 +10,9 @@ from contextlib import contextmanager
 from typing import Any
 
 from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
+from jiuwensymbiosis.runtime.log_capture import Sanitizer
 from jiuwensymbiosis.runtime.resources import ResourceBlockedError, ResourceManager
+from jiuwensymbiosis.runtime.session_cleanup import redacted_report
 
 __all__ = ["admitted_session"]
 
@@ -51,6 +53,19 @@ def _disconnect_report(session: Any) -> tuple[CleanupReport, BaseException | Non
     return report, failures[0] if failures else None
 
 
+def _redacted(report: CleanupReport, binding: Any) -> CleanupReport:
+    """``report`` with the credentials of ``binding``'s configuration redacted from its texts, for recording it.
+
+    A blocked report is persisted in the resource records, and a cleanup error may quote that configuration. The
+    ``Sanitizer`` is built from ``binding.config_data()`` as the Runtime's are (every official CLI's binding has
+    it); a binding without it gets one of an empty configuration, which knows no credential to replace in text.
+    """
+    if not report.errors and not report.pending_work:
+        return report
+    config_data = getattr(binding, "config_data", None)
+    return redacted_report(report, Sanitizer(config_data() if callable(config_data) else {}))
+
+
 @contextmanager
 def admitted_session(
     binding: Any,
@@ -73,7 +88,8 @@ def admitted_session(
     lease. Missing, invalid, or failed cleanup evidence is recorded as blocked;
     it is never treated as a successful release. Entry points may pass
     ``unsafe_cleanup_errors`` for domain exceptions that prove recovery failed
-    even when the session itself cannot observe that failure.
+    even when the session itself cannot observe that failure. The report's texts
+    are redacted with the binding's configuration before they are recorded.
     """
     manager = resource_manager or ResourceManager()
     lease = manager.acquire(binding.resources, operation=operation)
@@ -106,6 +122,7 @@ def admitted_session(
                 ),
                 connected=True,
             )
+        report = _redacted(report, binding)
         released = manager.finish(lease, report)
         if not released:
             cause = cleanup_error or operation_error

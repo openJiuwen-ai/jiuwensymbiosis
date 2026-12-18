@@ -1,13 +1,25 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""StepReachRail — cap how far one instruction may move the end effector.
+"""StepReachRail — cap how far one motion call may move the end effector.
 
 Card tasks have their targets taught into a fixture; a conversation computes them
 from a sentence. So this rail guards the error only the latter can produce: one
 extra zero or one flipped sign in a Cartesian target sweeping the tip across the
-whole bench. Joint-space motion (``move_joint``, ``move_named_joint``) is outside
-it; ``SafetyRail`` checks those against joint soft limits when the body declares them.
+whole bench.
+
+The cap applies to each ``goto_xyzr`` / ``goto_pose`` / ``move_direction`` call on its
+own; it keeps no distance budget across calls. A model that splits a refused target
+into several shorter calls would walk around it, so a rejection is latched for the
+rest of the invocation: once this rail refuses a call, every later call to an action
+that moves the robot or what it holds (``motion`` / ``grasp`` / ``manipulation`` in
+the ``ActionSpec`` tags the session's api implements it with, in the shared vocabulary
+or not) is refused the same way until the next invocation starts — in
+a conversation, the operator's next sentence. Reads and perception stay allowed, so
+the model can still look and explain; the rejection tells it to stop moving, state
+the target it wanted, and leave the decision to the operator. Joint-space motion
+(``move_joint``, ``move_named_joint``) has no distance cap here; ``SafetyRail`` checks
+it against joint soft limits when the body declares them, and the latch covers it.
 
 ``SafetyRail`` asks a different question — "is this target point itself legal?"
 (z-floor and XY workspace), and a body that declares no workspace gets no check
@@ -26,8 +38,8 @@ exception and then keeps going; only ``AbortError`` is re-raised (its ``cause``
 when it has one). A naked ``raise ValueError`` inside ``before_tool_call``
 therefore stops nothing — measured on a real agent loop, an over-limit
 ``goto_xyzr`` still ran. Wrapped as ``AbortError(cause=...)``, ``@rail`` turns it
-into an ON_TOOL_EXCEPTION, the tool does not execute, and the model sees a tool
-error and retries with a smaller step. The ``cause`` stays a
+into an ON_TOOL_EXCEPTION, the tool does not execute, and the model sees the
+rejection as the tool's error. The ``cause`` stays a
 ``SafetyViolationError`` (a ``ValueError``), so callers that branch on the type
 are unaffected.
 """
@@ -40,8 +52,10 @@ from typing import Any
 
 from jiuwensymbiosis.agent.abstractions import AbortError, AgentRail
 from jiuwensymbiosis.agent.trace import TraceEventSink
+from jiuwensymbiosis.api.actions import MOVING_TAGS
 from jiuwensymbiosis.errors import SafetyViolationError
-from jiuwensymbiosis.rails.tool_args import coerce_tool_args
+from jiuwensymbiosis.limits import DEFAULT_MAX_STEP_MM
+from jiuwensymbiosis.rails.tool_args import action_tags, coerce_tool_args, dispatched_action
 from jiuwensymbiosis.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -51,19 +65,20 @@ __all__ = ["DEFAULT_MAX_STEP_MM", "RAIL_NAME", "StepReachRail"]
 # Name in rejection messages and trace events; hosts match on it rather than on the wording.
 RAIL_NAME = "StepReachRail"
 
-# Largest end-effector displacement (mm) one instruction may request when the host sets
-# no other cap. Chosen as "enough to be useful, not enough to wreck something": normal
-# conversational steps between two observation poses are a few hundred mm; sweeping from
-# one side of a bench to the other is 700mm+. A host passes its own ``max_step_mm`` (the
-# workbench reads ``gui.chat_max_step_mm``) when a body or bench needs a different cap.
-DEFAULT_MAX_STEP_MM = 350.0
+# What a refused call tells the model to do next. Split into shorter calls the target would pass the
+# per-call cap, so the decision goes to the operator instead (and the latch refuses the split anyway).
+_ASK_OPERATOR = "不要再发运动指令，也不要拆成几次更短的运动绕过上限；请说明想去的目标位置，交给操作员确认。"
 
 _ABSOLUTE_TOOLS = frozenset({"goto_xyzr", "goto_pose"})
 _RELATIVE_TOOL = "move_direction"
 
 
 class StepReachRail(AgentRail):
-    """Reject Cartesian motion that moves the tip further than ``max_step_mm``."""
+    """Reject a Cartesian motion call that moves the tip further than ``max_step_mm``.
+
+    After a rejection, every later moving call in the same invocation is rejected too (see the
+    module docstring); :meth:`before_invoke` clears that when the next invocation starts.
+    """
 
     # Above UIBridge-style observers (1) and below SafetyRail (50): let SafetyRail judge
     # whether the target point is legal first, then judge how far this one step goes, so
@@ -77,7 +92,7 @@ class StepReachRail(AgentRail):
         max_step_mm: float = DEFAULT_MAX_STEP_MM,
         trace_sink: TraceEventSink | None = None,
     ) -> None:
-        """Bind the session (read for the current pose) and the per-step cap.
+        """Bind the session (read for the current pose) and the per-call cap.
 
         ``trace_sink`` receives a structured event per rejection; ``build_robot_agent``
         injects it when tracing is on, as for ``SafetyRail``.
@@ -95,30 +110,42 @@ class StepReachRail(AgentRail):
         self.session = session
         self.max_step_mm = cap
         self.trace_sink = trace_sink
+        # The call this rail refused in the current invocation; while set, moving calls are refused.
+        self._refused: str | None = None
+
+    async def before_invoke(self, ctx: Any) -> None:
+        """A new invocation (in a conversation, the operator's next sentence) starts with no refusal."""
+        del ctx
+        self._refused = None
 
     async def before_tool_call(self, ctx: Any) -> None:
-        """Abort this tool call when the step is too long; skip if the pose is unreadable."""
+        """Abort this tool call when it moves the tip too far, or moves at all after a refusal.
+
+        The distance is not judged when the current pose is unreadable.
+        """
         inputs = getattr(ctx, "inputs", None)
         name = getattr(inputs, "tool_name", "") or ""
-        params = coerce_tool_args(getattr(inputs, "tool_args", None))
-        if name == "robot_control":  # RobotControlTool: the action and its params live in the payload
-            action, inner = params.get("action", ""), params.get("params", {})
-            if action and isinstance(inner, dict):
-                name, params = str(action), inner
+        name, params = dispatched_action(name, coerce_tool_args(getattr(inputs, "tool_args", None)))
+        if self._refused is not None and not MOVING_TAGS.isdisjoint(action_tags(self.session, name)):
+            raise self._reject(
+                name, f"本轮已拒绝过一次运动（{self._refused}），操作员确认前本轮不再执行 {name}。" + _ASK_OPERATOR
+            )
         try:
             distance = self._displacement(name, params)
         except Exception as exc:  # an ordinary exception here would let the call run unchecked
-            raise self._reject(name, f"无法判断 {name} 的单步位移({type(exc).__name__}: {exc})，已拒绝。") from exc
+            detail = f"无法判断 {name} 这次调用的末端位移({type(exc).__name__}: {exc})，已拒绝。"
+            raise self._reject(name, detail + _ASK_OPERATOR) from exc
         if distance is None or distance <= self.max_step_mm:
             return
         raise self._reject(
             name,
-            f"{name} 要把末端挪 {distance:.0f}mm，超过单步上限 {self.max_step_mm:.0f}mm。"
-            "请分几步走，或确认这个目标点是对的。",
+            f"{name} 要把末端挪 {distance:.0f}mm，超过单次运动上限 {self.max_step_mm:.0f}mm，已拒绝。" + _ASK_OPERATOR,
         )
 
     def _reject(self, tool_name: str, detail: str) -> AbortError:
-        """Log, report to the trace and build the abort; the cause keeps ``SafetyViolationError``."""
+        """Latch the refusal, log, report to the trace and build the abort; the cause keeps ``SafetyViolationError``."""
+        if self._refused is None:
+            self._refused = tool_name
         reason = f"{RAIL_NAME}: {detail}"
         logger.warning("拦下一次运动:%s", reason)
         sink = self.trace_sink
@@ -132,7 +159,7 @@ class StepReachRail(AgentRail):
         return AbortError(reason, cause=SafetyViolationError(reason))
 
     def _displacement(self, name: str, params: dict) -> float | None:
-        """How far (mm) this instruction moves the tip; ``None`` when it cannot be judged."""
+        """How far (mm) this call moves the tip; ``None`` when it cannot be judged."""
         if name == _RELATIVE_TOOL:
             distance = _number(params.get("distance_mm"))
             return None if distance is None else abs(distance)

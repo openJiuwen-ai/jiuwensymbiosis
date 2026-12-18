@@ -11,6 +11,7 @@ import pytest
 
 from jiuwensymbiosis.agent.observation import tool_outcome
 from jiuwensymbiosis.runtime.events import TaskEventRail, summarize_output
+from jiuwensymbiosis.runtime.log_capture import MAX_TEXT, TRUNCATED, Sanitizer
 
 
 class _Inputs:
@@ -182,6 +183,35 @@ async def test_robot_control_json_args_are_unwrapped():
     assert emitter.events[-1][0] == "frame"
 
 
+async def test_arguments_cut_short_are_shown_as_the_executor_runs_them():
+    """openjiuwen repairs a truncated JSON call and runs it; the step must not claim it ran with no params."""
+    emitter = _Emitter()
+    rail = TaskEventRail(emitter, _Session(rgb="frame"))
+    ctx = _Ctx(_Inputs("robot_control", '{"action": "goto_xyzr", "params": {"x": 900', tool_result={"ok": True}))
+
+    await rail.before_tool_call(ctx)
+
+    assert emitter.events[0][1]["tool"] == "goto_xyzr"
+    assert emitter.events[0][1]["params"] == {"x": 900}
+
+
+@pytest.mark.parametrize(
+    ("params", "shown"),
+    [(None, ("open_gripper", {})), ("", ("open_gripper", {})), ("not an object", ("robot_control", None))],
+)
+async def test_a_dispatch_is_shown_as_the_tool_runs_it(params, shown):
+    """``RobotControlTool`` runs the action with ``params or {}`` and refuses params that are not an object."""
+    emitter = _Emitter()
+    rail = TaskEventRail(emitter, _Session())
+    args = {"action": "open_gripper", "params": params}
+
+    await rail.before_tool_call(_Ctx(_Inputs("robot_control", args)))
+
+    tool, expected = shown
+    assert emitter.events[0][1]["tool"] == tool
+    assert emitter.events[0][1]["params"] == (args if expected is None else expected)
+
+
 async def test_assistant_text_is_attached_without_presentation_event():
     emitter = _Emitter()
     rail = TaskEventRail(emitter, _Session())
@@ -278,8 +308,40 @@ def test_wrapped_and_inner_action_failures_are_both_recognized():
 def test_summary_is_truncated_only_after_limit():
     assert summarize_output("short") == "'short'"
     summary = summarize_output("x" * 17000)
-    assert len(summary) == 16001
-    assert summary.endswith("…")
+    assert len(summary) == MAX_TEXT + len(TRUNCATED)
+    assert summary.endswith(TRUNCATED)
+
+
+@pytest.mark.parametrize("secret", ["do-not-show-this-credential", "cat"])
+def test_a_cut_summary_ends_with_one_marker_however_it_was_redacted(secret):
+    """The conversation redacts with an unbounded Sanitizer, the runtime worker with a bounded one and then once
+    more per event: all show the same summary, cut once at the bound into the redacted text and ended by the
+    Sanitizer's own truncation marker (``cat`` rules out the usual one)."""
+    config = {"model": {"api_key": secret}}
+    sanitize = Sanitizer(config)
+    result = {"log": "y" * (MAX_TEXT - len("{'log': '") - 2) + secret + "z" * 50}
+
+    unbounded = summarize_output(result, Sanitizer(config, max_text=None))
+    bounded = summarize_output(result, sanitize)
+    stored = sanitize({"output": bounded})["output"]
+
+    assert unbounded == bounded == stored
+    assert len(stored) == MAX_TEXT + len(sanitize.truncated) and stored.count(sanitize.truncated) == 1
+    assert stored.endswith(sanitize.truncated) and secret[:2] not in stored
+
+
+@pytest.mark.parametrize("cut_into", [1, 5, 11])
+async def test_a_credential_the_bound_would_cut_leaves_none_of_its_beginning(cut_into):
+    """The output is redacted whole, then cut; cutting first would leave the credential's beginning behind."""
+    secret = "do-not-show-this-credential"
+    emitter = _Emitter()
+    rail = TaskEventRail(emitter, _Session(), redact=Sanitizer({"api_key": secret}, max_text=None))
+    padding = "y" * (MAX_TEXT - len("{'log': '") - cut_into)
+
+    await _run_step(rail, name="get_pose", result={"log": padding + secret})
+
+    output = [data for kind, data in emitter.events if kind == "step_finished"][0]["output"]
+    assert output.removeprefix("{'log': '" + padding) == "[redacted]'}"[:cut_into] + TRUNCATED
 
 
 async def test_a_failed_step_is_not_overwritten_by_the_after_hook():

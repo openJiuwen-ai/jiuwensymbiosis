@@ -22,12 +22,13 @@ conversation engine (one session, many turns) both follow this protocol.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from jiuwensymbiosis.agent.cancel import CancelToken
 from jiuwensymbiosis.agent.lifecycle import CleanupReport
 
-__all__ = ["settle_deferred", "settle_session", "with_cleanup_errors"]
+__all__ = ["redacted_report", "settle_deferred", "settle_session", "with_cleanup_errors"]
 
 
 def with_cleanup_errors(report: CleanupReport, errors: tuple[str, ...] | list[str]) -> CleanupReport:
@@ -41,6 +42,19 @@ def with_cleanup_errors(report: CleanupReport, errors: tuple[str, ...] | list[st
         pending_work=report.pending_work,
         connected=report.connected,
         errors=(*report.errors, *errors),
+    )
+
+
+def redacted_report(report: CleanupReport, redact: Callable[[Any], Any]) -> CleanupReport:
+    """A copy of ``report`` whose texts passed ``redact`` (a ``Sanitizer``), for recording it.
+
+    A cleanup error may quote the configuration (a device URL with its credential), and a blocked
+    report is persisted in the resource records. Only the texts change: ``released`` is the same.
+    """
+    return CleanupReport(
+        pending_work=tuple(str(redact(item)) for item in report.pending_work),
+        errors=tuple(str(redact(item)) for item in report.errors),
+        connected=report.connected,
     )
 
 

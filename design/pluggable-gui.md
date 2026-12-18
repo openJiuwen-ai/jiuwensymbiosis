@@ -32,6 +32,8 @@
 同一用户的不同进程遵守同一资源锁协议。独立后端服务、多机控制、跨环境进程委托、
 运行中热切换、多轮会话及持续硬件连接均不在本轮接口或计划中。
 （2026-12 补记：内置工作台的「对话」页以受控例外提供多轮会话与持续连接，不进入插件接口；
+某一轮意外失败时整段对话像停止一样结束、释放机械臂并告知页面原因，不在同一事件循环上再跑下一轮；
+对话的 agent 逐个执行同一回复的工具调用（`parallel_tool_calls` 关闭），引擎构建后先检查，不满足时不开放输入、释放硬件；
 约束、代价与收回 Runtime 的条件见 `docs/*/how-to/add-gui.md`。）
 
 成功条件是：原工作台功能保持可用；新 GUI 能只依赖公开契约接入；
@@ -395,6 +397,8 @@ lockfile、`src/` 和 `dist/`，按自己的锁文件构建，不从其他 GUI �
 | `latest_frame(job_id)` / `read_artifact(ref)` | 最新已有帧引用/受限产物 | 只读执行侧已有数据，不另开相机；没有数据明确返回不可用 |
 | `cancel(job_id)` | 请求已接收/已结束等状态 | 幂等；按 job 定位；接收取消不等于执行已停止 |
 | `close()` | 已完成/正在收尾/blocked 及原因 | 幂等；先拒绝新提交，取消活动任务，等待任务和维护操作的释放证据 |
+| `ResourceBusyError` / `ResourceBlockedError` 及子类 `ProcessSlotBusyError` / `ProcessSlotBlockedError` | 准入拒绝 | 插件可捕获，捕获两个基类即可；子类说明占用者是本程序的另一个操作（占着本进程唯一的硬件槽，或其收尾未确认），而不是别的程序 |
+| `TaskEventRail`、`LogCapture` / `Sanitizer`、`settle_session` / `settle_deferred` / `with_cleanup_errors`、`runtime_agent_block` | worker 自己用的事件 rail、凭据脱敏与日志捕获、收尾协议和 agent 配置块规则 | 只供受信的进程内宿主复用（内置工作台的对话自持会话、维护工具记录收尾证据时用到）；可能随 worker 变化，不属于插件接口，插件不应导入 |
 
 `agent_options` 沿用现有配置 schema，不接受 GUI 传来的函数、driver 或 rails 实例。
 任务卡默认值、表单和工作台开关由工作台转换为请求，runtime 仍在后台校验有效配置。
@@ -533,6 +537,19 @@ lease；部分获取失败回滚。该接口不暴露到 agent 工具列表，�
 状态及对应事件在同一事务更新。请求去重与接受过程和资源预留协调，
 持久化失败时不派发并回滚；启动时把未收尾任务标为需核对，不自动续跑或补发动作。
 只持久化必要的配置摘要和脱敏诊断，不把凭据或完整 GUI 配置复制到事件表。
+脱敏由 `runtime/log_capture.py` 的 `Sanitizer` 完成：名为凭据的字段（`api_key`、`token` 等）整个隐去；
+这些字段在配置里的取值出现在事件、日志或结果文本中时替换为标记，不论长短，
+去掉首尾空白后的取值和 Python `repr()` 转义后的写法同样替换。标记通常为 `[redacted]`（`Sanitizer.marker`），
+构造时选定、绝不含任何已配置凭据的写法：含有时依次改用 `<redacted>`、`[REDACTED]`，再不行就用凭据里都不出现的
+字符组成。只有表示“未设置”的占位值不在正文里替换（空串或空白、`ModelSpec` 默认的 `EMPTY`，不区分大小写，
+集中定义为 `PLACEHOLDER_SECRETS`）。先脱敏、再只截一次：单条文本超过 16000 字符时保留前 16000 字符并以截断标记
+结尾（通常为 `…[truncated]`，`Sanitizer.truncated`，同一选取规则）；步骤输出摘要（`summarize_output`）同样先脱敏、
+以该标记结尾，截断处不会留下凭据的开头。脱敏的对象是字符串值，以及 null、布尔值、整数和有限浮点数以外的其他值的 `repr()` 文本；
+映射的键原样保留，只有名为凭据的键整个隐去它的值。被脱敏的文本里每处凭据写法都被替换，相互重叠的几处合起来覆盖的那一段替换为一个标记；输出中只有标记边上的正文与标记自身的字符
+拼在一起，才可能恰好写出某个凭据（这要求该凭据含有标记里的字符）。除这种情况外，再次脱敏不改变结果。收尾未确认时写进资源占用记录的收尾报告同样先脱敏：
+Runtime job 用 worker 的 `Sanitizer`，维护租约由 `Runtime.finish_maintenance` 按准入时 binding 的配置脱敏；
+`ResourceManager` 不读配置。官方 CLI 经 `admitted_session` 写入的记录（`jiuwensymbiosis-run`、`jiuwensymbiosis-state`、
+手眼标定 CLI）同样先脱敏，按准入时 binding 的 `config_data()`（手眼标定 CLI 为它建会话所读的那份 YAML）。
 
 TraceRail 继续拥有既有轨迹及帧文件；runtime 登记引用并提供实时事件。
 提取 bridge 时复用已有观测/采集出口，避免再为同一步独立采一份相机图像。
@@ -562,7 +579,11 @@ HTTP/媒体/GPU SDK，也不反向依赖 NiceGUI/工作台。该例外不改变�
 工具通过工作台内部的 `AppHost.start_tool()` 完成登记和同步启动，在宿主锁内与关闭、
 回收互斥，避免登记后尚未启动就被清走。工具的 `can_dispose()` 只有在线程退出且 lease
 已释放时才返回真；宿主在启动、状态读取和关闭时清除这些已完成句柄，保留活动和 blocked
-工具。Runtime 同样在提交、等待和状态读取时回收已退出且已释放的任务控制对象；持久
+工具。工作台判断本进程是否占着硬件时，只认本进程的 Runtime 实际持有的租约
+（`ResourceManager.held_operation_ids()`，含清理未确认的租约），不看占用记录里写的 pid：pid 与本进程相同、
+本进程却没有持有的记录（崩溃后 pid 被复用、容器里的 PID 1）属于别的占用者，由按设备的准入拒绝。
+准入拒绝的提示按异常类型区分占用者：`ProcessSlotBusyError` / `ProcessSlotBlockedError` 是本进程唯一的硬件槽
+（过门之后本程序别的操作抢先占用，经由哪个 Runtime 都一样），其余 `ResourceBusyError` 是别的程序占着设备。Runtime 同样在提交、等待和状态读取时回收已退出且已释放的任务控制对象；持久
 job 快照、事件和 request ID 仍由 JobStore 提供，不因内存回收丢失查询或请求去重能力。
 
 ## 7. 新 GUI 如何接入

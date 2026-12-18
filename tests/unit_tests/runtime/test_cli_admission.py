@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -138,6 +139,81 @@ def test_unconfirmed_cleanup_keeps_resources_blocked(tmp_path: Path) -> None:
             manager.acquire(binding.resources)
     finally:
         _clear_blocked(manager)
+
+
+class _ConfiguredBinding(_Binding):
+    """A binding that carries the configuration it was prepared from, as ``BindingSnapshot`` does."""
+
+    def __init__(self, events: list[Any], session: _Session, config: dict[str, Any]) -> None:
+        super().__init__(events, session)
+        self.config = config
+
+    def config_data(self) -> dict[str, Any]:
+        return json.loads(json.dumps(self.config))
+
+
+def test_a_blocked_cli_cleanup_quoting_a_configured_credential_leaves_none_in_the_resource_records(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """A blocked record outlives the command; every Runtime sharing the directory, and the operator, read it."""
+    from jiuwensymbiosis.runtime.__main__ import main
+
+    events: list[Any] = []
+    report = CleanupReport(errors=("driver close failed at https://user:sensitive-key@arm.local",), connected=True)
+    binding = _ConfiguredBinding(events, _Session(events, report), {"env": {"cfg": {"password": "sensitive-key"}}})
+    manager = ResourceManager(tmp_path)
+    monkeypatch.setenv("JIUWENSYMBIOSIS_RUNTIME_DIR", str(manager.directory))
+
+    try:
+        with pytest.raises(ResourceBlockedError) as blocked:
+            with admitted_session(binding, resource_manager=manager, operation="cli-state"):
+                pass
+        capsys.readouterr()
+        assert main(["resources"]) == 0
+        shown = json.dumps(manager.records(), ensure_ascii=False) + capsys.readouterr().out + str(blocked.value)
+    finally:
+        _clear_blocked(manager)
+
+    assert "driver close failed" in shown and "sensitive-key" not in shown
+
+
+def test_a_blocked_calibration_cli_cleanup_quoting_a_configured_credential_leaves_none_in_the_resource_records(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    """The hand-eye calibration CLI redacts with the YAML it loaded the session from, as the other CLIs do."""
+    from scripts.calibrate import hand_eye_calib
+
+    config = tmp_path / "calibration.yaml"
+    config.write_text("detector:\n  api_key: sensitive-key\n", encoding="utf-8")
+    events: list[Any] = []
+    session = _Session(events, CleanupReport(errors=("driver close failed with sensitive-key",), connected=True))
+    session.env = SimpleNamespace(cfg=SimpleNamespace(can_port="can_fixture"))
+    spec = SimpleNamespace(
+        package="jiuwensymbiosis.adapters.fixture",
+        session_factory=SimpleNamespace(resource_keys=lambda cfg: (f"can:{cfg.can_port}",)),
+        make_calibration_device=lambda env: SimpleNamespace(camera_mount="eye_in_hand", env=env),
+    )
+    monkeypatch.setattr(hand_eye_calib, "clear_proxy_env", lambda: None)
+    monkeypatch.setattr(hand_eye_calib, "configure_logging", lambda _debug: None)
+    monkeypatch.setattr(hand_eye_calib, "load_adapter_spec_and_session", lambda _path: (spec, session))
+    monkeypatch.setattr(
+        hand_eye_calib,
+        "workflow_dependencies",
+        lambda _spec, _args, *, live: SimpleNamespace(options=object(), adapter_package=spec.package),
+    )
+    monkeypatch.setattr(hand_eye_calib, "collect_waypoints", lambda *_args, **_kwargs: None)
+    manager = ResourceManager(tmp_path / "resources")
+    argv = ["--collect-poses", str(tmp_path / "poses.npz"), "--config", str(config)]
+
+    try:
+        assert hand_eye_calib.main(argv, resource_manager=manager) == hand_eye_calib.EXIT_ERROR
+        records = manager.records()
+    finally:
+        _clear_blocked(manager)
+
+    assert records[0]["state"] == "blocked"
+    shown = json.dumps(records, ensure_ascii=False) + caplog.text
+    assert "driver close failed" in shown and "sensitive-key" not in shown
 
 
 def test_domain_recovery_failure_blocks_even_when_session_reports_clean(tmp_path: Path) -> None:

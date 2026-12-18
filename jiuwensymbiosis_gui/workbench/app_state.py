@@ -10,11 +10,12 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from jiuwensymbiosis.utils.logging import get_logger
-from jiuwensymbiosis_gui.workbench import local_models, registry
+from jiuwensymbiosis_gui.workbench import local_models, operations, registry
 from jiuwensymbiosis_gui.workbench.app_host import AppHost
 from jiuwensymbiosis_gui.workbench.config_model import ConfigModel
 from jiuwensymbiosis_gui.workbench.run_engine import RunEngine, default_workspace
@@ -99,9 +100,6 @@ class AppState:
             return
         model.patch_detector(**patch)
 
-    def is_busy(self) -> bool:
-        return self.host.is_busy() or (self.engine is not None and self.engine.is_running())
-
     # ------------------------------------------------------------------ 对话
     @property
     def chat(self) -> ChatEngine | None:
@@ -109,15 +107,77 @@ class AppState:
         engine: ChatEngine | None = self.host.chat  # AppHost holds tools untyped
         return engine
 
-    def busy_besides_chat(self, chat: ChatEngine) -> bool:
-        """有没有对话以外的占用(任务、工具、别的租约)。有就不该让对话白白让位。"""
-        engine = self.engine
-        return self.host.busy_besides(chat) or (engine is not None and engine.is_running())
-
     def chat_holding(self) -> bool:
-        """是否有一段对话还连着本体。"""
+        """是否有一段对话还连着本体、且没在结束。"""
         engine = self.chat  # read once: the host drops it as soon as it has let go
-        return engine is not None and engine.is_running()
+        return engine is not None and engine.is_running() and not engine.is_stopping()
+
+    def hardware_refusal(self, who: str) -> str | None:
+        """Why ``who`` cannot have the hardware now, naming the holder and where to end it; ``None`` if it can.
+
+        Only checks, and only holders in this workbench process: its conversation, tools, task runs and
+        return-to-start. Another program's lease is left to the Runtime admission, which refuses per device
+        and says which device it is (``maintenance.failure_reason``). An idle conversation is no reason: it
+        yields (:meth:`claim_hardware`). A conversation that is ending or running a turn is, and so is any
+        other holder, which then leaves the conversation alone. The conversation's own lease also makes the
+        host busy, so while one runs only holders besides it count.
+        """
+        chat = self.chat
+        if chat is not None and not chat.is_running() and not chat.can_dispose():
+            return f"上一段对话已结束，但机械臂未确认放开，资源仍被保留；请核对占用记录后再{who}。"
+        if chat is not None and not chat.is_running():
+            chat = None  # it let go between the two reads
+        if chat is not None and chat.is_stopping():
+            return f"「对话」正在结束并放开机械臂，请稍候再{who}。"
+        if chat is not None and chat.is_turn_active():  # the arm may be moving: only someone who sees it stops it
+            return f"「对话」页正在执行一轮指令，请先到那一页点「■ 结束对话」再{who}。"
+        engine = self.engine
+        task_running = engine is not None and engine.is_running()
+        busy = self.host.busy_besides(chat) if chat is not None else self.host.is_busy()
+        return self._occupied(who, besides=chat) if busy or task_running else None
+
+    def claim_hardware(self, who: str, notify: Callable[..., Any]) -> bool:
+        """The one gate for taking the hardware: run, rerun, return-to-start and the 「工具」 page's tools.
+
+        An idle conversation is ended first and its release awaited. A conversation that has ended counts
+        two ways: one that let go is no holder (the host no longer lists it), one whose release is
+        unconfirmed refuses, named as such — whether it ended before the click or was ended by it. A refusal
+        goes through ``notify`` (``ui.notify``'s signature), naming the holder, and leaves a conversation that
+        still runs as it was. It is decided at the click, so no start button needs disabling in advance
+        because of a holder.
+        """
+        refusal = self.hardware_refusal(who)
+        chat = self.chat
+        if refusal is None and chat is not None:
+            if chat.shutdown():
+                notify("已结束对话并放开机械臂。", type="info", timeout=2000)
+            # Asked again either way: a conversation still letting go, or ended without a confirmed release,
+            # refuses; one that let go just after the wait does not.
+            refusal = self.hardware_refusal(who)
+        if refusal is not None:
+            notify(refusal, type="warning")
+            return False
+        return True
+
+    def _occupied(self, who: str, *, besides: Any = None) -> str:
+        """Name what in this process holds the hardware besides ``besides``.
+
+        Closing first, then a lease record of this process (it names the operation), then a task run without
+        one, else an operation still winding down after its lease. No tool is seen started without its lease:
+        each takes it inside its ``start``, under the host's lock (``AppHost.start_tool``); the conversation,
+        which takes its own on its thread, is the holder ``besides`` names.
+        """
+        if self.host.is_closing:
+            return f"程序正在退出或重启，暂时不能{who}。"
+        for record in self.host.operations(besides=besides):
+            holder = _holder(str(record.get("operation") or ""))
+            if record.get("state") != "reserved":
+                return f"{holder}的硬件释放未确认，资源仍被保留；请核对占用记录后再{who}。"
+            return f"{holder}还占着硬件（正在进行就到那里结束它，正在收尾就稍等），之后再{who}。"
+        engine = self.engine
+        if engine is not None and engine.is_running():
+            return f"有任务正在运行，请先到「运行」页停止，再{who}。"
+        return f"上一个操作仍在收尾，请稍后再{who}。"
 
     @property
     def engine(self):
@@ -210,3 +270,8 @@ class AppState:
             else:
                 missing.append(name)
         return missing
+
+
+def _holder(operation: str) -> str:
+    """Where the operator finds the holder of ``operation`` (:data:`operations.LABELS`), else its bare name."""
+    return operations.LABELS.get(operation) or (f"操作「{operation}」" if operation else "本程序的另一个操作")

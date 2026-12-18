@@ -363,11 +363,12 @@ class RunView:
         self._on_stop()
 
     def _on_rerun_clicked(self) -> None:
-        self._rerun_btn.disable()
+        # Not disabled here: a rerun that starts disables it (``attach``); a refused one leaves it usable.
         self._on_rerun()
 
     def _on_return_clicked(self) -> None:
-        self._return_btn.disable()
+        # Not disabled here: a return that starts disables it (``pose_return_started``); a refusal or a
+        # cancelled confirmation leaves it usable. The confirmation is modal, so it cannot be clicked twice.
         self._on_return_to_start()
 
     # ------------------------------------------------------------------ 回到起始位
