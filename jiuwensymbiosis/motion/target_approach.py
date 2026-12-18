@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from jiuwensymbiosis.motion.approach import _move_dispatched
 from jiuwensymbiosis.motion.base_goal import plan_target_step
 from jiuwensymbiosis.perception.scene3d import locate_target
 
@@ -118,6 +119,9 @@ def approach_target(
         result["stop_confirmation"] = motion.get("stop_confirmation", "unknown")
         if not motion.get("ok") or not result["settled"] or result["stop_confirmation"] != "measured":
             result["reason"] = motion.get("reason", "motion_failed") if not motion.get("ok") else "stop_unconfirmed"
+            for key in ("skip_recovery", "recovery_managed"):
+                if motion.get(key):
+                    result[key] = True
             return result
         pair: list[dict] = []
         while len(pair) < 2:
@@ -234,6 +238,10 @@ def approach_target(
         api.invalidate_sensing_cache()
         last_step_observation = previous
         motion = nav(forward, 0.0, turn)
+        # The initial zero-distance stop check above is not an approach step.
+        # Keep evidence from earlier commands if a later guard refuses to move.
+        if forward or turn:
+            result["dispatched"] = _move_dispatched(motion, result.get("dispatched", False))
         result["steps"].append(
             {
                 "frame_id": measured["frame_id"],

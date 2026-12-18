@@ -196,6 +196,41 @@ def _reset_search_sensor(api: Any) -> None:
         override()
 
 
+def _merge_dispatch(previous: bool | None, current: object) -> bool | None:
+    """One confirmed command suffices. Only two confirmed negatives rule out motion."""
+    if previous is True or current is True:
+        return True
+    if previous is False and current is False:
+        return False
+    return None
+
+
+def _move_dispatched(move: dict, previous: bool | None = False) -> bool | None:
+    """For nonzero discrete moves, legacy drivers attest completion with ok=True."""
+    legacy = True if move.get("ok") is True else None
+    return _merge_dispatch(previous, move.get("dispatched", legacy))
+
+
+def _with_prior_motion(result: dict, dispatched: bool | None) -> dict:
+    """A later refusal must not erase an earlier move within the same action."""
+    if dispatched is not False and not result.get("ok"):
+        return {**result, "dispatched": _merge_dispatch(dispatched, result.get("dispatched", False))}
+    return result
+
+
+def _stop_drive(driver: Any, handle: Any) -> dict:
+    """Reap the drive even before the first poll. Stopping can precede the first motion command."""
+    raw = driver.stop_base_drive(handle)
+    result = dict(raw) if isinstance(raw, dict) else {}
+    if not isinstance(result.get("dispatched"), bool):
+        logger.warning("stop_base_drive() returned no boolean dispatched flag. Motion dispatch is unconfirmed.")
+        result["dispatched"] = None
+    if result.get("ok") is not True or result.get("reason") in ("drive_timeout", "sigterm"):
+        result["ok"] = False
+        result.setdefault("reason", "drive_failed")
+    return result
+
+
 def _sweep_for_bearing(api: Any, object_name: str, on: str | None = None) -> dict:
     """Look around from where the body stands for ``object_name``, without driving off.
 
@@ -210,6 +245,8 @@ def _sweep_for_bearing(api: Any, object_name: str, on: str | None = None) -> dic
     relative to where the body is standing WHEN IT RETURNS; ``turned_rad`` says how far it
     turned to get there (0 for a body that aimed a camera instead); ``exhaustive`` means the
     whole circle was covered, so the caller need not turn round and re-ask.
+    The default sweep retains ``dispatched`` across turns. A failed turn, including the
+    return to the original heading, reports ``ok=False``, the navigation reason and ``exhaustive=False``.
 
     NOT an action, and it must not become one without carrying ``invalidates_locations``:
     turning the body stales every base-frame coordinate sensed before it. What keeps that
@@ -227,6 +264,7 @@ def _sweep_for_bearing(api: Any, object_name: str, on: str | None = None) -> dic
     can_turn = "motion.base" in getattr(api.env, "capabilities", frozenset())
 
     turned = 0.0
+    dispatched: bool | None = False
     while True:
         for camera in cameras:
             hit = look_once(api, object_name, on, camera=camera)
@@ -235,18 +273,38 @@ def _sweep_for_bearing(api: Any, object_name: str, on: str | None = None) -> dic
                     "found": True,
                     "total_bearing": float(hit.get("bearing_rad", 0.0)),
                     "turned_rad": turned,
+                    "dispatched": dispatched,
                     "exhaustive": True,
                 }
-        if not can_turn or turned + step >= 2.0 * math.pi:
+        if not can_turn:
             break
-        nav = api.rotate_base(step)
-        if not nav.get("ok"):  # blocked mid-sweep: report what was covered, do not pretend
-            return {"found": False, "total_bearing": 0.0, "turned_rad": turned, "exhaustive": False}
+        # The last turn restores heading, but the earlier motion still counts.
+        restore = turned + step >= 2.0 * math.pi
+        if restore and not turned:
+            break
+        nav = api.rotate_base(-turned if restore else step)
+        dispatched = _move_dispatched(nav, dispatched)
+        if not nav.get("ok"):
+            return {
+                **nav,
+                "ok": False,
+                "found": False,
+                "total_bearing": 0.0,
+                "turned_rad": turned,
+                "exhaustive": False,
+                "dispatched": dispatched,
+            }
+        if restore:
+            turned = 0.0
+            break
         turned += step
-    if can_turn and turned:  # came back round empty — leave the heading as it was found
-        api.rotate_base(-turned)
-        turned = 0.0
-    return {"found": False, "total_bearing": 0.0, "turned_rad": turned, "exhaustive": can_turn}
+    return {
+        "found": False,
+        "total_bearing": 0.0,
+        "turned_rad": turned,
+        "exhaustive": can_turn,
+        "dispatched": dispatched,
+    }
 
 
 def forward_step(forward: float, tuning: Any) -> float:
@@ -423,17 +481,23 @@ def drive_base(
     the precise camera's edge (search big-turns keep the fast global gains). On success call ``invalidate``
     to clear the now-stale cached detection/surface (base moved → re-sense before grasp/place).
     """
-    if forward > float(_tuning(api).base_pos_tol_m):
+    advance = forward > float(_tuning(api).base_pos_tol_m)
+    if advance:
         res = _nav_relative(api, forward, 0.0, turn, k_rot=k_rot, k_rot_slow_rad=k_rot_slow_rad, k_fwd=k_fwd)
     else:
         # In-place turn (rotate_base equivalent, inlined to thread the gentle gains without widening the
         # rotate_base tool schema); k_fwd is irrelevant with no forward component.
         logger.info("[approach] rotate_base dyaw=%.3f", turn)
         res = _nav_relative(api, 0.0, 0.0, turn, k_rot=k_rot, k_rot_slow_rad=k_rot_slow_rad)
+    dispatched = (advance or bool(turn)) and _move_dispatched(res)
+    result = {"turn_rad": turn, "forward_m": forward, "move": res, "dispatched": dispatched}
     if res.get("ok"):
         invalidate()
-        return {"ok": True, "turn_rad": turn, "forward_m": forward, "move": res}
-    return {"ok": False, "reason": res.get("reason", "nav_failed"), "turn_rad": turn, "forward_m": forward, "move": res}
+        return {"ok": True, **result}
+    for key in ("skip_recovery", "recovery_managed"):
+        if res.get(key):
+            result[key] = True
+    return {"ok": False, "reason": res.get("reason", "nav_failed"), **result}
 
 
 def redetect(api: Any, obj: str, reference: str | None, relation: str = "on") -> dict:
@@ -754,8 +818,8 @@ def face_by_sweep(
     with no motion); on a miss sweep for a bearing over the CURRENT facing and hand off to the
     close-in. If that finds nothing either, the base rotates 180° ONCE and both passes repeat on
     the half behind us. Fails safe (``not_found_reason``) if neither facing resolves the target —
-    the caller must NOT grasp/place blindly. A body that can aim nothing keeps the default hook,
-    so its sweep is just "look with what I have", and it still gets the 180° re-scan.
+    the caller must NOT grasp/place blindly. A failed 180° turn adds ``nav_reason`` to that miss.
+    Sweep and close-in navigation failures propagate their own reason.
 
     ``head_name`` is the noun the coarse sensor searches and ``head_on`` (optional) the reference it
     2-D-verifies the hit rests on. For a *grounded* grasp (``locate_for_grasp(target, on=surface)``) the
@@ -770,6 +834,7 @@ def face_by_sweep(
     downstream consumers (the grasp/place tools).
     """
     head_name = head_name or object_name
+    dispatched: bool | None = False
 
     def _align(det: dict, turned: float) -> dict:
         # Centroid facing is deliberately NOT done here: on a differential base that radial turn fights the
@@ -778,15 +843,26 @@ def face_by_sweep(
         # reported for info only.
         cx, cy = float(det["center_mm"][0]), float(det["center_mm"][1])
         bearing = math.atan2(cy, cx)
-        return {"ok": True, "status": "acquired", "bearing_rad": bearing, "turned_rad": turned, result_key: det}
+        return {
+            "ok": True,
+            "status": "acquired",
+            "bearing_rad": bearing,
+            "turned_rad": turned,
+            "dispatched": dispatched,
+            result_key: det,
+        }
+
+    def _miss(note: str, turned: float) -> dict:
+        return {"ok": False, "reason": not_found_reason, "turned_rad": turned, "note": note, "dispatched": dispatched}
 
     def _handoff(bearing: float, turned: float) -> dict:
-        """Coarse-approach toward a coarse bearing until the precise sensor acquires, then align.
-        Returns {} if the target never enters the precise view (caller decides next step).
-        """
-        got = coarse_approach(api, detect_fn, object_name, float(bearing))
+        nonlocal dispatched
+        got, drive = _coarse_approach(api, detect_fn, object_name, float(bearing))
+        dispatched = _merge_dispatch(dispatched, drive.get("dispatched"))
+        if not drive.get("ok"):
+            return {**drive, "turned_rad": turned, "dispatched": dispatched}
         if got is None:
-            return {}
+            return _miss("head_seen_no_waist_acquire", turned)
         fresh = _checked_detect(detect_fn, object_name)  # detect_fn cached its own result for downstream use
         chosen = fresh if fresh.get("ok") else got
         # Grounded handoff: the post-stop grounded re-detect can still miss at hand-off range — re-cache
@@ -808,6 +884,10 @@ def face_by_sweep(
     #    whole body covers the circle in one pass, aiming a neck covers only its own range.
     acq = _sweep_for_bearing(api, head_name, on=head_on)
     swept = float(acq.get("turned_rad", 0.0))
+    dispatched = _merge_dispatch(dispatched, acq.get("dispatched", bool(swept)))
+    if acq.get("ok") is False:
+        _reset_search_sensor(api)
+        return {**acq, "dispatched": dispatched}
     if acq["found"]:
         # Found it — stop searching and go. If the look-around turned the BODY, the target is
         # in front of us now, so ask for a metric measurement right here: when it answers, the
@@ -818,43 +898,39 @@ def face_by_sweep(
             measured = _checked_detect(detect_fn, object_name)
             if measured.get("ok"):
                 return _align(measured, swept)
-        res = _handoff(acq["total_bearing"], swept)
-        if res:
-            return res
-        # Drove toward the bearing but no camera with depth ever acquired → don't blind-grasp.
-        _reset_search_sensor(api)
-        logger.info("[approach] look-around for %r: seen, metric sensing never acquired", object_name)
-        return {"ok": False, "reason": not_found_reason, "turned_rad": swept, "note": "head_seen_no_waist_acquire"}
+        return _handoff(acq["total_bearing"], swept)
 
     # 3) Nothing found. A sweep that already covered the circle has nothing left to show us,
     #    so only a body whose look-around is limited to its own facing gets the 180° re-scan.
     if acq.get("exhaustive"):
         _reset_search_sensor(api)
         logger.info("[approach] look-around for %r: whole circle covered, not found", object_name)
-        return {"ok": False, "reason": not_found_reason, "turned_rad": swept, "note": "sweep_exhausted"}
+        return _miss("sweep_exhausted", swept)
     nav = api.rotate_base(math.pi)
+    dispatched = _move_dispatched(nav, dispatched)
     if not nav.get("ok"):
         _reset_search_sensor(api)
         return {
-            "ok": False,
+            **nav,
             "reason": not_found_reason,
-            "turned_rad": 0.0,
+            "ok": False,
+            "turned_rad": swept,
             "note": "rotate_base_failed",
             "nav_reason": nav.get("reason"),
+            "dispatched": dispatched,
         }
     acq2 = _sweep_for_bearing(api, head_name, on=head_on)
-    if acq2["found"]:
-        res = _handoff(acq2["total_bearing"], math.pi)
-        if res:
-            return res
+    dispatched = _merge_dispatch(dispatched, acq2.get("dispatched", bool(acq2.get("turned_rad"))))
+    if acq2.get("ok") is False:
         _reset_search_sensor(api)
-        logger.info("[approach] coarse scan for %r: back seen, precise never acquired", object_name)
-        return {"ok": False, "reason": not_found_reason, "turned_rad": math.pi, "note": "head_seen_no_waist_acquire"}
+        return {**acq2, "dispatched": dispatched}
+    if acq2["found"]:
+        return _handoff(acq2["total_bearing"], math.pi)
 
     # 4) Neither facing resolved it → fail safe; caller must NOT grasp/place blind.
     _reset_search_sensor(api)
     logger.info("[approach] coarse scan for %r: not found front+back (turned≈π)", object_name)
-    return {"ok": False, "reason": not_found_reason, "turned_rad": math.pi, "note": "panscan_exhausted"}
+    return _miss("panscan_exhausted", math.pi)
 
 
 def coarse_approach(api: Any, detect_fn: Any, object_name: str, initial_bearing: float) -> dict | None:
@@ -869,7 +945,7 @@ def coarse_approach(api: Any, detect_fn: Any, object_name: str, initial_bearing:
     longer also pays the coarse sensor's two extra detector inferences. At range the grounded precise test
     misses (a short target isn't resolvable ON its reference until ~0.7 m); it hands off only once it
     confirms, so the base keeps closing until it does. The worker's own distance/timeout caps are a
-    GENEROUS safety backstop; after it self-stops (lidar standoff / cap), ONE final precise look is taken
+    safety backstop. After a successful self-stop, ONE final precise look is taken
     (the base may have closed the last stretch after the final in-loop poll).
 
     TRADEOFF — no steering: the one-shot initial turn is open-loop (wheel/odom, no ramp) and can
@@ -879,12 +955,20 @@ def coarse_approach(api: Any, detect_fn: Any, object_name: str, initial_bearing:
     finished its bounded run, or the initial turn failed). The final grasp/place-distance convergence stays
     with :func:`approach_for_grasp` / :func:`approach_for_place` — this only gets the target into view.
     """
+    detection, _ = _coarse_approach(api, detect_fn, object_name, initial_bearing)
+    return detection
+
+
+def _coarse_approach(api: Any, detect_fn: Any, object_name: str, initial_bearing: float) -> tuple[dict | None, dict]:
+    """Keep motion evidence separate from the cached detection, including a miss."""
+    dispatched: bool | None = False
     # 1) Turn to the coarse bearing the search found — ONCE (open-loop wheel/odom).
     if abs(initial_bearing) > 1e-3:
         nav = api.rotate_base(initial_bearing)
+        dispatched = _move_dispatched(nav)
         if not nav.get("ok"):
             _reset_search_sensor(api)
-            return None
+            return None, {**nav, "ok": False, "dispatched": dispatched}
 
     # Re-centre the coarse sensor BEFORE the creep: it panned to find the target and the base has now
     # turned to face it, so a sensor left at the search yaw points off to the side. The creep polls only
@@ -907,8 +991,11 @@ def coarse_approach(api: Any, detect_fn: Any, object_name: str, initial_bearing:
             # No coarse re-detect/steer — the forward worker keeps driving straight on the initial bearing;
             # just keep polling until it acquires or the worker self-stops.
     finally:
-        res = drv.stop_base_drive(handle) or {}
-    # The worker self-stopped (lidar standoff / generous safety cap); the base may have closed the last
+        res = _stop_drive(drv, handle)
+    res["dispatched"] = _merge_dispatch(dispatched, res.get("dispatched"))
+    if res.get("ok") is not True:
+        return None, res
+    # The worker completed its bounded drive. The base may have closed the last
     # stretch after the final in-loop poll → give the now-closer precise sensor ONE last look.
     if got is None:
         det = _checked_detect(detect_fn, object_name)
@@ -923,7 +1010,7 @@ def coarse_approach(api: Any, detect_fn: Any, object_name: str, initial_bearing:
         res.get("reason", "?"),
         float(res.get("dist_traveled", 0.0) or 0.0),
     )
-    return got
+    return got, res
 
 
 # --------------------------------------------------------------------------------------
@@ -998,10 +1085,18 @@ def approach_for_grasp(api: Any, box: dict | None = None) -> dict:
     # Face-normal hysteresis (base frame): locked on the first footprint frame so a jittery yaw can't
     # 90°-flip the squared face; re-picked near this lock and frame-compensated after each turn.
     lock: tuple[float, float] | None = None
+    dispatched: bool | None = False
     for i in range(1, max_iters + 1):
         turn, forward, status = plan_base_goal_for_grasp(det["center_mm"], tuning)  # radial goal
         if status == "too_close":
-            return {"ok": False, "reason": "too_close", "turn_rad": turn, "forward_m": forward, "iters": i}
+            return {
+                "ok": False,
+                "reason": "too_close",
+                "turn_rad": turn,
+                "forward_m": forward,
+                "iters": i,
+                "dispatched": dispatched,
+            }
         # Footprint face normal with hysteresis. None only when the frame has no footprint yaw.
         n = near_face_normal(Footprint.from_detection(det), tuning, prev_normal=lock) if "yaw_rad" in det else None
         if n is None:
@@ -1059,15 +1154,16 @@ def approach_for_grasp(api: Any, box: dict | None = None) -> dict:
                     "square_rad": square_turn,
                     "iters": i,
                 }
+        dispatched = _merge_dispatch(dispatched, res.get("dispatched"))
         if not res.get("ok"):
-            return {**res, "iters": i}
+            return {**res, "iters": i, "dispatched": dispatched}
         if lock is not None and cmd_turn:
             # Base yawed +cmd_turn ⇒ rotate the base-frame lock by −cmd_turn to keep it in the new frame.
             c, s = math.cos(-cmd_turn), math.sin(-cmd_turn)
             lock = (lock[0] * c - lock[1] * s, lock[0] * s + lock[1] * c)
         det = redetect(api, obj, on, rel)  # fresh, post-move; grounded (degrades to plain while far)
         if not det.get("ok"):
-            return {"ok": False, "reason": det.get("reason", "lost_after_move"), "iters": i}
+            return {"ok": False, "reason": det.get("reason", "lost_after_move"), "iters": i, "dispatched": dispatched}
     # Out of iterations without landing square+in_band: keep the last fresh detection + report residual.
     api.last_detection = det
     turn, forward, _ = plan_base_goal_for_grasp(det["center_mm"], tuning)
@@ -1100,10 +1196,15 @@ def approach_single_shot(api: Any, det: dict, obj: str, on: str | None, rel: str
     ak_slow = tuning.approach_k_rot_slow_rad
     ak_fwd = tuning.approach_k_fwd
 
+    dispatched: bool | None = False
+
     def _drive(forward: float, turn: float) -> dict:
-        return drive_base(
+        nonlocal dispatched
+        move = drive_base(
             api, forward, turn, invalidate=lambda: None, k_rot=ak_rot, k_rot_slow_rad=ak_slow, k_fwd=ak_fwd
         )
+        dispatched = _merge_dispatch(dispatched, move.get("dispatched"))
+        return move
 
     _t, _f, status = plan_base_goal_for_grasp(det["center_mm"], tuning)
     if status == "too_close":
@@ -1130,7 +1231,7 @@ def approach_single_shot(api: Any, det: dict, obj: str, on: str | None, rel: str
         )
         res = _drive(lat_dist, plan["lat_turn"])
         if not res.get("ok"):
-            return {"ok": False, "reason": res.get("reason", "nav_failed"), "iters": 0, "move": res}
+            return {**res, "iters": 0, "move": res, "dispatched": dispatched}
         heading = plan["lat_turn"]
     app_turn = math.atan2(math.sin(plan["app_turn"] - heading), math.cos(plan["app_turn"] - heading))
     # Servo terminal (opt-in) owns the ENTIRE forward approach as one continuous creep: turn to face the
@@ -1142,24 +1243,31 @@ def approach_single_shot(api: Any, det: dict, obj: str, on: str | None, rel: str
         logger.info("[approach] approach_for_grasp SINGLE-SHOT L approach turn=%.3f dist=%.3f", app_turn, app_dist)
         res = _drive(app_dist, app_turn)
         if not res.get("ok"):
-            return {"ok": False, "reason": res.get("reason", "nav_failed"), "iters": 0, "move": res}
+            return {**res, "iters": 0, "move": res, "dispatched": dispatched}
 
     # Continuous visual-servo terminal (opt-in): the L-route above squared the base onto the face-normal
     # line and faced the target; hand off to a drive-while-detecting loop that drives the whole forward
     # approach with no stop-to-look freeze. Off → the two static re-detects below.
     if servo_on:
-        return approach_continuous_servo(api, det, obj, on, rel)
+        return _with_prior_motion(approach_continuous_servo(api, det, obj, on, rel), dispatched)
 
     # 2) ONE final re-detect — now on the line and close, the most reliable view.
     det = redetect(api, obj, on, rel)
     if not det.get("ok"):
-        return {"ok": False, "reason": det.get("reason", "lost_after_move"), "iters": 0}
+        return {"ok": False, "reason": det.get("reason", "lost_after_move"), "iters": 0, "dispatched": dispatched}
 
     # 3) Final alignment from this frame: square to −n2 (residual — we are ON the line, so it does not
     #    throw the target off-centre) + straight-in to the work distance, in ONE move.
     turn2, fwd2, status2 = plan_base_goal_for_grasp(det["center_mm"], tuning)
     if status2 == "too_close":  # route overshot inside the band despite the standoff → don't grasp blind
-        return {"ok": False, "reason": "too_close", "turn_rad": turn2, "forward_m": fwd2, "iters": 1}
+        return {
+            "ok": False,
+            "reason": "too_close",
+            "turn_rad": turn2,
+            "forward_m": fwd2,
+            "iters": 1,
+            "dispatched": dispatched,
+        }
     n2 = select_grasp_normal(det, tuning)
     square2 = math.atan2(-n2[1], -n2[0]) if n2 is not None else turn2
     if status2 == "in_band" and abs(square2) <= square_tol and abs(turn2) <= yaw_tol:
@@ -1175,12 +1283,12 @@ def approach_single_shot(api: Any, det: dict, obj: str, on: str | None, rel: str
     logger.info("[approach] approach_for_grasp SINGLE-SHOT align square=%.3f forward=%.3f", square2, fwd2)
     res = _drive(forward_step(fwd2, tuning), square2)
     if not res.get("ok"):
-        return {**res, "iters": 1}
+        return {**res, "iters": 1, "dispatched": dispatched}
 
     # 4) One more re-detect so the cached detection reflects the ALIGNED pose for the grasp tool.
     det = redetect(api, obj, on, rel)
     if not det.get("ok"):
-        return {"ok": False, "reason": det.get("reason", "lost_after_move"), "iters": 1}
+        return {"ok": False, "reason": det.get("reason", "lost_after_move"), "iters": 1, "dispatched": dispatched}
     api.last_detection = det
     turn3, forward3, _s = plan_base_goal_for_grasp(det["center_mm"], tuning)
     return {"ok": True, "status": "in_band", "turn_rad": turn3, "forward_m": forward3, "iters": 2}
@@ -1231,9 +1339,9 @@ def approach_continuous_servo(api: Any, det: dict, obj: str, on: str | None, rel
             d = redetect(api, obj, on, rel)  # blocking grab+detect WHILE the base keeps creeping
             if d.get("ok"):
                 turn, _fwd, status = plan_base_goal_for_grasp(d["center_mm"], tuning)
-                if status == "too_close":  # crept inside the band from too close → never grasp blind
-                    return {"ok": False, "reason": "too_close", "iters": polls}
                 last_good = d
+                if status == "too_close":
+                    break  # Stop first and collect the worker's dispatch evidence.
                 if status == "in_band" and abs(turn) <= yaw_tol:
                     reached_band = True
                     break  # at the work pose + centred → one clean stop below
@@ -1246,7 +1354,10 @@ def approach_continuous_servo(api: Any, det: dict, obj: str, on: str | None, rel
                     break  # had a lock, now lost within commit → commit final segment below
                 drv.hold_base_drive(handle)  # had a lock, lost while still far → pause wheels, keep polling
     finally:
-        res = drv.stop_base_drive(handle) or {}
+        res = _stop_drive(drv, handle)
+    if res.get("ok") is not True:
+        return {**res, "iters": polls}
+    dispatched = res["dispatched"]
     if last_good is None:  # never acquired during the creep → one last look at the closest point
         d = redetect(api, obj, on, rel)
         if d.get("ok"):
@@ -1259,11 +1370,18 @@ def approach_continuous_servo(api: Any, det: dict, obj: str, on: str | None, rel
         float(res.get("dist_traveled", 0.0) or 0.0),
     )
     if last_good is None:
-        return {"ok": False, "reason": "servo_never_acquired", "iters": polls}
+        return {"ok": False, "reason": "servo_never_acquired", "iters": polls, "dispatched": dispatched}
 
     turn, forward, status = plan_base_goal_for_grasp(last_good["center_mm"], tuning)
     if status == "too_close":
-        return {"ok": False, "reason": "too_close", "turn_rad": turn, "forward_m": forward, "iters": polls}
+        return {
+            "ok": False,
+            "reason": "too_close",
+            "turn_rad": turn,
+            "forward_m": forward,
+            "iters": polls,
+            "dispatched": dispatched,
+        }
     n = select_grasp_normal(last_good, tuning)
     square = math.atan2(-n[1], -n[0]) if n is not None else turn
     if reached_band and abs(square) <= square_tol and abs(turn) <= yaw_tol:
@@ -1271,7 +1389,12 @@ def approach_continuous_servo(api: Any, det: dict, obj: str, on: str | None, rel
         # the work pose. Refresh once at rest (base static) and abort on a miss — never act on a stale frame.
         fresh = redetect(api, obj, on, rel)
         if not fresh.get("ok"):
-            return {"ok": False, "reason": fresh.get("reason", "lost_at_rest"), "iters": polls}
+            return {
+                "ok": False,
+                "reason": fresh.get("reason", "lost_at_rest"),
+                "iters": polls,
+                "dispatched": dispatched,
+            }
         api.last_detection = fresh
         t2, f2, _s = plan_base_goal_for_grasp(fresh["center_mm"], tuning)
         return {"ok": True, "status": "in_band", "turn_rad": t2, "forward_m": f2, "square_rad": square, "iters": polls}
@@ -1287,11 +1410,12 @@ def approach_continuous_servo(api: Any, det: dict, obj: str, on: str | None, rel
         k_rot_slow_rad=ak_slow,
         k_fwd=ak_fwd,
     )
+    dispatched = _merge_dispatch(dispatched, move.get("dispatched"))
     if not move.get("ok"):
-        return {**move, "iters": polls}
+        return {**move, "iters": polls, "dispatched": dispatched}
     d = redetect(api, obj, on, rel)
     if not d.get("ok"):
-        return {"ok": False, "reason": d.get("reason", "lost_after_move"), "iters": polls}
+        return {"ok": False, "reason": d.get("reason", "lost_after_move"), "iters": polls, "dispatched": dispatched}
     api.last_detection = d
     turn2, forward2, _s = plan_base_goal_for_grasp(d["center_mm"], tuning)
     return {"ok": True, "status": "in_band", "turn_rad": turn2, "forward_m": forward2, "iters": polls}
@@ -1343,6 +1467,7 @@ def approach_for_place(
     # off. Near-edge normal is HYSTERESIS-LOCKED across iterations (base frame) so a jittery/near-square
     # footprint can't 90°-flip the edge we square to.
     lock: tuple[float, float] | None = None
+    dispatched: bool | None = False
     for i in range(1, max_iters + 1):
         s = _checked_detect(api.locate_for_place, object_name, reference=reference, relation=relation)
         if not s.get("ok") and reference:
@@ -1353,7 +1478,13 @@ def approach_for_place(
                 plain["reference"], plain["relation"] = reference, relation
                 s = plain
         if not s.get("ok"):
-            return {"ok": False, "reason": s.get("reason", "no_surface"), "object": object_name, "iters": i}
+            return {
+                "ok": False,
+                "reason": s.get("reason", "no_surface"),
+                "object": object_name,
+                "iters": i,
+                "dispatched": dispatched,
+            }
         front_x = float(s["front_x_mm"]) / 1000.0
         cx, cy = float(s["center_mm"][0]) / 1000.0, float(s["center_mm"][1]) / 1000.0
         bearing = math.atan2(cy, cx)
@@ -1386,7 +1517,8 @@ def approach_for_place(
                     # Base is squared to the near edge; hand the whole straight-in advance to a continuous
                     # creep so it never stops-to-look between legs. It drives STRAIGHT with NO steer —
                     # steering would rotate the squared base off the edge normal and fling the payload.
-                    return approach_for_place_continuous_servo(api, object_name, reference, relation, tuning)
+                    out = approach_for_place_continuous_servo(api, object_name, reference, relation, tuning)
+                    return _with_prior_motion(out, dispatched)
                 cmd_turn = 0.0
                 step = place_forward_step(forward, tuning)
                 res = drive_base(
@@ -1424,8 +1556,9 @@ def approach_for_place(
                 "square_rad": square_turn,
                 "iters": i,
             }
+        dispatched = _merge_dispatch(dispatched, res.get("dispatched"))
         if not res.get("ok"):
-            return {**res, "iters": i}
+            return {**res, "iters": i, "dispatched": dispatched}
         if lock is not None and cmd_turn:
             # Base yawed +cmd_turn ⇒ rotate the base-frame lock by −cmd_turn to keep it in the new frame.
             c, s2 = math.cos(-cmd_turn), math.sin(-cmd_turn)
@@ -1519,10 +1652,12 @@ def approach_for_place_continuous_servo(
                 held = True
         worker_alive = drv.base_drive_running(handle)  # True → we interrupted a live creep (commit/cap)
     finally:
-        res = drv.stop_base_drive(handle) or {}
+        res = _stop_drive(drv, handle)
+    api.last_surface = None  # A partial move also invalidates the last measurement.
+    if res.get("ok") is not True:
+        return {**res, "iters": polls}
     front_x = float(last_good["front_x_mm"]) / 1000.0
     forward = front_x - edge_m
-    api.last_surface = None  # moved → the place tool re-senses fresh
     logger.info(
         "[approach] approach_for_place SERVO %s after %d polls; drive reason=%s dist=%.2fm front_x=%.3f",
         "in_range" if reached else "terminal",
@@ -1539,7 +1674,7 @@ def approach_for_place_continuous_servo(
             api, forward, 0.0, invalidate=lambda: None, k_rot=ak_rot, k_rot_slow_rad=ak_slow, k_fwd=ak_fwd
         )
         if not move.get("ok"):
-            return {**move, "iters": polls}
+            return _with_prior_motion({**move, "iters": polls}, res["dispatched"])
     return {"ok": True, "status": "in_range", "front_x_m": front_x, "forward_m": forward, "iters": polls}
 
 
@@ -1649,11 +1784,13 @@ def approach_target_for_grasp(
     re-detects every iteration and fails with ``lost_after_move`` / ``no_detection`` rather
     than driving on it.
     """
+    dispatched: bool | None = False
     if not (api.last_detection or {}).get("ok"):
         faced = _face_object(api, object_name, reference, relation)
         if not faced.get("ok"):
             return faced
-    return approach_for_grasp(api, None)
+        dispatched = faced.get("dispatched", False)
+    return _with_prior_motion(approach_for_grasp(api, None), dispatched)
 
 
 def approach_target_for_place(
@@ -1664,8 +1801,10 @@ def approach_target_for_place(
     Mirror of :func:`approach_target_for_grasp`: the search pass is skipped when a surface is
     already sensed, and already being in range means no motion at all (``status=in_range``).
     """
+    dispatched: bool | None = False
     if not (api.last_surface or {}).get("ok"):
         faced = _face_surface(api, object_name, reference, relation)
         if not faced.get("ok"):
             return faced
-    return approach_for_place(api, object_name, reference, relation)
+        dispatched = faced.get("dispatched", False)
+    return _with_prior_motion(approach_for_place(api, object_name, reference, relation), dispatched)

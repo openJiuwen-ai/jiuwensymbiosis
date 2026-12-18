@@ -9,13 +9,67 @@ from types import SimpleNamespace
 
 import pytest
 
+from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled
+from jiuwensymbiosis.errors import PreDispatchRefusal
 from jiuwensymbiosis.rails.recovery import RECOVERY_PERFORMED_KEY, RecoveryRail, recover_session
+from jiuwensymbiosis.tools.dispatch import ActionDispatch, begin_dispatch
 from tests.helpers import FakeCtx, RecordingRailSink, make_mock_session
+
+
+def failed_call(**kwargs):
+    ctx = FakeCtx(**kwargs)
+    begin_dispatch(ctx, ActionDispatch(started=True, finished=True, failed=True))
+    return ctx
 
 
 @pytest.fixture
 def mock_session():
     return make_mock_session()
+
+
+@pytest.mark.parametrize("stop_at", ["before", "suction", "gripper", "release", "env"])
+def test_cancel_stops_recovery_before_any_further_attempt(stop_at):
+    token = CancelToken()
+    calls = []
+
+    def release(name):
+        calls.append(name)
+        if stop_at == name:
+            token.set()
+        return {"ok": name == "env"}
+
+    api = SimpleNamespace(
+        deactivate_suction=lambda: release("suction"),
+        open_gripper=lambda: release("gripper"),
+        release_effector=lambda: release("release"),
+        home=lambda: calls.append("home"),
+    )
+    env = SimpleNamespace(set_end_effector=lambda _: release("env"))
+    session = SimpleNamespace(api=api, env=env, cancel_token=token)
+    if stop_at == "before":
+        token.set()
+    assert recover_session(session, release=True, home=True, log_prefix="test") == (stop_at == "env", False)
+    attempts = ["before", "suction", "gripper", "release", "env"]
+    assert calls == attempts[1 : attempts.index(stop_at) + 1]
+
+
+def test_release_cancellation_propagates_without_fallback(mock_session):
+    def cancel():
+        raise RunCancelled
+
+    mock_session.api.deactivate_suction = cancel
+    with pytest.raises(RunCancelled):
+        recover_session(mock_session, release=True, home=True, log_prefix="test")
+    assert mock_session.api._call_log == []
+
+
+def test_pre_dispatch_refusal_only_skips_one_release_method(mock_session):
+    def refuse():
+        raise PreDispatchRefusal("method unavailable")
+
+    mock_session.api.deactivate_suction = refuse
+    assert recover_session(mock_session, release=True, home=True, log_prefix="test") == (True, True)
+    assert mock_session.api._call_log == ["open_gripper", "home"]
 
 
 class TestIsWatched:
@@ -62,7 +116,7 @@ class TestRecoveryRail:
     )
     async def test_recovery_on_watched_exception(self, mock_session, tool_name, tool_args, expected_call):
         rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(tool_name=tool_name, tool_args=tool_args)
+        ctx = failed_call(tool_name=tool_name, tool_args=tool_args)
         await rail.on_tool_exception(ctx)
         assert any(expected_call in c for c in mock_session.api._call_log)
 
@@ -70,7 +124,7 @@ class TestRecoveryRail:
     async def test_json_string_args_recover_the_dispatched_action(self, mock_session):
         """A robot_control failure arrives with a JSON-string tool_args (issue #17)."""
         rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(
+        ctx = failed_call(
             tool_name="robot_control",
             tool_args='{"action": "goto_xyzr", "params": {"x": 100, "y": 0, "z": 300}}',
             exception=RuntimeError("driver lost connection mid-move"),
@@ -84,7 +138,7 @@ class TestRecoveryRail:
         """A manipulation tag is watched. It is not ``motion``, so a held payload is released."""
         mock_session.env.holding_payload = True
         rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(tool_name=tool_name, tool_args={"object_name": "drawer"})
+        ctx = failed_call(tool_name=tool_name, tool_args={"object_name": "drawer"})
         await rail.on_tool_exception(ctx)
         log = mock_session.api._call_log
         release_at = next(i for i, call in enumerate(log) if call in {"deactivate_suction", "open_gripper"})
@@ -97,7 +151,7 @@ class TestRecoveryRail:
         from jiuwensymbiosis.errors import SafetyViolationError
 
         rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(
+        ctx = failed_call(
             tool_name="robot_control",
             tool_args='{"action": "goto_xyzr", "params": {"x": 0, "y": 0, "z": -10}}',
             exception=SafetyViolationError("SafetyRail: refusing goto_xyzr: z=-10 below z_floor=0"),
@@ -111,7 +165,7 @@ class TestRecoveryRail:
             skip_recovery = True
 
         rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(tool_name="goto_xyzr", exception=SafeFailure("not reached"))
+        ctx = failed_call(tool_name="goto_xyzr", exception=SafeFailure("not reached"))
         await rail.on_tool_exception(ctx)
         assert mock_session.api._call_log == []
 
@@ -125,7 +179,7 @@ class TestRecoveryRail:
         wrapped.__cause__ = original
         wrapped.cause = original
         rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(
+        ctx = failed_call(
             tool_name="robot_control",
             tool_args={"action": "goto_xyzr", "params": {"x": 100, "y": 0, "z": 300}},
             exception=wrapped,
@@ -138,24 +192,22 @@ class TestRecoveryRail:
     @pytest.mark.asyncio
     async def test_cancellation_skips_recovery(self, mock_session):
         """A user stop must not be followed by release/home (docs promise this)."""
-        from jiuwensymbiosis.agent.cancel import RunCancelled
 
         assert RunCancelled.skip_recovery is True
 
         rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(tool_name="goto_xyzr", exception=RunCancelled("user cancelled"))
+        ctx = failed_call(tool_name="goto_xyzr", exception=RunCancelled("user cancelled"))
         await rail.on_tool_exception(ctx)
         assert mock_session.api._call_log == []
 
     @pytest.mark.asyncio
     async def test_wrapped_cancellation_skips_recovery(self, mock_session):
-        from jiuwensymbiosis.agent.cancel import RunCancelled
 
         wrapped = RuntimeError("AbilityExecutionError")
         wrapped.__cause__ = RunCancelled("user cancelled")
         wrapped.cause = wrapped.__cause__
         rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(
+        ctx = failed_call(
             tool_name="robot_control",
             tool_args='{"action": "goto_xyzr", "params": {}}',
             exception=wrapped,
@@ -183,7 +235,7 @@ class TestRecoveryRail:
 
         rail = RecoveryRail(mock_session)
         assert real_failure is not None
-        ctx = FakeCtx(tool_name="goto_xyzr", exception=real_failure)
+        ctx = failed_call(tool_name="goto_xyzr", exception=real_failure)
         await rail.on_tool_exception(ctx)
 
         assert any(call == "home" for call in mock_session.api._call_log)
@@ -192,7 +244,7 @@ class TestRecoveryRail:
     async def test_adapter_recovery_home_is_preferred(self, mock_session):
         mock_session.api.recovery_home = lambda: mock_session.api._call_log.append("recovery_home")
         rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(tool_name="goto_xyzr", tool_args={"x": 100, "y": 0, "z": 300})
+        ctx = failed_call(tool_name="goto_xyzr", tool_args={"x": 100, "y": 0, "z": 300})
         await rail.on_tool_exception(ctx)
         assert "recovery_home" in mock_session.api._call_log
         assert not any(call == "home" for call in mock_session.api._call_log)
@@ -201,7 +253,7 @@ class TestRecoveryRail:
     async def test_motion_failure_preserves_confirmed_payload_during_home(self, mock_session):
         mock_session.env.holding_payload = True
         rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(tool_name="goto_xyzr", tool_args={"x": 100, "y": 0, "z": 300})
+        ctx = failed_call(tool_name="goto_xyzr", tool_args={"x": 100, "y": 0, "z": 300})
 
         await rail.on_tool_exception(ctx)
 
@@ -212,7 +264,7 @@ class TestRecoveryRail:
     async def test_reported_empty_payload_still_releases_before_home(self, mock_session):
         mock_session.env.holding_payload = False
         rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(tool_name="goto_xyzr", tool_args={"x": 100, "y": 0, "z": 300})
+        ctx = failed_call(tool_name="goto_xyzr", tool_args={"x": 100, "y": 0, "z": 300})
 
         await rail.on_tool_exception(ctx)
 
@@ -230,7 +282,7 @@ class TestRecoveryRail:
     )
     async def test_failed_home_releases_but_does_not_retry_home(self, mock_session, tool_name, tool_args):
         rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(tool_name=tool_name, tool_args=tool_args)
+        ctx = failed_call(tool_name=tool_name, tool_args=tool_args)
 
         await rail.on_tool_exception(ctx)
 
@@ -285,7 +337,7 @@ class TestRecoveryRailTraceSink:
     async def test_recover_notifies_sink_with_result(self, mock_session):
         sink = RecordingRailSink()
         rail = RecoveryRail(mock_session, trace_sink=sink)
-        ctx = FakeCtx(tool_name="goto_xyzr", tool_args={"x": 1, "y": 2, "z": 3})
+        ctx = failed_call(tool_name="goto_xyzr", tool_args={"x": 1, "y": 2, "z": 3})
         await rail.on_tool_exception(ctx)
         assert sink.events
         detail = sink.events[0][2]
@@ -300,13 +352,12 @@ class TestCancelledRunSkipsRecovery:
 
     @pytest.mark.asyncio
     async def test_after_tool_call_does_not_move_when_cancelled(self, mock_session):
-        from jiuwensymbiosis.agent.cancel import CancelToken
 
         token = CancelToken()
         token.set()
         mock_session.cancel_token = token
         rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(
+        ctx = failed_call(
             tool_name="robot_control",
             tool_args='{"action": "goto_xyzr", "params": {}}',
             tool_result=SimpleNamespace(success=False, data={"action": "goto_xyzr", "dispatched": True}),
@@ -319,13 +370,12 @@ class TestCancelledRunSkipsRecovery:
 
     @pytest.mark.asyncio
     async def test_on_tool_exception_does_not_move_when_cancelled(self, mock_session):
-        from jiuwensymbiosis.agent.cancel import CancelToken
 
         token = CancelToken()
         token.set()
         mock_session.cancel_token = token
         rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(tool_name="goto_xyzr", exception=RuntimeError("driver timed out"))
+        ctx = failed_call(tool_name="goto_xyzr", exception=RuntimeError("driver timed out"))
 
         await rail.on_tool_exception(ctx)
 
@@ -333,11 +383,10 @@ class TestCancelledRunSkipsRecovery:
 
     @pytest.mark.asyncio
     async def test_uncancelled_run_still_recovers(self, mock_session):
-        from jiuwensymbiosis.agent.cancel import CancelToken
 
         mock_session.cancel_token = CancelToken()
         rail = RecoveryRail(mock_session)
-        ctx = FakeCtx(tool_name="goto_xyzr", exception=RuntimeError("driver timed out"))
+        ctx = failed_call(tool_name="goto_xyzr", exception=RuntimeError("driver timed out"))
 
         await rail.on_tool_exception(ctx)
 
@@ -450,13 +499,12 @@ class TestAfterToolCallChainContract:
     async def test_real_callback_chain_recovers_after_dispatched_tool_failure(self, mock_session):
         import json
 
-        from openjiuwen.core.single_agent.agent_callback_manager import AgentCallbackManager
-        from openjiuwen.core.single_agent.rail.base import (
+        from jiuwensymbiosis.agent.abstractions import (
             AgentCallbackContext,
             AgentCallbackEvent,
+            AgentCallbackManager,
             ToolCallInputs,
         )
-
         from jiuwensymbiosis.api.actions import ACTIONS, implements
         from jiuwensymbiosis.tools.robot_control_tool import RobotControlTool
 

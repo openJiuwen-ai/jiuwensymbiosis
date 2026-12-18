@@ -327,21 +327,30 @@ config.prepare_session(session)  # strict_capabilities / motion_dir 在连接前
 `tool_allowlist` 默认为 `None`；设为工具名的 `frozenset` 可限制暴露的工具（包含 `extra_tools`），空集合不暴露任何工具，仅支持关闭 skills 的 stepagent tool 模式。宿主负责审核显式允许的扩展工具；这不是 Python 扩展的沙箱。
 
 移动底盘通过 `env.supports_lateral` 声明横移约束：`True` 支持，`False` 拒绝非零 `dy_m`，`None` 表示未声明。`session.describe()` 的 `base_motion` 及默认系统提示词携带该信息；自定义提示词仍按原文使用。`navigate_relative` 先转向，再按转向后的机体坐标平移（+X 前方、+Y 左方，米/弧度）。Cruzr 差速底盘在安全检查和驱动入口均拒绝横移，不再静默忽略。
-`build_robot_agent` 构建可 `invoke()` 的逐步 agent，`build_robot_agent_config` 构建多机器人子 Agent 配置。
+`build_robot_agent` 构建可 `invoke()` 的逐步 agent，`build_robot_agent_config` 仅生成子 Agent 的配置对象。多机器人任务委派待实现。
 两者省略 `config` 时均采用 stepagent 默认值（skills 关闭、visual feedback 开启）；显式传入配置时，要求 `execution.mode="stepagent"`。
 直接传入 `RobotAgentConfig()` 会报 `ValueError`，因为该构造器默认选择 fastagent。模式不匹配会在模型、工具等构建前报错；builder 不改写模式，也不重算模块默认值。
 显式设置的模块开关保持原值；两个 builder 的功能范围差异见 [框架 API](framework-api.md#多机器人子-agent-的配置范围)。
 
 ```python
-from jiuwensymbiosis.agent import build_robot_agent, build_robot_agent_config
+from jiuwensymbiosis.agent import RobotAgentConfig, build_robot_agent, build_robot_agent_config
 
-agent = build_robot_agent(session)  # stepagent 默认值
 step_config = RobotAgentConfig(
     execution={"mode": "stepagent"},
     modules={"skills": {"enabled": True}, "visual_feedback": {"enabled": False}},
 )
-agent = build_robot_agent(session, step_config)
-subagent = build_robot_agent_config(session, config=step_config)
+
+
+async def run_turn(session, query, conversation_id):
+    agent = build_robot_agent(session, step_config)
+    try:
+        return await agent.invoke({"query": query, "conversation_id": conversation_id})
+    finally:
+        await agent.close()
+
+
+def describe_subagent(session):
+    return build_robot_agent_config(session, config=step_config)
 ```
 
 需要按 `execution.mode` 选择执行方式时使用 `run_robot_task`。上述入口均不负责连接 Session。

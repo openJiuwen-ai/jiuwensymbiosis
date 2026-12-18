@@ -1,11 +1,9 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Generic action-sequence runner for the C1 fast path (no per-step LLM).
+"""Execute a validated fastagent plan without a per-step LLM call.
 
-Executes an ordered ``list[ActionStep]`` (produced once by the skill-selection
-LLM, see ``fast_path_single_source_design.md``) against a live session. It is
-**task-agnostic** — it knows nothing about pick/place/carry/push; it only knows:
+The runner handles:
 
   * how to call any ``@implements`` action by name (the same ``_build_action_index``
     the agent's ``robot_control`` uses), so whatever a robot/skill exposes runs;
@@ -15,8 +13,7 @@ LLM, see ``fast_path_single_source_design.md``) against a live session. It is
     to a home pre-scan when the wrist camera is occluded;
   * ``track_grasp``: the eye-to-hand absolute two-stage approach/descend tracker.
 
-The whole pick/place *meaning* lives in the SKILL.md the LLM compiled — never
-here. Adding a new task = adding a SKILL.md; this runner is unchanged.
+The planner supplies the steps for both skill and action composition.
 """
 
 from __future__ import annotations
@@ -54,9 +51,11 @@ from jiuwensymbiosis.errors import (
     InferenceServiceError,
     JiuwenSymbiosisError,
     error_code,
+    find_skip_recovery_exception,
     is_inference_service_failure,
 )
-from jiuwensymbiosis.rails.recovery import read_holding_payload, recover_session
+from jiuwensymbiosis.rails.recovery import HOME_ACTIONS, read_holding_payload, recover_session
+from jiuwensymbiosis.tools.dispatch import recovery_allowed
 from jiuwensymbiosis.tools.robot_control_tool import (
     _build_action_index,
     action_scope,
@@ -105,7 +104,22 @@ def _validate_grasp_detection(gi: Mapping[str, Any]) -> None:
         raise ValueError("absolute grasp detection position/grasp_z must be finite")
 
 
+@dataclass
+class _TrackingMotion:
+    """Evidence for one tracking attempt, across approach, descent and re-alignment."""
+
+    dispatched: bool = False
+
+    def send(self, binding: ServoBinding, pose: Pose) -> Any:
+        # Keep evidence even if a later tick fails before the controller returns.
+        sent = binding.servo_to(pose)
+        if sent is not False:
+            self.dispatched = True
+        return sent
+
+
 def _run_servo_phase(
+    motion: _TrackingMotion,
     binding: ServoBinding,
     target_provider: Callable[[], Pose | None],
     *,
@@ -125,7 +139,7 @@ def _run_servo_phase(
     """
     result = ServoController(
         binding.read_pose,
-        binding.servo_to,
+        lambda pose: motion.send(binding, pose),
         target_provider,
         config=config,
         on_tick=binding.make_tick_logger(phase),
@@ -134,6 +148,7 @@ def _run_servo_phase(
         reached_angular_keys=binding.reached_angular_keys,
         should_continue=(None if cancel_token is None else lambda: not cancel_token.is_set()),
     ).run()
+    motion.dispatched |= result.dispatched
     if cancel_token is not None:
         cancel_token.raise_if_set()
     return result
@@ -223,15 +238,22 @@ def _prescan(session: Any, steps: list[ActionStep | LoopStep]) -> dict[str, dict
     cache: dict[str, dict[str, Any]] = {}
     if not names:
         return cache
+    token = getattr(session, "cancel_token", None)
+    if token is not None:
+        token.raise_if_set()
     try:
         # Through action_scope like any dispatch: a home that fails mid-motion may
         # already have moved the body, so the failure must invalidate too.
         with action_scope(api, api.home, {}):
             api.home()
         record_action(api, api.home, {}, None)
+    except RunCancelled:
+        raise
     except Exception as exc:  # noqa: BLE001 - pre-scan home() is best-effort
         logger.warning("[runner] pre-scan: home() failed: %s", exc)
     for n in names:
+        if token is not None:
+            token.raise_if_set()
         det = _detect_once(api, n)
         if det is not None:
             cache[n] = det
@@ -275,6 +297,7 @@ def _track_detect(
     cache: Mapping[str, dict[str, Any]],
     *,
     occluded: bool,
+    motion: _TrackingMotion,
 ) -> dict[str, Any] | None:
     """Real-time-track ``object_name`` until it settles; return its normalized
     detection binding (full field set), or the home pre-scan when occluded /
@@ -341,6 +364,7 @@ def _track_detect(
             }
 
         res = _run_servo_phase(
+            motion,
             binding,
             track_target,
             config=cfg.servo,
@@ -357,7 +381,7 @@ def _track_detect(
             f" error={res.error}" if res.error else "",
         )
         if not res.ok:
-            raise _servo_failure("track_detect", res)
+            raise _servo_failure("track_detect", res, prior_motion=motion.dispatched)
         latest = tracker.latest_target()
         return dict(latest) if latest is not None else None
     except BaseException:
@@ -375,6 +399,7 @@ def _track_grasp(
     object_name: str,
     approach_mm: float,
     cfg: TrackingConfig,
+    motion: _TrackingMotion,
 ) -> dict[str, Any] | None:
     """Eye-to-hand absolute approach + descend servo for a visual pick.
 
@@ -449,6 +474,7 @@ def _track_grasp(
             }
 
         approach = _run_servo_phase(
+            motion,
             binding,
             approach_target,
             config=cfg.servo,
@@ -466,8 +492,9 @@ def _track_grasp(
             f" error={approach.error}" if approach.error else "",
         )
         if not approach.ok:
-            raise _servo_failure("track_grasp approach", approach)
+            raise _servo_failure("track_grasp approach", approach, prior_motion=motion.dispatched)
         descend = _run_servo_phase(
+            motion,
             binding,
             descend_target,
             config=cfg.servo,
@@ -485,7 +512,7 @@ def _track_grasp(
             f" error={descend.error}" if descend.error else "",
         )
         if not descend.ok:
-            raise _servo_failure("track_grasp descend", descend)
+            raise _servo_failure("track_grasp descend", descend, prior_motion=motion.dispatched)
 
         # Require a detection whose IMAGE was grabbed after descend finished:
         # capture time (not inference completion) so a frame grabbed mid-descend
@@ -514,6 +541,7 @@ def _track_grasp(
                 err,
             )
             re_descend = _run_servo_phase(
+                motion,
                 binding,
                 descend_target,
                 config=cfg.servo,
@@ -522,7 +550,7 @@ def _track_grasp(
                 cancel_token=token,
             )
             if not re_descend.ok:
-                raise _servo_failure("track_grasp post-descend re-align", re_descend)
+                raise _servo_failure("track_grasp post-descend re-align", re_descend, prior_motion=motion.dispatched)
             descend_finished_t = time.monotonic()
             final = _wait_post_descend_target(
                 tracker,
@@ -588,12 +616,15 @@ Replanner = Callable[[WorldState, str], "list[ActionStep | LoopStep] | None"]
 class _StepExecutionError(JiuwenSymbiosisError, RuntimeError):
     """Primitive-op failure with recovery ownership metadata."""
 
-    def __init__(self, message: str, *, recovery_managed: bool = False, code: str | None = None) -> None:
+    def __init__(
+        self, message: str, *, recovery_managed: bool = False, code: str | None = None, failed_op: str = ""
+    ) -> None:
         super().__init__(message, code=code)
         self.recovery_managed = recovery_managed
+        self.failed_op = failed_op
 
 
-def _servo_failure(phase: str, res: ServoResult) -> _StepExecutionError:
+def _servo_failure(phase: str, res: ServoResult, *, prior_motion: bool = False) -> _StepExecutionError:
     """Turn a failed servo phase into a step failure that keeps the driver's own code.
 
     ``ServoResult.error_code`` already carries the typed rejection raised at dispatch
@@ -601,25 +632,57 @@ def _servo_failure(phase: str, res: ServoResult) -> _StepExecutionError:
     RuntimeError here would drop it one layer above the failure site.
     """
     message = f"{phase} failed: {res.reason}: {res.error}" if res.error else f"{phase} failed: {res.reason}"
-    return _StepExecutionError(message, code=res.error_code or "")
+    return _StepExecutionError(
+        message, code=res.error_code or "", recovery_managed=res.skip_recovery or not (res.dispatched or prior_motion)
+    )
+
+
+def _action_needs_retreat(exc: Exception, *, detection_failed: bool, motion: _TrackingMotion | None) -> bool:
+    """Return whether the runner owns recovery for this failed action."""
+    if isinstance(exc, _StepExecutionError):
+        return not exc.recovery_managed
+    if motion is None:
+        # A loop detector has no tracking dispatch or grasp to recover from.
+        return False
+    refusal = find_skip_recovery_exception(exc)
+    if refusal is not None:
+        return motion.dispatched and bool(getattr(refusal, "pre_dispatch_only", False))
+    return motion.dispatched or detection_failed or isinstance(exc, GraspNotConfirmedError)
+
+
+def _needs_retreat(response: Mapping[str, Any]) -> bool:
+    result = response.get("result")
+    if isinstance(result, Mapping) and "ok" in result:
+        return result["ok"] is False and recovery_allowed(result, response)
+    return response.get("ok") is False and recovery_allowed(response, result if isinstance(result, Mapping) else None)
+
+
+def _executor_failed(response: Mapping[str, Any], *, check_result: bool = True) -> bool:
+    """Legacy executors can report a successful call wrapping a failed action."""
+    if not response.get("ok"):
+        return True
+    result = response.get("result")
+    return check_result and isinstance(result, Mapping) and result.get("ok") is False
 
 
 def _raise_executor_failure(
     response: Mapping[str, Any],
     fallback: str,
     *,
+    op: str,
     context: str | None = None,
 ) -> None:
     """Raise a step failure while preserving whether rails already recovered."""
-    message = str(response.get("reason") or fallback)
+    result = response.get("result")
+    inner = result if isinstance(result, Mapping) else {}
+    message = str(response.get("reason") or inner.get("reason") or fallback)
     if context is not None:
         message = f"{context}: {message}"
-    result = response.get("result")
-    nested_code = result.get("error_code", "") if isinstance(result, dict) else ""
     raise _StepExecutionError(
         message,
-        recovery_managed=response.get("recovery_managed") is True,
-        code=str(response.get("error_code") or nested_code),
+        recovery_managed=not _needs_retreat(response),
+        failed_op=op,
+        code=str(response.get("error_code") or inner.get("error_code", "")),
     )
 
 
@@ -641,17 +704,28 @@ def direct_executor(api_or_index: Any) -> Executor:
         if fn is None:
             return {"ok": False, "reason": f"op {op!r} not available on this robot"}
         api = getattr(fn, "__self__", None)
+        dispatched = False
         try:
+            inspect.signature(fn).bind(**params)
             with action_scope(api, fn, params):
+                dispatched = True
                 result = fn(**params)
         except RunCancelled:
             raise
         except Exception as exc:  # noqa: BLE001 - convert op failure to structured result
-            return {"ok": False, "reason": f"{type(exc).__name__}: {exc}", "error_code": error_code(exc)}
+            return {
+                "ok": False,
+                "reason": f"{type(exc).__name__}: {exc}",
+                "error_code": error_code(exc),
+                "dispatched": dispatched and find_skip_recovery_exception(exc) is None,
+            }
         if api is not None:
             record_action(api, fn, params, result)
         ok = result.get("ok", True) if isinstance(result, dict) else True
-        return {"ok": ok, "result": result}
+        response = {"ok": ok, "result": result}
+        if not ok:
+            response["dispatched"] = result.get("dispatched") is True
+        return response
 
     return run
 
@@ -670,8 +744,10 @@ def _grasp_confirmation(api: Any, result: Any, action: str | None = None) -> boo
     """Return adapter-specific grasp confirmation, or ``None`` if unsupported."""
     try:
         return read_grasp_confirmation(api, result, action=action)
+    except RunCancelled:
+        raise
     except Exception as exc:
-        raise RuntimeError(f"grasp confirmation failed: {type(exc).__name__}: {exc}") from exc
+        raise GraspNotConfirmedError(f"grasp confirmation failed: {type(exc).__name__}: {exc}") from exc
 
 
 def _retry_unconfirmed_grasp(
@@ -679,6 +755,7 @@ def _retry_unconfirmed_grasp(
     context: _TrackedGraspContext,
     cfg: TrackingConfig,
     run_op: Executor,
+    motion: _TrackingMotion,
 ) -> tuple[dict[str, Any], Any, int]:
     """Home, re-detect, and repeat a grasp after an adapter reports no contact."""
     token = getattr(session, "cancel_token", None)
@@ -691,24 +768,27 @@ def _retry_unconfirmed_grasp(
         )
         for op in ("open_gripper", "home"):
             res = run_op(op, {})
-            if not res.get("ok"):
+            if _executor_failed(res):
                 _raise_executor_failure(
                     res,
                     "unknown failure",
+                    op=op,
                     context=f"grasp retry {attempt} {op} failed",
                 )
             if op == "open_gripper":
                 sleep_cancellable(max(0.0, cfg.settle_grip_s), token)
 
-        detection = _track_grasp(session, context.object_name, context.approach_mm, cfg)
+        motion.dispatched = False  # Home succeeded, start a fresh attempt.
+        detection = _track_grasp(session, context.object_name, context.approach_mm, cfg, motion)
         if detection is None:
             raise RuntimeError(f"grasp retry {attempt}: target {context.object_name!r} not detected from home")
 
         close_res = run_op("close_gripper", {})
-        if not close_res.get("ok"):
+        if _executor_failed(close_res):
             _raise_executor_failure(
                 close_res,
                 "unknown failure",
+                op="close_gripper",
                 context=f"grasp retry {attempt} close_gripper failed",
             )
         close_result = close_res.get("result")
@@ -724,10 +804,11 @@ def _retry_unconfirmed_grasp(
 
 
 def _cancellable_executor(run_op: Executor, token: CancelToken) -> Executor:
-    """Wrap an executor so each op checks the token first, then runs under
-    ``cancellable_call`` — so a single long blocking op yields the worker within
-    one poll on cancel instead of blocking to completion.
-    """
+    """Keep Core on its loop thread. Offload only ordinary blocking executors."""
+    from jiuwensymbiosis.agent.fast.ability_exec import AbilityExecutor
+
+    if isinstance(run_op, AbilityExecutor):
+        return lambda op, params: run_op(op, params, token=token)
 
     def _run(op: str, params: dict[str, Any]) -> dict[str, Any]:
         token.raise_if_set()
@@ -779,6 +860,13 @@ class _RunContext:
     state: dict
     recovery_enabled: bool = True
 
+    def recover_failure(
+        self, exc: Exception, op: str, *, motion: _TrackingMotion | None = None, detection_failed: bool = False
+    ) -> None:
+        if self.recovery_enabled and _action_needs_retreat(exc, motion=motion, detection_failed=detection_failed):
+            failed_op = exc.failed_op if isinstance(exc, _StepExecutionError) else op
+            _safe_retreat(self.session, failed_op=failed_op)
+
 
 def _run_action(step: ActionStep, ctx: _RunContext) -> bool:
     """Execute one ``ActionStep``; append its record to ``out``; return ok.
@@ -806,20 +894,22 @@ def _run_action(step: ActionStep, ctx: _RunContext) -> bool:
     # blocking wait below. None for CLI/tests → every call degrades to the plain
     # synchronous path.
     token: CancelToken | None = getattr(session, "cancel_token", None)
+    detection_failed = False
+    motion = _TrackingMotion()
     try:
         if token is not None:
             token.raise_if_set()
         params = resolve_params(step.params, env)
         params = _resolve_dict_bindings(step.op, params, env, session.api)
         if step.op == TRACK_DETECT:
-            det = _track_detect(session, params["object_name"], cfg, cache, occluded=holding)
+            det = _track_detect(session, params["object_name"], cfg, cache, occluded=holding, motion=motion)
             if det is None:
                 raise _track_miss_error(session, params["object_name"])
             if step.bind:
                 env[step.bind] = det
             result: Any = {"detected": det.get("position")}
         elif step.op == TRACK_GRASP:
-            det = _track_grasp(session, params["object_name"], float(params["approach_mm"]), cfg)
+            det = _track_grasp(session, params["object_name"], float(params["approach_mm"]), cfg, motion)
             if det is None:
                 raise _track_miss_error(session, params["object_name"])
             if step.bind:
@@ -832,8 +922,9 @@ def _run_action(step: ActionStep, ctx: _RunContext) -> bool:
             result = {"detected": det.get("position"), "grasp_z": det.get("grasp_z")}
         else:
             res = run_op(step.op, params)
-            if not res.get("ok"):
-                _raise_executor_failure(res, f"{step.op} failed")
+            # Bound detections retain their target-specific diagnostics below.
+            if _executor_failed(res, check_result=not step.bind):
+                _raise_executor_failure(res, f"{step.op} failed", op=step.op)
             result = res.get("result")
             _raise_detection_service_failure(result)
             if step.bind:
@@ -845,6 +936,7 @@ def _run_action(step: ActionStep, ctx: _RunContext) -> bool:
                 if not (isinstance(result, dict) and result.get("ok")):
                     reason = result.get("reason", "unknown") if isinstance(result, dict) else "no result"
                     target = params.get("object_name", step.bind)
+                    detection_failed = _needs_retreat(res)
                     raise DetectionError(
                         f"detection for {target!r} produced no usable result (reason={reason}); "
                         f"later steps read '{step.bind}.<field>' — aborting instead of crashing downstream",
@@ -867,6 +959,7 @@ def _run_action(step: ActionStep, ctx: _RunContext) -> bool:
                             tracked_grasp,
                             cfg,
                             run_op,
+                            motion,
                         )
                         if tracked_grasp.bind:
                             env[tracked_grasp.bind] = retry_det
@@ -902,10 +995,7 @@ def _run_action(step: ActionStep, ctx: _RunContext) -> bool:
             token.raise_if_set()
         logger.warning("[runner] step %d failed: %s: %s", i, step.op, exc)
         logger.debug("[runner] step %d params: %s", i, step.params)
-        if isinstance(exc, _StepExecutionError) and exc.recovery_managed:
-            logger.info("[runner] recovery handled by the ability rail stack or unnecessary (nothing dispatched)")
-        elif ctx.recovery_enabled:
-            _safe_retreat(session)
+        ctx.recover_failure(exc, step.op, motion=motion, detection_failed=detection_failed)
         # ``reason`` is the human/LLM-facing text; ``error_code`` is the machine
         # one the GUI looks up directly instead of re-deriving it from that text.
         out.append(
@@ -942,8 +1032,7 @@ def _run_loop(loop: LoopStep, ctx: _RunContext) -> bool:
         except Exception as exc:  # noqa: BLE001
             if token is not None:
                 token.raise_if_set()
-            if ctx.recovery_enabled and not (isinstance(exc, _StepExecutionError) and exc.recovery_managed):
-                _safe_retreat(session)
+            ctx.recover_failure(exc, loop.detect_op)
             out.append(
                 {
                     "i": i,
@@ -966,8 +1055,8 @@ def _run_loop(loop: LoopStep, ctx: _RunContext) -> bool:
                 state["i"] = i + 1
                 return True  # clean termination — the scene is clear
         if not det_res.get("ok") or not (isinstance(det, dict) and det.get("ok")):
-            if ctx.recovery_enabled and not det_res.get("recovery_managed"):
-                _safe_retreat(session)
+            if ctx.recovery_enabled and _needs_retreat(det_res):
+                _safe_retreat(session, failed_op=loop.detect_op)
             failure = det if isinstance(det, dict) else det_res
             out.append(
                 {
@@ -1085,6 +1174,8 @@ def _request_replan(replan: Replanner, session: Any, why: str, out: list[dict], 
     world = WorldState.snapshot(session)
     try:
         fresh = replan(world, why)
+    except RunCancelled:
+        raise
     except Exception as exc:
         logger.warning("[runner] re-planning failed, continuing with the original plan: %s", exc)
         return None
@@ -1134,10 +1225,7 @@ def run_sequence(
     """
     cfg = config or TrackingConfig()
     base_run_op: Executor = executor or direct_executor(action_index or session.api)
-    # Cancellation (GUI-only): wrap the executor once so EVERY op — here and in
-    # helpers that receive run_op (e.g. _retry_unconfirmed_grasp) — yields the
-    # worker within one poll on cancel. token is None for CLI/tests → base_run_op
-    # runs unwrapped, exactly as before.
+    # Use the same cancellation policy for ordinary steps, loops and retries.
     token: CancelToken | None = getattr(session, "cancel_token", None)
     run_op: Executor = base_run_op if token is None else _cancellable_executor(base_run_op, token)
     # The env holds only detection bindings (added as tracking/detection steps run).
@@ -1166,6 +1254,8 @@ def run_sequence(
     replans = 0
     ok_all = True
     while pending:
+        if token is not None:
+            token.raise_if_set()
         step = pending[0]
         why = _drift(step, metas, session, env) if isinstance(step, ActionStep) else None
         if why is not None and replans < max_replans:
@@ -1188,24 +1278,29 @@ def run_sequence(
         if not ok_all:
             break
 
+    if token is not None:
+        token.raise_if_set()
     return {"ok": ok_all, "steps_done": len(out), "steps": out, "env_keys": sorted(env)}
 
 
-def _safe_retreat(session: Any) -> None:
-    """Best-effort safe-state recovery after a failed step (never raises).
+def _safe_retreat(session: Any, *, failed_op: str = "") -> None:
+    """Best-effort safe-state recovery after a failed step, respecting cancellation.
 
     Compound track ops bypass the rail-aware executor, so a track failure
     must reproduce RecoveryRail's fallback here. Confirmed payloads stay
     gripped; false or unavailable payload state keeps the conservative
     release-then-home behaviour.
     """
+    token = getattr(session, "cancel_token", None)
+    if token is not None and (token.is_set() or token.pending_work):
+        return
     holding_payload = read_holding_payload(session)
     if holding_payload is True:
         logger.warning("[runner] safe retreat: preserving confirmed payload during recovery home")
     released_ok, home_ok = recover_session(
         session,
         release=holding_payload is not True,
-        home=True,
+        home=failed_op not in HOME_ACTIONS,
         log_prefix="[runner] safe retreat",
     )
     logger.info("[runner] safe retreat complete: released_ok=%s home_ok=%s", released_ok, home_ok)

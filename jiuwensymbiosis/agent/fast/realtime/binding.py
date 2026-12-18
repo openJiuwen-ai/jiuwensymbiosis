@@ -28,6 +28,7 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from jiuwensymbiosis.agent.fast.realtime.streaming import StreamingFrameSource
+from jiuwensymbiosis.env.base import env_capabilities
 from jiuwensymbiosis.rails.safety import SafetyRail
 
 logger = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ class ServoBinding:
         self.session = session
         self.api = session.api
         self.env = session.env
-        if "motion.servo" not in set(getattr(self.env, "capabilities", frozenset())):
+        if "motion.servo" not in env_capabilities(self.env):
             raise RuntimeError(
                 f"{getattr(self.env, 'name', 'env')}: real-time servo needs the "
                 "'motion.servo' capability (non-blocking streaming motion). "

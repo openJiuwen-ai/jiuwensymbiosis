@@ -46,7 +46,7 @@ existing checks. Test configuration and dependencies live in
 | API, dual-arm and detector doubles | `tests/mocks/__init__.py` and the implementation modules it exports |
 | Synthetic scenes | `tests/mocks/mock_scene.py` and `tests/mocks/scene_api.py` |
 | Session, callback context, trace sink | `tests/helpers.py`: `make_mock_session`, `FakeCtx`, `RecordingRailSink` |
-| LLM replacement | `jiuwensymbiosis/agent/mock_model.py`: `build_mock_model`, configured through `RobotAgentConfig(model=build_mock_model())` |
+| LLM replacement | `jiuwensymbiosis/agent/mock_model.py`: `build_mock_model`, configured through `RobotAgentConfig(model=build_mock_model(), execution={"mode": "stepagent"})` |
 | Calibration workflow dependencies | `tests/unit_tests/calibration/conftest.py` and nearby workflow tests |
 
 Inspect exports and signatures rather than guessing names such as
@@ -68,7 +68,7 @@ example checks the same rejection for a direct tool name and wrapped dispatch:
 ```python
 import pytest
 
-from openjiuwen.core.runner.callback.errors import AbortError
+from jiuwensymbiosis.agent.abstractions import AbortError
 
 from jiuwensymbiosis.rails.safety import SafetyRail
 from tests.helpers import FakeCtx, make_mock_session

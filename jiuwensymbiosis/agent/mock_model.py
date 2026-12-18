@@ -25,15 +25,10 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Any
 
-from openjiuwen.core.foundation.llm.model_clients.base_model_client import (
-    BaseModelClient,
-)
-from openjiuwen.core.foundation.llm.schema.message import AssistantMessage
-from openjiuwen.core.foundation.llm.schema.message_chunk import (
-    AssistantMessageChunk,
-)
-
 from jiuwensymbiosis.agent.abstractions import (
+    AssistantMessage,
+    AssistantMessageChunk,
+    BaseModelClient,
     Model,
     ModelClientConfig,
     ModelRequestConfig,
@@ -68,7 +63,7 @@ class MockModelClient(BaseModelClient):
         max_tokens: int | None = None,
         stop: str | None = None,
         output_parser: Any | None = None,
-        timeout: float | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109 - Core client signature
         **kwargs: Any,
     ) -> AssistantMessage:
         return AssistantMessage(content=_MOCK_REPLY)
@@ -84,7 +79,7 @@ class MockModelClient(BaseModelClient):
         max_tokens: int | None = None,
         stop: str | None = None,
         output_parser: Any | None = None,
-        timeout: float | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109 - Core client signature
         **kwargs: Any,
     ) -> AsyncIterator[AssistantMessageChunk]:
         # Agent loop uses invoke(); streaming is not exercised under --mock.

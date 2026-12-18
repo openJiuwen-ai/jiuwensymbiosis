@@ -218,7 +218,7 @@ class CameraObservation(AgentRail):
             return
         if self.on_progress is not None:
             self.on_progress(None)
-        from openjiuwen.core.foundation.llm.schema.message import UserMessage
+        from jiuwensymbiosis.agent.abstractions import UserMessage
 
         while self.pending:
             frame = self.pending.pop(0)

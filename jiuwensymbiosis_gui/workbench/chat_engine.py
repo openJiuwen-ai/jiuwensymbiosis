@@ -66,9 +66,9 @@ from threading import Lock, Thread
 from typing import Any
 
 from jiuwensymbiosis.agent import ModelSpec, RobotAgentConfig, build_robot_agent
-from jiuwensymbiosis.agent.builder import body_motion_constraints
-from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled
+from jiuwensymbiosis.agent.config import body_motion_constraints
 from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
+from jiuwensymbiosis.agent.session import CancelToken, RunCancelled
 from jiuwensymbiosis.errors import error_code
 from jiuwensymbiosis.rails.step_reach import DEFAULT_MAX_STEP_MM, RAIL_NAME, StepReachRail
 from jiuwensymbiosis.runtime.events import TaskEventRail
@@ -488,6 +488,7 @@ class ChatEngine:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         self._loop = loop
+        agent = None
         try:
             self._serve_rails(session, agent_cfg)
             # The chat prompt replaces the builder's, so carry the body's motion constraints over.
@@ -505,8 +506,10 @@ class ChatEngine:
         finally:
             self._ready = False
             self._loop = None
-            _close_loop(loop)
-            asyncio.set_event_loop(None)
+            try:
+                _close_loop(loop, agent)
+            finally:
+                asyncio.set_event_loop(None)
 
     def _next_sentence(self) -> str | None:
         """The next sentence from the page, or ``None`` after one poll period without one."""
@@ -768,15 +771,22 @@ def chat_agent_config(
     return config
 
 
-def _close_loop(loop: asyncio.AbstractEventLoop) -> None:
-    """Cancel what the agent left on the session's loop, let it unwind, then close the loop."""
+def _close_loop(loop: asyncio.AbstractEventLoop, agent: Any) -> None:
+    """Drain any Core stream tasks before releasing the agent's tools and rails."""
     pending = [task for task in asyncio.all_tasks(loop) if not task.done()]
     for task in pending:
         task.cancel()
-    if pending:
-        loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-    loop.run_until_complete(loop.shutdown_asyncgens())
-    loop.close()
+    try:
+        if pending:
+            loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+        loop.run_until_complete(loop.shutdown_asyncgens())
+    finally:
+        try:
+            close = getattr(agent, "close", None)
+            if callable(close):
+                loop.run_until_complete(close())
+        finally:
+            loop.close()
 
 
 def _section(parent: dict[str, Any], key: str, path: str) -> dict[str, Any]:

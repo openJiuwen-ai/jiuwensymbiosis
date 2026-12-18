@@ -30,8 +30,7 @@ class TestConfigureLogging:
     @pytest.mark.parametrize("failure", ["mkdir", "open"])
     @pytest.mark.parametrize("configured", [False, True])
     def test_file_preparation_failure_preserves_all_live_policy(self, tmp_path, monkeypatch, failure, configured):
-        from openjiuwen.core.common.logging.log_config import get_log_config_snapshot
-
+        from jiuwensymbiosis.agent.abstractions import get_log_config_snapshot
         from jiuwensymbiosis.utils import logging as log_module
 
         if configured:
@@ -234,8 +233,7 @@ class TestGetLogger:
 
 
 def test_configure_logging_keeps_symbiosis_and_upstream_levels_independent(tmp_path, capsys):
-    from openjiuwen.core.common.logging import LogManager, llm_logger
-    from openjiuwen.core.common.logging.log_config import configure_log_config, get_log_config_snapshot
+    from jiuwensymbiosis.agent.abstractions import LogManager, configure_log_config, get_log_config_snapshot, llm_logger
 
     previous = get_log_config_snapshot()
     try:
@@ -277,7 +275,7 @@ def test_import_preserves_upstream_default_config(tmp_path):
             "import os; "
             "[os.environ.pop(k, None) for k in "
             "('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy')]; "
-            "from openjiuwen.core.common.logging.log_config import get_log_config_snapshot; "
+            "from jiuwensymbiosis.agent.abstractions import get_log_config_snapshot; "
             "before = get_log_config_snapshot(); "
             "import jiuwensymbiosis; "
             "assert get_log_config_snapshot() == before",

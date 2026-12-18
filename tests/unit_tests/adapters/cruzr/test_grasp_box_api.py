@@ -228,6 +228,7 @@ def test_dual_arm_grasp_no_joint_state(monkeypatch):
 
     assert out["ok"] is False
     assert out["reason"] == "no_joint_state"
+    assert not out.get("dispatched")
 
 
 def test_dual_arm_grasp_aborts_lift_without_contact(monkeypatch):
@@ -248,6 +249,7 @@ def test_dual_arm_grasp_aborts_lift_without_contact(monkeypatch):
     # reason=="no_contact" proves abort-before-lift held even with converged plan
     assert out["ok"] is False
     assert out["reason"] == "no_contact"
+    assert env.low_level.moves and out["dispatched"] is True
 
 
 def test_grasp_transit_fast_clamp_uses_contact_ramp(monkeypatch):

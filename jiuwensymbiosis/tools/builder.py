@@ -7,7 +7,7 @@ Capability gating: a tool is emitted only if its capability is in the gate set.
 That capability comes from the action's own contract (``ToolMeta.capability``,
 which an ``ActionSpec`` supplies), never from whichever class happens to declare
 the method — resolving it by MRO used to gate every tool an adapter declared
-alongside its vision tools. The gate set is ``api.capabilities & env.capabilities``
+alongside its vision tools. The gate set is ``api.capabilities & env.effective_capabilities``
 when ``env`` is given, else ``api.capabilities``.
 """
 
@@ -19,7 +19,8 @@ from collections.abc import Callable
 from typing import Any
 
 from jiuwensymbiosis.agent.abstractions import LocalFunction, ToolCard
-from jiuwensymbiosis.tools.robot_control_tool import action_scope, record_action
+from jiuwensymbiosis.tools.dispatch import current_dispatch
+from jiuwensymbiosis.tools.robot_control_tool import _effective_capabilities, invoke_action
 
 
 def _recording(api: Any, bound: Callable[..., Any]) -> Callable[..., Any]:
@@ -36,36 +37,14 @@ def _recording(api: Any, bound: Callable[..., Any]) -> Callable[..., Any]:
     pre-existing behaviour — records under the action's default referent.
     """
 
-    if inspect.iscoroutinefunction(bound):
-
-        @functools.wraps(bound)
-        async def run_async(*args: Any, **kwargs: Any) -> Any:
-            with action_scope(api, bound, kwargs):
-                result = await bound(*args, **kwargs)
-            record_action(api, bound, kwargs, result)
-            return result
-
-        return run_async
+    signature = inspect.signature(bound)
 
     @functools.wraps(bound)
-    def run(*args: Any, **kwargs: Any) -> Any:
-        with action_scope(api, bound, kwargs):
-            result = bound(*args, **kwargs)
-        record_action(api, bound, kwargs, result)
-        return result
+    async def run(*args: Any, **kwargs: Any) -> Any:
+        signature.bind(*args, **kwargs)
+        return await invoke_action(api, bound, args, kwargs, current_dispatch())
 
     return run
-
-
-def _effective_capabilities(api: Any, env: Any) -> frozenset[str]:
-    """Capabilities a tool may be gated against: api ∩ env (or api alone)."""
-    api_caps = getattr(api, "capabilities", None) or frozenset()
-    if env is None:
-        return frozenset(api_caps)
-    # ``effective_capabilities`` when the env offers it: it adds what the body SHIPS
-    # (a URDF → planning.reachability) on top of what it declares.
-    env_caps = getattr(env, "effective_capabilities", None) or getattr(env, "capabilities", None) or frozenset()
-    return frozenset(api_caps) & frozenset(env_caps)
 
 
 def build_robot_tools(
@@ -82,7 +61,7 @@ def build_robot_tools(
         api: An instance of a class that mixes ``BaseRobotApi`` with capability
             mixins. Must have ``capabilities`` (frozenset[str]).
         env: Optional ``BaseRobotEnv``. When given, tools are gated by
-            ``api.capabilities & env.capabilities`` so the hardware's actual
+            ``api.capabilities & env.effective_capabilities`` so the hardware's actual
             capabilities are respected. When None, only ``api.capabilities``.
         allow: If given, only tool *names* in this set are emitted.
         deny: If given, tool names in this set are skipped (applied after ``allow``).

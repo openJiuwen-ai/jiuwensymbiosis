@@ -120,7 +120,7 @@ def test_fast_builder_keeps_dispatcher_without_loading_skill_documents(monkeypat
     from jiuwensymbiosis.agent import builder
     from tests.helpers import make_mock_session
 
-    monkeypatch.setattr(builder, "create_deep_agent", lambda **kw: kw)
+    monkeypatch.setattr(builder, "create_agent", lambda **kw: kw)
     cfg = RobotAgentConfig(
         modules={"skills": {"enabled": skills}}, model=object(), workspace=str(tmp_path), logging={"dir": None}
     )

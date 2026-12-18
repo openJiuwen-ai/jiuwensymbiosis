@@ -4,8 +4,13 @@
 
 from __future__ import annotations
 
+import errno
+import io
 import json
+import signal
+import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
@@ -16,7 +21,9 @@ from jiuwensymbiosis.agent.lifecycle import HardwareCleanupError
 
 
 def _fake_proc(stdout: str, rc: int = 0):
-    return SimpleNamespace(returncode=rc, stdout=stdout, stderr="")
+    proc = MagicMock(returncode=rc)
+    proc.communicate.return_value = (stdout, "")
+    return proc
 
 
 def test_navigate_relative_parses_result(monkeypatch):
@@ -24,9 +31,9 @@ def test_navigate_relative_parses_result(monkeypatch):
 
     def _fake_run(cmd, **kwargs):
         captured["cmd"] = cmd
-        return _fake_proc(json.dumps({"ok": True, "yaw_reached": 0.1, "dist_traveled": 0.4}))
+        return _fake_proc(json.dumps({"ok": True, "dispatched": True, "yaw_reached": 0.1, "dist_traveled": 0.4}))
 
-    monkeypatch.setattr(nav_mod.subprocess, "run", _fake_run)
+    monkeypatch.setattr(nav_mod.subprocess, "Popen", _fake_run)
     out = CruzrNav(CruzrConfig()).navigate_relative(0.4, 0.0, 0.1)
     assert out["ok"] is True
     assert out["dist_traveled"] == 0.4
@@ -51,9 +58,9 @@ def test_navigate_relative_gain_overrides_reach_worker(monkeypatch):
 
     def _fake_run(cmd, **kwargs):
         captured["cmd"] = cmd
-        return _fake_proc(json.dumps({"ok": True, "yaw_reached": 0.0, "dist_traveled": 0.0}))
+        return _fake_proc(json.dumps({"ok": True, "dispatched": True, "yaw_reached": 0.0, "dist_traveled": 0.0}))
 
-    monkeypatch.setattr(nav_mod.subprocess, "run", _fake_run)
+    monkeypatch.setattr(nav_mod.subprocess, "Popen", _fake_run)
     cfg = CruzrConfig()
     nav = CruzrNav(cfg)
     # overrides supplied → used verbatim
@@ -69,25 +76,214 @@ def test_navigate_relative_gain_overrides_reach_worker(monkeypatch):
     assert cmd[cmd.index("--k-fwd") + 1] == str(cfg.base_k_fwd)
 
 
-def test_navigate_relative_lidar_blocked(monkeypatch):
-    monkeypatch.setattr(
-        nav_mod.subprocess,
-        "run",
-        lambda cmd, **k: _fake_proc(json.dumps({"ok": False, "reason": "lidar_blocked", "range": 0.3})),
+def _wheel_results(monkeypatch, args, block_after=None, requests="", interrupt=False):
+    """Run the real control loops with stationary odometry and scripted front lidar."""
+    from jiuwensymbiosis.adapters.cruzr.ros2 import wheel_worker as worker
+
+    modules = ("rclpy", "rclpy.qos", "mc_task_msgs.msg", "nav_msgs.msg", "sensor_msgs.msg")
+    for name in modules:
+        monkeypatch.setitem(sys.modules, name, MagicMock())
+    ros, msgs = sys.modules["rclpy"], sys.modules["mc_task_msgs.msg"]
+    msgs.RobotCommand.side_effect = lambda: SimpleNamespace(
+        header=SimpleNamespace(stamp=SimpleNamespace()), joint_cmd=[]
     )
+    msgs.JointCmd.side_effect = SimpleNamespace
+    node = ros.create_node.return_value
+    node.get_clock.return_value.now.return_value.nanoseconds = 0
+    commands = []
+    node.create_publisher.return_value.publish.side_effect = lambda cmd: commands.append(
+        tuple(j.velocity for j in cmd.joint_cmd)
+    )
+    pose = SimpleNamespace(orientation=SimpleNamespace(w=1, x=0, y=0, z=0), position=SimpleNamespace(x=0, y=0))
+    odom = SimpleNamespace(
+        header=SimpleNamespace(stamp=SimpleNamespace(sec=0, nanosec=0)), pose=SimpleNamespace(pose=pose)
+    )
+
+    def tick(*a, **kw):
+        if interrupt and len(commands) == 1:
+            handlers[signal.SIGTERM](signal.SIGTERM, None)
+        position, front, _ = node.create_subscription.call_args_list
+        position.args[2](odom)
+        blocked = block_after is not None and len(commands) >= block_after
+        front.args[2](
+            SimpleNamespace(
+                ranges=[0.3 if blocked else 1.5], angle_min=0, angle_increment=0.1, range_min=0.01, range_max=4
+            )
+        )
+
+    ros.spin_once.side_effect = tick
+    clock = Mock()
+    clock.time.side_effect = range(200)
+    monkeypatch.setattr(worker, "time", clock)
+    handlers = {}
+    signals = SimpleNamespace(SIGTERM=signal.SIGTERM, SIGINT=signal.SIGINT, signal=handlers.__setitem__)
+    monkeypatch.setattr(worker, "signal", signals)
+    monkeypatch.setattr(worker, "sys", SimpleNamespace(stdin=io.StringIO(requests)))
+    monkeypatch.setattr(worker, "select", Mock(select=Mock(return_value=([1] if requests else [], [], []))))
+    results = []
+    monkeypatch.setattr(worker, "_emit", results.append)
+    assert worker.main(args) == 0
+    assert commands[-1] == (0, 0)
+    assert any(any(pair) for pair in commands) == any(r["dispatched"] for r in results)
+    return results
+
+
+def test_resident_worker_resets_dispatch_after_each_request(monkeypatch):
+    first, second = _wheel_results(monkeypatch, ["--serve"], block_after=1, requests="0.2 0\n0.2 0\nstop\n")
+    assert first["reason"] == second["reason"] == "lidar_blocked"
+    assert first["dispatched"] is True and second["dispatched"] is False
+
+
+@pytest.mark.parametrize(
+    "args,reason",
+    [
+        (["--forward"], "drive_timeout"),
+        (["--spin"], "spin_timeout"),
+        (["--arc", "--arc-dyaw", "0.5"], "arc_timeout"),
+        (["--dyaw", "0.5"], "rotate_timeout"),
+        (["--dx", "0.2"], "forward_timeout"),
+    ],
+)
+def test_wheel_timeout_after_dispatch(monkeypatch, args, reason):
+    (result,) = _wheel_results(monkeypatch, [*args, "--timeout", "2"])
+    assert result["ok"] is False and result["reason"] == reason and result["dispatched"] is True
+
+
+def test_forward_sigterm_stops_and_preserves_dispatch(monkeypatch):
+    (result,) = _wheel_results(monkeypatch, ["--forward"], interrupt=True)
+    assert result["reason"] == "sigterm" and result["stopped"] and result["dispatched"] is True
+
+
+@pytest.mark.parametrize("stage,expected", [("before", 0), ("during", 1), ("search", 1), ("spawn", 0), ("empty", 0)])
+def test_fast_navigation_recovers_only_after_motion(tmp_path, monkeypatch, stage, expected):
+    from jiuwensymbiosis.adapters.cruzr.api import CruzrApi
+    from jiuwensymbiosis.agent import ModelSpec, RobotAgentConfig, run_robot_task
+    from jiuwensymbiosis.agent.fast import PlanResult
+    from jiuwensymbiosis.agent.mock_model import build_mock_model
+    from jiuwensymbiosis.env.mock import MockArmEnv
+    from tests.helpers import make_mock_session
+    from tests.mocks.scripted_agent import stub_fast_plan
+
+    env = MockArmEnv()
+    env.capabilities = frozenset({"motion.base", "motion.goal"})
+    env.cfg = CruzrConfig(resident_workers=False)
+    env.low_level = CruzrNav(env.cfg)
+    api = CruzrApi(env)
+    api.recovery_home = Mock(return_value={"ok": True})
+    api.release_effector = Mock(return_value={"ok": True})
+
+    plan = [{"op": "navigate_relative", "params": {"dx_m": 0.2}}]
+    if stage == "search":
+        api.locate_for_grasp = Mock(return_value={"ok": False, "reason": "no_detection"})
+        api.sweep_for_bearing = Mock(return_value={"found": False})
+        api.reset_search_sensor = Mock()
+        reply = {"ok": True, "dispatched": True}
+        plan = [{"op": "approach_for_grasp", "params": {"object_name": "box"}}]
+        reason = "object_not_found"
+    elif stage in ("spawn", "empty"):
+        reply = {}
+        reason = "wheel_worker_error" if stage == "spawn" else "wheel_bad_output"
+        plan.append({"op": "navigate_relative", "params": {"dx_m": 0.1}})
+    else:
+        (reply,) = _wheel_results(monkeypatch, ["--dx", "0.2"], block_after=expected)
+        reason = "lidar_blocked"
+    run_worker = Mock(return_value=_fake_proc(json.dumps(reply)))
+    if stage == "spawn":
+        run_worker.side_effect = OSError(errno.EMFILE, "open file limit")
+    monkeypatch.setattr(nav_mod.subprocess, "Popen", run_worker)
+    stub_fast_plan(monkeypatch, PlanResult(sequence=plan, tier="action"))
+    config = RobotAgentConfig(model=build_mock_model(), model_spec=ModelSpec(), workspace=str(tmp_path))
+    with make_mock_session(api=api, env=env) as session:
+        result = run_robot_task(session, "move", config)
+    run_worker.assert_called_once()
+    assert not result["ok"] and reason in result["steps"][0]["reason"]
+    assert api.recovery_home.call_count == api.release_effector.call_count == expected
+
+
+@pytest.mark.parametrize("sent", [False, True])
+def test_navigate_relative_lidar_blocked(monkeypatch, sent):
+    reply = {"ok": False, "reason": "lidar_blocked", "range": 0.3, "dispatched": sent}
+    monkeypatch.setattr(nav_mod.subprocess, "Popen", lambda cmd, **k: _fake_proc(json.dumps(reply)))
     out = CruzrNav(CruzrConfig()).navigate_relative(0.4)
     assert out["ok"] is False
     assert out["reason"] == "lidar_blocked"
+    assert out["dispatched"] is sent
+
+
+@pytest.mark.parametrize("code", [errno.EMFILE, errno.EAGAIN])
+def test_launch_failure_allows_fallback_and_later_motion(monkeypatch, code):
+    nav = CruzrNav(CruzrConfig(resident_workers=True))
+    failure = OSError(code, "launch failed")
+    success = _fake_proc('{"ok":true,"dispatched":true}')
+    launch = Mock(side_effect=[FileNotFoundError(), failure, FileNotFoundError(), success])
+    monkeypatch.setattr(nav_mod.subprocess, "Popen", launch)
+    assert nav.navigate_relative(0.4) == {"ok": False, "reason": "wheel_worker_error", "dispatched": False}
+    assert nav.navigate_relative(0.1)["ok"] is True
+    nav.close()
+
+
+@pytest.mark.parametrize(
+    "reply,expected_dispatch",
+    [
+        ("bad json", None),
+        ("[]", None),
+        ("{}", None),
+        ('{"ok":true}', None),
+        ('{"ok":"false","dispatched":false}', False),
+        ('{"ok":true,"dispatched":1}', None),
+        (None, None),
+        (OSError(errno.EAGAIN, "reply unavailable"), None),
+    ],
+)
+def test_resident_bad_reply_never_replays_motion(monkeypatch, reply, expected_dispatch):
+    nav = CruzrNav(CruzrConfig(resident_workers=True))
+    proc = Mock(returncode=0)
+    proc.poll.side_effect = [None, 0]
+    launch = Mock(return_value=proc)
+    monkeypatch.setattr(nav_mod.subprocess, "Popen", launch)
+    monkeypatch.setattr(nav_mod.ros2_worker, "read_line", Mock(side_effect=[reply]))
+    result = nav.navigate_relative(0.4)
+    assert result["ok"] is False and result["reason"] == "wheel_bad_output"
+    assert result["dispatched"] is expected_dispatch
+    proc.stdin.write.assert_called_once()
+    launch.assert_called_once()
+    assert proc.communicate.called == (reply is None or isinstance(reply, OSError))
+    nav.close()
+
+
+@pytest.mark.parametrize("veto", ["skip_recovery", "recovery_managed"])
+async def test_malformed_arc_preserves_dispatch_and_recovery_veto(monkeypatch, veto):
+    from jiuwensymbiosis.rails.recovery import RecoveryRail
+    from tests.helpers import FakeCtx
+
+    proc = _fake_proc(json.dumps({"dispatched": True, veto: True}))
+    monkeypatch.setattr(nav_mod.subprocess, "Popen", Mock(return_value=proc))
+    result = CruzrNav(CruzrConfig()).navigate_arc(0.5, 0.2)
+    assert result == {"ok": False, "reason": "wheel_bad_output", "dispatched": True, veto: True}
+    rail = RecoveryRail(session=Mock())
+    recover = AsyncMock()
+    monkeypatch.setattr(rail, "_recover_after_failure", recover)
+    await rail.after_tool_call(FakeCtx(tool_name="drive_arc", tool_result=result))
+    recover.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "stop,reply,sent",
+    [(CruzrNav.stop_spin, "{}", None), (CruzrNav.stop_drive, '{"ok":1,"dispatched":true}', True)],
+)
+def test_malformed_stop_preserves_dispatch(stop, reply, sent):
+    result = stop(CruzrNav(CruzrConfig()), _fake_proc(reply))
+    assert result == {"ok": False, "reason": "wheel_bad_output", "dispatched": sent}
 
 
 def test_navigate_relative_worker_failure(monkeypatch):
-    monkeypatch.setattr(nav_mod.subprocess, "run", lambda cmd, **k: _fake_proc("", rc=1))
+    monkeypatch.setattr(nav_mod.subprocess, "Popen", lambda cmd, **k: _fake_proc("", rc=1))
     with pytest.raises(HardwareCleanupError, match="rc=1"):
         CruzrNav(CruzrConfig()).navigate_relative(0.4)
 
 
 def test_navigate_relative_no_output(monkeypatch):
-    monkeypatch.setattr(nav_mod.subprocess, "run", lambda cmd, **k: _fake_proc(""))
+    monkeypatch.setattr(nav_mod.subprocess, "Popen", lambda cmd, **k: _fake_proc(""))
     with pytest.raises(HardwareCleanupError, match="no valid result"):
         CruzrNav(CruzrConfig()).navigate_relative(0.4)
 
@@ -126,7 +322,7 @@ class _FakePopen:
     def communicate(self, input=None, timeout=None):
         self.returncode = self._polled = 0
         self.communicated = input
-        return (json.dumps({"ok": True, "stopped": True, "yaw_turned": 1.23}), "")
+        return (json.dumps({"ok": True, "dispatched": True, "stopped": True, "yaw_turned": 1.23}), "")
 
     def terminate(self):
         self._polled = 0
@@ -238,7 +434,7 @@ class _FakeDrivePopen(_FakePopen):
     def communicate(self, input=None, timeout=None):
         self.returncode = self._polled = 0
         self.communicated = input
-        return (json.dumps({"ok": True, "stopped": True, "dist_traveled": 0.9}), "")
+        return (json.dumps({"ok": True, "dispatched": True, "stopped": True, "dist_traveled": 0.9}), "")
 
 
 def test_start_drive_builds_interruptible_worker(monkeypatch):
@@ -385,7 +581,7 @@ def test_lowlevel_base_drive_delegates():
 
         def stop_drive(self, h):
             calls["stop"] = h
-            return {"ok": True, "dist_traveled": 1.5}
+            return {"ok": True, "dispatched": True, "dist_traveled": 1.5}
 
     ll._nav_obj = _FakeNav()
     assert ll.start_base_drive() == "H" and calls["start"] == {"k_fwd": None, "fwd_max_m": None}
@@ -424,17 +620,17 @@ def test_differential_driver_rejects_strafe_before_starting_worker(monkeypatch, 
     from unittest.mock import Mock
 
     run = Mock()
-    monkeypatch.setattr(nav_mod.subprocess, "run", run)
+    monkeypatch.setattr(nav_mod.subprocess, "Popen", run)
     nav = CruzrNav(CruzrConfig(resident_workers=resident))
     request = Mock()
     monkeypatch.setattr(nav, "_resident_move_request", request)
-    assert nav.navigate_relative(0, dy) == {"ok": False, "reason": "lateral_unsupported"}
+    assert nav.navigate_relative(0, dy) == {"ok": False, "reason": "lateral_unsupported", "dispatched": False}
     run.assert_not_called()
     request.assert_not_called()
 
 
 def test_strafe_rejection_does_not_hide_unconfirmed_worker_stop(monkeypatch):
-    monkeypatch.setattr(nav_mod.subprocess, "run", lambda cmd, **k: _fake_proc("", rc=1))
+    monkeypatch.setattr(nav_mod.subprocess, "Popen", lambda cmd, **k: _fake_proc("", rc=1))
     nav = CruzrNav(CruzrConfig())
     with pytest.raises(HardwareCleanupError, match="rc=1"):
         nav.navigate_relative(0.4)

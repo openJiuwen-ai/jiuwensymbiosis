@@ -72,8 +72,10 @@ def test_track_detect_restores_entry_yaw_with_slew_and_completion_checks(piper_f
         )
     )
 
-    result = runner._track_detect(robot, "block", cfg, {}, occluded=False)
+    motion = runner._TrackingMotion()
+    result = runner._track_detect(robot, "block", cfg, {}, occluded=False, motion=motion)
 
+    assert motion.dispatched
     assert result == detection
     assert stopped == [True]
     assert [command[-1] / 1000 for command in robot.arm.commands] == [17.5, 22.5, 27.5, 32.5, 37.5, 42.5, 45]

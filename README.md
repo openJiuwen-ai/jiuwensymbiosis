@@ -38,7 +38,7 @@ The runtime forms a **Perceive → Plan → Execute → Observe → Feedback** l
 | --- | --- |
 | Operating system | Ubuntu 22.04 (currently verified platform) |
 | Python | `>=3.11,<3.14`; the SO-101 adapter requires Python 3.12 |
-| Core | `openjiuwen>=0.1.13`; other versions follow `[project.dependencies]` in `pyproject.toml` |
+| Core | `openjiuwen==0.1.17` for per-tool deadlines and agent-owned tool registration and cleanup |
 | Vision/GPU | The `[full]` extra uses the CUDA 13.0 build of PyTorch 2.11.0 and needs a CUDA 13.0-compatible NVIDIA driver ([release notes](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html#cuda-13-0)) |
 | Real hardware | Prepare the adapter's CAN/serial bus, camera, calibration, vendor SDK, and validated safety bounds |
 

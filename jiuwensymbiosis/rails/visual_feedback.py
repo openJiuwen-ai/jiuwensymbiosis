@@ -153,7 +153,7 @@ class VisualFeedbackRail(AgentRail):
         if n_so_far >= self.max_frames_per_invoke:
             return
         try:
-            rgb = getattr(action_observation(ctx, self.session.env), "rgb", None)
+            rgb = getattr(action_observation(ctx, self.session.env, session=self.session), "rgb", None)
         except (RuntimeError, OSError, AttributeError, ValueError) as exc:
             logger.warning("VisualFeedbackRail: frame grab failed: %s", exc)
             return
@@ -297,7 +297,7 @@ class VisualFeedbackRail(AgentRail):
         mc = getattr(ctx, "context", None)
         if mc is None or not hasattr(mc, "add_messages"):
             return False
-        from openjiuwen.core.foundation.llm.schema.message import UserMessage
+        from jiuwensymbiosis.agent.abstractions import UserMessage
 
         message = UserMessage(
             content=[

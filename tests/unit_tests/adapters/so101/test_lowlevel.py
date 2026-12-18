@@ -2295,6 +2295,7 @@ class TestHome:
 
         assert isinstance(info.value, SafetyViolationError)
         assert info.value.skip_recovery is False
+        assert info.value.pre_dispatch_only is False
         # A distinct code keeps diagnosis/GUI text from claiming the command was
         # rejected before dispatch and the arm never moved.
         assert info.value.code == "tracking_envelope_exceeded"

@@ -23,6 +23,7 @@ from jiuwensymbiosis.agent.fast.recall import (
     RecallPolicy,
     rank_skills,
 )
+from jiuwensymbiosis.agent.mock_model import build_mock_model
 from jiuwensymbiosis.cli import skills_main
 
 
@@ -78,9 +79,7 @@ def test_similar_skills_rank_ahead_of_unrelated_ones():
         _skill("grasp_red_crate", "grasp a red crate with the gripper"),
         _skill("calibrate_board", "collect hand-eye samples from a board"),
     ]
-    ranked = rank_skills(
-        "grasp the red crate", skills, policy=RecallPolicy(k=3, min_score=0)
-    )
+    ranked = rank_skills("grasp the red crate", skills, policy=RecallPolicy(k=3, min_score=0))
     names = _names(ranked)
     assert names[0] == "grasp_red_crate"
     assert names.index("grasp_red_crate") < names.index("speech_weather")
@@ -201,18 +200,14 @@ def test_k_larger_than_the_library_returns_every_skill_above_the_floor():
         _skill("speech_weather", "speak tomorrow's forecast"),
         _skill("grasp_red_crate", "grasp a red crate with the gripper"),
     ]
-    ranked = rank_skills(
-        "grasp the red crate", skills, policy=RecallPolicy(k=10, min_score=0)
-    )
+    ranked = rank_skills("grasp the red crate", skills, policy=RecallPolicy(k=10, min_score=0))
     assert _names(ranked) == ["grasp_red_crate", "speech_weather"]
 
 
 def test_ties_keep_input_order():
     first = _skill("alpha_board", "grasp a red crate")
     second = _skill("beta_board", "grasp a red crate")
-    ranked = rank_skills(
-        "grasp a red crate", [first, second], policy=RecallPolicy(k=2, min_score=0)
-    )
+    ranked = rank_skills("grasp a red crate", [first, second], policy=RecallPolicy(k=2, min_score=0))
     assert _names(ranked) == ["alpha_board", "beta_board"]
     assert ranked[0][1] == ranked[1][1]
 
@@ -383,7 +378,7 @@ def test_skills_cli_still_prints_when_config_disables_the_planner_cut(monkeypatc
     )
 
     class _Api:
-        capabilities: list[str] = []
+        capabilities = ["motion.base"]  # transport is eligible even when the planner cut is off
 
     class _Session:
         api = _Api()
@@ -477,10 +472,7 @@ def test_run_fast_task_replan_recalls_the_original_query(monkeypatch, tmp_path):
         kwargs["replan"](WorldState.snapshot(session), "前置条件不再成立")
         return {"ok": True, "steps_done": 1}
 
-    monkeypatch.setattr("jiuwensymbiosis.agent.run._build_fast_agent", lambda *_a, **_k: object())
-    monkeypatch.setattr("jiuwensymbiosis.agent.run._prime_fast_agent", lambda *_a, **_k: None)
-    monkeypatch.setattr("jiuwensymbiosis.agent.run._fire_invoke_event", lambda *_a, **_k: None)
-    monkeypatch.setattr("jiuwensymbiosis.agent.fast.ability_exec.build_ability_executor", lambda *_a, **_k: None)
+    cfg.model = build_mock_model()
     monkeypatch.setattr("jiuwensymbiosis.agent.fast.planner.parse_task", lambda *_a, **_k: {"targets": []})
     monkeypatch.setattr("jiuwensymbiosis.agent.fast.plan_task", fake_plan)
     monkeypatch.setattr("jiuwensymbiosis.agent.fast.run_sequence", fake_run)

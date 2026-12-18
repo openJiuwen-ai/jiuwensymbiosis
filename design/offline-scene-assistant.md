@@ -153,7 +153,7 @@ ModelSpec/build_model、现有消息类型及工具调用机制继续复用。�
 
 ### 2.3 流关闭与依赖门槛
 
-核心当前声明 openjiuwen>=0.1.13,<=0.1.17。此前对安装的 0.1.17 的源码核对指出 Model.stream 普通提前结束缺少统一的内层关闭路径；本次文档修改不构成该问题已修复或已重新运行验证。
+核心当前固定使用 openjiuwen==0.1.17。此前对安装的 0.1.17 的源码核对指出 Model.stream 普通提前结束缺少统一的内层关闭路径；本次文档修改不构成该问题已修复或已重新运行验证。
 
 M0 重新验证正常结束、首 token 前取消、流中取消、异常和工具循环退出。如仍需修补，交付可审计的最小补丁构建、源码差异、版本、wheel 哈希与回归结果，不修改本机 site-packages 充当制品。清理须验证内层流、本地请求和自有客户端，不能用外层 await 已取消作为证明。远端计算是否结束单独记录。
 
@@ -797,7 +797,7 @@ extra 不代替依赖方向守卫。参考既有 calibration 的源码与导入�
 
 机器人/仿真继续按既有配置运行，不新增 RobotContext、SimulationContext 或统一状态 Provider。公共 Chat 新增的是会话层与执行委托接入；原有状态、观测、ActionSpec、Rails 和能力校验继续由执行链负责。
 
-执行工具只接受明确用户目标和已校验约束，绑定来自主机登记。TaskExecutor 复核控制许可、范围、资源和绑定；Runtime 连接后核验 api.capabilities ∩ env.capabilities，执行器继续使用已有动作合同和 Rails。
+执行工具只接受明确用户目标和已校验约束，绑定来自主机登记。TaskExecutor 复核控制许可、范围、资源和绑定；Runtime 连接后核验 api.capabilities ∩ env.effective_capabilities，执行器继续使用已有动作合同和 Rails。
 
 真实机器人与仿真共享 TaskResult、事件、取消和清理语义。真实机器人可按既有配置选择 fastagent/stepagent；Genesis 首期保留现有 stepagent 相机工具循环，不宣称 fastagent 同样可用。每种组合单独报告实际支持范围。
 

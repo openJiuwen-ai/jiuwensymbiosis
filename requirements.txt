@@ -2,13 +2,13 @@
 # 开发安装推荐: pip install -e ".[dev]"
 # 完整安装（含视觉/GPU）: pip install -e ".[full]" --extra-index-url https://download.pytorch.org/whl/cu130
 # Piper 硬件: pip install -e ".[piper]"
-# 本文件用精确版本号锁定，pyproject.toml 用最低版本约束，两者策略不同
+# 本文件锁定精确版本。pyproject.toml 也将 openjiuwen 固定为 0.1.17。
 
 fastapi==0.136.1
 httpx==0.28.1
 numpy==2.4.4
 opencv-python==4.13.0.92
-openjiuwen==0.1.13
+openjiuwen==0.1.17
 pillow==13.0.0
 pydantic==2.13.3
 pyrealsense2==2.57.7.10387

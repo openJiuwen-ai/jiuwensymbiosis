@@ -24,7 +24,7 @@
 │                   │  InProcessCodeTool           │  进程内 Python 代码执行
 ├──────────────────────────────────────────────────┤
 │  Skill Layer      │  visual_pick/SKILL.md        │  预置操作流程文档
-│                   │  visual_place/SKILL.md       │  SkillUseRail 自动加载
+│                   │  visual_place/SKILL.md       │  SkillUseRail 按需读取
 │                   │  transport/SKILL.md          │
 ├──────────────────────────────────────────────────┤
 │  API Layer        │  ActionSpec 词表             │  动作契约（名称/能力/前置/效果）
@@ -72,7 +72,7 @@
 
 - Env 的 `capabilities` 是**手动声明**的 frozenset
 - Api 的 `capabilities` 是**从动作的 spec 反推**的（每个 `@implements` 贡献自己 `ActionSpec` 的能力，再加上声明的 marker 能力类属性）
-- 工具按 **`api.capabilities ∩ env.capabilities`** 门控：Api 有而 Env 无的能力，其工具**运行时不会暴露给 LLM**（`build_robot_tools` 强制交集，`validate_adapter` 会报 ERROR）。`session.describe()` 的 `effective_capabilities` 即此交集。Env 有而 Api 无的标记能力（如 `vision.camera`）不影响运行。
+- 工具按 **`api.capabilities ∩ env.effective_capabilities`** 门控：Api 有而 Env 无的能力，其工具**运行时不会暴露给 LLM**（`build_robot_tools` 强制交集，`validate_adapter` 会报 ERROR）。`session.describe()` 的 `effective_capabilities` 即此交集。Env 有而 Api 无的标记能力（如 `vision.camera`）不影响运行。
 
 ---
 

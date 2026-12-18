@@ -17,6 +17,8 @@
 | **默认关闭** | `modules.tracing.enabled=False`，关闭时零开销，不破坏既有部署 |
 | **可控开销** | `max_entries` / `max_frames` 截断；帧落盘按帧限 |
 
+如果工具调用被取消且结果无法确认，Trace 会将该步骤记为 `success=false`，并在 `error` 中说明原因。已经取得的结果会保留。收尾时不会为中断步骤重新读取设备。步骤结束事件只表示本次调用的记录已完成，释放硬件前仍需检查 [Session 清理状态](../reference/framework-api.md)。
+
 ---
 
 ## 二、快速上手
@@ -54,13 +56,20 @@ agent:
 在 `RobotAgentConfig` 构造时直接传字段，等效：
 
 ```python
-from jiuwensymbiosis.agent.config import RobotAgentConfig
+from jiuwensymbiosis.agent import RobotAgentConfig, build_robot_agent
 
 config = RobotAgentConfig(
     execution={"mode": "stepagent"},
     modules={"tracing": {"enabled": True, "save_frames": True, "console": True}},
 )
-agent = build_robot_agent(session, config)
+
+
+async def run_turn(session, query, conversation_id):
+    agent = build_robot_agent(session, config)
+    try:
+        return await agent.invoke({"query": query, "conversation_id": conversation_id})
+    finally:
+        await agent.close()
 ```
 
 `RobotAgentConfig.from_dict(mapping)` 是上述两者的统一底层：它把一个 dict（即 YAML 的 `agent:` 块）喂给 dataclass，拒绝 `model`/`model_spec`（YAML 中这两个不属于 agent 设置），未知键抛错。配置文件方式就是 demo 在内部调用它。

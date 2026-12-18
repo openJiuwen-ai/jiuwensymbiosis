@@ -14,12 +14,12 @@ watched for soft-limit pre-checks.
 from __future__ import annotations
 
 import pytest
-from openjiuwen.core.runner.callback.errors import AbortError
 
 from jiuwensymbiosis.adapters.so101.api import So101Api
 from jiuwensymbiosis.adapters.so101.config import So101Config
 from jiuwensymbiosis.adapters.so101.env import So101Env
 from jiuwensymbiosis.adapters.so101.lowlevel import ARM_JOINT_ORDER
+from jiuwensymbiosis.agent.abstractions import AbortError
 from jiuwensymbiosis.agent.session import RobotSession
 from jiuwensymbiosis.rails.safety import SafetyRail
 from tests.helpers import FakeCtx

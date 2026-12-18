@@ -144,6 +144,7 @@ class So101TrackingViolation(SafetyViolationError):
 
     code = "tracking_envelope_exceeded"
     skip_recovery = False
+    pre_dispatch_only = False
 
 
 class So101CartesianServoError(ValueError):
@@ -166,6 +167,7 @@ class So101PreDispatchError(JiuwenSymbiosisError, ValueError):
     """
 
     skip_recovery = True
+    pre_dispatch_only = True
 
 
 @dataclass

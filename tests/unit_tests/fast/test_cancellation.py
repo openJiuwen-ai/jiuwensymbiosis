@@ -19,7 +19,7 @@ from jiuwensymbiosis.agent.fast import runner as runner_module
 from jiuwensymbiosis.agent.fast.realtime.servo import ServoConfig, ServoController
 from jiuwensymbiosis.agent.fast.realtime.tracking import BackgroundTracker
 from jiuwensymbiosis.agent.fast.runner import run_sequence
-from jiuwensymbiosis.agent.fast.sequence import parse_sequence
+from jiuwensymbiosis.agent.fast.sequence import ActionStep, parse_sequence
 
 
 def _trip_after(token: CancelToken, delay: float) -> None:
@@ -62,6 +62,48 @@ def test_run_sequence_cancel_before_first_step(monkeypatch):
     with pytest.raises(RunCancelled):
         run_sequence(session, _steps("home"), executor=executor)
     assert called == []  # bailed at the per-step token check, op never dispatched
+
+
+@pytest.mark.parametrize("stop_at", ["before", "home", "home_error", "detect"])
+def test_prescan_stops_before_next_command(stop_at):
+    token = CancelToken()
+    calls = []
+
+    def home():
+        calls.append("home")
+        if stop_at == "home":
+            token.set()
+        elif stop_at == "home_error":
+            raise RunCancelled
+
+    def detect(name):
+        calls.append(name)
+        token.set()
+
+    api = types.SimpleNamespace(home=home, get_grasp_info_simple=detect)
+    session = types.SimpleNamespace(api=api, cancel_token=token)
+    if stop_at == "before":
+        token.set()
+    steps = [ActionStep("track_detect", {"object_name": name}) for name in ("first", "second")]
+    with pytest.raises(RunCancelled):
+        run_sequence(session, steps, action_index={"home": home})
+    expected = {"before": [], "home": ["home"], "home_error": ["home"], "detect": ["home", "first"]}
+    assert calls == expected[stop_at]
+
+
+def test_last_direct_action_cancelled_while_returning_success():
+    token = CancelToken()
+    session = types.SimpleNamespace(api=None, cancel_token=token)
+    calls = []
+
+    def home():
+        calls.append("home")
+        token.set()
+        return {"ok": True}
+
+    with pytest.raises(RunCancelled):
+        run_sequence(session, _steps("home"), action_index={"home": home})
+    assert calls == ["home"]
 
 
 def test_run_sequence_no_token_runs_normally():
@@ -164,4 +206,19 @@ def test_chat_does_not_swallow_cancel_in_retry_loop(monkeypatch):
             attempts=4,
             max_tokens=16,
             cancel_token=token,
+        )
+
+
+def test_intent_parser_cancel_during_last_post_is_not_a_transport_error(monkeypatch):
+    token = CancelToken()
+
+    def interrupted(client, url, payload, headers, cancel_token):
+        assert cancel_token is token
+        token.set()
+        raise OSError("request interrupted")
+
+    monkeypatch.setattr(planner_module, "_post", interrupted)
+    with pytest.raises(RunCancelled):
+        planner_module.parse_task(
+            "home", api_base="http://localhost:9", model_name="test", attempts=1, cancel_token=token
         )

@@ -7,6 +7,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import numpy as np
@@ -329,11 +330,10 @@ def test_grounded_service_failure_never_retries_ungrounded():
 
 
 def test_active_approach_drive_stops_on_remote_failure():
-    stops = []
     driver = SimpleNamespace(
         start_base_drive=lambda: "drive",
         base_drive_running=lambda handle: True,
-        stop_base_drive=lambda handle: stops.append(handle),
+        stop_base_drive=Mock(return_value={"ok": True, "dispatched": True}),
     )
     api = SimpleNamespace(env=driver, rotate_base=lambda angle: {"ok": True})
 
@@ -342,7 +342,7 @@ def test_active_approach_drive_stops_on_remote_failure():
 
     with pytest.raises(InferenceServiceError):
         coarse_approach(api, unavailable, "box", 0.0)
-    assert stops == ["drive"]
+    driver.stop_base_drive.assert_called_once_with("drive")
 
 
 def test_direct_executor_preserves_cancellation():

@@ -124,7 +124,7 @@ class TestBeforeModelCallFlush:
     async def test_flush_injects_usermessage_after_toolmessage(self, mock_session):
         """Simulate the real order: ToolMessage written by react_agent AFTER
         after_tool_call fires, then before_model_call flushes the staged frame."""
-        from openjiuwen.core.foundation.llm.schema.message import (
+        from jiuwensymbiosis.agent.abstractions import (
             AssistantMessage,
             ToolMessage,
             UserMessage,

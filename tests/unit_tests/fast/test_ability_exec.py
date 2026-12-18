@@ -8,12 +8,12 @@ a business failure inside its return, e.g. ``approach_for_grasp -> {"ok": False}
 ``nav_failed``/``too_close``. If the executor reported that as a step success, the
 fast runner would march on to grasp/place on an unreached target (the observed
 "detect box → skip to placement" bug). The executor must mirror ``direct_executor``
-and propagate the inner ``ok`` — but, because no exception fired, RecoveryRail did
-NOT run, so ``recovery_managed`` must stay unset (the runner does its own retreat).
+and propagate the inner ``ok``. A returned failure needs explicit dispatch evidence
+from the action before RecoveryRail or the runner can release or home.
 
 ``ToolOutput(success=False)`` is different: ``RobotControlTool`` converts adapter
-exceptions into that shape without firing the exception hook, so RecoveryRail never
-saw them. Only a failure that reached the adapter (``data["dispatched"]``) owes a
+exceptions into that shape without firing the exception hook. RecoveryRail checks
+both shapes after the call. Only a dispatched failure (``data["dispatched"]``) owes a
 safe retreat; a call rejected before dispatch never moved anything.
 
 The openjiuwen ``ToolCall`` / ``AgentCallbackContext`` constructors accept plain
@@ -55,9 +55,8 @@ def _run_for(output, *, recovered=False, extra_code=None):
     agent = SimpleNamespace(
         ability_manager=_FakeAbilityManager(output, recovered=recovered, extra_code=extra_code),
         react_agent=SimpleNamespace(),
-        loop_session=SimpleNamespace(),
     )
-    return build_ability_executor(agent)
+    return build_ability_executor(agent, session=SimpleNamespace())
 
 
 def _tool_output(*, success, result=None, error=None, data=None):
@@ -73,8 +72,13 @@ class TestAbilityExecutorSurfacesBusinessOk:
         assert res["ok"] is False
         assert res["reason"] == "nav_failed"
         assert res["result"] == {"ok": False, "reason": "nav_failed"}
-        # No exception fired → RecoveryRail did not run → runner owns the retreat.
+        assert res["dispatched"] is False
         assert "recovery_managed" not in res
+
+    def test_business_failure_recovered_by_rail_is_not_repeated(self):
+        run = _run_for(_tool_output(success=True, result={"ok": False, "dispatched": True}), recovered=True)
+        res = run("goto_xyzr", {})
+        assert not res["ok"] and res["dispatched"] and res["recovery_managed"]
 
     def test_business_ok_false_without_reason_gets_fallback(self):
         run = _run_for(_tool_output(success=True, result={"ok": False}))
@@ -172,8 +176,8 @@ class TestAbilityExecutorSurfacesBusinessOk:
         assert res["recovery_managed"] is True
         assert res["error_code"] == "safety_rejected"
 
-    def test_unexpected_exception_leaves_recovery_to_the_runner(self):
+    def test_unexpected_exception_does_not_authorize_retreat(self):
         run = _run_for(RuntimeError("ability manager exploded"))
         res = run("goto_xyzr", {"x": 0, "y": 0, "z": 30})
         assert res["ok"] is False
-        assert "recovery_managed" not in res
+        assert res["recovery_managed"] is True

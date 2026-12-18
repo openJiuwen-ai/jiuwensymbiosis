@@ -34,9 +34,10 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled, cancellable_call
-from jiuwensymbiosis.agent.fast.recall import RecallPolicy, rank_skills
 from jiuwensymbiosis.agent.fast.sequence import SequenceError, parse_sequence, qualifiers_for
 from jiuwensymbiosis.contracts import SPATIAL_RELATIONS
+from jiuwensymbiosis.skills import RecallPolicy, rank_skills
+from jiuwensymbiosis.skills import filter_skills_by_capability as _filter_skills_md_by_capability
 
 logger = logging.getLogger(__name__)
 
@@ -375,6 +376,7 @@ def parse_task(
     temperature: float = 0.0,
     proxy: str | None = None,
     attempts: int = 3,
+    cancel_token: CancelToken | None = None,
 ) -> dict[str, Any]:
     """LLM① — parse a natural-language task into structured intent.
 
@@ -395,6 +397,7 @@ def parse_task(
         proxy=proxy,
         attempts=attempts,
         max_tokens=256,
+        cancel_token=cancel_token,
     )
     parsed = _validate_parsed(_extract_json_object(text))
     logger.debug("[parser] task=%r → intent=%s", query, parsed)
@@ -422,7 +425,7 @@ def _chat(
     reachable directly; a proxy is used ONLY when explicitly passed, never
     auto-picked from the environment. Raises ``RuntimeError`` if all attempts fail.
 
-    ``cancel_token`` (GUI-only) makes the in-flight POST abandonable: the socket
+    ``cancel_token`` makes the in-flight POST abandonable: the socket
     is closed on cancel and ``RunCancelled`` propagates. ``None`` → the original
     synchronous path, unchanged for CLI / tests.
     """
@@ -462,6 +465,8 @@ def _chat(
         except RunCancelled:
             raise
         except Exception as exc:  # noqa: BLE001 - retry on transient LLM/HTTP failure
+            if cancel_token is not None:
+                cancel_token.raise_if_set()
             last_exc = exc
             logger.warning("[planner] attempt %d/%d failed: %s", attempt, attempts, exc)
     raise RuntimeError(f"planner LLM call failed after {attempts} attempts: {last_exc}") from last_exc
@@ -474,9 +479,14 @@ def _post(client: Any, url: str, payload: dict, headers: dict, cancel_token: Can
     """
     if cancel_token is None:
         return client.post(url, json=payload, headers=headers)
+
+    def post():
+        cancel_token.raise_if_set()
+        return client.post(url, json=payload, headers=headers)
+
     unregister = cancel_token.on_cancel(client.close)
     try:
-        return cancellable_call(lambda: client.post(url, json=payload, headers=headers), cancel_token)
+        return cancellable_call(post, cancel_token)
     finally:
         unregister()
 
@@ -561,64 +571,6 @@ _COMPOSER_SYSTEM = (
     "优先选清单里能**主动搜索**的那类动作，而不是只看当前视野的一次性检测。\n"
     "- 只用【机器人能力】支持的动作；用不到的动作不要列。\n\n" + _SEQUENCE_FORMAT
 )
-
-
-def _header_level(line: str) -> int:
-    """Markdown header level (number of leading ``#``); 0 if the line isn't a header."""
-    s = line.lstrip()
-    return len(s) - len(s.lstrip("#")) if s.startswith("#") else 0
-
-
-def _filter_skills_md_by_capability(
-    skills_md: Sequence[dict[str, str]], api_capabilities: Sequence[str] | None
-) -> list[dict[str, str]]:
-    """Strip SKILL sections / lines gated on capabilities the robot lacks.
-
-    General & maintenance-free: the gate vocabulary is the framework's fixed
-    ``KNOWN_CAPABILITIES`` set, **not** action names — a new action added under some
-    capability's gated section is kept/dropped with that capability automatically, no
-    change here. A line is "gated-absent" when it names ≥1 known capability and **all**
-    of them are absent from ``api_capabilities``; a gated-absent header drops its whole
-    section (until the next header of same-or-higher level), a gated-absent non-header
-    drops that line. Content naming no capability, or ≥1 present capability, is kept
-    (so a shared fallback should simply not name a capability). Symmetric across robots.
-    """
-    caps = set(api_capabilities or ())
-    if not caps:
-        return list(skills_md)
-    from jiuwensymbiosis.env.base import KNOWN_CAPABILITIES
-
-    def gated_absent(line: str) -> bool:
-        present = [c for c in KNOWN_CAPABILITIES if c in line]
-        return bool(present) and all(c not in caps for c in present)
-
-    out: list[dict[str, str]] = []
-    for skill in skills_md:
-        # Skill-level gate: a skill's frontmatter `capabilities` is requires-any — a
-        # robot with none of them can't use the whole skill (e.g. `transport` needs a
-        # movable base/waist). Drop it entirely so its prose can't leak actions either.
-        req = set(skill.get("capabilities") or ())
-        if req and caps.isdisjoint(req):
-            continue
-        kept: list[str] = []
-        drop_level = 0  # >0 → inside a dropped section headed at this level
-        for line in skill.get("markdown", "").splitlines():
-            h = _header_level(line)
-            if h:
-                if drop_level and h > drop_level:
-                    continue  # deeper sub-header stays inside the outer dropped section
-                # This header is at/above the dropped level (or none active) → it ends
-                # any dropped section; it re-opens one only if itself gated-absent.
-                drop_level = h if gated_absent(line) else 0
-                if drop_level:
-                    continue
-                kept.append(line)
-                continue
-            if drop_level or gated_absent(line):
-                continue
-            kept.append(line)
-        out.append({**skill, "markdown": "\n".join(kept)})
-    return out
 
 
 def _strip_frontmatter(md: str) -> str:
@@ -723,7 +675,7 @@ def _compile_loop(
     ``thinking_mode`` defaults to ``"disabled"`` because thinking models can spend the
     whole output budget on ``reasoning_content`` and leave ``message.content`` empty;
     compilation is a constrained JSON transformation, so the budget should go to the
-    sequence. ``cancel_token`` (GUI-only) is polled once per attempt and makes the
+    sequence. ``cancel_token`` is polled once per attempt and makes the
     in-flight POST abandonable; ``None`` → the original synchronous path.
     """
     last_err: str | None = None
@@ -913,7 +865,7 @@ def compile_sequence(
             compilation is a constrained JSON transformation, so the budget
             should go to the final sequence. Pass ``None`` for an endpoint
             that rejects the ``thinking`` extension.
-        cancel_token: GUI-only; makes the compile LLM call abandonable.
+        cancel_token: makes the compile LLM call abandonable.
 
     Returns:
         The validated raw step list ``[{"op", "params", "bind"?}, ...]`` (the

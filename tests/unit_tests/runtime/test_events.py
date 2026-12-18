@@ -9,7 +9,8 @@ from typing import Any
 
 import pytest
 
-from jiuwensymbiosis.runtime.events import TaskEventRail, _result_ok_error, summarize_output
+from jiuwensymbiosis.agent.observation import tool_outcome
+from jiuwensymbiosis.runtime.events import TaskEventRail, summarize_output
 
 
 class _Inputs:
@@ -109,6 +110,7 @@ async def test_motion_capability_emits_machine_facts_and_one_frame():
     rail = TaskEventRail(emitter, _Session(rgb=rgb))
 
     ctx = await _run_step(rail, name="goto_xyzr", args={"x": 1, "y": 2}, result={"ok": True})
+    await rail.after_invoke(ctx)
 
     assert [kind for kind, _ in emitter.events] == ["step_started", "step_finished", "frame"]
     started = emitter.events[0][1]
@@ -119,7 +121,6 @@ async def test_motion_capability_emits_machine_facts_and_one_frame():
     assert finished["tool"] == "goto_xyzr"
     assert "label" not in started and "narration" not in started
     assert emitter.events[2][1] is rgb
-    assert ctx.extra["_task_event_open"] is False
 
 
 async def test_action_classification_uses_capability_and_home_motion_tag():
@@ -201,6 +202,7 @@ async def test_exception_emits_failed_step_and_safety_fact():
     ctx = _Ctx(_Inputs("goto_xyzr", {"x": 9999}), exception=error)
 
     await rail.on_tool_exception(ctx)
+    await rail.after_tool_call(ctx)
 
     assert [kind for kind, _ in emitter.events] == ["step_started", "step_finished", "safety_event"]
     assert emitter.events[1][1]["ok"] is False
@@ -266,11 +268,11 @@ async def test_emitter_fact_write_failures_propagate(method, tool_name, exceptio
 
 
 def test_wrapped_and_inner_action_failures_are_both_recognized():
-    assert _result_ok_error({"ok": False, "reason": "outer failure"}) == (False, "outer failure")
-    assert _result_ok_error(_ToolOutput(False, "driver failed")) == (False, "driver failed")
+    assert tool_outcome({"ok": False, "reason": "outer failure"}) == (False, "outer failure")
+    assert tool_outcome(_ToolOutput(False, "driver failed")) == (False, "driver failed")
     wrapped = _ToolOutput(True, data={"action": "locate_for_grasp", "result": {"ok": False, "reason": "no depth"}})
-    assert _result_ok_error(wrapped) == (False, "no depth")
-    assert _result_ok_error("unstructured success") == (True, "")
+    assert tool_outcome(wrapped) == (False, "no depth")
+    assert tool_outcome("unstructured success") == (True, "")
 
 
 def test_summary_is_truncated_only_after_limit():
@@ -305,3 +307,26 @@ async def test_a_step_stopped_before_it_ran_reports_nothing():
 
     assert ctx.forced is not None
     assert emitter.events == []
+
+
+async def test_after_invoke_only_settles_outstanding_calls_with_shared_extra():
+    emitter = _Emitter()
+    rail = TaskEventRail(emitter, _Session())
+    first = _Ctx(_Inputs("get_pose", {}))
+    second = _Ctx(_Inputs("get_pose", {}))
+    third = _Ctx(_Inputs("get_pose", {}))
+    second.extra = third.extra = first.extra
+    for ctx in (first, second, third):
+        await rail.before_tool_call(ctx)
+
+    second.inputs.tool_result = {"ok": True}
+    await rail.after_tool_call(second)
+    third.inputs.tool_result = {"ok": False, "reason": "read failed"}
+    await rail.after_invoke(first)
+    await rail.after_invoke(first)
+    await rail.after_tool_call(third)
+
+    finished = [data for kind, data in emitter.events if kind == "step_finished"]
+    assert [(item["index"], item["ok"]) for item in finished] == [(2, True), (1, False), (3, False)]
+    assert "interrupted" in finished[1]["error"]
+    assert finished[2]["error"] == "read failed"

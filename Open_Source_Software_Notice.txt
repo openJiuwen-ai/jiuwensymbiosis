@@ -6,9 +6,9 @@ Warranty Disclaimer
 THE OPEN SOURCE SOFTWARE IN THIS PRODUCT IS DISTRIBUTED IN THE HOPE THAT IT WILL BE USEFUL, BUT WITHOUT ANY WARRANTY, WITHOUT EVEN THE IMPLIED WARRANTY OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE. SEE THE APPLICABLE LICENSES FOR MORE DETAILS.
 
 Copyright Notice and License Texts 
-Software: openjiuwen 0.1.13
+Software: openjiuwen 0.1.17
 Copyright notice:
-Copyright (c) 2025 Huawei Technologies Co., Ltd.
+Copyright (c) Huawei Technologies Co., Ltd. 2025-2026. All rights reserved.
 
 License: Apache License V2.0
 Apache License

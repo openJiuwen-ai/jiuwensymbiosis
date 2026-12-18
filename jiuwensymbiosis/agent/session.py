@@ -18,29 +18,19 @@ from __future__ import annotations
 
 import inspect
 import logging
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
-from threading import Lock, Thread
+from threading import Lock, RLock, Thread
 from typing import Any
 
-from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled
+from jiuwensymbiosis.agent.cancel import CancelToken as CancelToken
+from jiuwensymbiosis.agent.cancel import RunCancelled as RunCancelled
 from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
 from jiuwensymbiosis.api.base import BaseRobotApi
-from jiuwensymbiosis.env.base import DERIVED_CAPABILITIES, BaseRobotEnv
+from jiuwensymbiosis.env.base import DERIVED_CAPABILITIES, BaseRobotEnv, env_capabilities
 
 logger = logging.getLogger(__name__)
-
-
-def _env_capabilities(env: Any) -> set[str]:
-    """What the env offers, on the SAME basis the tool gate uses.
-
-    ``build_robot_tools`` reads ``effective_capabilities`` (declared + what the body
-    SHIPS); reading plain ``capabilities`` here would report a mismatch the gate does
-    not see. Falls back for a duck-typed env, matching ``tools/builder.py``.
-    """
-    caps = getattr(env, "effective_capabilities", None) or getattr(env, "capabilities", None) or frozenset()
-    return set(caps)
 
 
 # Cap on how long the connect reaper waits for an abandoned env.connect to finish
@@ -103,9 +93,8 @@ class RobotSession:
     extra_globals: dict[str, Any] = field(default_factory=dict)
     strict_capabilities: bool = False
 
-    # Run-scoped cancel token (GUI-only). Set as an attribute by the runner before
-    # connect; framework enforcement points read it. None → no cancellation wiring,
-    # identical behaviour for CLI / tests.
+    # A host can bind a token before connect. The task entry points borrow
+    # this slot during execution and retain abandoned work separately.
     cancel_token: CancelToken | None = field(default=None, init=False, repr=False)
 
     # Root for the per-run motion log (commands.log + grasp_debug). Set as an
@@ -118,7 +107,9 @@ class RobotSession:
     _env_needs_disconnect: bool = field(default=False, init=False, repr=False)
     _cleanup_errors: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     _cleanup_error_lock: Lock = field(default_factory=Lock, init=False, repr=False)
-    _disconnect_lock: Lock = field(default_factory=Lock, init=False, repr=False)
+    _disconnect_lock: RLock = field(default_factory=RLock, init=False, repr=False)
+    _task_active: bool = field(default=False, init=False, repr=False)
+    _pending_token: CancelToken | None = field(default=None, init=False, repr=False)
     # Optional TraceRail (set by build_robot_agent when modules.tracing.enabled). Flushed
     # on disconnect as a safety net in case after_invoke didn't fire.
     _trace_rail: Any = field(default=None, init=False, repr=False)
@@ -191,7 +182,7 @@ class RobotSession:
         self._connected = True
         logger.info("RobotSession[%s] connected", self.name)
 
-        env_caps = _env_capabilities(self.env)
+        env_caps = env_capabilities(self.env)
         api_caps = set(self.api.capabilities)
         env_only = env_caps - api_caps
         # A derived capability is asymmetric BY DESIGN — the api half is "holds a judge",
@@ -360,10 +351,44 @@ class RobotSession:
         with self._cleanup_error_lock:
             self._cleanup_errors.pop(key, None)
 
+    def _pending_work(self) -> tuple[str, ...]:
+        """Read under the disconnect lock so restoring a binding cannot hide work."""
+        pending = () if self.cancel_token is None else self.cancel_token.pending_work
+        if self._pending_token is not None:
+            abandoned = self._pending_token.pending_work
+            if not abandoned:
+                self._pending_token = None
+            elif self._pending_token is not self.cancel_token:
+                pending += abandoned
+        return ("active task", *pending) if self._task_active else pending
+
+    @contextmanager
+    def task_scope(self, token: CancelToken | None) -> Iterator[CancelToken | None]:
+        """Bind one task without holding a lock across calls into adapters or Core."""
+        with self._disconnect_lock:
+            previous = self.cancel_token
+            if token is None:
+                token = previous
+            if self._pending_work() or (token is not None and token.pending_work):
+                raise RuntimeError(f"RobotSession[{self.name}] is busy with an active task or pending work")
+            self._task_active = True
+            self.cancel_token = token
+        try:
+            if token is not None:
+                token.raise_if_set()
+            yield token
+        finally:
+            with self._disconnect_lock:
+                if token is not None and token.pending_work:
+                    self._pending_token = token
+                self.cancel_token = previous
+                self._task_active = False
+
     def cleanup_report(self) -> CleanupReport:
         """Return conservative evidence about pending work and released resources."""
-        connected = self._connected or self._env_needs_disconnect or self._stack is not None
-        pending_work = () if self.cancel_token is None else self.cancel_token.pending_work
+        with self._disconnect_lock:
+            connected = self._connected or self._env_needs_disconnect or self._stack is not None
+            pending_work = self._pending_work()
         with self._cleanup_error_lock:
             errors = tuple(self._cleanup_errors[key] for key in sorted(self._cleanup_errors))
         return CleanupReport(pending_work=pending_work, errors=errors, connected=connected)
@@ -371,12 +396,11 @@ class RobotSession:
     def _disconnect_resources(self, *, allow_pending: bool = False) -> None:
         """Attempt teardown; only the joined-connect reaper may bypass pending work."""
         with self._disconnect_lock:
-            if not allow_pending and self.cancel_token is not None and self.cancel_token.pending_work:
+            if not allow_pending and self._pending_work():
                 return
 
-            # Full trace teardown: flush any pending trace (safety net; the rail
-            # normally finalizes in its after_invoke hook) AND detach the log
-            # handler. Keep the reference on failure so a later disconnect can retry.
+            # Last best-effort save. TraceRail logs write failures and releases
+            # the handler. Only exceptions escaping close() require a cleanup retry.
             if self._trace_rail is not None:
                 try:
                     self._trace_rail.close()
@@ -467,7 +491,7 @@ class RobotSession:
     # --------------------------------------------------------------- description
     def describe(self) -> dict[str, Any]:
         """JSON-able summary. ``effective_capabilities`` (env ∩ api) gates tools."""
-        env_caps = _env_capabilities(self.env)
+        env_caps = env_capabilities(self.env)
         api_caps = set(self.api.capabilities)
         return {
             "name": self.name,

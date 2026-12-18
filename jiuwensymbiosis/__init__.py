@@ -49,7 +49,7 @@ _LAZY_ATTRIBUTES = {
     "clear_proxy_env": ("jiuwensymbiosis.utils.proxy", "clear_proxy_env"),
     "run_fast_task": ("jiuwensymbiosis.agent", "run_fast_task"),
     "run_robot_task": ("jiuwensymbiosis.agent", "run_robot_task"),
-    "build_robot_agent": ("jiuwensymbiosis.agent.builder", "build_robot_agent"),
+    "build_robot_agent": ("jiuwensymbiosis.agent", "build_robot_agent"),
     "RobotSession": ("jiuwensymbiosis.agent.session", "RobotSession"),
     "defaults": ("jiuwensymbiosis.api", "defaults"),
     "ACTIONS": ("jiuwensymbiosis.api.actions", "ACTIONS"),

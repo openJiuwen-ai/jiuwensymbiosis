@@ -47,9 +47,11 @@ import logging
 from typing import Any
 
 from jiuwensymbiosis.agent.abstractions import AgentRail
+from jiuwensymbiosis.agent.observation import unwrap_tool_output
 from jiuwensymbiosis.agent.trace import TraceEventSink
 from jiuwensymbiosis.errors import find_skip_recovery_exception
 from jiuwensymbiosis.rails.tool_args import coerce_tool_args
+from jiuwensymbiosis.tools.dispatch import dispatch_for, recovery_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +59,7 @@ logger = logging.getLogger(__name__)
 # caller with its own fallback retreat (the fast runner) can tell the difference
 # between "rail recovered" and "rail declined".
 RECOVERY_PERFORMED_KEY = "jiuwensymbiosis.recovery_performed"
+HOME_ACTIONS = frozenset({"home", "recovery_home"})
 
 
 def _read_tool_result(result: Any) -> tuple[bool, Any]:
@@ -67,11 +70,22 @@ def _read_tool_result(result: Any) -> tuple[bool, Any]:
     An unrecognised shape counts as success: recovery must fire only on a
     failure we can positively attribute, never on a guess.
     """
-    if isinstance(result, (str, bytes)):
+    output = unwrap_tool_output(result)
+    if output is None:
         return True, None
-    if isinstance(result, dict):
-        return bool(result.get("success", result.get("ok", True))), result.get("data")
-    return bool(getattr(result, "success", getattr(result, "ok", True))), getattr(result, "data", None)
+    if isinstance(result, dict) and "ok" in result and "data" not in result:
+        return result["ok"] is not False, result
+    return output.success, output.data
+
+
+def _stops_recovery(exc: Exception) -> bool:
+    """Propagate a stop, including cancellation, through best-effort cleanup.
+
+    A pre-dispatch refusal only applies to that command. It does not cancel
+    recovery for an earlier motion.
+    """
+    marker = find_skip_recovery_exception(exc)
+    return marker is not None and not getattr(marker, "pre_dispatch_only", False)
 
 
 def read_holding_payload(session: Any) -> bool | None:
@@ -86,6 +100,8 @@ def read_holding_payload(session: Any) -> bool | None:
     try:
         value = getattr(env, "holding_payload", missing)
     except Exception as exc:  # noqa: BLE001 - recovery remains best-effort
+        if _stops_recovery(exc):
+            raise
         logger.warning("Recovery: could not read holding_payload: %s", exc)
         return None
     if value is missing or value is None:
@@ -107,14 +123,17 @@ def recover_session(
     home: bool,
     log_prefix: str,
 ) -> tuple[bool, bool]:
-    """Run the shared best-effort release/home actions."""
+    """Run the shared best-effort release/home actions, stopping between commands."""
     api = session.api
+    token = getattr(session, "cancel_token", None)
     released_ok = False
     if release:
         for stop_method in ("deactivate_suction", "open_gripper", "release_effector"):
             fn = getattr(api, stop_method, None)
             if not callable(fn):
                 continue
+            if token is not None and token.is_set():
+                return False, False
             try:
                 result = fn()
                 if isinstance(result, dict) and result.get("ok") is False:
@@ -123,12 +142,16 @@ def recover_session(
                 logger.info("%s: %s succeeded", log_prefix, stop_method)
                 break
             except Exception as exc:  # noqa: BLE001 - every recovery action is independent
+                if _stops_recovery(exc):
+                    raise
                 logger.warning("%s: %s failed: %s", log_prefix, stop_method, exc)
 
         if not released_ok:
             env = getattr(session, "env", None)
             set_end_effector = getattr(env, "set_end_effector", None)
             if callable(set_end_effector):
+                if token is not None and token.is_set():
+                    return False, False
                 try:
                     result = set_end_effector(False)
                     if isinstance(result, dict) and result.get("ok") is False:
@@ -136,6 +159,8 @@ def recover_session(
                     released_ok = True
                     logger.info("%s: env.set_end_effector(False) succeeded", log_prefix)
                 except Exception as exc:  # noqa: BLE001 - home must still be attempted
+                    if _stops_recovery(exc):
+                        raise
                     logger.warning("%s: env release fallback failed: %s", log_prefix, exc)
 
     home_ok = False
@@ -144,6 +169,8 @@ def recover_session(
         if not callable(home_fn):
             home_fn = getattr(api, "home", None)
         if callable(home_fn):
+            if token is not None and token.is_set():
+                return released_ok, False
             try:
                 result = home_fn()
                 if isinstance(result, dict) and result.get("ok") is False:
@@ -151,6 +178,8 @@ def recover_session(
                 home_ok = True
                 logger.info("%s: home() succeeded", log_prefix)
             except Exception as exc:  # noqa: BLE001 - recovery must remain best-effort
+                if _stops_recovery(exc):
+                    raise
                 logger.warning("%s: home() failed: %s", log_prefix, exc)
     return released_ok, home_ok
 
@@ -179,6 +208,9 @@ class RecoveryRail(AgentRail):
         # compensation command.  The arm is already in its last validated safe
         # pose; blindly homing can be less safe (and destroys the useful current
         # pose).  Adapters opt out without making this generic rail import them.
+        state = dispatch_for(ctx)
+        if state is None or not state.needs_recovery:
+            return
         exception = getattr(ctx, "exception", None)
         skip_exception = find_skip_recovery_exception(exception)
         if skip_exception is not None:
@@ -199,16 +231,22 @@ class RecoveryRail(AgentRail):
         agent loop (skills mode) and the fast path's ability executor need this
         path or the arm is left at the failed pose.
 
-        Gated on ``data["dispatched"]``: a call rejected before the adapter ran
-        (unknown action / bad params) never moved anything and must not trigger
-        a home/release.
+        A completed adapter can still report a business failure. Require that
+        result itself to confirm dispatch: a successful wrapper alone cannot
+        distinguish an IK refusal from a failed move.
         """
         inputs = getattr(ctx, "inputs", None)
         result = getattr(inputs, "tool_result", None)
         success, data = _read_tool_result(result)
-        if success:
+        if not isinstance(data, dict):
             return
-        if not (isinstance(data, dict) and data.get("dispatched")):
+        if success:
+            failure = data.get("result", data)
+            if not isinstance(failure, dict) or failure.get("ok") is not False:
+                return
+        else:
+            failure = data
+        if not recovery_allowed(failure, data):
             return
         await self._recover_after_failure(ctx)
 
@@ -239,9 +277,18 @@ class RecoveryRail(AgentRail):
                 "RecoveryRail: preserving held payload after motion failure; "
                 "attempting recovery home without opening the end effector"
             )
-        skip_home = effective_name in {"home", "recovery_home"}
+        skip_home = effective_name in HOME_ACTIONS
         if skip_home:
             logger.warning("RecoveryRail: not retrying home after %s failed", effective_name)
+        state = dispatch_for(ctx)
+        if state is not None:
+            if state.recovered:
+                return
+            state.recovered = True
+        elif ctx.extra.get(RECOVERY_PERFORMED_KEY):
+            return
+        # Claim recovery before invoking the driver or notifying observers.
+        ctx.extra[RECOVERY_PERFORMED_KEY] = True
         released_ok, home_ok = recover_session(
             self.session,
             # A false-negative contact inference can report False while a thin
@@ -258,12 +305,6 @@ class RecoveryRail(AgentRail):
             holding_payload=holding_payload,
             payload_preserved=preserve_payload,
         )
-        # Callers that also run their own retreat (the fast runner) read this to
-        # see that recovery already happened, instead of repeating it.
-        try:
-            ctx.extra[RECOVERY_PERFORMED_KEY] = True
-        except (AttributeError, TypeError):
-            pass
 
     def _notify_recover(
         self,

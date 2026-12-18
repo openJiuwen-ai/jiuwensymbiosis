@@ -11,10 +11,17 @@ Public surface mirrors the other adapters::
         build_so101_session,
     )
 
-    session = build_so101_session.from_yaml("configs/so101/so101.yaml")
-    with session:
-        agent = build_robot_agent(session)
-        ...
+    from jiuwensymbiosis.agent import build_robot_agent
+
+
+    async def run_turn(query, conversation_id):
+        session = build_so101_session.from_yaml("configs/so101/so101.yaml")
+        with session:
+            agent = build_robot_agent(session)
+            try:
+                return await agent.invoke({"query": query, "conversation_id": conversation_id})
+            finally:
+                await agent.close()
 """
 
 from __future__ import annotations
