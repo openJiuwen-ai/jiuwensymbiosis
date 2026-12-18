@@ -86,9 +86,12 @@ class MeasuredBaseMotionResult(TypedDict):
     ``ok`` alone is not evidence of stopping. Only ``settled=True`` together
     with ``stop_confirmation='measured'`` permits target sensing/another step.
     A command acknowledgement or elapsed duration cannot establish these fields.
+    ``dispatched`` records whether a nonzero command was sent. None means unknown.
+    Legacy drivers may omit the field.
     """
 
     ok: bool
+    dispatched: NotRequired[bool | None]
     settled: bool
     stop_confirmation: Literal["measured", "unknown"]
     reason: NotRequired[str]
@@ -295,6 +298,7 @@ class ApproachFailure(TypedDict, total=False):
     """
 
     ok: Literal[False]
+    dispatched: bool | None
     reason: str
     error_code: str
     turn_rad: float
@@ -331,6 +335,7 @@ class TargetApproachResult(TypedDict, total=False):
     """Target arrival and measured stopping are independently reported."""
 
     ok: bool
+    dispatched: bool | None
     goal_reached: bool
     settled: bool
     stop_confirmation: str

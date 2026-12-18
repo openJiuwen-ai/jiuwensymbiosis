@@ -21,11 +21,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
+from dataclasses import dataclass
 from typing import Any
 
-from jiuwensymbiosis.errors import SAFETY_ERROR_CODE_KEY, SAFETY_REJECTED, error_code, find_skip_recovery_exception
+from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled, cancellable_await
+from jiuwensymbiosis.agent.harness.types import unwrap_tool_output
+from jiuwensymbiosis.errors import SAFETY_ERROR_CODE_KEY, error_code
 from jiuwensymbiosis.rails.recovery import RECOVERY_PERFORMED_KEY
+from jiuwensymbiosis.tools.dispatch import dispatch_scope, recovery_allowed, recovery_vetoed
 
 logger = logging.getLogger(__name__)
 
@@ -57,12 +61,39 @@ def _failure_code(output: Any, extra: Any = None) -> str:
     return str(code) if code else ""
 
 
-def build_ability_executor(agent: Any) -> Callable[[str, dict[str, Any]], dict[str, Any]]:
+@dataclass(frozen=True)
+class AbilityExecutor:
+    """Drive Core on the calling thread. Only the synchronous adapter may be abandoned."""
+
+    execute: Callable[[str, dict[str, Any]], Coroutine[Any, Any, dict[str, Any]]]
+    runner: asyncio.Runner | None
+
+    def __call__(self, op: str, params: dict[str, Any], *, token: CancelToken | None = None) -> dict[str, Any]:
+        try:
+            run = self.runner.run if self.runner is not None else asyncio.run
+            return run(cancellable_await(lambda: self.execute(op, params), token))
+        except RunCancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001 - surface as structured failure
+            logger.warning("[ability_exec] %s(%s) raised: %s", op, params, exc)
+            failure: dict[str, Any] = {
+                "ok": False,
+                "reason": f"{type(exc).__name__}: {exc}",
+                "error_code": error_code(exc),
+            }
+            # Infrastructure or result conversion failed. No confirmed adapter
+            # failure is available to authorize a second physical operation.
+            failure["recovery_managed"] = True
+            return failure
+
+
+def build_ability_executor(agent: Any, *, session: Any, runner: asyncio.Runner | None = None) -> AbilityExecutor:
     """Build an ``Executor`` that runs ops via ``agent.ability_manager.execute``.
 
     Args:
-        agent: a built ``DeepAgent`` (from ``build_robot_agent``). Must expose
-            ``ability_manager``, ``react_agent`` and ``loop_session``.
+        agent: an initialized robot agent.
+        session: the active Core session for this task.
+        runner: optional event loop owner shared with the task callbacks.
 
     Returns:
         ``run(op, params) -> {ok, result?, reason?, error_code?, recovery_managed?}``
@@ -70,12 +101,10 @@ def build_ability_executor(agent: Any) -> Callable[[str, dict[str, Any]], dict[s
         Failures also report the machine ``error_code`` and whether a recovery
         rail already owns the failure (``recovery_managed``).
     """
-    from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
-    from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
+    from jiuwensymbiosis.agent.abstractions import AgentCallbackContext, ToolCall
 
     ability_manager = agent.ability_manager
     react_agent = agent.react_agent
-    session = agent.loop_session
 
     async def _execute(op: str, params: dict[str, Any]) -> dict[str, Any]:
         tc = ToolCall(
@@ -87,8 +116,11 @@ def build_ability_executor(agent: Any) -> Callable[[str, dict[str, Any]], dict[s
         # A fresh per-call context whose .agent carries the registered rails
         # (ctx.fire → react_agent.agent_callback_manager → rails).
         ctx = AgentCallbackContext(agent=react_agent, session=session)
-        results = await ability_manager.execute(ctx, [tc], session)
-        output = results[0][0]  # ToolOutput, or None when the call never produced one
+        # Core skips AFTER_TOOL_CALL on CancelledError; keep the task-local
+        # dispatch binding scoped to this execute call.
+        with dispatch_scope():
+            results = await ability_manager.execute(ctx, [tc], session)
+        output = unwrap_tool_output(results[0][0])  # ToolOutput, or None when the call never produced one
         if output is None:
             # A rail aborted the call before the tool produced a ToolOutput, so
             # the rail stack (SafetyRail reject / RecoveryRail) settled it; the
@@ -99,56 +131,43 @@ def build_ability_executor(agent: Any) -> Callable[[str, dict[str, Any]], dict[s
                 "error_code": _failure_code(output, getattr(ctx, "extra", None)),
                 "recovery_managed": True,
             }
-        if not getattr(output, "success", False):
-            data = getattr(output, "data", None)
+        recovered = bool((getattr(ctx, "extra", None) or {}).get(RECOVERY_PERFORMED_KEY))
+        if not output.success:
+            data = output.data if isinstance(output.data, dict) else {}
             # Only a failure that reached the adapter can leave the arm
             # mid-motion. RecoveryRail sees that case at ``after_tool_call`` and
             # leaves a marker on the context once it has released/homed; when the
             # rail declined (or is disabled) the runner still owes its own
             # retreat. A rejected/malformed call never ran anything, so homing
             # over it would be motion nobody asked for.
-            dispatched = bool(data.get("dispatched")) if isinstance(data, dict) else False
-            recovered = bool(getattr(ctx, "extra", {}).get(RECOVERY_PERFORMED_KEY))
             failure: dict[str, Any] = {
                 "ok": False,
                 "reason": _failure_reason(output, results[0]),
                 "error_code": _failure_code(output),
             }
-            if recovered or not dispatched:
+            failure["dispatched"] = data.get("dispatched") is True
+            if recovered or not recovery_allowed(data):
                 failure["recovery_managed"] = True
             return failure
         # RobotControlTool wraps the api return under data["result"].
-        data = getattr(output, "data", None) or {}
+        data = output.data or {}
         result = data.get("result", data)
         # A tool that ran without raising can still report business ok=False
         # (e.g. approach_for_grasp nav_failed/too_close); surface it as a step
         # failure like direct_executor so the runner aborts instead of grasping
-        # an unreached target. No exception fired, so RecoveryRail did not run —
-        # leave recovery_managed unset for the runner's own safe retreat.
+        # an unreached target. Only the action knows if a command was sent.
         ok = result.get("ok", True) if isinstance(result, dict) else True
         if not ok:
-            return {"ok": False, "reason": result.get("reason") or f"{op} reported not-ok", "result": result}
-        return {"ok": True, "result": result}
-
-    def run(op: str, params: dict[str, Any]) -> dict[str, Any]:
-        try:
-            return asyncio.run(_execute(op, params))
-        except Exception as exc:  # noqa: BLE001 - surface as structured failure
-            logger.warning("[ability_exec] %s(%s) raised: %s", op, params, exc)
-            failure: dict[str, Any] = {
+            dispatched = result.get("dispatched") is True and data.get("dispatched", True) is True
+            failure = {
                 "ok": False,
-                "reason": f"{type(exc).__name__}: {exc}",
-                "error_code": error_code(exc),
+                "reason": result.get("reason") or f"{op} reported not-ok",
+                "result": result,
+                "dispatched": dispatched,
             }
-            # A rail that aborts before dispatch (SafetyRail raises through
-            # openjiuwen's AbortError) rejected the command without moving
-            # anything; RecoveryRail declines via ``skip_recovery``, and the
-            # runner must not home over a command that never reached hardware.
-            # The framework wraps tool failures (``AbilityExecutionError``), so
-            # the marker is searched through the cause chain, not on the outer
-            # exception only.
-            if find_skip_recovery_exception(exc) is not None or error_code(exc) == SAFETY_REJECTED:
+            if recovered or recovery_vetoed(data, result):
                 failure["recovery_managed"] = True
             return failure
+        return {"ok": True, "result": result}
 
-    return run
+    return AbilityExecutor(_execute, runner)

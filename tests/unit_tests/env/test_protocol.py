@@ -133,7 +133,7 @@ class _MinimalContinuousBaseDriver:
         pass
 
     def stop_base_drive(self, handle):
-        return {"ok": True}
+        return {"ok": True, "dispatched": False}
 
 
 class _MinimalLifterDriver:

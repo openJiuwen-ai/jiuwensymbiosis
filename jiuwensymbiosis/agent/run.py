@@ -5,23 +5,13 @@
 
 ``run_robot_task(session, query, config)`` dispatches on ``config.execution.mode``:
 
-* ``"stepagent"``: build the ``DeepAgent`` and ``invoke`` it — per-step LLM
+* ``"stepagent"``: build the ``RobotReActAgent`` and ``invoke`` it — per-step LLM
   orchestration, many round-trips. Identical to calling ``build_robot_agent`` +
   ``agent.invoke`` directly. For single-step debugging / verification.
 
-* ``"fastagent"`` (the task-running default): the C1 single-source path (see
-  ``fast_path_single_source_design.md``).
-    1. **Compile once** — a single LLM inference reads the candidate skills'
-       SKILL.md (the same files the agent reads) and emits, in that one call, the
-       flat **action sequence** for the task (skill selection + workflow
-       transcription together — no separate compile round-trip).
-    2. **Run** — the generic ``run_sequence`` executes that sequence in order with
-       NO per-step LLM, passing detection results between steps and real-time-
-       tracking targets at ``track_detect`` steps.
-
-Single source of truth is each skill's SKILL.md; there is no per-skill Python
-executor, so fast and agent can never drift, and a new skill is just a new
-SKILL.md.
+* ``"fastagent"`` (default): ``plan_task`` composes skills or derives a plan from
+  action contracts. ``run_sequence`` executes the validated steps without a
+  per-step LLM call and can request a new plan if the world changes.
 """
 
 from __future__ import annotations
@@ -31,60 +21,41 @@ import inspect
 import logging
 import uuid
 from collections.abc import Mapping
+from contextlib import contextmanager
 from typing import Any
 
+from jiuwensymbiosis.agent.abstractions import (
+    AgentCallbackContext,
+    AgentCallbackEvent,
+    InvokeInputs,
+    create_agent_session,
+)
 from jiuwensymbiosis.agent.builder import _build_fast_agent, build_robot_agent
-from jiuwensymbiosis.agent.cancel import RunCancelled
+from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled, cancellable_await
 from jiuwensymbiosis.agent.config import RobotAgentConfig
 from jiuwensymbiosis.agent.fast.sequence import qualifiers_for, special_ops_for_capabilities
 from jiuwensymbiosis.agent.session import RobotSession
 from jiuwensymbiosis.api.state import CONTAINMENT_RELATIONS
+from jiuwensymbiosis.env.base import env_capabilities
 
 logger = logging.getLogger(__name__)
 
 __all__ = ["run_robot_task", "run_fast_task"]
 
 
-def _prime_fast_agent(agent: Any) -> None:
-    """Run the agent's lazy async rail registration (its only ``invoke()``-time
-    init the fast path skips).
-
-    ``build_robot_agent`` only *queues* rails (``_pending_rails``); they are
-    registered onto ``Runner.callback_framework`` lazily inside
-    ``DeepAgent.invoke()`` → ``_ensure_initialized()``. The fast path never
-    calls ``invoke()``, so without this the rails (SafetyRail / RecoveryRail /
-    TraceRail) are never wired up and ``BEFORE_TOOL_CALL``/``AFTER_TOOL_CALL``
-    fire to nothing. ``callback_framework`` is a process-wide class singleton
-    whose registered callbacks survive across event loops, so running init in
-    its own loop here is fine — the later per-op ``asyncio.run`` in
-    ``ability_exec`` sees the same registered callbacks.
-    """
-    asyncio.run(agent.ensure_initialized())
-
-
-def _fire_invoke_event(agent: Any, event: Any, *, conversation_id: str, query: str) -> None:
-    """Fire one invoke-lifecycle event (BEFORE/AFTER_INVOKE) on the outer agent.
-
-    These are ``_OUTER_ONLY_EVENTS`` in openjiuwen, so they route to the outer
-    DeepAgent's callback manager (not ``react_agent``, which ``ability_exec``
-    uses for the per-op tool-call events). BEFORE_INVOKE primes TraceRail's
-    ``ExecutionTrace``; AFTER_INVOKE flushes the trace JSON to disk. Each runs
-    in its own short-lived loop — no per-step cost, and the real-time servo
-    ticks (which bypass ``ability_manager`` entirely) are never traced.
-    """
-    from openjiuwen.core.single_agent.rail.base import (
-        AgentCallbackContext,
-        InvokeInputs,
-    )
-
-    async def _fire() -> None:
-        ctx = AgentCallbackContext(
-            agent=agent,
-            inputs=InvokeInputs(query=query, conversation_id=conversation_id),
-        )
-        await ctx.fire(event)
-
-    asyncio.run(_fire())
+@contextmanager
+def _finish_with(runner: asyncio.Runner, cleanup, *args):
+    """Run an async cleanup from the synchronous runner, preserving the primary failure."""
+    try:
+        yield
+    except BaseException as primary:
+        try:
+            runner.run(cleanup(*args))
+        except BaseException as secondary:
+            primary.add_note(f"Cleanup failed: {secondary!r}")
+        raise
+    else:
+        runner.run(cleanup(*args))
 
 
 def run_robot_task(
@@ -93,31 +64,42 @@ def run_robot_task(
     config: RobotAgentConfig | None = None,
     *,
     conversation_id: str | None = None,
-    cancel_token: Any = None,
+    cancel_token: CancelToken | None = None,
 ) -> Any:
     """Run a task on ``session`` using the mechanism selected by ``config.execution.mode``.
 
     The session's ``connect()``/``disconnect()`` is the caller's responsibility
     (use ``with session:``).
 
-    ``cancel_token`` (GUI-only ``CancelToken``) makes the fast path's compile LLM
-    call abandonable; it is also exposed as ``session.cancel_token`` so rails
-    (e.g. RecoveryRail's cancelled-run gate) see the same run state. The slow
-    agent path does not poll it inside openjiuwen's LLM calls, but the rails can
-    still observe it. ``None`` → unchanged behaviour for CLI / tests.
+    An explicit token applies only to this task. Passing None or omitting
+    it inherits the host's session token. The host retains the hardware lease
+    until outstanding driver work has finished, even after cancellation.
     """
     config = config or RobotAgentConfig()
     config.validate(for_execution=True)
-    if cancel_token is not None:
-        session.cancel_token = cancel_token
-    if config.execution.mode == "fastagent":
+    with session.task_scope(cancel_token) as token:
+        if config.execution.mode == "fastagent":
+            return _run_fast_task(session, query, config, conversation_id, token)
         conv_id = conversation_id or f"task-{uuid.uuid4().hex[:8]}"
-        return run_fast_task(session, query, config, conversation_id=conv_id, cancel_token=cancel_token)
+        return _run_step_task(session, query, config, conv_id)
 
-    # --- slow path: per-step LLM orchestration (unchanged behaviour) ---
+
+def _run_step_task(session: RobotSession, query: str, config: RobotAgentConfig, conv_id: str) -> Any:
     agent = build_robot_agent(session, config)
-    conv_id = conversation_id or f"task-{uuid.uuid4().hex[:8]}"
-    return asyncio.run(agent.invoke({"query": query, "conversation_id": conv_id}))
+
+    async def invoke():
+        try:
+            result = await agent.invoke({"query": query, "conversation_id": conv_id})
+        except BaseException as primary:
+            try:
+                await agent.close()
+            except BaseException as secondary:
+                primary.add_note(f"Agent cleanup failed: {secondary!r}")
+            raise
+        await agent.close()
+        return result
+
+    return asyncio.run(invoke())
 
 
 def _action_param_sig(fn: Any) -> str:
@@ -138,7 +120,12 @@ def _action_param_sig(fn: Any) -> str:
     return "(" + ", ".join(parts) + ")"
 
 
-def _scan_for(api: Any, names: list[str]) -> tuple[list[dict], list[str]]:
+def _check_cancel(token: CancelToken | None) -> None:
+    if token is not None:
+        token.raise_if_set()
+
+
+def _scan_for(api: Any, names: list[str], token: CancelToken | None = None) -> tuple[list[dict], list[str]]:
     """Detect each name via the standing detector.
 
     Returns ``(found, scanned)`` — ``scanned`` lists only the names the detector actually
@@ -149,6 +136,7 @@ def _scan_for(api: Any, names: list[str]) -> tuple[list[dict], list[str]]:
     found: list[dict] = []
     scanned: list[str] = []
     for n in names:
+        _check_cancel(token)
         try:
             res = api.analyze_scene(n)
         except RunCancelled:
@@ -211,8 +199,10 @@ def _perceive_scene(
         return None
     if "vision.detection" not in getattr(api, "capabilities", frozenset()):
         return None
-    objects, scanned_t = _scan_for(api, targets)
-    refs, scanned_r = _scan_for(api, [r for r in (references or []) if r not in targets])
+    token = getattr(session, "cancel_token", None)
+    objects, scanned_t = _scan_for(api, targets, token)
+    refs, scanned_r = _scan_for(api, [r for r in (references or []) if r not in targets], token)
+    _check_cancel(token)
     # Apply the task's own qualifier ("the apple IN the drawer") before anything is reported.
     # Skipping this is how a scene with two same-label objects gets the wrong one advertised at a
     # concrete coordinate — and the planner then has every reason to go grasp it.
@@ -250,7 +240,7 @@ def _perceive_scene(
             )
     # The intersection, not the api alone: the judge lives on the Api and the URDF it reads
     # lives on the Env, so either half missing means the body cannot actually answer.
-    from jiuwensymbiosis.tools.builder import _effective_capabilities
+    from jiuwensymbiosis.tools.robot_control_tool import _effective_capabilities
 
     has_reach = "planning.reachability" in _effective_capabilities(api, getattr(session, "env", None))
     looked_for = [*scanned_t, *scanned_r]
@@ -265,8 +255,11 @@ def _perceive_scene(
         if unqualified:
             blind["unqualified"] = unqualified
         if has_reach:
+            _check_cancel(token)
             try:
                 prior = api.describe_reach()
+            except RunCancelled:
+                raise
             except Exception as exc:  # noqa: BLE001 - best-effort
                 logger.debug("[fast] describe_reach failed: %s", exc)
                 prior = None
@@ -279,8 +272,11 @@ def _perceive_scene(
         # References get it too: whether the drawer is within reach is exactly what decides
         # "open it from here" vs "drive up to it first".
         for obj in (*objects, *refs):
+            _check_cancel(token)
             try:
                 verdict = api.check_reachable(obj)
+            except RunCancelled:
+                raise
             except Exception as exc:  # noqa: BLE001 - precheck is best-effort
                 logger.debug("[fast] reachability precheck failed: %s", exc)
                 continue
@@ -393,7 +389,7 @@ def run_fast_task(
     config: RobotAgentConfig,
     *,
     conversation_id: str | None = None,
-    cancel_token: Any = None,
+    cancel_token: CancelToken | None = None,
 ) -> dict:
     """Fast path: plan the task into an action sequence, then run it through the
     SAME agent + rails the slow path uses — no per-step LLM.
@@ -411,13 +407,25 @@ def run_fast_task(
     are stepagent-only; tracking owns its internal control checks.
 
     ``conversation_id`` seeds the trace's run token (its JSON filename + frames
-    subdir) the same way the agent path's ``invoke`` does. The fast path skips
-    ``agent.invoke()`` (no per-step LLM), so it manually primes the rails
-    (``_prime_fast_agent``) and fires the invoke lifecycle
-    (``_fire_invoke_event`` BEFORE/AFTER) so TraceRail records each discrete
-    sequence step and persists a trace JSON — exactly the trace the agent path
-    produces, with zero overhead when tracing is off.
+    subdir). The runner initializes the rails and shares one callback context
+    across BEFORE_INVOKE and AFTER_INVOKE, even when tracing is disabled.
+    The sequence result is available to AFTER_INVOKE on success.
+    Token lifetime and hardware ownership are the same as for run_robot_task.
     """
+    config.validate(for_execution=True)
+    if config.execution.mode != "fastagent":
+        raise ValueError("run_fast_task requires agent.execution.mode=fastagent")
+    with session.task_scope(cancel_token) as token:
+        return _run_fast_task(session, query, config, conversation_id, token)
+
+
+def _run_fast_task(
+    session: RobotSession,
+    query: str,
+    config: RobotAgentConfig,
+    conversation_id: str | None,
+    cancel_token: CancelToken | None,
+) -> dict:
     # Imported lazily so the slow path never pulls in the realtime stack.
     from jiuwensymbiosis.agent.fast import (
         DEFAULT_REGISTRY,
@@ -429,11 +437,8 @@ def run_fast_task(
     from jiuwensymbiosis.agent.fast.ability_exec import build_ability_executor
     from jiuwensymbiosis.agent.fast.planner import parse_task
     from jiuwensymbiosis.api.world_state import WorldState
-    from jiuwensymbiosis.tools.robot_control_tool import _build_action_index
+    from jiuwensymbiosis.tools.robot_control_tool import _build_action_index, _effective_capabilities
 
-    config.validate(for_execution=True)
-    if config.execution.mode != "fastagent":
-        raise ValueError("run_fast_task requires agent.execution.mode=fastagent")
     config.logging.configure()
     spec = config.model_spec
     if spec is None:
@@ -444,11 +449,12 @@ def run_fast_task(
     # planner_only: this index is BOTH the vocabulary the planner is shown and the
     # allow-list ``parse_sequence`` validates against, so narrowing it here is what
     # actually keeps a bring-up tool out of a plan (a prompt instruction would not).
-    action_index = _build_action_index(session.api, planner_only=True)
+    action_index = _build_action_index(session.api, env=session.env, planner_only=True)
     action_sigs = {name: _action_param_sig(fn) for name, fn in action_index.items()}
     skills_md = DEFAULT_REGISTRY.skills_markdown() if config.modules.skills.enabled else []
 
-    caps = set(getattr(session.env, "capabilities", frozenset()))
+    # Tracking is runner-owned. An env may supply servo IO without an API action.
+    caps = env_capabilities(session.env)
     special_ops = _resolve_fast_special_ops(
         caps, session.api, session.env, enabled=config.execution.fastagent.tracking.enabled
     )
@@ -458,6 +464,7 @@ def run_fast_task(
     # perception (far → move first; multiple targets → a loop). Both steps are
     # best-effort: if the parser/detector is unavailable, we fall back to a
     # scene-blind compile (backward compatible).
+    _check_cancel(cancel_token)
     try:
         intent = parse_task(
             query,
@@ -465,15 +472,19 @@ def run_fast_task(
             api_key=spec.api_key,
             model_name=spec.model_name,
             temperature=spec.temperature,
+            cancel_token=cancel_token,
         )
+    except RunCancelled:
+        raise
     except Exception as exc:  # noqa: BLE001 - parser is best-effort
         logger.warning("[fast] task parse failed (scene-blind compile): %s", exc)
         intent = {"targets": []}
+    _check_cancel(cancel_token)
     scene = _perceive_scene(
         session, intent.get("targets") or [], intent.get("references") or [], intent.get("grounding") or {}
     )
 
-    plan_kwargs = {
+    plan_kwargs: dict[str, Any] = {
         "skills_md": skills_md,
         "action_index": action_index,
         # The index, not just its keys: parse_sequence reads each op's ToolMeta off it,
@@ -484,7 +495,7 @@ def run_fast_task(
         "api_key": spec.api_key,
         "model_name": spec.model_name,
         "temperature": spec.temperature,
-        "api_capabilities": sorted(session.api.capabilities),
+        "api_capabilities": sorted(_effective_capabilities(session.api, session.env)),
         "action_sigs": action_sigs,
         "scene": scene,
         # The task's own spatial qualifiers. parse_sequence rejects a step that could carry
@@ -494,7 +505,7 @@ def run_fast_task(
         # What the look found in the way of what (shut container, crate stacked on top), so a
         # plan that reaches through it is rejected with the barrier named instead of running.
         "blocked_access": _blocked_access(scene, intent.get("grounding") or {}),
-        # GUI-only: makes the compile/re-plan LLM call abandonable. None → unchanged
+        # Makes the compile/re-plan LLM call abandonable. None → unchanged
         # synchronous behaviour for CLI / tests. Kept in plan_kwargs so the initial
         # plan AND every re-plan are cancellable, not just the first one.
         "cancel_token": cancel_token,
@@ -505,7 +516,9 @@ def run_fast_task(
         ),
     }
 
+    _check_cancel(cancel_token)
     world = WorldState.snapshot(session)
+    _check_cancel(cancel_token)
     try:
         planned = plan_task(
             query,
@@ -514,9 +527,11 @@ def run_fast_task(
             **plan_kwargs,
         )
     except RuntimeError as exc:
+        _check_cancel(cancel_token)
         logger.error("[fast] planning failed: %s", exc)
         return {"ok": False, "reason": f"compile_failed: {exc}", "query": query}
 
+    _check_cancel(cancel_token)
     raw = planned.sequence
     steps = parse_sequence(
         raw, allowed_ops=action_index, special_ops=special_ops, blocked_access=plan_kwargs["blocked_access"]
@@ -539,6 +554,7 @@ def run_fast_task(
         the present. One extra detection pass is the price; a plan built on a stale scene is
         the alternative.
         """
+        _check_cancel(cancel_token)
         fresh_kwargs = dict(plan_kwargs)
         try:
             scene_now = _perceive_scene(
@@ -547,11 +563,14 @@ def run_fast_task(
                 intent.get("references") or [],
                 intent.get("grounding") or {},
             )
+        except RunCancelled:
+            raise
         except Exception as exc:  # a failed look must not sink the re-plan
             logger.warning("[fast] re-perception failed, re-planning on the pre-run scene: %s", exc)
         else:
             fresh_kwargs["scene"] = scene_now
             fresh_kwargs["blocked_access"] = _blocked_access(scene_now, intent.get("grounding") or {})
+        _check_cancel(cancel_token)
         again = plan_task(
             f"{query}\n\n（执行中断：{why}。请依据【当前状态】重新规划剩余动作。）",
             world_block=measured.as_prompt_block(),
@@ -567,44 +586,42 @@ def run_fast_task(
             blocked_access=plan_kwargs["blocked_access"],
         )
 
-    # The trace run token (JSON filename + frames subdir) derives from this; the
-    # dispatch site in run_robot_task always supplies one, default here if called
-    # directly so the trace is never written under a "noinv" placeholder.
+    # The trace filename and frames directory derive from this conversation ID.
     conv_id = conversation_id or f"task-{uuid.uuid4().hex[:8]}"
 
     # Build the agent (same rails as agent mode) and run the sequence through its
     # ability_manager so every op passes the rail stack — no LLM in the loop.
     agent = _build_fast_agent(session, config)
-    # The fast path never calls agent.invoke(), so do its two invoke-time side
-    # effects by hand: lazy rail registration, then the BEFORE/AFTER_INVOKE
-    # lifecycle that primes + flushes the TraceRail (a no-op when tracing is off).
-    _prime_fast_agent(agent)
-    from openjiuwen.core.single_agent.rail.base import AgentCallbackEvent
 
-    if config.modules.tracing.enabled:
-        _fire_invoke_event(
-            agent,
-            AgentCallbackEvent.BEFORE_INVOKE,
-            conversation_id=conv_id,
-            query=query,
+    # Reuse the loop across callbacks and tools. The sequence itself stays
+    # synchronous so adapters can keep using the calling thread.
+    with asyncio.Runner() as runner, _finish_with(runner, agent.close):
+        runner.run(agent.ensure_initialized())
+        task_session = create_agent_session(
+            session_id=agent.conversations.session_id(conv_id), card=agent.react_agent.card
         )
-    executor = build_ability_executor(agent)
-    result = run_sequence(
-        session,
-        steps,
-        config=tracking,
-        executor=executor,
-        replan=replan,
-        max_replans=config.execution.fastagent.max_replans,
-        recovery_enabled=config.modules.recovery.enabled,
-    )
-    if config.modules.tracing.enabled:
-        _fire_invoke_event(
-            agent,
-            AgentCallbackEvent.AFTER_INVOKE,
-            conversation_id=conv_id,
-            query=query,
-        )
+        runner.run(task_session.pre_run())
+        with _finish_with(runner, task_session.post_run):
+            ctx = AgentCallbackContext(
+                agent=agent.react_agent,
+                session=task_session,
+                inputs=InvokeInputs(query=query, conversation_id=conv_id),
+            )
+            _check_cancel(cancel_token)
+            with _finish_with(runner, ctx.fire, AgentCallbackEvent.AFTER_INVOKE):
+                runner.run(cancellable_await(lambda: ctx.fire(AgentCallbackEvent.BEFORE_INVOKE), cancel_token))
+                executor = build_ability_executor(agent, session=task_session, runner=runner)
+                result = run_sequence(
+                    session,
+                    steps,
+                    config=tracking,
+                    executor=executor,
+                    replan=replan,
+                    max_replans=config.execution.fastagent.max_replans,
+                    recovery_enabled=config.modules.recovery.enabled,
+                )
+                ctx.inputs.result = result
+    _check_cancel(cancel_token)
     result["sequence"] = raw
     # How the sequence was planned — a successful "action"-tier run is a candidate
     # for distillation into a new skill, and there is no other way to tell.

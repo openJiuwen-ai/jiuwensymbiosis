@@ -375,9 +375,7 @@ def test_git_failure_maps_oserror_to_asset_error_naming_the_command():
     from jiuwensymbiosis.simulators.assets import robot_assets
 
     revision = robot_assets.REVISIONS["jumper"][1]
-    error = robot_assets._git_failure(
-        PermissionError(13, "Permission denied"), "git fetch", 120.0, "jumper", revision
-    )
+    error = robot_assets._git_failure(PermissionError(13, "Permission denied"), "git fetch", 120.0, "jumper", revision)
     assert isinstance(error, robot_assets.AssetError)
     assert "git fetch" in str(error)
     assert "Permission denied" in str(error)
@@ -415,9 +413,7 @@ def test_run_git_helpers_convert_oserror(tmp_path, monkeypatch):
     with pytest.raises(robot_assets.AssetError, match="git init"):
         robot_assets._run_git(["init", "x"], "git", 120.0, "jumper", revision, label="git init")
     with pytest.raises(robot_assets.AssetError, match="git rev-parse"):
-        robot_assets._run_git_output(
-            ["rev-parse", "HEAD"], "git", 120.0, "jumper", revision, label="git rev-parse"
-        )
+        robot_assets._run_git_output(["rev-parse", "HEAD"], "git", 120.0, "jumper", revision, label="git rev-parse")
 
 
 def test_git_commands_run_in_their_own_process_group(tmp_path, monkeypatch):
@@ -898,6 +894,7 @@ async def test_jumper_failure_blocks_shared_recovery_before_any_release(side, fa
 
     from jiuwensymbiosis.rails.recovery import RecoveryRail, recover_session
     from jiuwensymbiosis.simulators.common.agent import JumperApi, JumperEnv, SimulationDriver
+    from jiuwensymbiosis.tools.dispatch import ActionDispatch, begin_dispatch, dispatch_scope
     from tests.helpers import FakeCtx
 
     gripper = {} if side is None else {"side": side, "closed_command": True}
@@ -924,9 +921,25 @@ async def test_jumper_failure_blocks_shared_recovery_before_any_release(side, fa
     preview.policy_action.reset_mock()
     preview.navigate_relative.reset_mock()
     assert recover_session(session, release=True, home=True, log_prefix="test") == (False, False)
-    await RecoveryRail(session).on_tool_exception(FakeCtx(tool_name=failure, tool_args={}))
+
+    async def recover_failed_dispatch():
+        ctx = FakeCtx(tool_name=failure, tool_args={})
+        state = ActionDispatch(started=True, finished=True, failed=True)
+        with dispatch_scope():
+            begin_dispatch(ctx, state)
+            await RecoveryRail(session).on_tool_exception(ctx)
+        assert state.recovered
+
+    await recover_failed_dispatch()
     preview.policy_action.assert_not_called()
     preview.navigate_relative.assert_not_called()
+
+    # Control case: without the driver's cancellation gate the same rail
+    # attempts to open the gripper on this mock preview.
+    driver.cancelled.clear()
+    await recover_failed_dispatch()
+    preview.policy_action.assert_called_once()
+    assert preview.policy_action.call_args.kwargs["closed"] is False
 
 
 @pytest.mark.parametrize("closed", [False, True])

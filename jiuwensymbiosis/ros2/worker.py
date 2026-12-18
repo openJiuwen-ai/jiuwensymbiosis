@@ -104,32 +104,41 @@ def run_once(
 ) -> dict:
     """Run a worker to completion and return its result dict.
 
-    Worker-reported action failures remain structured results. Once a process
-    starts, timeout/abnormal exit/missing results leave actuator stop unconfirmed
-    and raise HardwareCleanupError. The owning driver must retain that evidence.
+    A launch OSError returns a worker error with dispatched=False. After launch,
+    communication errors (including timeouts), nonzero exit or missing JSON
+    objects raise HardwareCleanupError. The driver owns further motion blocking
+    and validation of the returned dict. Interrupts such as KeyboardInterrupt
+    during communication propagate after killing the child.
 
     Args:
         cmd: full argv, starting with the interpreter that can import rclpy.
-        timeout_s: hard wall-clock cap on the subprocess.
+        timeout_s: timeout for communicate() after launch.
         label: log prefix identifying the caller, e.g. ``"[CruzrNav] wheel"``.
         reason_prefix: prepended to the spawn failure reason, e.g.
             ``"wheel_"`` → ``wheel_worker_error``. Unconfirmed stops raise.
         env: environment for the subprocess; ``None`` inherits the agent's.
     """
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, env=env)
-    except subprocess.TimeoutExpired as exc:
-        # subprocess.run kills and reaps the child on timeout; SIGKILL cannot
-        # execute the worker's final zero-velocity command.
-        raise HardwareCleanupError(label, cleanup_errors=(exc,)) from exc
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     except OSError as exc:
-        logger.warning("%s worker run failed: %s", label, exc)
-        return {"ok": False, "reason": f"{reason_prefix}worker_error"}
+        logger.warning("%s worker launch failed: %s", label, exc)
+        return {"ok": False, "reason": f"{reason_prefix}worker_error", "dispatched": False}
+
+    # The same errno can occur during launch and during pipe I/O. Once started,
+    # killing and reaping the process cannot confirm that the actuator stopped.
+    with proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout_s)
+        except BaseException as exc:
+            proc.kill()
+            if not isinstance(exc, Exception):
+                raise
+            raise HardwareCleanupError(label, cleanup_errors=(exc,)) from exc
     if proc.returncode != 0:
-        logger.warning("%s worker rc=%d stderr=%s", label, proc.returncode, (proc.stderr or "").strip())
+        logger.warning("%s worker rc=%d stderr=%s", label, proc.returncode, (stderr or "").strip())
         error = RuntimeError(f"worker exited with rc={proc.returncode}; actuator stop unconfirmed")
         raise HardwareCleanupError(label, cleanup_errors=(error,))
-    result = _last_json_line(proc.stdout or "")
+    result = _last_json_line(stdout or "")
     if result is None:
         error = RuntimeError("worker returned no valid result; actuator stop unconfirmed")
         raise HardwareCleanupError(label, cleanup_errors=(error,))
@@ -184,8 +193,8 @@ class ResidentWorker:
 
     Restarting a worker per call means paying rclpy import + DDS discovery every
     time; keeping one warm turns that into a one-off. The cost is that a resident
-    worker can die between calls. A cleanly stopped failed request returns
-    ``None`` and lets a caller retry or fall back to a one-shot run. If its
+    worker can die between calls. By default a cleanly stopped failed request
+    returns ``None`` and lets a caller retry or fall back to a one-shot run. If its
     shutdown cannot be confirmed, the cleanup error propagates into the caller's
     lifecycle so it cannot issue a second hardware command blindly.
     """
@@ -196,16 +205,20 @@ class ResidentWorker:
         *,
         label: str,
         env_fn: Callable[[list[str]], dict[str, str] | None] | None = None,
+        retry_after_write: bool = True,
     ) -> None:
         """
         Args:
             make_cmd: builds the full ``--serve`` argv; called again on each restart.
             label: log prefix identifying the caller.
             env_fn: optional environment for the subprocess, derived from the argv.
+            retry_after_write: allow fallback after an attempted write with no usable reply.
+                Disable for relative motion, which may already have been executed.
         """
         self._make_cmd = make_cmd
         self._label = label
         self._env_fn = env_fn
+        self._retry_after_write = retry_after_write
         self._proc: subprocess.Popen | None = None
         self._stop_uncertainty: BaseException | None = None
         self._channel_closed = False
@@ -247,6 +260,8 @@ class ResidentWorker:
     def request(self, line: str, timeout_s: float) -> str | None:
         """Send one request line; a failed request returns ``None`` only after confirmed cleanup.
 
+        With ``retry_after_write=False``, an attempted write followed by a lost
+        reply returns an empty string so JSON callers report a bad result.
         A failure also stops the worker before a caller can fall back. If the
         worker's stop cannot be confirmed, that cleanup error propagates and the
         worker remains marked uncertain; motion callers must not start a second
@@ -267,27 +282,26 @@ class ResidentWorker:
             if isinstance(exc, (EOFError, BrokenPipeError)):
                 self._channel_closed = True
             logger.warning("%s resident request failed: %s", self._label, exc)
-            self.stop()
-            return None
-        if not reply:
+        else:
+            if reply:
+                return reply
             logger.warning("%s resident worker gave no reply", self._label)
-            self.stop()
-            return None
-        return reply
+        self.stop()
+        return None if self._retry_after_write else ""
 
     def request_json(self, line: str, timeout_s: float, *, bad_output_reason: str) -> dict | None:
         """:meth:`request` plus JSON parsing.
 
-        ``None`` means "no usable worker" after its stop was confirmed; a
-        dict with ``ok=False`` means the worker answered but unintelligibly — a
-        live worker talking nonsense is not a reason to restart it. An unconfirmed
+        Only ``None`` permits fallback. An invalid reply or a lost reply when
+        retries are disabled returns ``ok=False`` and ``bad_output_reason``.
+        Motion adapters supply dispatch evidence when interpreting replies. An unconfirmed
         stop propagates so callers cannot fall back to another command path.
         """
         reply = self.request(line, timeout_s)
         if reply is None:
             return None
         try:
-            parsed = json.loads(reply)
+            parsed = json.loads(reply) if reply else None
         except json.JSONDecodeError:
             logger.warning("%s resident worker produced invalid JSON", self._label)
             return {"ok": False, "reason": bad_output_reason}

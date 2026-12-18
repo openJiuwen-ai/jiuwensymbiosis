@@ -97,7 +97,7 @@
   <text id="text-54" x="1160.0" y="220" font-size="20" font-weight="400" fill="#526174" text-anchor="middle" data-max-width="292">skills/*/SKILL.md</text>
   <text id="text-55" x="1160.0" y="251" font-size="20" font-weight="400" fill="#526174" text-anchor="middle" data-max-width="292">fastagent：读取并编译</text>
   <text id="text-56" x="1160.0" y="282" font-size="20" font-weight="400" fill="#526174" text-anchor="middle" data-max-width="292">stepagent：按配置加载</text>
-  <text id="text-57" x="1160.0" y="313" font-size="20" font-weight="400" fill="#526174" text-anchor="middle" data-max-width="292">由 SkillUseRail 提供说明</text>
+  <text id="text-57" x="1160.0" y="313" font-size="20" font-weight="400" fill="#526174" text-anchor="middle" data-max-width="292">按需读取技能原文</text>
   <rect x="1000" y="390" width="320" height="330" rx="18" fill="#ecf9f4" stroke="#acd9c6" stroke-width="1.5"/>
   <rect x="1000" y="390" width="320" height="54" rx="18" fill="#047857"/>
   <rect x="1000" y="426" width="320" height="18" rx="0" fill="#047857"/>

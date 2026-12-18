@@ -22,7 +22,7 @@ class TestBuildMockModel:
     def test_registered_as_llm_mock(self):
         # MockModelClient must auto-register so create_model_client's registry
         # fallback resolves client_provider="mock".
-        from openjiuwen.core.common.clients import get_client_registry
+        from jiuwensymbiosis.agent.abstractions import get_client_registry
 
         assert "llm_mock" in get_client_registry().list_clients()
 
@@ -31,7 +31,7 @@ class TestBuildMockModel:
         assert isinstance(m._client, MockModelClient)
 
     def test_invoke_returns_assistant_message(self):
-        from openjiuwen.core.foundation.llm.schema.message import AssistantMessage
+        from jiuwensymbiosis.agent.abstractions import AssistantMessage
 
         m = build_mock_model()
         msg = asyncio.run(m.invoke("hello"))

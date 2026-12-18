@@ -29,6 +29,7 @@ import json
 from typing import Any
 
 from jiuwensymbiosis.agent.abstractions import AgentRail
+from jiuwensymbiosis.agent.observation import observation_cancelled, tool_outcome
 from jiuwensymbiosis.agent.trace import _TRACE_RAIL_KEY
 from jiuwensymbiosis.utils.logging import get_logger
 
@@ -99,7 +100,7 @@ class DiagnosisRail(AgentRail):
         Dedup is by step number: Type B fires both ``on_tool_exception`` and
         ``after_tool_call`` (finally) on the same step — only the first stages.
         """
-        if not hasattr(ctx, "extra"):
+        if not hasattr(ctx, "extra") or observation_cancelled(self.session):
             return
         trace_rail = self._trace_rail(ctx)
         if trace_rail is None:
@@ -132,11 +133,9 @@ class DiagnosisRail(AgentRail):
             return True, f"{type(exc).__name__}: {exc}"
         inputs = getattr(ctx, "inputs", None)
         tool_result = getattr(inputs, "tool_result", None) if inputs is not None else None
-        if tool_result is not None and not isinstance(tool_result, (str, bytes)):
-            success = bool(getattr(tool_result, "success", getattr(tool_result, "ok", True)))
-            if not success:
-                er = getattr(tool_result, "error", None)
-                return True, str(er) if er else "tool returned success=False"
+        ok, error = tool_outcome(tool_result)
+        if not ok:
+            return True, error or "tool returned success=False"
         entry = trace.entries[-1] if trace.entries else None
         if entry is not None and not getattr(entry, "success", True):
             er = getattr(entry, "error", None)
@@ -253,7 +252,7 @@ class DiagnosisRail(AgentRail):
         mc = getattr(ctx, "context", None)
         if mc is None or not hasattr(mc, "add_messages"):
             return False
-        from openjiuwen.core.foundation.llm.schema.message import UserMessage
+        from jiuwensymbiosis.agent.abstractions import UserMessage
 
         message = UserMessage(content=[{"type": "text", "text": text}])
         try:

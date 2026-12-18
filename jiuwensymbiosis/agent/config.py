@@ -10,6 +10,7 @@ are defined here, keeping ``builder.py`` focused on pure construction logic.
 from __future__ import annotations
 
 import copy
+import json
 import math
 import types
 from collections.abc import Mapping
@@ -21,10 +22,10 @@ from jiuwensymbiosis.agent.abstractions import (
     ModelClientConfig,
     ModelRequestConfig,
 )
-from jiuwensymbiosis.agent.execution_config import (
+from jiuwensymbiosis.agent.execution_config import TrackingConfig
+from jiuwensymbiosis.skills import (
     DEFAULT_MIN_SCORE,
     DEFAULT_RECALL_K,
-    TrackingConfig,
     check_recall_settings,
 )
 
@@ -54,8 +55,21 @@ __all__ = [
     "TracingConfig",
     "LoggingConfig",
     "ROBOT_PROMPT_TEMPLATE",
+    "body_motion_constraints",
     "build_model",
+    "build_mock_model",
 ]
+
+
+def body_motion_constraints(desc: dict[str, Any]) -> str:
+    """The prompt line stating a mobile base's motion constraints, or ``""`` for a body without one.
+
+    ``desc`` is ``session.describe()``. A host that writes its own system prompt appends this so
+    the model still knows, for example, that a differential base cannot move sideways.
+    """
+    if "motion.base" not in desc["effective_capabilities"]:
+        return ""
+    return "\nBody motion constraints: " + json.dumps(desc["base_motion"])
 
 
 ROBOT_PROMPT_TEMPLATE = (
@@ -100,6 +114,13 @@ class ModelSpec:
     extra_request_kwargs: dict[str, Any] = field(default_factory=dict)
 
 
+def build_mock_model() -> Model:
+    """Register the offline transport only when the CLI requests a mock model."""
+    from jiuwensymbiosis.agent.mock_model import build_mock_model as build_offline
+
+    return build_offline()
+
+
 def build_model(spec: ModelSpec | None = None, *, use_shared_http_client: bool = True) -> Any:
     """Construct an openjiuwen ``Model`` from a ``ModelSpec``.
 
@@ -110,7 +131,7 @@ def build_model(spec: ModelSpec | None = None, *, use_shared_http_client: bool =
             worker threads or short-lived event loops; HTTP pools are loop-bound.
 
     Returns:
-        An openjiuwen ``Model`` instance ready for use in ``create_deep_agent``.
+        An openjiuwen ``Model`` instance ready for the Core agent.
     """
     spec = spec or ModelSpec()
     return Model(
@@ -210,7 +231,7 @@ class StepAgentConfig:
 
 @dataclass
 class SkillRecallConfig:
-    """Lexical shortlist before Tier 1. The score is documented on ``agent.fast.recall``.
+    """Lexical shortlist before Tier 1. The score is documented on ``skills.recall``.
 
     ``enabled`` false passes the capability-gated library through whole.
     ``k`` is the cap once that library is larger than ``k`` (integer >= 1).

@@ -18,8 +18,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal, cast
 
+from jiuwensymbiosis.agent import build_robot_agent
 from jiuwensymbiosis.agent.abstractions import LocalFunction, ToolCard
-from jiuwensymbiosis.agent.builder import build_robot_agent
 from jiuwensymbiosis.agent.config import ModelSpec, RobotAgentConfig, build_model
 from jiuwensymbiosis.agent.session import RobotSession
 from jiuwensymbiosis.api import defaults
@@ -779,7 +779,7 @@ def make_session(
 
 def _simulation_model(spec: ModelSpec, cancelled: threading.Event):
     """Let a cancelled simulator turn close its outstanding HTTP request promptly."""
-    from openjiuwen.core.foundation.llm.schema.message import AssistantMessage
+    from jiuwensymbiosis.agent.abstractions import AssistantMessage
 
     model = build_model(spec, use_shared_http_client=False)
     invoke = model.invoke
@@ -934,12 +934,17 @@ def run_agent_query(
             before = driver.observe()
             evidence["before"] = before
             config.validate(for_execution=True)
-            agent = build_robot_agent(session, config)
-            # Skip the SDK's lazy template population and its file locks.
-            agent.deep_config.auto_create_workspace = False
             agent_query = query + "\n此前对话（历史，不是当前观测）："
             agent_query += json.dumps(history_for(observation_mode, history), ensure_ascii=False)
-            result = asyncio.run(agent.invoke({"query": agent_query, "conversation_id": "genesis-" + run_id}))
+            agent = build_robot_agent(session, config)
+
+            async def invoke():
+                try:
+                    return await agent.invoke({"query": agent_query, "conversation_id": "genesis-" + run_id})
+                finally:
+                    await agent.close()
+
+            result = asyncio.run(invoke())
             if camera.error:
                 raise RuntimeError(camera.error)
             evidence["reply"] = (

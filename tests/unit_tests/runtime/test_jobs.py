@@ -271,3 +271,61 @@ def test_next_job_cannot_enter_until_finalization_and_logs_are_detached(runtime,
     first_events = str(runtime.read_events(first["job_id"], limit=1000))
     assert "message for first-job" in first_events
     assert "second-job" not in first_events
+
+
+@pytest.mark.parametrize("control", [False, True])
+def test_synchronous_action_timeout_retains_lease(runtime, monkeypatch, tmp_path, control):
+    """The call deadline expires before the driver returns. No second task may enter."""
+    from jiuwensymbiosis.agent import builder
+    from tests.mocks.scripted_agent import CONTROL, MOVE, Script, counts, robot
+
+    runtime, binding = runtime
+    binding.session = session = robot()
+    entered, release = Event(), Event()
+
+    def blocked(*args):
+        entered.set()
+        release.wait(8)
+        raise RuntimeError("late driver failure")
+
+    session.env.move.side_effect = blocked
+    observe = session.env.get_observation
+    contested = Event()
+
+    def checked_observation():
+        if entered.is_set() and not release.is_set():
+            contested.set()
+        return observe()
+
+    session.env.get_observation = checked_observation
+    call = ("robot_control", CONTROL) if control else ("goto_xyzr", MOVE)
+    script = Script(tmp_path, call, call, skills=control, feedback=True)
+    monkeypatch.setattr(worker, "build_agent_config", lambda *args: script.config)
+    build_tools = builder._build_tools
+
+    def tools(*args, **kwargs):
+        result = build_tools(*args, **kwargs)
+        for tool in result:
+            if tool.card.name == call[0]:
+                tool.card.properties["resilience"] = {"timeout_s": 0.15}
+        return result
+
+    monkeypatch.setattr(builder, "_build_tools", tools)
+    job = runtime.submit_task(binding.binding_id, "timeout", "move")
+    try:
+        assert entered.wait(3)
+        snapshot = runtime.wait_for_job(job["job_id"], 1)
+        assert snapshot["phase"] == "blocked"
+        assert session.cancel_token.is_set() and session.cancel_token.pending_work
+        assert session.cleanup_report().connected
+        assert counts(session) == (1, 0, 0)
+        with pytest.raises(ResourceBusyError):
+            runtime.submit_task(binding.binding_id, "other", "move")
+    finally:
+        release.set()
+        final = wait_job(runtime, job)
+    assert final["phase"] == "cancelled"
+    assert not contested.is_set()
+    assert len(script.requests) == 1
+    assert final["cleanup"]["released"] and session.cleanup_report().released
+    assert counts(session) == (1, 0, 0)

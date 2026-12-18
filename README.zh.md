@@ -38,7 +38,7 @@ JiuwenSymbiosis 是基于 openjiuwen 的具身智能体框架，让一套安全�
 | --- | --- |
 | 操作系统 | Ubuntu 22.04（当前已验证平台） |
 | Python | `>=3.11,<3.14`；SO-101 适配器需要 Python 3.12 |
-| 核心依赖 | `openjiuwen>=0.1.13`；其他版本以 `pyproject.toml` 的 `[project.dependencies]` 为准 |
+| 核心依赖 | `openjiuwen==0.1.17`，用于工具调用超时控制和按 Agent 实例注册、清理工具 |
 | 视觉/GPU | `[full]` 使用 CUDA 13.0 对应的 PyTorch 2.11.0 构建，需要兼容 CUDA 13.0 的 NVIDIA 驱动（[release notes](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html#cuda-13-0)） |
 | 真机 | 准备适配器所需的 CAN/串口、相机、标定、厂商 SDK，并验收安全边界 |
 

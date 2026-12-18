@@ -94,6 +94,7 @@ class SafetyViolationError(JiuwenSymbiosisError, ValueError):
 
     code = SAFETY_REJECTED
     skip_recovery = True
+    pre_dispatch_only = True  # A refused command does not undo earlier tracking motion.
 
 
 class PreDispatchRefusal(JiuwenSymbiosisError, ValueError):
@@ -108,6 +109,7 @@ class PreDispatchRefusal(JiuwenSymbiosisError, ValueError):
 
     code = SAFETY_REJECTED
     skip_recovery = True
+    pre_dispatch_only = True  # A refused command does not undo earlier tracking motion.
 
 
 class DetectionError(JiuwenSymbiosisError, RuntimeError):

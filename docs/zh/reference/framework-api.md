@@ -19,7 +19,26 @@ from jiuwensymbiosis import (
 from jiuwensymbiosis.agent import RobotAgentConfig
 ```
 
-根包还重导出 `AgentRail`、`Tool`、`ToolCard`、`LocalFunction` 和 `ToolOutput` 等 openjiuwen 抽象；这些抽象的行为以上游 API 为准。
+根包还重导出 Core 的 `AgentRail`、`Tool`、`ToolCard`、`LocalFunction` 和本仓定义的 `ToolOutput`。
+默认使用 Python Core，依赖 `openjiuwen==0.1.17` 的工具超时和按实例清理能力。可在导入前显式设置 `SYMBIOSIS_CORE_BACKEND=python`。Rust 绑定待联调，选择不可用的后端会报错。
+
+## 单机器人调用与兼容性
+
+`jiuwensymbiosis.agent` 的星号导入仅包含 `RobotSession`、`RobotAgentConfig`、`ModelSpec`、`build_model`、两个 builder 和两个任务入口。旧名称仍可显式导入。旧的 `create_deep_agent` 名称指向单机器人工厂。技能模式仅支持只读 `auto_list`，`list_skill(query)` 返回全部符合能力条件的技能，`skill_tool` 按需读取原文。
+
+- 一次性任务使用 `run_robot_task`。多轮对话复用同一 Agent 和 `conversation_id`，最后一轮结束后调用 `await agent.close()`。Agent 只释放自己创建的 Core 会话。显式传入的 Core 会话由调用方释放。
+- 每个 Agent 独立注册工具。需要隔离可变业务状态时，请为每个 Agent 创建不同的工具实例。
+- 工具参数必须是完整的 JSON 对象。拒绝截断参数和隐式工具重试。模型可以在下一轮提交修正后的新调用。
+- 未提供取消令牌时，同步动作在调用线程执行，阻塞期间事件循环无法抢占它。Runtime 和工作台使用取消令牌跟踪在途动作，超时后等待实际执行结束才释放硬件。
+- 后端变量在导入时去除两侧空白并转小写。未设置时使用 Python，显式空值和未知值会报错。Rust Core 目前未启用。即使本机已安装 Rust 绑定，选择 `rust` 也会报错，不会回退到 Python。
+
+自定义系统提示词中的 `{{conversation_id}}` 使用调用方的业务 ID。Agent 为自建会话分配独立的 Core 存储键。fastagent 在同一个事件循环上执行任务回调和工具调用，跨回调保存的异步对象只能在本次任务内使用。
+
+带 `CancelToken` 的 fastagent 在解析、感知和规划阶段检查取消请求。开始新的检测前会复查令牌。等待中的模型请求可提前结束等待。调用线程的事件循环负责取消 `BEFORE_INVOKE`、工具及工具回调。任务会等待取消处理结束，再依次尝试执行 `AFTER_INVOKE`、`post_run` 和 `close`。这些收尾操作不受同一令牌中断。同步驱动可能仍在后台运行，宿主应保留硬件租约，等待 `session.cleanup_report().pending_work` 清空，再调用 `disconnect()` 并确认 `released`。
+
+`RobotReActAgent` 和 `create_agent` 位于内部模块 `jiuwensymbiosis.agent.harness`。应用代码请使用 `from jiuwensymbiosis.agent import build_robot_agent`。
+
+Trace 写盘或序列化失败会记录告警。Agent 关闭后若仍有待写入的 Trace，持有它的 Session 会在断开时做最后一次尝试。若仍写入失败，Session 会释放引用，此类告警不会计入 `cleanup_report()`。请通过日志确认文件是否写入。重新构建 Agent 时，如果旧 Trace 的 `close()` 抛出异常，构建会中止，Session 保留旧 Trace 以便断开时重试清理。
 
 ## `ModelSpec`
 
@@ -74,7 +93,7 @@ RobotSession(
 | `connect()` / `disconnect()` | 幂等地管理 Env、客户端、可选本地托管进程和 Trace 生命周期 |
 | `globals_provider()` | 返回代码工具每次执行时注入的 `env`、`api`、`np` 等对象 |
 | `describe()` | 返回名称以及 Env/API/有效 Capability 摘要 |
-| `attach_trace_rail(rail)` | 绑定由 Session 负责最终清理的 TraceRail |
+| `attach_trace_rail(rail)` | 注册 TraceRail。Agent 关闭时清理，Session 断开时最后尝试保存待写入的 Trace。 |
 
 推荐始终使用 `with session:` 管理连接。
 
@@ -114,11 +133,13 @@ run_fast_task(
 ) -> dict
 ```
 
-- `build_robot_agent` 构造单机器人 DeepAgent，Session 生命周期仍由调用方负责。
-- `build_robot_agent_config` 返回用于多机器人顶层 Agent 的 `SubAgentConfig`。
+- `build_robot_agent` 返回封装 Core `ReActAgent` 的 `RobotReActAgent`。直接调用时，请在 `finally` 中执行 `await agent.close()`，注销本实例的工具和 Rails。调用方或 Runtime 负责管理 `RobotSession` 的连接。
+- `build_robot_agent_config` 返回本仓的 `SubAgentConfig`，仅描述子 Agent 配置。多机器人任务委派待实现。
 - `run_robot_task` 根据 `config.execution.mode` 选择普通 Agent 或 fast path。
 - `run_fast_task` 要求显式传入配置；无法构建 fast path 时返回带 `ok=False` 的结果字典。
-- `cancel_token` 是可选的取消令牌（GUI 强停等场景用）；两个运行函数均接受。
+- 两个入口仅在本次任务内使用显式传入的 `cancel_token`，退出时恢复宿主原有绑定。省略参数或传 `None` 会沿用 `session.cancel_token`。同一 Session 仍有活动任务或未结束的后台工作时，新任务会抛出 `RuntimeError`，`disconnect()` 会推迟清理。请勿在任务中途改写 Session 令牌。
+
+两个运行函数在任务结束时自动关闭 Agent。`stepagent` 由 Core 按会话 ID 管理任务上下文，`fastagent` 为每次任务创建独立的 Core Session。
 
 两个 builder 省略 `config` 时均使用 stepagent 默认值；显式配置必须满足 `execution.mode="stepagent"`。
 `RobotAgentConfig()` 默认是 fastagent，直接传给这两个 builder 会在构建模型和工具前抛 `ValueError`。

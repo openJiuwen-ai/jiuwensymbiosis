@@ -22,8 +22,26 @@ from jiuwensymbiosis import (
 from jiuwensymbiosis.agent import RobotAgentConfig
 ```
 
-The root package also re-exports selected openjiuwen abstractions such as `AgentRail`, `Tool`, `ToolCard`,
-`LocalFunction`, and `ToolOutput`; their behavior remains defined by openjiuwen.
+The root package re-exports Core’s `AgentRail`, `Tool`, `ToolCard`, and `LocalFunction` alongside the local `ToolOutput` contract.
+Python Core is the default. Symbiosis uses `openjiuwen==0.1.17` for tool deadlines and per-agent cleanup. You can set `SYMBIOSIS_CORE_BACKEND=python` before import. Rust integration is pending. Selecting an unavailable backend raises an error.
+
+## Single-robot calls and compatibility
+
+Star imports from `jiuwensymbiosis.agent` now expose `RobotSession`, `RobotAgentConfig`, `ModelSpec`, `build_model`, both builders and both task entry points. Import other legacy names explicitly. The `create_deep_agent` alias uses the single-robot factory. Skill discovery supports read-only `auto_list`. `list_skill(query)` lists all eligible skills and `skill_tool` reads the original text on demand.
+
+- Use `run_robot_task` for one task. For chat, reuse the agent and `conversation_id` across turns and call `await agent.close()` after the last turn. Callers own any Core session they pass explicitly.
+- Each agent has its own tool registrations. Create a separate tool instance per agent when mutable business state must be isolated.
+- Tool arguments must be complete JSON objects. The guard rejects truncated arguments and implicit retries. The model may submit a corrected call in a later turn.
+- Synchronous actions without a cancellation token stay on the calling thread. The event loop cannot interrupt a blocking call. Runtime and the workbench supply cancellation tokens and retain hardware leases until outstanding work ends, including after a timeout.
+- Backend selection trims whitespace and ignores case at import time. An unset variable selects Python. Empty and unknown values raise an error. Rust Core is currently disabled. Selecting `rust` raises an error even with locally installed Rust bindings. There is no fallback to Python.
+
+The `{{conversation_id}}` field in a custom system prompt uses the caller's business ID. The agent assigns a private storage key to sessions it creates. Fastagent runs callbacks and tool calls on one event loop per task. Keep loop-bound objects within that task.
+
+With a `CancelToken`, fastagent checks for cancellation during parsing, perception and planning, including before each new detection. It can stop waiting for a model request. The caller’s event loop cancels pending `BEFORE_INVOKE` hooks, tools and tool callbacks. Once cancellation handlers finish, the task attempts `AFTER_INVOKE`, `post_run` and `close` in order. These cleanup steps run independently of the token. A synchronous driver may still be running. Keep the hardware lease until `session.cleanup_report().pending_work` is empty, then call `disconnect()` and confirm `released`.
+
+`RobotReActAgent` and `create_agent` live in the internal `jiuwensymbiosis.agent.harness` module. Applications should use `from jiuwensymbiosis.agent import build_robot_agent`.
+
+Trace writes are best effort. Check the logs for write or serialization warnings even when the task succeeds. If a trace is still pending after agent close, the session holding it makes one last save attempt on disconnect. A persistent write failure releases the reference and leaves `cleanup_report()` unchanged. If an exception escapes the previous trace's `close()` during an agent rebuild, construction stops and the session retains the old trace for cleanup on disconnect.
 
 ## `ModelSpec`
 
@@ -81,7 +99,7 @@ RobotSession(
 | `disconnect()` | Flush tracing, disconnect Env, and close owned clients and local processes |
 | `globals_provider()` | Return `env`, `api`, `np`, and extra globals for the code tool |
 | `describe()` | Return robot name and Env/Api/effective capabilities |
-| `attach_trace_rail(rail)` | Transfer final Trace cleanup ownership to the Session |
+| `attach_trace_rail(rail)` | Register a TraceRail. Agent close handles cleanup. Session disconnect makes a final attempt to save pending traces. |
 
 The internal `sidecar_starters` interface also registers client contexts and cleanup callbacks.
 In detection mode `local`, Session starts/stops a managed local subprocess (sidecar).
@@ -113,8 +131,8 @@ build_robot_agent_config(
 ) -> Any
 ```
 
-`build_robot_agent()` creates an immediately usable Agent instance. `build_robot_agent_config()` returns the openjiuwen
-`SubAgentConfig` for a multi-robot top-level Agent. It supports the subset of `RobotAgentConfig` described below.
+`build_robot_agent()` returns a `RobotReActAgent` that wraps Core’s `ReActAgent`. Direct callers should use `await agent.close()` in a `finally` block to unregister the instance’s tools and rails.
+`build_robot_agent_config()` returns the local `SubAgentConfig` data class with the subset of `RobotAgentConfig` described below. Multi-robot delegation is pending.
 
 Both builders use stepagent defaults when `config` is omitted. Explicit configurations must set `execution.mode="stepagent"`.
 `RobotAgentConfig()` defaults to fastagent, so passing it directly raises `ValueError` before constructing models or tools.
@@ -154,12 +172,12 @@ run_fast_task(
 ) -> dict
 ```
 
-- `build_robot_agent` builds a single-robot DeepAgent; the Session lifecycle stays the caller's responsibility.
-- `build_robot_agent_config` returns the `SubAgentConfig` used by a multi-robot top-level Agent.
+Both task runners close the agent on exit. Core manages each `stepagent` task context by conversation ID. `fastagent` creates and closes a separate Core Session for each task. The caller or Runtime owns the hardware connection through `RobotSession`.
+
 - `run_robot_task` picks the ordinary Agent or the fast path according to `config.execution.mode`.
 - `run_fast_task` requires the configuration to be passed explicitly; when the fast path cannot be built it returns a
   result dictionary carrying `ok=False`.
-- Both execution functions accept an optional `cancel_token`, used by the GUI and other hard-cancel callers.
+- Both entry points use an explicit `cancel_token` for one task and restore the host binding on exit. Omitting the argument or passing `None` inherits `session.cancel_token`. While the session has an active task or pending work, starting another task raises `RuntimeError` and `disconnect()` defers cleanup. Leave the session token unchanged during the run.
 
 The caller owns Session connection; use `with session:` to guarantee cleanup.
 

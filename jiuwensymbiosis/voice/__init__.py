@@ -5,8 +5,8 @@
 
 Pipeline: microphone → ASR → wake gate → ``on_command`` callback → TTS feedback.
 The callback hands transcribed text to :func:`jiuwensymbiosis.run_robot_task`, so
-the existing DeepAgent stays the decision-maker; this layer only adds the voice
-I/O. See ``design/remote-vision-and-speech.md#voice-flow``.
+the configured agent handles decisions and the voice layer handles audio I/O.
+See ``design/remote-vision-and-speech.md#voice-flow``.
 
 Heavy/optional deps (funasr, sounddevice, soundfile, webrtcvad, ChatTTS) are
 imported lazily by the real backends; importing this package pulls in none of

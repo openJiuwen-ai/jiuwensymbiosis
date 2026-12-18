@@ -161,7 +161,9 @@ build_robot_tools(api, *, env=None, allow=None, deny=None, planner_only=False) -
 list_tool_meta(api, *, env=None) -> list[dict]
 ```
 
-传入 Env 时，有效工具按 `api.capabilities ∩ env.capabilities` 门控；`allow` 和 `deny` 使用工具名过滤；`planner_only=True` 只发射 `planner_visible` 的共享词表动作（两条 agent 路径均以此调用）。能力来自动作自身的 `ActionSpec`，从不来自哪个类声明了方法。
+传入 Env 时，有效工具按 `api.capabilities ∩ env.effective_capabilities` 门控；`allow` 和 `deny` 使用工具名过滤；`planner_only=True` 只发射 `planner_visible` 的共享词表动作（两条 agent 路径均以此调用）。能力来自动作自身的 `ActionSpec`，从不来自哪个类声明了方法。
+
+`effective_capabilities` 包含环境声明的能力和派生能力。若环境未提供该属性或其值为 `None`，才读取 `env.capabilities`。显式空集会排除所有需要能力的动作和技能。
 
 ## 聚合工具与代码工具
 

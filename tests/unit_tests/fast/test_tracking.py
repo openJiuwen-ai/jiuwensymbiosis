@@ -794,3 +794,26 @@ def test_servo_controller_keeps_live_pose_slew_as_default():
     ).run()
 
     assert [command["x"] for command in commands] == pytest.approx([2.0, 2.0, 2.0])
+
+
+@pytest.mark.parametrize("outcome", ["rejected", "skipped", "failed", "sent"])
+def test_servo_recovery_uses_dispatch_evidence(outcome):
+    from jiuwensymbiosis.agent.fast.runner import _servo_failure
+    from jiuwensymbiosis.errors import SafetyViolationError
+
+    def send(_pose):
+        if outcome == "rejected":
+            raise SafetyViolationError("unsafe")
+        if outcome == "failed":
+            raise RuntimeError("driver failed")
+        return outcome == "sent"
+
+    live = iter([True, False])
+    result = ServoController(
+        lambda: {"x": 0.0, "y": 0.0, "z": 0.0},
+        send,
+        lambda: {"x": 30.0, "y": 0.0, "z": 0.0},
+        target_is_live=lambda: next(live),
+    ).run()
+    assert not result.ok
+    assert _servo_failure("tracking", result).recovery_managed is (outcome in {"rejected", "skipped"})

@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from jiuwensymbiosis.agent.abstractions import AgentRail
-from jiuwensymbiosis.agent.observation import action_observation, begin_action_observation
+from jiuwensymbiosis.agent.observation import action_observation, begin_action_observation, tool_call_outcome
 from jiuwensymbiosis.api.actions import ACTIONS
 from jiuwensymbiosis.utils.logging import get_logger
 
@@ -23,9 +24,13 @@ logger = get_logger(__name__)
 __all__ = ["TaskEventRail", "summarize_output"]
 
 _MAX_SUMMARY = 16000
-_INDEX_KEY = "_task_event_index"
-_STARTED_KEY = "_task_event_started_at"
-_OPEN_KEY = "_task_event_open"
+
+
+@dataclass
+class _OpenStep:
+    ctx: Any
+    index: int
+    started_at: float
 
 
 def summarize_output(result: Any) -> str:
@@ -53,29 +58,6 @@ def _extract(ctx: Any) -> tuple[str, dict[str, Any]]:
         if action:
             return str(action), action_params if isinstance(action_params, dict) else {}
     return name, params
-
-
-def _result_ok_error(result: Any) -> tuple[bool, str]:
-    """Read success and error from direct results and wrapped tool outputs.
-
-    A call can fail at the tool boundary, or complete successfully while the
-    inner action result reports ``ok=False``. Both levels must be considered.
-    Missing success fields retain the historical default of success.
-    """
-    if isinstance(result, dict):
-        ok = result.get("ok", result.get("success", True))
-        err = result.get("error") or result.get("reason") or ""
-        data = result.get("data")
-    else:
-        ok = getattr(result, "success", getattr(result, "ok", True))
-        err = getattr(result, "error", "") or ""
-        data = getattr(result, "data", None)
-    if not ok:
-        return False, str(err)
-    inner = data.get("result") if isinstance(data, dict) and "result" in data else data
-    if isinstance(inner, dict) and inner.get("ok") is False:
-        return False, str(inner.get("reason") or inner.get("error") or "")
-    return True, str(err)
 
 
 def _event_class(tool_name: str) -> str | None:
@@ -121,6 +103,9 @@ class TaskEventRail(AgentRail):
         self.should_stop = should_stop
         self._counter = 0
         self._turn_text = ""
+        # Core may share ctx.extra between sibling calls, but each tool gets
+        # its own context. Keep that context until the matching finish event.
+        self._pending: dict[int, _OpenStep] = {}
 
     async def after_model_call(self, ctx: Any) -> None:
         """Attach the latest textual model response to subsequent step facts."""
@@ -134,11 +119,12 @@ class TaskEventRail(AgentRail):
         if self.should_stop is not None and self.should_stop():
             ctx.request_force_finish({"output": "stopped", "result_type": "stopped"})
             return
+        self._start(ctx)
+
+    def _start(self, ctx: Any) -> None:
         name, params = _extract(ctx)
         self._counter += 1
-        ctx.extra[_INDEX_KEY] = self._counter
-        ctx.extra[_STARTED_KEY] = time.monotonic()
-        ctx.extra[_OPEN_KEY] = True
+        self._pending[id(ctx)] = _OpenStep(ctx, self._counter, time.monotonic())
         self.emitter.step_started(
             {
                 "index": self._counter,
@@ -151,17 +137,22 @@ class TaskEventRail(AgentRail):
     async def after_tool_call(self, ctx: Any) -> None:
         """Emit a completed step and any associated frame fact.
 
-        openjiuwen fires this hook after every call, including one that raised (after
-        ``on_tool_exception`` already closed the step) and one stopped before it ran. Only a
-        step this rail opened and nobody closed is reported, so a failed step is never
-        overwritten by an empty "success".
+        Core can fire this after an exception or a pre-dispatch stop. Only
+        finish steps that this rail opened and has not already closed.
         """
-        if not ctx.extra.get(_OPEN_KEY):
+        if id(ctx) not in self._pending or getattr(ctx, "exception", None) is not None:
             return
+        self._finish(ctx)
+
+    async def after_invoke(self, ctx: Any) -> None:
+        """Core skips AFTER_TOOL_CALL on cancellation. Finish without reading the device."""
+        for step in list(self._pending.values()):
+            self._finish(step.ctx, interrupted=True)
+
+    def _finish(self, ctx: Any, *, interrupted: bool = False) -> None:
         name, params = _extract(ctx)
         index, duration = self._close(ctx)
-        result = getattr(getattr(ctx, "inputs", None), "tool_result", None)
-        ok, error = _result_ok_error(result)
+        result, ok, error = tool_call_outcome(ctx, self.session, interrupted=interrupted)
         info: dict[str, Any] = {
             "index": index,
             "tool": name,
@@ -175,6 +166,8 @@ class TaskEventRail(AgentRail):
             info["error"] = error
         self.emitter.step_finished(info)
 
+        if interrupted:
+            return
         event_class = _event_class(name)
         if event_class == "frame":
             self._emit_frame(ctx)
@@ -184,20 +177,9 @@ class TaskEventRail(AgentRail):
     async def on_tool_exception(self, ctx: Any) -> None:
         """Emit a failed step and a separate fact for SafetyRail rejections."""
         name, params = _extract(ctx)
-        if not ctx.extra.get(_OPEN_KEY):
+        if id(ctx) not in self._pending:
             # A higher-priority rail may reject before this rail observes the call.
-            self._counter += 1
-            ctx.extra[_INDEX_KEY] = self._counter
-            ctx.extra[_STARTED_KEY] = time.monotonic()
-            ctx.extra[_OPEN_KEY] = True
-            self.emitter.step_started(
-                {
-                    "index": self._counter,
-                    "tool": name,
-                    "params": params,
-                    "assistant_text": self._turn_text,
-                }
-            )
+            self._start(ctx)
         index, duration = self._close(ctx)
         error = str(getattr(ctx, "exception", "") or "")
         self.emitter.step_finished(
@@ -216,16 +198,13 @@ class TaskEventRail(AgentRail):
 
     def _close(self, ctx: Any) -> tuple[int, float]:
         """Return the current step index and elapsed time, then close it."""
-        index = int(ctx.extra.get(_INDEX_KEY, self._counter))
-        started_at = ctx.extra.get(_STARTED_KEY)
-        duration = round(time.monotonic() - started_at, 3) if isinstance(started_at, int | float) else 0.0
-        ctx.extra[_OPEN_KEY] = False
-        return index, duration
+        step = self._pending.pop(id(ctx))
+        return step.index, round(time.monotonic() - step.started_at, 3)
 
     def _emit_frame(self, ctx: Any) -> None:
         """Capture one observation frame; emitter errors remain fatal."""
         try:
-            rgb = action_observation(ctx, self.session.env).rgb
+            rgb = getattr(action_observation(ctx, self.session.env, session=self.session), "rgb", None)
         except Exception as exc:  # a missing preview frame must not fail the action
             logger.debug("capture task frame failed: %s", exc)
             return

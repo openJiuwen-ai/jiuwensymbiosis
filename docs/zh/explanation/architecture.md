@@ -31,7 +31,7 @@ Rails 在工具调用、异常和模型调用等事件处执行检查、恢复�
 
 ![模块归属与跨层关系：六个职责泳道及技能、状态记忆、共享算法、会话与结果类型](../../images/architecture-modules.zh.svg)
 
-API、Env 和 Driver 是职责分组，具体本体的 `api.py`、`env.py`、`lowlevel.py` 位于 `adapters/<本体>/`。`TraceRail` 位于 `agent/trace.py`，`SkillUseRail` 由 `openjiuwen` 提供。`WorldState` 汇总 Env 观测、执行记忆和可达性信息，`ExecutionMemory` 由 API 持有并记录成功动作的效果；模型计算与实时观测分别承担不同职责。
+API、Env 和 Driver 是职责分组，具体本体的 `api.py`、`env.py`、`lowlevel.py` 位于 `adapters/<本体>/`。`TraceRail` 位于 `agent/trace.py`，`SkillUseRail` 位于 `agent/harness/skill_rail.py`。`WorldState` 汇总 Env 观测、执行记忆和可达性信息，`ExecutionMemory` 由 API 持有并记录成功动作的效果；模型计算与实时观测分别承担不同职责。
 
 动作工具的能力过滤见[第五节](#capability-gating)，进程内 Python 的直接调用边界见[第六节](#tool-strategies)。当前各适配器支持的能力见[特性矩阵](../reference/feature-matrix.md)。
 
@@ -233,7 +233,7 @@ Fast path 还要求显式提供 `RobotAgentConfig.model_spec`，用于 HTTP 任�
 
 ### 两级规划：先尝试技能，再组合动作
 
-技能库包含可供规划器选择和展开的流程说明及契约，不是直接执行的固定脚本。`fastagent` 直接读取技能库进行编译；`stepagent` 的技能说明则由 `modules.skills.enabled=True` 时附加的 `SkillUseRail` 加载。
+两条路径共用 `jiuwensymbiosis.skills` 的技能解析和能力过滤。`fastagent` 根据任务召回候选工作流，直接读取并编译。`stepagent` 开启 `modules.skills.enabled` 后，`SkillUseRail` 注册两个只读工具。模型先用 `list_skill` 查询目录，再用 `skill_tool` 按需读取完整的 `SKILL.md` 或技能目录内的参考文件。动作由 `robot_control` 派发。
 
 下图展开[完整任务主线 B 阶段](#task-lifecycle)的 `fastagent` 规划：输入是任务、状态、技能和动作契约，输出是交给执行器的有效序列。
 
@@ -281,13 +281,15 @@ Rails 由配置和适用能力决定是否启用，各自在不同事件上工�
 | `VisualFeedbackRail` | `after_tool_call`、`before_model_call` | 暂存动作后图像，在后续模型调用前注入 |
 | `DiagnosisRail` | 异常或工具结果事件、`before_model_call` | 收集失败证据，在后续模型调用前注入诊断 |
 | `TraceRail` | 调用与任务生命周期事件 | 记录轨迹、日志和可选图像 |
-| `SkillUseRail` | 技能上下文加载 | 提供技能说明；不属于运动安全检查 |
+| `SkillUseRail` | 技能上下文加载 | 列出可用技能，按需读取技能原文 |
 
 `SafetyRail` 根据运动能力检查 Z 下限、XY 工作区、关节软限位、底盘单步位移/转角、升降范围和腰部转角。超限时 `before_tool_call` 以 openjiuwen 的 `AbortError` 中止该次调用（`cause` 为 `SafetyViolationError`，仍是 `ValueError` 子类），工具体不会执行。构造时传入 `watch_tools` 会完全替换按能力推导的监控集合；空集合表示不监控。把 `move_direction` 排除出去等于关掉它在 rail 侧的绝对包线检查。`stepagent` 可将工具异常反馈给模型；`fastagent` 按执行器的失败策略处理，不保证发生逐步模型纠错。
 
 检查范围还取决于动作名和参数格式。例如 SO-101 的 `goto_pose` 将 `x` / `y` / `z` 放在嵌套的 `pose` 对象中，SafetyRail 提取这些字段后执行 Z/XY 检查。Piper 当前通过 `goto_xyzr` 接受工具尖端 XYZ/R 目标并使用标定倾角，尚未实现 `goto_pose`。`move_direction` 也在 `motion.cartesian` 的监控集合里：参数只有方向和距离，SafetyRail 用一次法兰采样和 `api.flange_to_tip` 解析出绝对目标（基类默认把 `tool_offset_mm` 沿法兰局部 +Z 旋到基座系，竖直下垂工具数值仍是 `z - tool_offset_mm`；工具轴或欧拉约定不同的本体需覆写），用同一个 `target.tip` 套用 Z 下限和 XY 边界，并在动作走 `defaults.move_direction`（或显式传入 `resolved_target=`）时把同一个 target 交给动作执行。位姿不可读（含转换器抛错或返回坏形状）时直接拒绝；没有可调用的 `flange_to_tip` 且设置了工具偏移时同样拒绝，避免在比环境声明更紧的 rail 边界之外先动起来，也不再用独立的 `api.get_pose()` 另采一次。动作函数自己的预检仍然保留，给不经过 rail 的直接调用使用；这类拒绝带 `skip_recovery`，不会被当成已经动过而归位或松开夹持。
 
 `RecoveryRail` 根据动作标签和持物状态决定是否释放末端并尝试归位。确认持物的运动失败会保留夹持；恢复优先调用 `recovery_home()`，没有时退回 `home()`。归位本身失败时不会再次重试归位（这是 rail 的 `skip_home` 规则）。`RobotControlTool` 会把适配器异常转成 `ToolOutput(success=False)`，这类失败由 `after_tool_call` 处理；进入动作体且异常链上没有 `skip_recovery` 标记的失败（`data["dispatched"]`）才恢复，预检拒绝、声明无需恢复的动作、以及用户取消（取消令牌已置位）不会触发释放或归位。fast 执行器通过 `ctx.extra` 的 `jiuwensymbiosis.recovery_performed` 标记判断 rail 是否已处理该失败；恢复是否成功要看 trace 中的 `home_ok`/`released_ok`。恢复属于尽力执行，不能保证设备最终处于安全状态。
+
+fastagent 在一次跟踪尝试中累计已下发的运动。若首条指令被预检拒绝，机器人保持原位。若先前已运动，后续指令在下发前被拒绝，启用恢复时仍会尝试回位一次。用户取消或适配器明确要求整次尝试保持原位时跳过恢复。适配器的异常标记见[适配器参考](../reference/adapter-reference.md)。
 
 `VisualFeedbackRail` 需要相机能力，图像在下一次模型调用前注入；没有逐步模型调用的 `fastagent` 不会因此自动获得逐步 VLM 核验。`DiagnosisRail` 依赖启用 Trace，详见 [Trace Feedback Loop](../how-to/use-trace-feedback.md)。
 

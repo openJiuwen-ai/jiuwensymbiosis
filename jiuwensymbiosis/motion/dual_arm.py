@@ -57,12 +57,12 @@ class ArmTarget:
     """
 
     arm: str
-    pos_m: tuple[float, float, float]              # contact target (base frame, m)
-    approach: tuple[float, float, float]           # base dir the tool approach axis aligns to
-    paddle: tuple[float, float, float]             # base dir the tool contact-face axis aligns to
-    tcp_offset_local: tuple[float, float, float]   # contact point offset from leaf, tool frame (m)
+    pos_m: tuple[float, float, float]  # contact target (base frame, m)
+    approach: tuple[float, float, float]  # base dir the tool approach axis aligns to
+    paddle: tuple[float, float, float]  # base dir the tool contact-face axis aligns to
+    tcp_offset_local: tuple[float, float, float]  # contact point offset from leaf, tool frame (m)
     approach_local: tuple[float, float, float] = (0.0, 0.0, 1.0)  # tool axis that is "forward"
-    paddle_local: tuple[float, float, float] = (1.0, 0.0, 0.0)    # tool axis normal to the face
+    paddle_local: tuple[float, float, float] = (1.0, 0.0, 0.0)  # tool axis normal to the face
 
 
 @dataclass
@@ -70,10 +70,10 @@ class GraspPlan:
     ok: bool
     reason: str
     lifter_center_z_mm: float
-    approach: dict[str, ArmTarget]   # clear of the object, above the contact height
-    descend: dict[str, ArmTarget]    # straight down to contact height, still clear
-    clamp: dict[str, ArmTarget]      # in onto the object
-    ik: dict[str, IKResult]          # IK at the contact pose
+    approach: dict[str, ArmTarget]  # clear of the object, above the contact height
+    descend: dict[str, ArmTarget]  # straight down to contact height, still clear
+    clamp: dict[str, ArmTarget]  # in onto the object
+    ik: dict[str, IKResult]  # IK at the contact pose
 
 
 def both(*maps):
@@ -136,30 +136,50 @@ def solve_arm_ik(
         else:
             try:
                 return _pik.solve_pose_ik_pin(
-                    chain.urdf_path, joint_names, chain.leaf_link, bounds,
-                    tgt.pos_m, approach_target=tgt.approach, paddle_target=tgt.paddle,
-                    tool_approach_local=tgt.approach_local, tool_paddle_local=tgt.paddle_local,
-                    tcp_offset_local=tgt.tcp_offset_local, q_fixed=q_fixed, q_init=init,
-                    pos_tol_m=pos_tol_m, max_iters=min(max_iters, 200), n_restarts=n_restarts,
-                    check_collision=check_collision, package_dir=package_dir,
+                    chain.urdf_path,
+                    joint_names,
+                    chain.leaf_link,
+                    bounds,
+                    tgt.pos_m,
+                    approach_target=tgt.approach,
+                    paddle_target=tgt.paddle,
+                    tool_approach_local=tgt.approach_local,
+                    tool_paddle_local=tgt.paddle_local,
+                    tcp_offset_local=tgt.tcp_offset_local,
+                    q_fixed=q_fixed,
+                    q_init=init,
+                    pos_tol_m=pos_tol_m,
+                    max_iters=min(max_iters, 200),
+                    n_restarts=n_restarts,
+                    check_collision=check_collision,
+                    package_dir=package_dir,
                 )
             except _pik.PinocchioScalarQUnsupported as exc:
                 # Probe said unknown/ok and the entry assert disagreed. Fall
                 # back to DLS; keep the collision gate (nq==2 writes cos/sin).
                 logger.warning(
-                    "pinocchio IK refused non-scalar joint (%s); falling back to DLS "
-                    "with the self-collision gate",
+                    "pinocchio IK refused non-scalar joint (%s); falling back to DLS with the self-collision gate",
                     exc,
                 )
             except Exception as exc:  # never let IK-backend errors abort a grasp; fall back
                 logger.warning("pinocchio IK failed (%s); falling back to legacy DLS", exc)
 
     return ik_solve_pose(
-        chain, q_fixed, joint_names, tgt.pos_m,
-        approach_target=tgt.approach, paddle_target=tgt.paddle,
-        tool_approach_local=tgt.approach_local, tool_paddle_local=tgt.paddle_local,
-        tcp_offset_local=tgt.tcp_offset_local, q_init=init, pos_tol_m=pos_tol_m, max_iters=max_iters,
-        limits=bounds, check_collision=dls_collision, package_dir=package_dir,
+        chain,
+        q_fixed,
+        joint_names,
+        tgt.pos_m,
+        approach_target=tgt.approach,
+        paddle_target=tgt.paddle,
+        tool_approach_local=tgt.approach_local,
+        tool_paddle_local=tgt.paddle_local,
+        tcp_offset_local=tgt.tcp_offset_local,
+        q_init=init,
+        pos_tol_m=pos_tol_m,
+        max_iters=max_iters,
+        limits=bounds,
+        check_collision=dls_collision,
+        package_dir=package_dir,
     )
 
 
@@ -183,9 +203,16 @@ def solve_planned_grasp(
     here — two-arm IK and the self-collision check — is the same job for any dual-arm body.
     """
     ik = {
-        arm: solve_arm_ik(chain, q_fixed, arm_joints[arm], tgt, pos_tol_m=pos_tol_m,
-                          max_iters=ik_max_iters, check_collision=check_collision,
-                          package_dir=package_dir)
+        arm: solve_arm_ik(
+            chain,
+            q_fixed,
+            arm_joints[arm],
+            tgt,
+            pos_tol_m=pos_tol_m,
+            max_iters=ik_max_iters,
+            check_collision=check_collision,
+            package_dir=package_dir,
+        )
         for arm, chain, tgt in both(chains, clamp)
     }
     ok = all(r.converged for r in ik.values())
@@ -312,8 +339,15 @@ def dual_arm_grasp(api: Any, target: Any = None, object_name: str = "box") -> di
     if not det or not det.get("ok"):
         return {"ok": False, "reason": "no_detection"}
     box = ObjectGeometry3D(
-        True, "", tuple(det["center_mm"]), det["width_mm"], det["height_mm"],
-        det["front_x_mm"], det["top_z_mm"], det["n_points"], back_x_mm=det.get("back_x_mm", 0.0),
+        True,
+        "",
+        tuple(det["center_mm"]),
+        det["width_mm"],
+        det["height_mm"],
+        det["front_x_mm"],
+        det["top_z_mm"],
+        det["n_points"],
+        back_x_mm=det.get("back_x_mm", 0.0),
     )
 
     chains, arm_joints = arm_setup(api)
@@ -335,32 +369,45 @@ def dual_arm_grasp(api: Any, target: Any = None, object_name: str = "box") -> di
     # Transit pose BEFORE the torso moves — the arms must be clear while the body leans.
     ready_t = ready_plan(api)
     ready_q: dict[str, dict] = {}
+    dispatched = False
     if ready_t:
         for arm, chain, tgt in both(chains, ready_t):
             r = solve_arm_ik(chain, q_fixed, arm_joints[arm], tgt)
             if r.converged:
                 ready_q[arm] = r.q
-        _move(env, ready_q, transit_ramp)
+        dispatched = _move(env, ready_q, transit_ramp)
 
     if lp is not None and getattr(lp, "improves", False):
         env.set_lifter(lp.q_lifter)
+        dispatched = True
         # Do NOT re-detect: the object's base-frame coordinate is invariant to the torso move
         # (the base frame sits below it), and leaning often carries the object out of the
         # camera's view — a re-detect would then return partial geometry. Only the torso
         # angles changed, so re-read just those.
         q_fixed = _torso_state(api)
         if q_fixed is None:
-            return {"ok": False, "reason": "no_joint_state"}
+            return {"ok": False, "reason": "no_joint_state", "dispatched": True}
 
     _join_warmup(env)
     approach_t, descend_t, clamp_t = grasp_plan(api, box)
     plan = solve_planned_grasp(
-        box.center_mm[2], chains, arm_joints, q_fixed,
-        approach=approach_t, descend=descend_t, clamp=clamp_t,
-        check_collision=True, package_dir=getattr(getattr(env, "cfg", None), "urdf_package_dir", None))
+        box.center_mm[2],
+        chains,
+        arm_joints,
+        q_fixed,
+        approach=approach_t,
+        descend=descend_t,
+        clamp=clamp_t,
+        check_collision=True,
+        package_dir=getattr(getattr(env, "cfg", None), "urdf_package_dir", None),
+    )
     if not plan.ok:
-        return {"ok": False, "reason": plan.reason,
-                "ik": {a: plan.ik[a].pos_err_m for a in plan.ik}}
+        return {
+            "ok": False,
+            "reason": plan.reason,
+            "dispatched": dispatched,
+            "ik": {a: plan.ik[a].pos_err_m for a in plan.ik},
+        }
 
     # Top-down: descend to contact height while still clear of the object, then close in.
     # The descend solve warm-starts from the transit pose.
@@ -369,25 +416,27 @@ def dual_arm_grasp(api: Any, target: Any = None, object_name: str = "box") -> di
         r = solve_arm_ik(chain, q_fixed, arm_joints[arm], tgt, q_init=ready_q.get(arm))
         if r.converged:
             de[arm] = r.q
-    _move(env, de, transit_ramp)
-    _move(env, {a: plan.ik[a].q for a in ARMS}, contact_ramp)
+    dispatched |= _move(env, de, transit_ramp)
+    dispatched |= _move(env, {a: plan.ik[a].q for a in ARMS}, contact_ramp)
 
     held, detail = contact_confirmed(api)
     if not held:
-        return {"ok": False, "reason": "no_contact", "ft": detail}
+        return {"ok": False, "reason": "no_contact", "ft": detail, "dispatched": dispatched}
 
-    api.last_detection = det          # what dual_arm_place will act on if called bare
-    env.holding_payload = True        # RecoveryRail: retreat without opening, i.e. without dropping
+    api.last_detection = det  # what dual_arm_place will act on if called bare
+    env.holding_payload = True  # RecoveryRail: retreat without opening, i.e. without dropping
     return {"ok": True, "object": object_name, "box": det, "ft": detail}
 
 
-def _move(env: Any, q_by_arm: dict, ramp_s: float | None) -> None:
-    """Command every named joint in ONE message so the arms move together."""
+def _move(env: Any, q_by_arm: dict, ramp_s: float | None) -> bool:
+    """Command the arms together and report whether any joints were sent."""
     combined: dict = {}
     for arm_q in q_by_arm.values():
         combined.update(arm_q)
-    if combined:
-        env.move_named_joints(combined, ramp_duration_s=ramp_s)
+    if not combined:
+        return False
+    env.move_named_joints(combined, ramp_duration_s=ramp_s)
+    return True
 
 
 def _join_warmup(env: Any) -> None:
@@ -408,9 +457,9 @@ def _join_warmup(env: Any) -> None:
 _SURFACE_FIELDS = ("front_x_mm", "back_x_mm", "center_mm", "width_mm", "surface_z_mm")
 
 
-def landing_xy(box: Any, surface: dict | None, margin_mm: float,
-               carried_xy: tuple[float, float],
-               default_z_mm: float | None = None) -> tuple[float, float, float | None] | dict:
+def landing_xy(
+    box: Any, surface: dict | None, margin_mm: float, carried_xy: tuple[float, float], default_z_mm: float | None = None
+) -> tuple[float, float, float | None] | dict:
     """Where on the surface the object should land, or a failure dict if it cannot fit.
 
     Pure geometry, no arms in it. With a sensed footprint the object lands FULLY on the
@@ -440,8 +489,9 @@ def landing_xy(box: Any, surface: dict | None, margin_mm: float,
     return near_x + depth / 2.0 + margin_mm, centre_y, float(surface["surface_z_mm"])
 
 
-def place_plan(api: Any, box: Any, landing: tuple[float, float, float | None],
-               held: dict, **kwargs: Any) -> tuple[dict, dict, dict]:
+def place_plan(
+    api: Any, box: Any, landing: tuple[float, float, float | None], held: dict, **kwargs: Any
+) -> tuple[dict, dict, dict]:
     """Waypoints for setting the object down — an END-EFFECTOR fact, like ``grasp_plan``.
 
     ``held`` is where each contact point is RIGHT NOW (measured, not re-derived), because how
@@ -450,14 +500,20 @@ def place_plan(api: Any, box: Any, landing: tuple[float, float, float | None],
     """
     override = getattr(api, "place_plan", None)
     if override is None:
-        raise NotImplementedError(
-            f"{type(api).__name__} implements dual_arm_place but defines no place_plan hook."
-        )
+        raise NotImplementedError(f"{type(api).__name__} implements dual_arm_place but defines no place_plan hook.")
     return override(box, landing, held, **kwargs)
 
 
-def lower_and_release(api: Any, chains: dict, arm_joints: dict, q_fixed: dict, *,
-                      plan: tuple[dict, dict, dict], held_q: dict, **kwargs: Any) -> dict:
+def lower_and_release(
+    api: Any,
+    chains: dict,
+    arm_joints: dict,
+    q_fixed: dict,
+    *,
+    plan: tuple[dict, dict, dict],
+    held_q: dict,
+    **kwargs: Any,
+) -> dict:
     """Descend to the landing height and let go — the two coupled END-EFFECTOR steps.
 
     Coupled on purpose: how you keep hold on the way down and how you let go afterwards are
@@ -481,8 +537,7 @@ def lifter_for_place(api: Any, clamp: dict, q_fixed: dict) -> Any:
     return override(clamp, q_fixed) if override else None
 
 
-def dual_arm_place(api: Any, target: dict | None = None, surface: dict | None = None,
-                   **kwargs: Any) -> dict:
+def dual_arm_place(api: Any, target: dict | None = None, surface: dict | None = None, **kwargs: Any) -> dict:
     """Set a two-arm-held payload down on a sensed surface and withdraw.
 
     Order is the shared part and it matters: check the fit BEFORE moving, lean only as far as
@@ -509,8 +564,7 @@ def dual_arm_place(api: Any, target: dict | None = None, surface: dict | None = 
     held_q = {a: {j: q_all.get(j, 0.0) for j in arm_joints[a]} for a in ARMS}
 
     held = carried_contacts(api, chains, q_all, box, **kwargs)
-    carried = (500.0 * (held["left"][0] + held["right"][0]),
-               500.0 * (held["left"][1] + held["right"][1]))
+    carried = (500.0 * (held["left"][0] + held["right"][0]), 500.0 * (held["left"][1] + held["right"][1]))
     margin = float(getattr(getattr(env, "cfg", None), "place_edge_margin_mm", 0.0))
     landing = landing_xy(box, surface, margin, carried, kwargs.get("surface_z_mm"))
     if isinstance(landing, dict):
@@ -537,16 +591,19 @@ def dual_arm_place(api: Any, target: dict | None = None, surface: dict | None = 
     }
     if not all(r.converged for r in reach.values()):
         return {"ok": False, "reason": "place_unreachable", "ik": {a: r.pos_err_m for a, r in reach.items()}}
+    leaned = False
     if lp is not None and getattr(lp, "improves", False):
         env.move_named_joints({**lp.q_lifter, **held_q["left"], **held_q["right"]})
+        leaned = True
         q_fixed = _torso_state(api)
         if q_fixed is None:
-            return {"ok": False, "reason": "no_joint_state"}
+            return {"ok": False, "reason": "no_joint_state", "dispatched": True}
 
-    out = lower_and_release(api, chains, arm_joints, q_fixed,
-                            plan=(approach_t, descend_t, clamp_t), held_q=held_q, **kwargs)
+    out = lower_and_release(
+        api, chains, arm_joints, q_fixed, plan=(approach_t, descend_t, clamp_t), held_q=held_q, **kwargs
+    )
     if not out.get("ok"):
-        return out
+        return {**out, "dispatched": True} if leaned else out
     # Cleared here, not at the return: the payload is already let go, so a failure during the
     # raise below must not make RecoveryRail preserve a phantom one.
     env.holding_payload = False
@@ -554,16 +611,26 @@ def dual_arm_place(api: Any, target: dict | None = None, surface: dict | None = 
     q_fixed = _torso_state(api) or q_fixed
     up = {}
     for arm, chain, tgt in both(chains, approach_t):
-        r = solve_arm_ik(chain, q_fixed, arm_joints[arm], tgt, q_init=held_q.get(arm),
-                         check_collision=True,
-                         package_dir=getattr(getattr(env, "cfg", None), "urdf_package_dir", None))
+        r = solve_arm_ik(
+            chain,
+            q_fixed,
+            arm_joints[arm],
+            tgt,
+            q_init=held_q.get(arm),
+            check_collision=True,
+            package_dir=getattr(getattr(env, "cfg", None), "urdf_package_dir", None),
+        )
         if r.converged:
             up[arm] = r.q
     _move(env, up, _ramp(api, "arm_transit_ramp_duration_s"))
-    return {"ok": True, "leaned": bool(lp.improves) if lp is not None else False,
-            "lifter": getattr(lp, "q_lifter", None),
-            "surface_z_mm": landing[2], "landing_mm": [landing[0], landing[1]],
-            "carried_mm": [carried[0], carried[1]]}
+    return {
+        "ok": True,
+        "leaned": bool(lp.improves) if lp is not None else False,
+        "lifter": getattr(lp, "q_lifter", None),
+        "surface_z_mm": landing[2],
+        "landing_mm": [landing[0], landing[1]],
+        "carried_mm": [carried[0], carried[1]],
+    }
 
 
 def carried_contacts(api: Any, chains: dict, q_all: dict, box: Any, **kwargs: Any) -> dict:
@@ -588,10 +655,15 @@ def _geometry_of(payload: dict) -> Any:
 
     try:
         return ObjectGeometry3D(
-            True, "", tuple(payload["center_mm"]), payload["width_mm"], payload["height_mm"],
-            payload["front_x_mm"], payload["top_z_mm"], payload["n_points"],
+            True,
+            "",
+            tuple(payload["center_mm"]),
+            payload["width_mm"],
+            payload["height_mm"],
+            payload["front_x_mm"],
+            payload["top_z_mm"],
+            payload["n_points"],
             back_x_mm=payload.get("back_x_mm", 0.0),
         )
     except (KeyError, TypeError):
         return None
-

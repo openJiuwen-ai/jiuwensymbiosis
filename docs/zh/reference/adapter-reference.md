@@ -92,6 +92,12 @@ Protocol 定义在 `jiuwensymbiosis/env/protocol.py`，**按能力切片**——
 
 关键语义：
 
+- `navigate_relative` 和 `navigate_arc` 用 `dispatched` 报告非零运动命令的下发情况。`True` 表示确认已下发，`False` 表示确认未下发（如进程启动失败），`None` 表示无法确认。该字段与执行结果 `ok`、实测停车状态 `settled` 相互独立。只有 `True` 能作为自动恢复的派发依据。
+- Cruzr 内置轮速 worker 的结果必须包含布尔型 `ok` 和 `dispatched`。字段缺失或类型错误时，适配器返回 `ok=False` 和 `reason="wheel_bad_output"`，保留有效的派发标记以及 `skip_recovery`、`recovery_managed`，无法确认派发时用 `None`。通用 `ResidentWorker.request_json()` 仅在坏回包中提供 `ok` 和 `reason`，由 Cruzr 适配器补齐派发状态。`MeasuredBaseMotionResult` 允许旧驱动省略派发标记。
+- 常驻轮速 worker 在尝试写入请求前不可用时，Cruzr 可以回退到单次执行。尝试写入后不重发。回包无法解析，或丢失回包后已确认 worker 停止时，返回 `wheel_bad_output` 和 `dispatched=None`。无法确认停止时，当前请求抛出 `RuntimeError`，后续运动和 `close()` 抛出 `HardwareCleanupError`。
+- 单次轮速 worker 启动失败返回 `wheel_worker_error` 和 `dispatched=False`，允许下次调用。启动后通信失败、超时、异常退出或缺少有效 JSON 对象时抛出 `HardwareCleanupError`，阻止后续运动。
+- `stop_base_drive(handle)` 应幂等，成功和失败都返回布尔值 `ok`、`dispatched`。后者覆盖该句柄的整个驱动过程，保持和停车命令不计入。接近流程对缺失或非布尔的派发标记记录告警，按 `None` 处理。合并多步派发状态时，只要有一次确认下发就返回 `True`，全部确认未下发才返回 `False`，其余情况返回 `None`。
+- 空停车结果按 `drive_failed` 处理。Cruzr 的 `--forward` 和 `--spin` 超时均返回 `ok=False`。连续前进接近流程将 `drive_timeout` 和 `sigterm` 视为失败，并保留原始原因。
 - `get_pose()`/`home_pose` 返回厂商 Pose，可为 SCARA 的 `(x,y,z,r)` 或六轴的 `(x,y,z,rx,ry,rz)`；
 - `move_to_pose_blocking()` 接收 FLANGE 目标，必须阻塞至完成或失败；TIP↔FLANGE 转换属于 Api 层（`goto_xyzr`）；
 - `move_joint_blocking()` 的单位由适配器约定，但必须与 `joint_limits` 一致；
@@ -100,6 +106,7 @@ Protocol 定义在 `jiuwensymbiosis/env/protocol.py`，**按能力切片**——
 - `grab_frames()` 返回对齐的 `(rgb_uint8, depth_m_float32)` 或 `None`；
 - `close()` 必须幂等。
 - 失败分类：预检拒绝抛 `SafetyViolationError`（默认 `skip_recovery=True`，RecoveryRail 不释放/归位）。Api 层 shared defaults 的预检拒绝使用同等标记的 ValueError 子类 `PreDispatchRefusal`（`code = SAFETY_REJECTED`，字面量 `"safety_rejected"`，`skip_recovery=True`）。命令已下发后才检测到的越界（如观测 tracking）必须抛显式声明 `skip_recovery = False` 的异常，让 RecoveryRail 仍释放/归位。
+- fastagent 跟踪动作中的预检拒绝只针对当前指令。`SafetyViolationError` 和 `PreDispatchRefusal` 都设置了 `skip_recovery=True` 和 `pre_dispatch_only=True`。自定义预检异常应使用相同标记。若适配器要求本次跟踪保持原位，可单独设置 `skip_recovery=True`。继承预检异常时还应显式设置 `pre_dispatch_only=False`。
 
 当前具名的 `VisionDriver` Protocol 只覆盖 eye-in-hand 标定。SO-101 等 eye-to-hand 适配器以机型专属的结构化接口暴露 `tf_base_cam` 和 `calibration`，并声明 `vision.eye_to_hand` 标记能力；目前还没有独立命名的 eye-to-hand Protocol。
 

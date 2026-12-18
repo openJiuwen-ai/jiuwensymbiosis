@@ -241,7 +241,11 @@ class ContinuousBaseDriver(Protocol):
         """Pause the wheels without ending the drive (target lost → do not creep blind)."""
 
     def stop_base_drive(self, handle: Any) -> dict:
-        """Stop the drive and reap its result. Idempotent."""
+        """Stop and reap idempotently. Report boolean ``ok`` and ``dispatched`` on success and failure.
+
+        Set ``dispatched=True`` for any nonzero command on this handle, False for hold or stop alone.
+        Approach warns and reports None (unknown) for a missing or non-boolean dispatch flag.
+        """
 
 
 @runtime_checkable

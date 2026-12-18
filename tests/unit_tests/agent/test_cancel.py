@@ -5,12 +5,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 
 import pytest
 
-from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled, cancellable_call, sleep_cancellable
+from jiuwensymbiosis.agent.cancel import (
+    CancelToken,
+    RunCancelled,
+    cancellable_await,
+    cancellable_call,
+    sleep_cancellable,
+)
 
 
 def _trip_after(token: CancelToken, delay: float) -> None:
@@ -110,3 +117,15 @@ def test_sleep_cancellable_raises_promptly_on_cancel():
     with pytest.raises(RunCancelled):
         sleep_cancellable(5.0, token, poll=0.02)
     assert time.monotonic() - start < 0.5
+
+
+def test_cancel_wins_over_concurrent_work_error_and_keeps_cause():
+    token = CancelToken()
+
+    async def fail():
+        token.set()
+        raise ValueError("operation failed")
+
+    with pytest.raises(RunCancelled) as caught:
+        asyncio.run(cancellable_await(fail, token))
+    assert isinstance(caught.value.__cause__, ValueError)

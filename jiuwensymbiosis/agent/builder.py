@@ -1,13 +1,7 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Robotics SubAgent builder — the equivalent of openjiuwen's
-``code_agent`` / ``browser_agent`` factories, but for robots.
-
-``build_robot_agent(session)`` returns a ready-to-invoke ``DeepAgent``.
-``build_robot_agent_config(...)`` returns a ``SubAgentConfig`` that can be
-plugged into a higher-level agent's ``subagents=[...]`` for multi-robot setups.
-"""
+"""Build a single-robot Core agent or describe a future subagent."""
 
 from __future__ import annotations
 
@@ -19,20 +13,17 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from jiuwensymbiosis.agent.abstractions import (
-    AgentCard,
-    SkillUseRail,
-    SubAgentConfig,
-    create_deep_agent,
-)
+from jiuwensymbiosis.agent.abstractions import AgentCard
 from jiuwensymbiosis.agent.config import (
     ROBOT_PROMPT_TEMPLATE,
     Mode,
     ModulesConfig,
     RailConfig,
     RobotAgentConfig,
+    body_motion_constraints,
     build_model,
 )
+from jiuwensymbiosis.agent.harness import SkillUseRail, SubAgentConfig, create_agent
 from jiuwensymbiosis.agent.session import RobotSession
 from jiuwensymbiosis.agent.trace import TraceRail
 from jiuwensymbiosis.skills import SKILLS_DIR
@@ -67,8 +58,8 @@ def _resolve_workspace(session: RobotSession, workspace: str | None) -> str:
     Priority: explicit ``workspace`` argument > ``$JIUWENSYMBIOSIS_WORKSPACE`` >
     ``~/.jiuwensymbiosis/settings.json`` > ``~/.jiuwensymbiosis/{session.name}_workspace/``.
 
-    The directory is created on first use so DeepAgent's ``AGENT.md`` /
-    ``SOUL.md`` / ``skills/`` / ``sessions/`` persist across runs.
+    The directory is created on first use for Core and per-task traces.
+    Built-in skills are read directly from the package.
     """
     if workspace:
         path = Path(workspace).expanduser().resolve()
@@ -195,43 +186,37 @@ class _RailRegistry:
 
 
 def _inject_trace_sinks(rails: list[Any], trace_rail: TraceRail | None) -> None:
-    """Wire the TraceRail as a ``trace_sink`` on rails that accept one.
-
-    SafetyRail / RecoveryRail / VisualFeedbackRail each accept an optional
-    ``trace_sink`` constructor arg, but the registry builds them with just
-    ``session``. We set the attribute post-hoc when tracing is on. Missing the
-    attribute → no-op. Passing ``None`` clears only sinks previously installed
-    by this builder, preserving caller-owned custom sinks.
-
-    VisualFeedbackRail additionally takes a ``frame_sink`` so the JPEG it
-    injects is *also* saved to the trace frames dir, installed only when
-    ``trace_rail.save_frames`` is on. When tracing is off we explicitly clear
-    both sinks to ``None`` so a rail reused across builds can't keep writing
-    to a prior tracing-on session's traces dir.
-    """
-    if trace_rail is None:
-        # Tracing off: clear only sinks previously installed by this builder.
-        # Custom sinks supplied by an extra rail remain the caller's property.
+    """Publish trace sinks together. Clearing tracing only removes builder-owned sinks."""
+    frame_sink = _TraceFrameSink(trace_rail) if trace_rail and trace_rail.save_frames else None
+    sinks = (("trace_sink", TraceRail, trace_rail), ("frame_sink", _TraceFrameSink, frame_sink))
+    missing = object()
+    changes: list[tuple[Any, str, Any]] = []
+    try:
         for rail in rails:
+            if rail is trace_rail:
+                continue
+            for name, owner, value in sinks:
+                try:
+                    descriptor = getattr(type(rail), name, None)
+                    if isinstance(descriptor, property) and descriptor.fset is None:
+                        continue
+                    previous = getattr(rail, name, missing)
+                    if previous is missing or (trace_rail is None and not isinstance(previous, owner)):
+                        continue
+                    restore = None if _closed_trace_sink(previous) else previous
+                    changes.append((rail, name, restore))
+                    setattr(rail, name, value)
+                except (AttributeError, TypeError) as exc:
+                    logger.warning("Failed to update %s on %r: %s", name, rail, exc)
+    except BaseException as primary:
+        for rail, name, previous in reversed(changes):
             try:
-                if isinstance(getattr(rail, "trace_sink", None), TraceRail):
-                    rail.trace_sink = None
-                if isinstance(getattr(rail, "frame_sink", None), _TraceFrameSink):
-                    rail.frame_sink = None
-            except (AttributeError, TypeError) as exc:
-                logger.warning("Failed to clear trace_sink on %r: %s", rail, exc)
-        return
-    save_frames = bool(getattr(trace_rail, "save_frames", False))
-    for rail in rails:
-        if rail is trace_rail:
-            continue
-        try:
-            if hasattr(rail, "trace_sink"):
-                rail.trace_sink = trace_rail
-            if hasattr(rail, "frame_sink"):
-                rail.frame_sink = _make_frame_sink(trace_rail) if save_frames else None
-        except (AttributeError, TypeError) as exc:
-            logger.warning("Failed to inject trace_sink into %r: %s", rail, exc)
+                # A setter can fail either before or after publishing a sink.
+                if getattr(rail, name, missing) is not previous:
+                    setattr(rail, name, previous)
+            except BaseException as cleanup:
+                primary.add_note(f"Restoring {name} failed: {cleanup!r}")
+        raise
 
 
 class _TraceFrameSink:
@@ -244,39 +229,38 @@ class _TraceFrameSink:
         return self.trace_rail.save_frame_for_sink(rgb)
 
 
-def _make_frame_sink(trace_rail: TraceRail) -> _TraceFrameSink:
-    """Return a ``(rgb, tool_name) -> path`` callable that saves a trace frame."""
-    return _TraceFrameSink(trace_rail)
+def _closed_trace_sink(sink: Any) -> bool:
+    if isinstance(sink, _TraceFrameSink):
+        sink = sink.trace_rail
+    return isinstance(sink, TraceRail) and sink.closed
+
+
+def _clear_retired_sinks(rails: list[Any], primary: BaseException) -> None:
+    """Drop stale bindings even on rails not reached before a build failure."""
+    for rail in rails:
+        for name in ("trace_sink", "frame_sink"):
+            try:
+                if _closed_trace_sink(getattr(rail, name, None)):
+                    setattr(rail, name, None)
+            except BaseException as cleanup:
+                primary.add_note(f"Clearing retired {name} failed: {cleanup!r}")
 
 
 def _replace_session_trace_rail(session: RobotSession, trace_rail: TraceRail | None) -> None:
     """Replace the session-owned TraceRail, closing any prior builder instance."""
     previous = getattr(session, "_trace_rail", None)
     if previous is not None and previous is not trace_rail:
-        try:
-            previous.close()
-        except (OSError, TypeError, ValueError, AttributeError) as exc:
-            logger.warning("Failed to close prior TraceRail on %s: %s", session.name, exc)
+        # Leave the old reference available to disconnect() if teardown fails.
+        previous.close()
     session.attach_trace_rail(trace_rail)
 
 
-def _attach_trace_log_handlers(trace_rail: TraceRail, loggers: list[str], level: int) -> TraceLogHandler:
-    """Attach a TraceLogHandler to each named logger, bound to the TraceRail.
-
-    Removes any previously-attached ``TraceLogHandler`` instances first so
-    repeated ``build_robot_agent`` calls don't accumulate no-op handlers.
-    """
-    import logging as _logging
-
+def _attach_trace_log_handlers(trace_rail: TraceRail, loggers: list[str], level: int) -> None:
+    """Record ownership before the first logger is modified so rollback can detach it."""
     handler = TraceLogHandler(sink=trace_rail, level=level)
+    trace_rail.attach_log_handler(handler, tuple(loggers))
     for name in loggers:
-        lg = _logging.getLogger(name)
-        # Purge any stale TraceLogHandler instances (from a prior build).
-        for h in list(lg.handlers):
-            if isinstance(h, TraceLogHandler):
-                lg.removeHandler(h)
-        lg.addHandler(handler)
-    return handler
+        logging.getLogger(name).addHandler(handler)
 
 
 def _resolve_rails(
@@ -384,7 +368,7 @@ def _build_tools(
     return tools if tool_allowlist is None else [tool for tool in tools if tool.card.name in tool_allowlist]
 
 
-def _maybe_append_skill_rail(rails: list[Any], skills_enabled: bool) -> list[Any]:
+def _maybe_append_skill_rail(rails: list[Any], skills_enabled: bool, session: RobotSession) -> list[Any]:
     """Append ``SkillUseRail`` when ``skills_enabled`` is set.
 
     Loads skills from the built-in ``jiuwensymbiosis/skills/`` directory
@@ -392,25 +376,17 @@ def _maybe_append_skill_rail(rails: list[Any], skills_enabled: bool) -> list[Any
     """
     if not skills_enabled:
         return rails
+    from jiuwensymbiosis.tools.robot_control_tool import _effective_capabilities
+
     rails.append(
         SkillUseRail(
             skills_dir=str(SKILLS_DIR),
             skill_mode="auto_list",
             include_tools=False,
+            capabilities=_effective_capabilities(session.api, session.env),
         )
     )
     return rails
-
-
-def body_motion_constraints(desc: dict[str, Any]) -> str:
-    """The prompt line stating a mobile base's motion constraints, or ``""`` for a body without one.
-
-    ``desc`` is ``session.describe()``. A host that writes its own system prompt appends this so
-    the model still knows, for example, that a differential base cannot move sideways.
-    """
-    if "motion.base" not in desc["effective_capabilities"]:
-        return ""
-    return "\nBody motion constraints: " + json.dumps(desc["base_motion"])
 
 
 def _build_system_prompt(session: RobotSession, custom_prompt: str | None, mode: Mode = "hybrid") -> str:
@@ -456,7 +432,7 @@ def build_robot_agent(
     session: RobotSession,
     config: RobotAgentConfig | None = None,
 ) -> Any:
-    """Build a ready-to-invoke ``DeepAgent`` bound to one robot session.
+    """Build a ready-to-invoke ``RobotReActAgent`` bound to one robot session.
 
     Args:
         session: ``RobotSession`` with connected env and api.
@@ -466,7 +442,7 @@ def build_robot_agent(
             Use ``run_robot_task`` to dispatch by ``execution.mode``.
 
     Returns:
-        An openjiuwen ``DeepAgent`` instance. Invoke with
+        A ``RobotReActAgent`` instance. Call ``await agent.close()`` when done. Invoke with
         ``asyncio.run(agent.invoke({"query": "...", "conversation_id": "..."}))``.
 
     The session's ``connect()`` / ``disconnect()`` is the caller's
@@ -517,7 +493,7 @@ def _build_agent(session: RobotSession, config: RobotAgentConfig, *, fast: bool)
         config.modules,
         config.extra_rails,
     )
-    rails = _maybe_append_skill_rail(rails, config.modules.skills.enabled and not fast)
+    rails = _maybe_append_skill_rail(rails, config.modules.skills.enabled and not fast, session)
     sys_prompt = _build_system_prompt(
         session, config.execution.stepagent.system_prompt, mode=config.execution.stepagent.mode
     )
@@ -541,10 +517,6 @@ def _build_agent(session: RobotSession, config: RobotAgentConfig, *, fast: bool)
             capture_log_level=_logging.WARNING,
             traces_dir=Path(trace_dir),
         )
-        log_handler = _attach_trace_log_handlers(
-            trace_rail, list(config.modules.tracing.capture_loggers), _logging.WARNING
-        )
-        trace_rail.attach_log_handler(log_handler, tuple(config.modules.tracing.capture_loggers))
         rails.insert(0, trace_rail)
 
         # Online diagnosis: depends on TraceRail (reads its active trace via
@@ -563,27 +535,41 @@ def _build_agent(session: RobotSession, config: RobotAgentConfig, *, fast: bool)
                 ),
             )
 
-    # Reconcile on both paths. In particular, tracing-off must clear builder-
-    # owned sinks from reused extra rails instead of leaving stale callbacks.
-    _inject_trace_sinks(rails, trace_rail)
-    _replace_session_trace_rail(session, trace_rail)
-
-    return create_deep_agent(
+    # Agent construction is lazy. Finish it before changing the caller's
+    # rails or replacing a previous session's trace.
+    agent = create_agent(
+        robot_session=session,
+        extra_tools=config.extra_tools,
+        _builder_tools=True,
         model=model,
         system_prompt=sys_prompt,
         tools=tools,
         rails=rails,
         max_iterations=config.execution.stepagent.max_iterations,
         workspace=workspace,
-        # Built-in skills (visual_pick / visual_place SKILL.md) live in the
-        # package source tree, outside the agent workspace. With the default
-        # sandbox (restrict_to_work_dir=True) SkillUseRail's read_file is denied
-        # ("outside sandbox"). We expose no read_file/bash/code tools to the LLM
-        # (include_tools=False), so widening fs access to load trusted bundled
-        # skills is safe.
-        restrict_to_work_dir=False,
         parallel_tool_calls=False if fast else config.execution.stepagent.parallel_tool_calls,
     )
+    try:
+        _replace_session_trace_rail(session, trace_rail)
+        if trace_rail is not None:
+            _attach_trace_log_handlers(trace_rail, list(config.modules.tracing.capture_loggers), logging.WARNING)
+        # Only publish sinks once registration and log attachment have succeeded.
+        _inject_trace_sinks(rails, trace_rail)
+        return agent
+    except BaseException as primary:
+        try:
+            if trace_rail is not None:
+                trace_rail.close()
+                if getattr(session, "_trace_rail", None) is trace_rail:
+                    session.attach_trace_rail(None)
+        except BaseException as cleanup:
+            # Keep the session reference on close failure for disconnect() to retry.
+            primary.add_note(f"Trace rollback failed: {cleanup!r}")
+        finally:
+            # close() retires the rail before attempting any fallible cleanup.
+            # An injection setter may have published it and then failed to restore.
+            _clear_retired_sinks(rails, primary)
+        raise
 
 
 def build_robot_agent_config(
@@ -595,9 +581,7 @@ def build_robot_agent_config(
 ) -> Any:
     """Return a ``SubAgentConfig`` for multi-robot top-level agents.
 
-    This produces a config suitable for use as ``subagents=[cfg, ...]``
-    in another ``create_deep_agent`` call. For the single-robot case,
-    prefer ``build_robot_agent``.
+    This describes a robot only. Executable delegation requires Runtime admission.
 
     Args:
         session: ``RobotSession`` for this sub-agent.
@@ -608,7 +592,7 @@ def build_robot_agent_config(
         description: Override sub-agent description.
 
     Returns:
-        An openjiuwen ``SubAgentConfig`` instance.
+        A Symbiosis ``SubAgentConfig`` instance.
     """
     config = config or RobotAgentConfig(execution={"mode": "stepagent"})
     config.validate()

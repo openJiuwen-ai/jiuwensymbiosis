@@ -79,7 +79,7 @@ class MyApi(BaseRobotApi):
         return defaults.close_gripper(self, force_n)
 ```
 
-Tools are generated for `api.capabilities ∩ env.capabilities`. Inspect the result after assembly:
+Tools are generated for `api.capabilities ∩ env.effective_capabilities`. Inspect the result after assembly:
 
 ```python
 with session:
@@ -346,7 +346,13 @@ with session:
 ## 6. Configure software and hardware safety boundaries
 
 SafetyRail checks Cartesian Z, XY workspace, and joint soft limits before dispatch and transparently unwraps
-`RobotControlTool` actions. A rejected call aborts with `AbortError` (cause `SafetyViolationError`, still a `ValueError` subclass carrying the corrective message) and a pre-dispatch rejection must not reach hardware. Shared defaults use the equally marked `PreDispatchRefusal` for their own prechecks. SafetyRail resolves `move_direction` from one flange sample and `api.flange_to_tip`; an unreadable pose, a failed conversion, or a tool offset without a callable `flange_to_tip` is refused. The approved target is handed to the action only through `defaults.move_direction` (or `resolved_target=`). When the violation is only observed after commands were sent, the adapter must raise an error that explicitly declares `skip_recovery = False` (SO-101 does this with `So101TrackingViolation`) so RecoveryRail still releases/homes.
+`RobotControlTool` actions. A rejected call aborts with `AbortError` (cause `SafetyViolationError`, still a `ValueError` subclass carrying the corrective message) and a pre-dispatch rejection must not reach hardware. Shared defaults use the equally marked `PreDispatchRefusal` for their own prechecks. SafetyRail resolves `move_direction` from one flange sample and `api.flange_to_tip`; an unreadable pose, a failed conversion, or a tool offset without a callable `flange_to_tip` is refused. The approved target is handed to the action only through `defaults.move_direction` (or `resolved_target=`).
+
+For a violation observed after dispatch, explicitly set both `skip_recovery = False` and `pre_dispatch_only = False` as in SO-101’s `So101TrackingViolation`. Reserve `pre_dispatch_only = True` for errors known to precede dispatch.
+
+When an adapter returns `ok=False` after sending a command, include `dispatched=True` in the same result dictionary. Use `dispatched=False` for a refusal before dispatch. A business failure alone does not trigger automatic release or homing. Set `skip_recovery=True` to prohibit recovery or `recovery_managed=True` if the adapter handles it. A failed home command never triggers another home attempt.
+
+For a continuous drive, return boolean `ok` and `dispatched` from `stop_base_drive(handle)` on both success and failure. Record `dispatched=True` when the first nonzero motion command is sent for that handle. Return `False` if the drive only held position or stopped. Stop success, poll count and odometry cannot distinguish those cases. If a legacy driver omits the flag or supplies a non-boolean value, approach logs a warning and records `None` (unknown). That drive alone cannot trigger automatic recovery. An earlier confirmed command in the same action still counts.
 
 ### Boundary configuration and ownership
 
@@ -415,7 +421,7 @@ and acceptance results with the deployment configuration.
 | `detector_unavailable` / `inference_*` | Mode, HTTP endpoint, service readiness, timeout and result age | Follow the error code; never substitute an empty result or enable local models automatically |
 | Projection has a fixed or directional error | Depth units, intrinsics, transform direction, mounting | Recalibrate and ensure the raw seam does not apply correction twice |
 | TIP/FLANGE Z is confused | Public tool semantics and tool offset | Compare Api target to Driver command; use a full transform for a tilted tool |
-| SKILL.md is not loaded | Agent `modules.skills.enabled` and resource path | Confirm `RobotControlTool` assembly; this is not a hardware capability |
+| SKILL.md is not loaded | Agent `modules.skills.enabled` and resource path | Check capability filtering and stepagent’s `list_skill` / `skill_tool`. Fastagent reads the registry directly. |
 
 For interface and parameter questions, return to the [Robot Adapter Reference](../reference/adapter-reference.md). If
 the mock example itself does not pass, return to [Build Your First Robot Adapter](../tutorial/02-build-first-adapter.md)

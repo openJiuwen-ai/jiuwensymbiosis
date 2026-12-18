@@ -1,6 +1,6 @@
 # 样例执行轨迹
 
-本目录保存一次 Piper 演示的脱敏执行轨迹：
+本目录保存了 2026 年 6 月 26 日 Piper 演示的脱敏执行轨迹。回放中的 `slot_pick` 等名称来自录制时的技能目录。当前可用技能请通过 `jiuwensymbiosis-skills` 查询。
 
 - `*.json`：结构化 `ExecutionTrace`。
 - `*.html`：可直接在浏览器打开的自包含回放。

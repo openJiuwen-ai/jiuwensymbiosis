@@ -13,8 +13,8 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from openjiuwen.core.runner.callback.errors import AbortError
 
+from jiuwensymbiosis.agent.abstractions import AbortError
 from jiuwensymbiosis.errors import SafetyViolationError
 from jiuwensymbiosis.rails.step_reach import DEFAULT_MAX_STEP_MM, RAIL_NAME, StepReachRail
 from tests.helpers import FakeCtx, RecordingRailSink

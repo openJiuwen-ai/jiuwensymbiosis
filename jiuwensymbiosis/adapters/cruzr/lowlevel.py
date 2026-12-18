@@ -913,13 +913,28 @@ class CruzrCamera:
         return self._run_and_read(build_cmd, _read)
 
 
+def _wheel_result(result: dict) -> dict:
+    """Require two boolean flags even on a zero-motion stop.
+
+    Malformed replies retain valid dispatch evidence and both recovery vetoes
+    (``skip_recovery`` and ``recovery_managed``). Unknown dispatch is None.
+    """
+    sent = result.get("dispatched")
+    if isinstance(result.get("ok"), bool) and isinstance(sent, bool):
+        return result
+    # Keep any valid dispatch evidence and recovery vetoes on a malformed reply.
+    return {**result, "ok": False, "reason": "wheel_bad_output", "dispatched": sent if isinstance(sent, bool) else None}
+
+
 class CruzrNav:
     """用 ``/usr/bin/python3`` 子进程发差速轮速指令,把底盘相对移动 dx(前进)/dyaw(左转)。"""
 
     def __init__(self, cfg: Any) -> None:
         self.cfg = cfg
         self._worker = ros2_worker.worker_path("jiuwensymbiosis.adapters.cruzr.ros2.wheel_worker")
-        self._move = ros2_worker.ResidentWorker(self._serve_cmd, label="[CruzrNav] move", env_fn=self._worker_env)
+        self._move = ros2_worker.ResidentWorker(
+            self._serve_cmd, label="[CruzrNav] move", env_fn=self._worker_env, retry_after_write=False
+        )
         self._cleanup_errors: list[BaseException] = []
         self._active_workers: dict[subprocess.Popen, str] = {}
 
@@ -932,7 +947,8 @@ class CruzrNav:
     ) -> dict:
         self._check_cleanup()
         try:
-            return ros2_worker.run_once(cmd, timeout_s=timeout_s, label=label, reason_prefix=reason_prefix, env=env)
+            result = ros2_worker.run_once(cmd, timeout_s=timeout_s, label=label, reason_prefix=reason_prefix, env=env)
+            return _wheel_result(result)
         except BaseException as exc:
             # Tool/agent code can catch a motion failure. close() must still
             # report the unconfirmed stop to resource admission afterwards.
@@ -954,16 +970,19 @@ class CruzrNav:
         k_rot_slow_rad: float | None = None,
         k_fwd: float | None = None,
     ) -> dict:
-        """相对移动(差速底盘拒绝横移)。返回 {ok, reason[, yaw_reached, dist_traveled]}。
+        """相对移动(差速底盘拒绝横移)。返回 {ok, reason[, dispatched, yaw_reached, dist_traveled]}。
 
         k_rot/k_rot_slow_rad/k_fwd 非 None 时覆盖全局 base_k_*(approach 精定位用温和值,搜索大转身用全局快值)。
 
         失败 reason ∈ {no_odom, rotate_timeout, forward_timeout, lidar_blocked,
-        wheel_worker_error, lateral_unsupported}；worker 超时/异常退出等无法确认停止时抛出清理异常。
+        wheel_worker_error, wheel_bad_output, lateral_unsupported}。常驻 worker 写入后丢失回包且已确认
+        停止时返回 wheel_bad_output，dispatched 为 None。单次 worker 超时、通信失败、非零退出或未返回有效
+        JSON 对象时抛出 HardwareCleanupError。对象中的标记缺失或类型错误时返回 wheel_bad_output。
+        常驻 worker 无法确认停止时先抛出 RuntimeError，后续运动和关闭均报清理异常。
         """
         self._check_cleanup()
         if dy != 0:
-            return {"ok": False, "reason": "lateral_unsupported"}
+            return {"ok": False, "reason": "lateral_unsupported", "dispatched": False}
         if getattr(self.cfg, "resident_workers", False):
             res = self._resident_move_request(dx, dyaw, k_rot, k_rot_slow_rad, k_fwd)
             if res is not None:
@@ -1025,9 +1044,10 @@ class CruzrNav:
     def navigate_arc(self, radius: float, dyaw: float, *, k_fwd: float | None = None) -> dict:
         """沿【定曲率弧】前进(边转边走):半径 radius(m)、总转角 dyaw(rad,有符号,+=左/CCW),
         odom 测瞬时曲率伺服(不需轮径/轮距标定)、按累计转角停。用于抓取精定位把底盘"拐上"面法线线。
-        返回 {ok, reason, yaw_turned, dist_traveled}。落点位置误差由随后视觉纠正的直入吸收。
+        返回 {ok, reason, dispatched, yaw_turned, dist_traveled}。落点位置误差由随后视觉纠正的直入吸收。
 
-        失败 reason ∈ {no_odom, arc_timeout, arc_len_cap, lidar_blocked, wheel_worker_error}。
+        失败 reason ∈ {no_odom, arc_timeout, arc_len_cap, lidar_blocked, wheel_worker_error, wheel_bad_output}。
+        wheel_bad_output 保留有效的布尔 dispatched，无法确认派发时返回 None。
         worker 超时/异常退出等无法确认停止时抛出清理异常。
         """
         c = self.cfg
@@ -1128,9 +1148,8 @@ class CruzrNav:
 
     def _resident_move_request(self, dx, dyaw, k_rot, k_rot_slow, k_fwd) -> dict | None:
         """Send one 'dx dyaw k_rot k_fwd k_rot_slow' request to the persistent --serve wheel worker and
-        read back its JSON result. Returns None (→ caller falls back to the one-shot path) when the
-        worker can't be started or a failed request is cleanly stopped. An unconfirmed worker stop
-        propagates so the caller cannot issue a second base command blindly.
+        read back its JSON result. Only failures before writing permit one-shot fallback.
+        A lost reply leaves dispatch unknown even after a clean stop.
         """
         c = self.cfg
         krot = k_rot if k_rot is not None else getattr(c, "base_k_rot", 0.6)
@@ -1138,11 +1157,12 @@ class CruzrNav:
         krot_slow = k_rot_slow if k_rot_slow is not None else getattr(c, "base_k_rot_slow_rad", 0.5)
         timeout_s = float(getattr(c, "base_move_timeout_s", 20.0))
         try:
-            return self._move.request_json(
+            result = self._move.request_json(
                 f"{dx} {dyaw} {krot} {kfwd} {krot_slow}",
                 timeout_s * 2 + 20.0,
                 bad_output_reason="wheel_bad_output",
             )
+            return _wheel_result(result) if result is not None else None
         except BaseException as exc:
             # Preserve uncertainty across every command strategy, even if the
             # agent catches this failure and next requests arc/spin/drive.
@@ -1166,7 +1186,8 @@ class CruzrNav:
 
     def _stop_worker(self, proc: subprocess.Popen, kind: str) -> dict:
         try:
-            return ros2_worker.stop_and_collect(proc, label=f"[CruzrNav] {kind}", kind=kind)
+            result = ros2_worker.stop_and_collect(proc, label=f"[CruzrNav] {kind}", kind=kind)
+            return _wheel_result(result)
         except BaseException as exc:
             self._cleanup_errors.append(exc)
             raise

@@ -90,7 +90,7 @@ def action_contracts(session: Any) -> list[dict[str, Any]]:
 
 def skill_contracts() -> list[dict[str, Any]]:
     """The skill library's planning view (no markdown)."""
-    from jiuwensymbiosis.agent.fast import DEFAULT_REGISTRY
+    from jiuwensymbiosis.skills import DEFAULT_REGISTRY
 
     return DEFAULT_REGISTRY.catalogue()
 
@@ -208,18 +208,16 @@ def recall_view(
 
     ``skills`` None reads the default registry. ``api_capabilities`` None skips
     the capability gate, which is the default CLI. A sequence, including an empty
-    one, uses the same gate as the planner: an empty capability set leaves the
-    library unchanged. This view always applies ``policy.k`` and
+    one, uses the same gate as the planner: an empty capability set admits only
+    skills with no capability requirements. This view always applies ``policy.k`` and
     ``policy.min_score``. It does not pass a small library through whole, and it
     does not read ``policy.enabled`` (that switch only stops the planner from cutting).
     """
-    from jiuwensymbiosis.agent.fast.planner import _filter_skills_md_by_capability
-    from jiuwensymbiosis.agent.fast.recall import rank_skills
-    from jiuwensymbiosis.agent.fast.registry import DEFAULT_REGISTRY
+    from jiuwensymbiosis.skills import DEFAULT_REGISTRY, filter_skills_by_capability, rank_skills
 
     library = DEFAULT_REGISTRY.skills_markdown() if skills is None else list(skills)
     if api_capabilities is not None:
-        library = _filter_skills_md_by_capability(library, api_capabilities)
+        library = filter_skills_by_capability(library, api_capabilities)
     return [
         {
             "name": skill.get("name", ""),
@@ -245,7 +243,8 @@ def recall_context(config_path: str) -> tuple[Any, list[str]]:
     recall value fails at load and does not construct hardware.
     """
     from jiuwensymbiosis.agent.config import RobotAgentConfig
-    from jiuwensymbiosis.agent.fast.recall import RecallPolicy
+    from jiuwensymbiosis.skills import RecallPolicy
+    from jiuwensymbiosis.tools.robot_control_tool import _effective_capabilities
 
     raw = load_config(config_path)
     agent = raw.get("agent") if isinstance(raw, dict) else None
@@ -253,7 +252,7 @@ def recall_context(config_path: str) -> tuple[Any, list[str]]:
     settings = cfg.execution.fastagent.recall
     policy = RecallPolicy(enabled=settings.enabled, k=settings.k, min_score=settings.min_score)
     session = build_session(config_path)
-    return policy, sorted(session.api.capabilities)
+    return policy, sorted(_effective_capabilities(session.api, getattr(session, "env", None)))
 
 
 def render_skills(skills: list[dict[str, Any]]) -> str:

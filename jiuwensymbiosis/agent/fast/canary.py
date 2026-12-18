@@ -23,11 +23,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
-from jiuwensymbiosis.agent.fast.registry import (
-    SkillSpec,
-    _frontmatter_tokens,
-    _parse_frontmatter,
-)
 from jiuwensymbiosis.agent.fast.sequence import (
     KNOWN_SPECIAL_OPS,
     SPECIAL_OP_CAPS,
@@ -46,6 +41,11 @@ from jiuwensymbiosis.api.state import (
     validate_tokens,
 )
 from jiuwensymbiosis.skills import SKILLS_DIR
+from jiuwensymbiosis.skills.registry import (
+    SkillSpec,
+    _frontmatter_tokens,
+    _parse_frontmatter,
+)
 from jiuwensymbiosis.utils.logging import get_logger
 
 logger = get_logger(__name__)
