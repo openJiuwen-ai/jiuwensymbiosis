@@ -185,7 +185,7 @@ with the configuration of the binding they were admitted with (for the hand-eye 
 the session from) and, for `jiuwensymbiosis-run`, the model settings it runs with (a key from `--api-key` or
 `$OPENJIUWEN_API_KEY` included). A text that cannot be redacted is withheld, and the `ResourceBlockedError` raised
 when the release is not confirmed (a failure to finish the lease included) carries the session's own exception, or
-what failed while releasing it, only as a redacted stand-in, with its notes redacted and no implicit context. An interrupt-class `BaseException` during the cleanup (`KeyboardInterrupt`, `SystemExit`, a custom `BaseException`) is not turned into that error: the lease is recorded blocked (with a fixed note only), the text it carries (message and notes) is redacted and the implicit context dropped, and it propagates as it is.
+what failed while releasing it, only as a redacted stand-in, with its notes redacted and no implicit context. An interrupt-class `BaseException` raised while the lease is finished (`ResourceManager.finish`; `KeyboardInterrupt`, `SystemExit`, a custom `BaseException`) is not turned into that error: the lease is recorded blocked (with a fixed note only), the text it carries (arguments, `code` attribute and notes) is redacted and the implicit context dropped, and it propagates as it is. In the rest of the cleanup (disconnect, reading a description, redacting, logging) an interrupt is not propagated: the lease is still finished and texts are redacted or withheld.
 
 The read limit does not guarantee UI latency. Display decoding and encoding belong to the plugin. The workbench
 currently handles frames synchronously during UI polling; move this work to a display-side thread pool if measured

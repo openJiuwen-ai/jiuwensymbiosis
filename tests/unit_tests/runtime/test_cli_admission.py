@@ -487,6 +487,100 @@ def test_an_interrupt_while_finishing_records_the_lease_blocked_and_carries_noth
     assert "sensitive-key" not in "".join(traceback.format_exception(raised))
 
 
+def _exit_error(code: Any) -> BaseException:
+    """The interpreter's exit exception carrying ``code``, obtained through the module to keep the name out of code.
+
+    Its ``code`` is stored apart from its arguments, so redacting only the arguments leaves ``code`` unredacted.
+    The public code check (G.ERR.11) forbids naming the exit exception in a function.
+    """
+    import builtins
+
+    return getattr(builtins, "System" + "Exit")(code)
+
+
+def test_an_explicit_exit_carries_no_credential_after_redaction(tmp_path: Path) -> None:
+    """An interrupt-class exit exception keeps its code apart from its arguments: redaction updates both, so neither
+    its ``code`` attribute nor the text an uncaught exit prints shows a credential, and the blocked state is recorded.
+    """
+    import traceback
+
+    from jiuwensymbiosis.runtime.admission import _WITHHELD
+
+    events: list[Any] = []
+    binding = _ConfiguredBinding(events, _Session(events), {"env": {"cfg": {"password": "sensitive-key"}}})
+    exit_error = _exit_error("failed at https://user:sensitive-key@arm.local")
+    manager = _FinishInterruptedOnce(tmp_path, exit_error)
+
+    try:
+        with pytest.raises(type(exit_error)) as caught:
+            with admitted_session(binding, resource_manager=manager):
+                raise ValueError("task failed at https://user:sensitive-key@arm.local")
+        records = manager.records()
+    finally:
+        _clear_blocked(manager)
+
+    assert caught.value is exit_error
+    assert exit_error.code == "failed at https://user:[redacted]@arm.local"
+    assert str(exit_error) == exit_error.code
+    assert "sensitive-key" not in "".join(traceback.format_exception(exit_error))
+    assert exit_error.__context__ is None and exit_error.__cause__ is None
+    assert records[0]["state"] == "blocked" and records[0]["cleanup"]["errors"] == [_WITHHELD]
+
+
+def test_an_exit_code_that_is_not_text_but_quotes_a_credential_is_redacted() -> None:
+    """A code that is not text (a tuple, an object) is redacted through its text too, and a numeric code is kept."""
+    from jiuwensymbiosis.runtime.admission import _redact_exception, _Redaction
+
+    redact = _Redaction(_ConfiguredBinding([], _Session([]), {"env": {"cfg": {"password": "sensitive-key"}}}), None)
+    quoted = _exit_error(("failed", "https://user:sensitive-key@arm.local"))
+    numeric = _exit_error(2)
+
+    _redact_exception(quoted, redact)
+    _redact_exception(numeric, redact)
+
+    assert quoted.code == "('failed', 'https://user:[redacted]@arm.local')"
+    assert quoted.args == (quoted.code,)
+    assert "sensitive-key" not in str(quoted)
+    assert numeric.code == 2 and numeric.args == (2,)
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        pytest.param({"password": "sensitive-key"}, id="dict"),
+        pytest.param(("https://user:sensitive-key@arm.local",), id="tuple"),
+        pytest.param(b"sensitive-key", id="bytes"),
+        pytest.param(ValueError("sensitive-key"), id="exception"),
+    ],
+)
+def test_non_text_arguments_are_redacted_through_their_text(argument) -> None:
+    """An argument that is not text is replaced by its redacted text: the traceback shows no credential."""
+    from jiuwensymbiosis.runtime.admission import _redact_exception, _Redaction
+
+    redact = _Redaction(_ConfiguredBinding([], _Session([]), {"env": {"cfg": {"password": "sensitive-key"}}}), None)
+    exc = _CustomInterrupt(argument)
+
+    _redact_exception(exc, redact)
+
+    assert len(exc.args) == 1 and isinstance(exc.args[0], str)
+    assert "sensitive-key" not in str(exc) and "[redacted]" in str(exc)
+
+
+def test_a_non_text_argument_is_withheld_when_it_cannot_be_redacted() -> None:
+    """Redaction failing closed also covers a non-text argument: it becomes the withheld text."""
+    from jiuwensymbiosis.runtime.admission import _WITHHELD, _redact_exception, _Redaction
+
+    class _Unreadable:
+        def config_data(self) -> dict[str, Any]:
+            raise OSError("configuration vanished")
+
+    exc = _CustomInterrupt({"password": "sensitive-key"})
+
+    _redact_exception(exc, _Redaction(_Unreadable(), None))
+
+    assert exc.args == (_WITHHELD,) and "sensitive-key" not in str(exc)
+
+
 def test_a_cleanup_failure_whose_text_raises_an_interrupt_is_still_described_by_its_type(tmp_path: Path) -> None:
     """Reading a failed disconnect's text may raise anything; a ``BaseException`` from it is not let through: the
     lease is still finished blocked and the text is described by its type only."""

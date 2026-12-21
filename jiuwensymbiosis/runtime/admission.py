@@ -133,16 +133,32 @@ def _warn_withheld(message: str, exc: BaseException) -> None:
     _quietly(partial(logger.warning, message, type(exc).__name__))
 
 
-def _redact_exception(exc: BaseException, redact: _Redaction) -> None:
-    """Replace the text ``exc`` carries — its text arguments and its notes — with the redacted form; never raises.
+def _redacted_value(value: Any, redact: _Redaction) -> Any:
+    """``value`` as redacted text; a number or None keeps its value (an explicit exit code stays numeric).
 
-    The exception stays the same object, so an interrupt keeps its type and an argument that is not text (an
-    explicit exit code) keeps its value.
+    Any other value — a string, a dict, a tuple, bytes, another exception — is replaced by its text redacted
+    (or withheld if it cannot be redacted), so no text representation of it can quote a credential.
+    """
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return redact(value)
+
+
+def _redact_exception(exc: BaseException, redact: _Redaction) -> None:
+    """Replace the text ``exc`` carries — its arguments, its ``code`` attribute and its notes — with the redacted
+    form; never raises.
+
+    The exception stays the same object, so an interrupt keeps its type and a numeric argument keeps its value. An
+    exception that also keeps its code apart from its arguments (an explicit exit) has that attribute redacted too,
+    so neither ``str(exc)`` nor the uncaught exit text shows a credential.
     """
     notes = getattr(exc, "__notes__", None)
     if isinstance(notes, list):
         exc.__notes__ = [redact(note) for note in notes]
-    exc.args = tuple(redact(arg) if isinstance(arg, str) else arg for arg in exc.args)
+    exc.args = tuple(_redacted_value(arg, redact) for arg in exc.args)
+    code = getattr(exc, "code", None)
+    if code is not None:
+        _quietly(partial(setattr, exc, "code", _redacted_value(code, redact)))
 
 
 def _record_blocked(manager: ResourceManager, lease: Any) -> None:
@@ -240,9 +256,13 @@ def admitted_session(
     ``ResourceBlockedError`` raised carries what failed (that failure, the failed
     disconnect, or else the session's own exception) only as a redacted stand-in,
     its notes redacted, and no implicit context. An interrupt-class
-    ``BaseException`` during the cleanup is not turned into that error: the lease
-    is recorded blocked, the text the interrupt carries (message and notes) is
-    redacted and the implicit context dropped, and the interrupt propagates.
+    ``BaseException`` raised while the lease is finished (redacting the report,
+    ``ResourceManager.finish``) is not turned into that error: the lease is
+    recorded blocked, the text the interrupt carries (arguments, a ``code``
+    attribute, notes) is redacted and the implicit context dropped, and the
+    interrupt propagates. Elsewhere in the cleanup (``disconnect``, reading a
+    description, redacting, logging) an interrupt is absorbed: the lease is still
+    finished and evidence redacted or withheld.
     """
     manager = resource_manager or ResourceManager()
     lease = manager.acquire(binding.resources, operation=operation)
