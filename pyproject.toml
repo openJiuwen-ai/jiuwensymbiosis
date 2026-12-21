@@ -106,10 +106,11 @@ reach = [
     # pinocchio (pip name `pin`): the URDF reachability judge (pose IK), e.g. Piper's
     # planning.reachability once urdf_path is set. Imported lazily. Wheels exist only for
     # cp310-314 manylinux_2_28 and macOS, so it is not part of [piper].
-    # For pin 4.1.0, pip also resolves libpinocchio, coal (which provides hppfcl),
-    # libcoal and eigenpy. The runtime stack also includes NumPy and cmeel, cmeel-boost,
+    # The inspected Linux x86-64 installation of pin 4.1.0 also includes libpinocchio,
+    # coal (which provides hppfcl), libcoal, eigenpy and NumPy.
+    # Its CMeel packages are cmeel, cmeel-boost,
     # cmeel-urdfdom, cmeel-console-bridge, cmeel-tinyxml2, cmeel-assimp,
-    # cmeel-octomap, cmeel-qhull and cmeel-zlib.
+    # cmeel-octomap, cmeel-qhull and cmeel-zlib. See Open_Source_Software_Notice.txt.
     "pin>=4.1",
 ]
 cruzr = [
