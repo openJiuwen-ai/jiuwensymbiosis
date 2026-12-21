@@ -57,6 +57,7 @@ Install only the optional capabilities you need:
 ```bash
 python -m pip install -e ".[dev]"       # Tests and development tools
 python -m pip install -e ".[piper]"     # Piper SDK
+python -m pip install -e ".[reach]"     # pinocchio: URDF reachability judge (Piper with urdf_path)
 python -m pip install -e ".[so101]"     # SO-101 / LeRobot; Python 3.12
 python -m pip install -e ".[cruzr]"     # Cruzr dual-arm (pinocchio arm IK; rclpy from the ROS workspace, not a pip dep)
 python -m pip install -e ".[voice]"     # ASR and audio capture

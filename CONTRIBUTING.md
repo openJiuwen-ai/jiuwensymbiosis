@@ -16,6 +16,7 @@ pip install -e ".[dev]"                                          # 核心 + 测�
 pip install -e ".[full]" --extra-index-url https://download.pytorch.org/whl/cu130  # + 视觉/GPU 依赖
 pip install -e ".[gui]"                                          # + 现有工作台（NiceGUI，浏览器模式）
 pip install -e ".[piper]"                                        # + piper 硬件 SDK
+pip install -e ".[reach]"                                        # + pinocchio：URDF 可达性判据（Piper 的 urdf_path）
 pip install -e ".[so101]"                                        # + SO-101 硬件依赖
 pip install -e ".[cruzr]"                                        # + Cruzr（ROS 2 / 运动学）依赖
 ```

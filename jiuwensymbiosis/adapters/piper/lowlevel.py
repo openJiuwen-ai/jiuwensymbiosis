@@ -11,18 +11,25 @@ from __future__ import annotations
 
 import logging
 import math
+import numbers
 import os
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import astuple, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from weakref import WeakSet
 
 import numpy as np
 
 from jiuwensymbiosis.adapters.piper._calibration import load_calibration
-from jiuwensymbiosis.adapters.piper.geometry import FlangePose, normalize_flange_pose, tip_offset_in_base
+from jiuwensymbiosis.adapters.piper.geometry import (
+    FlangePose,
+    normalize_flange_pose,
+    rpy_deg_to_rot,
+    tip_offset_in_base,
+)
 from jiuwensymbiosis.agent.lifecycle import HardwareCleanupError
 from jiuwensymbiosis.errors import SafetyViolationError
 from jiuwensymbiosis.perception.camera import RealSenseCamera
@@ -39,6 +46,40 @@ _MOVE_P = 0x00  # point-to-point (reach-friendly; used for transit / home)
 _MOVE_J = 0x01  # joint
 _CTRL_CAN = 0x01
 _GRIPPER_ENABLE = 0x01
+# Gripper feedback. Frames arrive at 30-90 Hz; they are told apart by their SDK time stamp but
+# timed by when this host first read them (see ``PiperLowLevel._poll_gripper_frame``), so a clock
+# offset between the CAN stamps and this host cannot freeze or age a frame. A frame received
+# longer ago than _GRIPPER_FEEDBACK_MAX_AGE_S (s, by this host's clock) no longer says where the
+# fingers are. The fingers stand "still" when the frames from one read at least
+# _GRIPPER_STALL_WINDOW_S before the latest one up to it differ by less than _GRIPPER_STILL_MM.
+_GRIPPER_POLL_S = 0.02
+_GRIPPER_FEEDBACK_MAX_AGE_S = 0.5
+_GRIPPER_STALL_WINDOW_S = 0.15
+_GRIPPER_STILL_MM = 0.3
+# A width command has settled once a fresh frame shows the fingers within this (mm) of its target.
+_GRIPPER_AT_TARGET_MM = 1.0
+# A close is judged on frames that show the fingers still over a stall window after its last
+# command; the first of them takes up to a frame period and a poll to arrive. Shorter settle
+# times (s) could never judge a close.
+_GRIPPER_MIN_SETTLE_S = 2 * _GRIPPER_STALL_WINDOW_S
+# A still reading at or above this share of the effort the fingers can show presses on something:
+# closed to 0 on an object, the firmware presses with up to the effort limit, while fingers at
+# rest on nothing press with next to none.
+_GRIPPER_PRESS_SHARE = 0.5
+# The most effort (0.001 N·m) the fingers show: the reading stops rising near 2.08 N·m whatever
+# the limit (bench, 2026-11-21: 2058-2086 at limits 3000 and 5000). A higher gripper_effort holds
+# no harder, so pressing is judged against this ceiling instead.
+_GRIPPER_EFFORT_CEILING = 2000
+# Fingers closed on nothing stop at 0-0.9 mm; anything held thicker than this keeps them apart.
+_HELD_MIN_WIDTH_MM = 2.0
+# Accepted close ramp speeds (mm/s). At the slowest a full stroke takes under 10 s; at the fastest
+# one poll's step is 2 mm.
+_GRIPPER_MIN_CLOSE_SPEED_MM_S = 10.0
+_GRIPPER_MAX_CLOSE_SPEED_MM_S = 100.0
+# GripperCtrl's effort range (0.001 N·m): the SDK takes 0-5000.
+_GRIPPER_MAX_EFFORT = 5000
+# Steepest accepted tip_floor_plane (rise per mm along the table): 45 deg.
+_MAX_FLOOR_SLOPE = 1.0
 
 # SocketCAN link pre-check (see _require_can_interface).
 _NET_SYSFS = "/sys/class/net"
@@ -134,11 +175,131 @@ def _ang_diff_deg(a: float, b: float) -> float:
     return (a - b + 180.0) % 360.0 - 180.0
 
 
+def _wrap_angle(millideg: int) -> int:
+    """An SDK angle (0.001 deg) wrapped into (-180, 180] deg.
+
+    The firmware answers an EndPoseCtrl carrying -180.000 deg with TARGET_POS_EXCEEDS_LIMIT and
+    does not move, although it is the same orientation as +180; angles past +-180, which a servo
+    loop slewing across the seam produces, are wrapped the same way.
+    """
+    wrapped = (millideg + 180_000) % 360_000 - 180_000
+    return 180_000 if wrapped == -180_000 else wrapped
+
+
 def _out_of_bounds(value: float, lo: float | None, hi: float | None) -> bool:
     """Check one axis against the enabled sides of an EPS-tolerant [lo, hi] box."""
     if lo is not None and value < lo - _GEOMETRY_EPS_MM:
         return True
     return hi is not None and value > hi + _GEOMETRY_EPS_MM
+
+
+def _floor_plane(plane: Any) -> tuple[float, float, float] | None:
+    """``tip_floor_plane`` validated: three finite numbers [a, b, c] whose slope is at most _MAX_FLOOR_SLOPE."""
+    if plane is None:
+        return None
+    values = list(plane) if isinstance(plane, (list, tuple)) else []
+    if len(values) != 3 or not all(isinstance(v, numbers.Real) and not isinstance(v, bool) for v in values):
+        raise ValueError(f"[Piper] tip_floor_plane must be three numbers [a, b, c], got {plane!r}")
+    a, b, c = (float(v) for v in values)
+    if not all(math.isfinite(v) for v in (a, b, c)) or math.hypot(a, b) > _MAX_FLOOR_SLOPE:
+        raise ValueError(
+            f"[Piper] tip_floor_plane must be finite (z = a*x + b*y + c) with a slope hypot(a, b) <= "
+            f"{_MAX_FLOOR_SLOPE}, got {plane!r}"
+        )
+    return a, b, c
+
+
+def _finite(value: Any, name: str) -> float:
+    """``value`` as a float when it is a finite number; a bool, a string or None is a ValueError too."""
+    if isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value):
+        raise ValueError(f"[Piper] {name} must be a finite number, got {value!r}")
+    return float(value)
+
+
+def _checked_effort(value: Any, name: str) -> int:
+    """A ``GripperCtrl`` effort (0.001 N·m): a whole number in [1, _GRIPPER_MAX_EFFORT], not a bool."""
+    effort = _finite(value, name)
+    if effort != int(effort) or not 1 <= effort <= _GRIPPER_MAX_EFFORT:
+        raise ValueError(
+            f"[Piper] {name} must be a whole number in [1, {_GRIPPER_MAX_EFFORT}] (0.001 N·m), got {value!r}"
+        )
+    return int(effort)
+
+
+def _gripper_settings(open_mm: Any, settle_s: Any, close_speed: Any) -> tuple[float, float, float]:
+    """The gripper settings checked before CAN opens; ValueError names the first unusable one."""
+    values = {"gripper_open_mm": open_mm, "gripper_settle_s": settle_s, "gripper_close_speed_mm_s": close_speed}
+    open_mm, settle_s, close_speed = (_finite(v, k) for k, v in values.items())
+    ranges = (
+        ("gripper_open_mm", open_mm, "> 0", open_mm > 0.0),
+        # Shorter could never judge a close: see _GRIPPER_MIN_SETTLE_S.
+        ("gripper_settle_s", settle_s, f">= {_GRIPPER_MIN_SETTLE_S}", settle_s >= _GRIPPER_MIN_SETTLE_S),
+        (
+            "gripper_close_speed_mm_s",
+            close_speed,
+            f"in [{_GRIPPER_MIN_CLOSE_SPEED_MM_S}, {_GRIPPER_MAX_CLOSE_SPEED_MM_S}]",
+            _GRIPPER_MIN_CLOSE_SPEED_MM_S <= close_speed <= _GRIPPER_MAX_CLOSE_SPEED_MM_S,
+        ),
+    )
+    for name, value, wanted, ok in ranges:
+        if not ok:
+            raise ValueError(f"[Piper] {name} must be {wanted}, got {value!r}")
+    return open_mm, settle_s, close_speed
+
+
+class GripperClose(NamedTuple):
+    """What a close measured on the first reading that showed the fingers still after its last command."""
+
+    width_mm: float | None  # the opening on that reading; None when there was none
+    # Whether that reading pressed with _GRIPPER_PRESS_SHARE of gripper_effort, or of
+    # _GRIPPER_EFFORT_CEILING when that is lower; None without one, or when it carried no effort.
+    pressing: bool | None
+
+    @property
+    def holds(self) -> bool | None:
+        """Whether the fingers hold something by that reading; None when it does not tell.
+
+        Fingers apart that press hold something; fingers closed that do not press hold nothing.
+        Apart without pressing (stalled in mid-air, a lost command) or pressing while closed (on
+        each other, or on something thinner than ``_HELD_MIN_WIDTH_MM``) tells neither.
+        """
+        if self.width_mm is None or self.pressing is None:
+            return None
+        apart = self.width_mm > _HELD_MIN_WIDTH_MM
+        return apart if apart == self.pressing else None
+
+
+_UNKNOWN_CLOSE = GripperClose(None, None)
+
+
+class _GripperFrame(NamedTuple):
+    """One gripper feedback frame: opening (mm), effort (0.001 N·m) or None, and when it arrived.
+
+    ``seen`` is the host's monotonic time when the read that first returned the frame ended and
+    ``after`` when the successful read before it began, so the frame arrived in (after, seen].
+    """
+
+    width_mm: float
+    effort: float | None
+    seen: float
+    after: float
+
+
+def _stood_still(frames: list[_GripperFrame]) -> bool:
+    """Whether ``frames`` (at least one, in arrival order) show the fingers still over a whole stall window.
+
+    The latest frame arrived after its ``after`` and an earlier one by its ``seen``; from the last
+    one at least a stall window before the latest, the readings differ by less than _GRIPPER_STILL_MM.
+    Reading the latest frame again changes nothing: the window ends at its ``after``, which a repeat keeps.
+    """
+    latest = frames[-1].after
+    anchor = next(
+        (i for i in range(len(frames) - 1, -1, -1) if latest - frames[i].seen >= _GRIPPER_STALL_WINDOW_S), None
+    )
+    if anchor is None:
+        return False
+    widths = [f.width_mm for f in frames[anchor:]]
+    return max(widths) - min(widths) < _GRIPPER_STILL_MM
 
 
 def _is_can_interface(name: str) -> bool | None:
@@ -251,6 +412,9 @@ class PiperLowLevel:
         can_port: str = "can_left",
         move_speed: int = 50,
         tool_offset_mm: float = 0.0,
+        # Fingertip rounding seen from the side: a tool tilted by t reaches this far times sin(t)
+        # below its TIP, and the floor check holds that lowest point, not the TIP, above the floor.
+        tool_tip_radius_mm: float = 0.0,
         # Calibration (preferred): tf_flange_cam + intrinsics + object anchor.
         calib_path: str | None = None,
         home_lift_mm: float = 250.0,
@@ -259,6 +423,8 @@ class PiperLowLevel:
         home_pose_xyzrxryrz_mm_deg: list[float] | None = None,
         calib_object_xyzrxryrz_mm_deg: list[float] | None = None,
         z_min_safe_mm: float | None = None,
+        # Optional floor plane [a, b, c]: floor(x, y) = max(z_min_safe, a*x + b*y + c).
+        tip_floor_plane: list[float] | None = None,
         home_use_init_pose: bool = False,
         # Cartesian workspace box (mm). None disables that bound.
         x_min_mm: float | None = None,
@@ -274,6 +440,7 @@ class PiperLowLevel:
         gripper_open_mm: float = 70.0,
         gripper_effort: int = 1000,
         gripper_settle_s: float = 0.8,
+        gripper_close_speed_mm_s: float = 40.0,
         # Motion completion polling.
         reach_tol_mm: float = 3.0,
         reach_tol_deg: float = 2.0,
@@ -287,10 +454,28 @@ class PiperLowLevel:
         """Connect to CAN, enable arm/gripper, load calibration or fallback, init camera."""
         self._lock = threading.RLock()
         self._move_speed = max(1, min(100, int(move_speed)))
-        self._gripper_open_mm = float(gripper_open_mm)
-        self._gripper_effort = int(gripper_effort)
-        self._gripper_settle_s = float(gripper_settle_s)
+        self._gripper_effort = _checked_effort(gripper_effort, "gripper_effort")
+        self._gripper_open_mm, self._gripper_settle_s, self._gripper_close_speed = _gripper_settings(
+            gripper_open_mm, gripper_settle_s, gripper_close_speed_mm_s
+        )
         self._gripper_state: bool = False  # False=open, True=closed
+        # The width the latest GripperCtrl sent the fingers to (mm), the command in force: they
+        # stand there, or wider on what they hold. Connect's enable command sends 0.
+        self._gripper_sent_mm = 0.0
+        # Every gripper command takes the next generation (under ``_lock``); a running close or
+        # settle loop stops sending once its generation is no longer the latest.
+        self._gripper_generation = 0
+        # While this says so, a cancelled run's: no gripper command sends anything (watch_cancel).
+        self._run_cancelled: Callable[[], bool] | None = None
+        # Whether the fingers hold something (see gripper_holding); None, unknown, until a command
+        # establishes it.
+        self._holding: bool | None = None
+        # Gripper feedback bookkeeping (see _poll_gripper_frame): the latest SDK time stamp, the
+        # frame read with it, and the monotonic time of the latest read.
+        self._feedback_lock = threading.Lock()
+        self._feedback_stamp: float | None = None
+        self._feedback_frame: _GripperFrame | None = None
+        self._feedback_read = -math.inf
         self._reach_tol_mm = float(reach_tol_mm)
         self._reach_tol_deg = float(reach_tol_deg)
         self._move_timeout_s = float(move_timeout_s)
@@ -299,12 +484,16 @@ class PiperLowLevel:
         self._tool_offset_mm = float(tool_offset_mm)
         if not math.isfinite(self._tool_offset_mm) or self._tool_offset_mm < 0:
             raise ValueError("[Piper] tool_offset_mm must be finite and non-negative")
+        self._tool_tip_radius_mm = _finite(tool_tip_radius_mm, "tool_tip_radius_mm")
+        if self._tool_tip_radius_mm < 0:
+            raise ValueError("[Piper] tool_tip_radius_mm must be finite and non-negative")
         for bound in self._xy_box:
             if bound is not None and not math.isfinite(bound):
                 raise ValueError("[Piper] workspace bounds must be finite or None")
         for axis, lo, hi in (("x", x_min_mm, x_max_mm), ("y", y_min_mm, y_max_mm)):
             if lo is not None and hi is not None and lo > hi:
                 raise ValueError(f"[Piper] {axis}_min_mm must be <= {axis}_max_mm; got {lo} > {hi}")
+        self._tip_floor_plane = _floor_plane(tip_floor_plane)
 
         # --- connect + enable
         try:
@@ -465,8 +654,8 @@ class PiperLowLevel:
         # least once. Mirrors rlinf PiperController._set_control_mode(1, 0).
         self._arm.MotionCtrl_2(_CTRL_CAN, _MOVE_P, self._move_speed, 0x00)
         time.sleep(0.1)
-        # Enable the gripper driver.
-        self._arm.GripperCtrl(0, self._gripper_effort, _GRIPPER_ENABLE, 0)
+        # Enable the gripper driver. Its width, 0, is the command in force from here on.
+        self._send_gripper(0.0, self._gripper_generation)
         logger.info("[Piper] CAN %s connected + arm/gripper enabled.", can_port)
 
         # --- snapshot starting pose
@@ -545,20 +734,79 @@ class PiperLowLevel:
         """Lowest allowed target TIP Z in mm, not a whole-robot collision constraint."""
         return self._z_min_safe
 
+    def tip_z_floor(self, x_mm: float, y_mm: float, rx_deg: float, ry_deg: float, rz_deg: float) -> float:
+        """Lowest TIP Z (mm) a target at base-frame TIP (x, y) with this orientation may have.
+
+        The floor there is ``z_min_safe``, raised by ``tip_floor_plane`` when one is set. The
+        fingertip is modelled as a disc of ``tool_tip_radius_mm`` around the tool axis, so a tool
+        tilted by t from vertical reaches ``radius * sin(t)`` below its TIP, and the TIP must stay
+        that much higher. Not a whole-robot collision constraint.
+        """
+        floor = self._z_min_safe
+        if self._tip_floor_plane is not None:
+            a, b, c = self._tip_floor_plane
+            plane_z = a * float(x_mm) + b * float(y_mm) + c
+            if not math.isfinite(plane_z):
+                raise SafetyViolationError(f"[Piper] no TIP floor at ({x_mm}, {y_mm}): plane height {plane_z}")
+            floor = max(floor, plane_z)
+        if self._tool_tip_radius_mm:
+            axis_z = float(rpy_deg_to_rot(rx_deg, ry_deg, rz_deg)[2, 2])
+            floor += self._tool_tip_radius_mm * math.sqrt(max(0.0, 1.0 - axis_z * axis_z))
+        return floor
+
+    def workspace_refusal_any_yaw(
+        self, x_mm: float, y_mm: float, z_mm: float, rx_deg: float, ry_deg: float
+    ) -> str | None:
+        """Why the workspace box refuses a TIP target at (x, y, z) with this tilt whatever its yaw, or None.
+
+        The TIP's XY and the FLANGE's Z do not change with the yaw, so a configured side they lie
+        beyond refuses every yaw (judged like a command, with the same tolerance). The FLANGE's XY
+        circles the TIP's as the yaw turns, so it is left to the yaw a command actually carries.
+        The TIP floor is not judged here. Commands nothing.
+        """
+        offset = tip_offset_in_base(rx_deg, ry_deg, 0.0, self.tool_offset_mm)
+        x_min, x_max, y_min, y_max, z_max = self._xy_box
+        for axis, value, lo, hi in (("x", x_mm, x_min, x_max), ("y", y_mm, y_min, y_max)):
+            if _out_of_bounds(value, lo, hi):
+                return f"TIP {axis}={value:.1f}mm out of bounds [{lo}, {hi}]"
+        flange_z = z_mm - float(offset[2])
+        if _out_of_bounds(flange_z, None, z_max):
+            return f"FLANGE z={flange_z:.1f}mm above z_max={z_max}mm"
+        return None
+
+    def flange_target_refusal(self, pose: FlangePose) -> str | None:
+        """Why this FLANGE target would be refused before dispatch (TIP floor, workspace box), or None.
+
+        The same checks as a command, on its SDK-quantized form; commands nothing.
+        """
+        reason = None
+        try:
+            self._prepare_flange_command(pose)
+        except SafetyViolationError as exc:
+            reason = str(exc)
+        return reason
+
     @property
     def flange_z_min_safe(self) -> float:
-        """Full-length flange Z reference satisfying the TIP floor at any orientation.
+        """Full-length flange Z reference satisfying the constant TIP floor at any orientation.
 
-        Commands use the actual target orientation to check TIP Z; a tilted
-        tool may command below this reference. It does not model flange/tool
-        geometry or guarantee collision-free motion.
+        ``hypot(tool_offset_mm, tool_tip_radius_mm)`` is the farthest the rounded fingertip
+        reaches below the flange at any tilt. Commands use the actual target orientation and
+        the floor at the target (``tip_z_floor``): a tilted tool may command below this
+        reference, and ``tip_floor_plane`` may raise the floor above it locally. It does not
+        model flange/tool geometry or guarantee collision-free motion.
         """
-        return self.z_min_safe + self.tool_offset_mm
+        return self.z_min_safe + math.hypot(self.tool_offset_mm, self._tool_tip_radius_mm)
 
     @property
     def tool_offset_mm(self) -> float:
         """Tool-tip extension along flange-local +Z (mm)."""
         return self._tool_offset_mm
+
+    @property
+    def tool_tip_radius_mm(self) -> float:
+        """How far the rounded fingertip reaches sideways from the tool axis (mm)."""
+        return self._tool_tip_radius_mm
 
     @property
     def tf_flange_cam(self) -> np.ndarray | None:
@@ -700,24 +948,279 @@ class PiperLowLevel:
 
     # ================================================================ gripper
     def set_gripper(self, closed: bool) -> None:
-        """Two-state convenience over ``GripperCtrl``: closed → 0mm, open → open_mm."""
-        self.set_gripper_width(0.0 if closed else self._gripper_open_mm)
-        self._gripper_state = bool(closed)
+        """Two-state convenience: close with :meth:`close_gripper_guarded`, open to ``gripper_open_mm``."""
+        if closed:
+            self.close_gripper_guarded()
+        else:
+            self.set_gripper_width(self._gripper_open_mm)
 
-    def set_gripper_width(self, width_mm: float, effort: int | None = None) -> None:
-        """Command an explicit gripper width (mm) + force (0.001 N·m units)."""
+    def set_gripper_width(self, width_mm: float, effort: int | None = None) -> bool | None:
+        """Command a gripper width (mm) + force (0.001 N·m units) and wait until it settles.
+
+        ``effort`` holds for this command only: a later close sends ``gripper_effort``. Like every
+        gripper command it ends a close or settle another thread is running. True once the fingers
+        settled at the width (:meth:`_settle_gripper`); None when they did not within
+        ``gripper_settle_s`` (stopped short of it, or no feedback), so where they stand is unknown;
+        False when another gripper command or a cancelled run took over first, so where the fingers
+        went is not its doing.
+
+        Once it settled the hand is empty (:attr:`gripper_holding`) if it was the full open, to
+        ``gripper_open_mm`` itself (which lies within the stroke), or if the hand was known empty
+        before it and it does not narrow the command in force. From held or unknown, any other
+        width leaves the hand unknown. A held object stops the fingers where they stand, and a
+        width within ``_GRIPPER_AT_TARGET_MM`` of that settles there with the object still clamped:
+        a narrower width does, and so does an open raised above ``gripper_open_mm`` to fingers
+        already standing wider (``PiperEnv`` never narrows them), which settles without moving them.
+
+        Known gap: only a width wider than ``gripper_open_mm`` sent at this level (code mode, a
+        script) gets the fingers wider than it. Closing from there can squeeze a soft object below
+        ``gripper_open_mm``; the full open then targets ``gripper_open_mm`` itself, and if the object
+        springs back less than ``_GRIPPER_AT_TARGET_MM`` past it, the open settles and makes the
+        hand known empty while the fingers still press on the object.
+        """
+        target = max(0.0, _finite(width_mm, "gripper width"))
+        eff = None if effort is None else _checked_effort(effort, "effort")
+        generation = self._claim_gripper()
+        sent = time.monotonic()
+        with self._lock:  # any later command takes a later generation, which refuses this one
+            # Read before _send_gripper makes the hand unknown.
+            known_empty = self._holding is False
+            empties = target == self._gripper_open_mm or (known_empty and target >= self._gripper_sent_mm)
+        if not self._send_gripper(target, generation, eff):
+            return False
+        self._gripper_state = target <= 0.0
+        settled = self._settle_gripper(target, generation, since=sent)
+        if settled and empties:
+            self._establish_holding(generation, False)
+        return settled
+
+    def gripper_width_mm(self) -> float | None:
+        """Measured finger opening (mm), or None while it is unknown (see :meth:`_gripper_frame`)."""
+        frame = self._gripper_frame()
+        return None if frame is None else frame.width_mm
+
+    @property
+    def gripper_command_mm(self) -> float:
+        """The command in force (mm): the width the latest GripperCtrl sent; connect sends 0."""
+        return self._gripper_sent_mm
+
+    @property
+    def gripper_holding(self) -> bool | None:
+        """Whether the fingers hold something, as the last gripper command established; None when unknown.
+
+        Every command this driver sends makes it unknown first, connect's enable included, so a new
+        driver (a reconnect) starts unknown. Only a close's verdict (:attr:`GripperClose.holds`) and
+        a width command that settled establish it again: the full open, to ``gripper_open_mm``
+        itself, or one that does not narrow the command in force while the hand was known empty,
+        leaves it empty (:meth:`set_gripper_width`).
+        """
+        return self._holding
+
+    def watch_cancel(self, cancelled: Callable[[], bool] | None) -> None:
+        """End gripper commands while ``cancelled()`` is true: a cancelled run's token; None stops watching.
+
+        A close or an open that begins once it is true sends nothing and ends at once as if another
+        command took over; one running ends at its next poll.
+        """
+        self._run_cancelled = cancelled
+
+    def _claim_gripper(self) -> int:
+        """Take the next gripper command generation, superseding any running gripper loop."""
+        with self._lock:
+            self._gripper_generation += 1
+            return self._gripper_generation
+
+    def _superseded(self, generation: int) -> bool:
+        """Whether another gripper command took over from ``generation``, or the run it serves was cancelled."""
+        cancelled = self._run_cancelled
+        return generation != self._gripper_generation or (cancelled is not None and cancelled())
+
+    def _establish_holding(self, generation: int, holding: bool | None) -> None:
+        """Record what ``generation``'s command found the hand holding, unless another one took over."""
+        with self._lock:
+            if not self._superseded(generation):
+                self._holding = holding
+
+    def _gripper_frame(self) -> _GripperFrame | None:
+        """The latest gripper feedback frame, or None when there is no fresh one.
+
+        None when the SDK offers no gripper feedback, has not received a frame yet (its zero-filled
+        placeholder never changes, so it never proves fresh), or its latest frame may have arrived
+        longer than ``_GRIPPER_FEEDBACK_MAX_AGE_S`` ago. Without a read that recent, a newly seen
+        frame could have arrived any time since the last one, so the feedback is watched for that
+        long for a frame that proves it fresh.
+        """
+        frame, idle = self._poll_gripper_frame()
+        if idle:
+            deadline = time.monotonic() + _GRIPPER_FEEDBACK_MAX_AGE_S
+            while not self._fresh(frame) and time.monotonic() < deadline:
+                time.sleep(_GRIPPER_POLL_S)
+                frame, _ = self._poll_gripper_frame()
+        return frame if self._fresh(frame) else None
+
+    def _frame_since(self, since: float) -> _GripperFrame | None:
+        """One read: the SDK's latest gripper frame if it is fresh and arrived after monotonic time ``since``."""
+        frame, _ = self._poll_gripper_frame()
+        if frame is None or frame.after < since or not self._fresh(frame):
+            return None
+        return frame
+
+    @staticmethod
+    def _fresh(frame: _GripperFrame | None) -> bool:
+        return frame is not None and time.monotonic() - frame.after <= _GRIPPER_FEEDBACK_MAX_AGE_S
+
+    def _poll_gripper_frame(self) -> tuple[_GripperFrame | None, bool]:
+        """Read the SDK's latest gripper frame once: (the frame, whether the previous read is too old to bound it).
+
+        A time stamp not seen before is a new frame, received after the previous successful read
+        began and by the time this one ended; its own value, a CAN receive time on whatever clock
+        the SDK's host keeps, only tells frames apart. A read that fails is no read: it bounds
+        nothing. ``GetArmGripperMsgs`` hands out the SDK's shared message object, which its CAN
+        thread updates in place, so the fields read here may mix two consecutive frames: at most
+        one frame behind.
+        """
+        read = getattr(self._arm, "GetArmGripperMsgs", None)
+        if not callable(read):
+            return None, False
+        with self._feedback_lock:
+            started = time.monotonic()
+            try:
+                msg = read()
+                stamp = float(msg.time_stamp)
+                state = msg.gripper_state
+                width = float(state.grippers_angle) / _FACTOR
+                effort = getattr(state, "grippers_effort", None)
+                # The SDK's effort is a signed int16: only its size says how hard the fingers press.
+                effort = None if effort is None else abs(float(effort))
+            except Exception as exc:
+                logger.debug("[Piper] gripper feedback unreadable: %s", exc)
+                return None, False
+            seen = time.monotonic()
+            previous, self._feedback_read = self._feedback_read, started
+            if stamp != self._feedback_stamp:
+                self._feedback_stamp = stamp
+                self._feedback_frame = _GripperFrame(width, effort, seen, previous)
+            return self._feedback_frame, seen - previous > _GRIPPER_FEEDBACK_MAX_AGE_S
+
+    def close_gripper_guarded(self) -> GripperClose | None:
+        """Close on a speed-limited ramp down to 0; the effort limit, ``gripper_effort``, bounds the hold.
+
+        The firmware has no speed setting: ``GripperCtrl`` drives to the commanded width as fast
+        as the effort limit allows (~590 mm/s at 1 N·m). So the command runs open-loop by the
+        clock, from the command in force (the width last sent; connect sends 0) down to 0 at
+        ``gripper_close_speed_mm_s``: ``max(0, start - speed * t)`` every poll, each at
+        ``gripper_effort``, the last exactly 0. It never widens, so closing again on something
+        held never loosens it, and it never waits for the fingers: feedback changes no command.
+        A host stall makes one larger step, to where the clock has got. Once the command is 0 the
+        close ends at the first fresh reading that shows the fingers still over a stall window
+        (:func:`_stood_still`), or at the deadline fixed when it starts, ``start / speed +
+        gripper_settle_s``, which nothing extends.
+
+        The result describes that still reading (:class:`GripperClose`), all None when there was
+        none by the deadline: no feedback, stale feedback, or fingers that did not stand still; its
+        verdict is what the hand then holds (:attr:`gripper_holding`). It is None instead when another
+        gripper command, :meth:`close` or a cancelled run ended the close.
+        """
+        generation = self._claim_gripper()
+        start = self._gripper_sent_mm
+        began = time.monotonic()
+        deadline = began + start / self._gripper_close_speed + self._gripper_settle_s
+        zero_at = self._ramp_to_zero(start, began, generation)
+        still = None if zero_at is None else self._still_reading(zero_at, deadline, generation)
+        if self._superseded(generation):
+            return None
+        if still is None:
+            logger.warning(
+                "[Piper] gripper closed from %.1f mm: no still reading in %.2f s, outcome unknown",
+                start,
+                deadline - began,
+            )
+            return _UNKNOWN_CLOSE
+        pressing_effort = _GRIPPER_PRESS_SHARE * min(self._gripper_effort, _GRIPPER_EFFORT_CEILING)
+        pressing = None if still.effort is None else still.effort >= pressing_effort
+        logger.info(
+            "[Piper] gripper closed from %.1f mm in %.2f s: %.1f mm, effort %s",
+            start,
+            time.monotonic() - began,
+            still.width_mm,
+            still.effort,
+        )
+        measured = GripperClose(still.width_mm, pressing)
+        self._establish_holding(generation, measured.holds)
+        return measured
+
+    def _ramp_to_zero(self, start_mm: float, began: float, generation: int) -> float | None:
+        """Send the clock ramp from ``start_mm`` at monotonic time ``began`` down to 0.
+
+        It reaches 0 by ``start_mm / gripper_close_speed_mm_s`` (plus a poll, or a host stall),
+        before the close's deadline. When the 0 went out; None when another gripper command took over.
+        """
+        while True:
+            now = time.monotonic()
+            command = max(0.0, start_mm - self._gripper_close_speed * (now - began))
+            if not self._send_gripper(command, generation, log=command <= 0.0):
+                return None
+            if command <= 0.0:
+                self._gripper_state = True
+                return now
+            time.sleep(_GRIPPER_POLL_S)
+
+    def _still_reading(self, since: float, deadline: float, generation: int) -> _GripperFrame | None:
+        """The first fresh frame after ``since`` that shows the fingers still (:func:`_stood_still`).
+
+        None when there is none by monotonic time ``deadline`` (one more poll may be read after
+        it), or once another gripper command took over.
+        """
+        frames: list[_GripperFrame] = []
+        while not self._superseded(generation):
+            frame = self._frame_since(since)
+            if frame is not None:
+                frames.append(frame)
+                if _stood_still(frames):
+                    return frame
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(_GRIPPER_POLL_S)
+        return None
+
+    def _send_gripper(self, width_mm: float, generation: int, effort: int | None = None, *, log: bool = True) -> bool:
+        """Send one GripperCtrl unless a later gripper command superseded ``generation``; whether it was sent."""
         width_int = max(0, round(float(width_mm) * _FACTOR))
         eff = int(effort) if effort is not None else self._gripper_effort
         with self._lock:
-            logger.debug("[Piper] GripperCtrl(width=%.1fmm, effort=%d)", width_mm, eff)
+            if self._superseded(generation):
+                return False
+            if log:
+                logger.debug("[Piper] GripperCtrl(width=%.1fmm, effort=%d)", width_mm, eff)
+            self._holding = None  # unknown until this command reports, also when it raises
             self._arm.GripperCtrl(width_int, eff, _GRIPPER_ENABLE, 0)
-        time.sleep(self._gripper_settle_s)
+            self._gripper_sent_mm = width_int / _FACTOR
+        return True
+
+    def _settle_gripper(self, target_mm: float, generation: int, *, since: float) -> bool | None:
+        """Wait, at most ``gripper_settle_s`` from monotonic time ``since``, for the fingers to stand at ``target_mm``.
+
+        Settled is a fresh frame that arrived after ``since`` within ``_GRIPPER_AT_TARGET_MM`` of
+        the target: fingers that stopped short of it (stuck, held back) have not settled. True once
+        they have; None when they had not in time, or without feedback; False when another gripper
+        command took over first.
+        """
+        deadline = since + self._gripper_settle_s
+        while not self._superseded(generation):
+            frame = self._frame_since(since)
+            if frame is not None and abs(frame.width_mm - target_mm) <= _GRIPPER_AT_TARGET_MM:
+                return True
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(_GRIPPER_POLL_S)
+        return False
 
     # ============================================================== teardown
     def close(self) -> None:
-        """Stop camera and disconnect CAN, retaining failed resources for retry."""
+        """End a running gripper loop, stop camera and disconnect CAN, retaining failed resources for retry."""
         if self._closed:
             return
+        self._claim_gripper()  # a close or settle another thread is running sends nothing more
         errors: list[BaseException] = []
         if self._camera is not None:
             try:
@@ -793,10 +1296,11 @@ class PiperLowLevel:
                 raise SafetyViolationError(f"[Piper] non-finite FLANGE {name}={value}")
         offset = tip_offset_in_base(pose.rx_deg, pose.ry_deg, pose.rz_deg, self.tool_offset_mm)
         tx, ty, tz = pose.x_mm + offset[0], pose.y_mm + offset[1], pose.z_mm + offset[2]
-        if tz < self.z_min_safe - _GEOMETRY_EPS_MM:
+        floor = self.tip_z_floor(tx, ty, pose.rx_deg, pose.ry_deg, pose.rz_deg)
+        if tz < floor - _GEOMETRY_EPS_MM:
             raise SafetyViolationError(
-                f"[Piper] TIP z={tz:.6f}mm below z_min_safe={self.z_min_safe:.6f}mm "
-                f"(FLANGE z={pose.z_mm:.6f}mm, "
+                f"[Piper] TIP z={tz:.6f}mm below TIP floor={floor:.6f}mm at ({tx:.1f}, {ty:.1f}) "
+                f"(z_min_safe={self.z_min_safe:.6f}mm, FLANGE z={pose.z_mm:.6f}mm, "
                 f"target RPY=({pose.rx_deg:.6f}, {pose.ry_deg:.6f}, {pose.rz_deg:.6f}))"
             )
         x_min, x_max, y_min, y_max, z_max = self._xy_box
@@ -810,14 +1314,19 @@ class PiperLowLevel:
     def _prepare_flange_command(self, pose: FlangePose) -> tuple[int, int, int, int, int, int]:
         """Reject unsafe requests and validate the actual SDK-quantized target.
 
-        Z rounds upward when needed at the TIP floor, using the quantized RPY.
-        This only compensates command resolution; an unsafe original request
-        is rejected first, and any resulting workspace violation is rejected.
+        Angles are wrapped into the firmware's (-180, 180] (see ``_wrap_angle``). Z rounds
+        upward when needed at the TIP floor, using the quantized RPY. This only compensates
+        command resolution; an unsafe original request is rejected first, and any resulting
+        workspace violation is rejected.
         """
         self._validate_flange_target(pose)
         x, y, z, rx, ry, rz = (round(value * _FACTOR) for value in pose.as_tuple())
-        offset_z = float(tip_offset_in_base(rx / _FACTOR, ry / _FACTOR, rz / _FACTOR, self.tool_offset_mm)[2])
-        z = max(z, math.ceil((self.z_min_safe - offset_z) * _FACTOR))
+        rx, ry, rz = _wrap_angle(rx), _wrap_angle(ry), _wrap_angle(rz)
+        rx_deg, ry_deg, rz_deg = rx / _FACTOR, ry / _FACTOR, rz / _FACTOR
+        offset = tip_offset_in_base(rx_deg, ry_deg, rz_deg, self.tool_offset_mm)
+        tip_x, tip_y = x / _FACTOR + float(offset[0]), y / _FACTOR + float(offset[1])
+        floor = self.tip_z_floor(tip_x, tip_y, rx_deg, ry_deg, rz_deg)
+        z = max(z, math.ceil((floor - float(offset[2])) * _FACTOR))
         command = (x, y, z, rx, ry, rz)
         self._validate_flange_target(FlangePose(*(value / _FACTOR for value in command)))
         return command

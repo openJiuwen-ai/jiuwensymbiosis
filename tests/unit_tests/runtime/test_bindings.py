@@ -312,9 +312,13 @@ def test_without_sidecars_preserves_captured_resources_and_build_behavior(tmp_pa
     assert "camera:camera-after" not in without_sidecar.resources
     session = without_sidecar.build_session()
     assert session.env.cfg.camera_serial == "camera-before"
-    # Maintenance keeps a lazy session-owned client but never a model process.
-    assert len(session.sidecar_starters) == 1
-    assert session.sidecar_starters[0]() == session.api._seg_fn.close
+    # Maintenance keeps a lazy session-owned client but never a model process; Piper's gripper
+    # stop on cancel only watches the session's run token, and the cleanup it returns stops that.
+    client, gripper_stop = session.sidecar_starters
+    assert client() == session.api._seg_fn.close
+    let_go = gripper_stop()
+    assert callable(let_go)
+    let_go()
     assert session._connected is False
 
 

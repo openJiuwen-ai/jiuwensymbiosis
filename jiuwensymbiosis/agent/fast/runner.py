@@ -46,6 +46,7 @@ from jiuwensymbiosis.api.memory import ExecutionMemory
 from jiuwensymbiosis.api.state import contradicted_requirements
 from jiuwensymbiosis.api.world_state import WorldState, current_tokens
 from jiuwensymbiosis.errors import (
+    GRASP_UNCONFIRMED,
     DetectionError,
     GraspNotConfirmedError,
     InferenceServiceError,
@@ -757,7 +758,12 @@ def _retry_unconfirmed_grasp(
     run_op: Executor,
     motion: _TrackingMotion,
 ) -> tuple[dict[str, Any], Any, int]:
-    """Home, re-detect, and repeat a grasp after an adapter reports no contact."""
+    """Home, re-detect, and repeat a grasp after an adapter reports no contact.
+
+    Only a close that found nothing is retried. A retry close whose evidence does not tell ends
+    the retries and fails with ``grasp_unconfirmed``, as a first close that does not tell: the
+    object may be held, and opening for another attempt would drop it.
+    """
     token = getattr(session, "cancel_token", None)
     for attempt in range(1, cfg.max_grasp_retries + 1):
         logger.warning(
@@ -797,6 +803,11 @@ def _retry_unconfirmed_grasp(
         if confirmed is True:
             logger.info("[runner] grasp retry %d/%d confirmed", attempt, cfg.max_grasp_retries)
             return detection, close_result, attempt
+        if confirmed is None:
+            raise GraspNotConfirmedError(
+                f"grasp_confirmation_unknown: retry {attempt} close has no measured payload evidence",
+                code=GRASP_UNCONFIRMED,
+            )
 
     raise GraspNotConfirmedError(
         f"grasp_not_confirmed: no contact after initial attempt + {cfg.max_grasp_retries} retry"
@@ -947,7 +958,9 @@ def _run_action(step: ActionStep, ctx: _RunContext) -> bool:
                 sleep_cancellable(max(0.0, cfg.settle_grip_s), token)
                 confirmed = _grasp_confirmation(session.api, result, step.op)
                 if confirmed is None:
-                    raise GraspNotConfirmedError("grasp_confirmation_unknown: no measured payload evidence")
+                    raise GraspNotConfirmedError(
+                        "grasp_confirmation_unknown: no measured payload evidence", code=GRASP_UNCONFIRMED
+                    )
                 # An empty close is a failure however the approach was planned.
                 # Only the RETRY needs a track_grasp context (it re-runs that op);
                 # without one the step still has to fail closed rather than let

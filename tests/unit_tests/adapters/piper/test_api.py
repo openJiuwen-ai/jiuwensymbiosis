@@ -56,6 +56,9 @@ class TestPiperApiStructure:
                 # the fast path to FOLLOW a moving target.
                 "motion.servo",
                 "vision.depth",
+                # The Api half of the derived capability (it holds a judge); the Env half is
+                # its URDF, so the body has it only when urdf_path is configured.
+                "planning.reachability",
             }
         )
 

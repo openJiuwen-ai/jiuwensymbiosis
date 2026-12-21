@@ -28,7 +28,7 @@ Support means that a code path and interface exist; it does not certify every ro
 | Lift / waist | — | — | — | ✅ `set_lift_pose`/`lift_to_clearance`/`turn_waist` |
 | Target approach | — | — | — | ✅ `approach_for_grasp`/`approach_for_place` (`motion.goal`) |
 | Dual-arm coordination | — | — | — | ✅ `dual_arm_grasp`/`dual_arm_place` (`motion.dual_arm`) |
-| Parallel gripper | ✅ Simulated state | ✅ Two-state operation with configured width/effort | ✅ Two-state percentage control with conservative contact detection | — |
+| Parallel gripper | ✅ Simulated state | ✅ Speed-limited close to 0 whose hold force the configured effort limit bounds, measured opening and effort as grasp evidence; opens to a requested width while the hand is known empty | ✅ Two-state percentage control with conservative contact detection | — |
 | Paddle grasp | — | — | — | ✅ `grasp.paddle` (two plates clamp a face each; force-confirmed) |
 | Suction | ✅ `MockSuctionEnv` (tests-only; mutually exclusive with the gripper mock body) | — | — | — |
 | Barrier open/close | ✅ Mock latch only (not hardware) | — | — | — |
@@ -38,10 +38,10 @@ Support means that a code path and interface exist; it does not certify every ro
 | Active search | — | — | — | ✅ `vision.search` + `search_target` (check head/waist cameras at the current heading and report bearing) |
 | Camera mounting | Synthetic scene | Eye-in-hand | Eye-to-hand | Eye-to-hand (waist + moving head) |
 | Hand-eye transform | Test geometry | `T_base_flange(live) @ T_flange_cam` | Fixed `T_base_cam` | Live `T_base_cam` (TF lookup with static-calibration fallback; head computed from live joints) |
-| Reachability (URDF) | — | — | — | ✅ `planning.reachability` (dual-arm + adaptive-lift judge) |
+| Reachability (URDF) | — | ◐ `planning.reachability` derived with `urdf_path` and pinocchio (`reach` extra) installed (joint-limit judge) | — | ✅ `planning.reachability` (dual-arm + adaptive-lift judge) |
 | HTTP detector service | — | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` |
 | Owned local detector subprocess (sidecar) | — | ◐ Only `mode: local` | ◐ Only `mode: local` | ◐ Only `mode: local` |
-| Main optional dependency | `dev` for tests | `piper`; HTTP client `remote`; RealSense `camera` | Python 3.12 + `so101`; HTTP client `remote`; RealSense `camera` | `cruzr`; HTTP client `remote`; source the ROS workspace at runtime |
+| Main optional dependency | `dev` for tests | `piper`; HTTP client `remote`; RealSense `camera`; reach judge `reach` | Python 3.12 + `so101`; HTTP client `remote`; RealSense `camera` | `cruzr`; HTTP client `remote`; source the ROS workspace at runtime |
 | Configuration directory | Tests or examples | `configs/piper/` | `configs/so101/` | `configs/cruzr/` |
 
 Visual capability activation differs:
@@ -89,7 +89,7 @@ Capability axes are **orthogonal and freely combinable**: motion (cartesian/join
 | `vision.detection` | Calibrated `CameraFrame` + detector hook + `perception/scene3d` | `get_grasp_info_simple`, `locate_for_grasp`, `locate_for_place`, `analyze_scene`, `locate_target` | ✅ | ◐ | ◐ | ◐ |
 | `vision.eye_to_hand` | Camera-mount marker | — (no standalone action) | — | — | ◐ | — |
 | `vision.search` | `motion/approach.search_target` | `search_target` | — | — | — | ✅ |
-| `planning.reachability` | `Reachability` (derived) | — (planning-time judge) | — | — | — | ✅ |
+| `planning.reachability` | `Reachability` (derived) | — (planning-time judge) | — | ◐ | — | ✅ |
 | `sorting.command` | Vocabulary and adapter extension point | — (no built-in generic tool) | — | — | — | — |
 | `speech.tts` | Vocabulary marker; voice front end provides TTS separately | — (no built-in robot action) | — | — | — | — |
 | `simulation.truth` | Explicit simulator snapshot contracts | `sim_list_entities`, `sim_get_robot_state`, `sim_get_entity_state` | ◐¹ | — | — | — |
@@ -165,18 +165,18 @@ Built-in skills include `visual_pick`, `visual_place`, and `transport`. See the 
 
 | Feature | Status | Implementation or condition |
 |---|---|---|
-| RGB plus aligned depth | ◐ | RealSense/adapter Driver; depth boundary is meters |
+| RGB plus aligned depth | ◐ | RealSense/adapter Driver; depth boundary is meters; RealSense start-up reads frames until the share of valid depth pixels stops rising, for up to 5 s, plus the wait for one frame (2 s at most) |
 | GroundingDINO text detection | ◐ | Agent installs `remote` to call HTTP inference; the model environment installs `vision-server` |
 | SAM2 masks | ◐ | Enabled on the inference server; local configuration uses `detector.local.use_sam2=true` |
 | HTTP client lifecycle | ✅ | Session injects and closes clients with `managed_detector=True`; remote servers are externally managed |
 | Owned local subprocess lifecycle | ✅ | `make_detector_sidecar()` starts/stops with Session only in `mode: local` |
-| Mask centroid and median depth | ✅ | `scene3d.locate_for_grasp`/`analyze_scene` |
+| Mask centroid and median depth | ✅ | `scene3d.locate_for_grasp`/`analyze_scene`; when `detect_and_centroid`'s centroid falls off the mask (a ring's hole), the depth comes from the object's own nearest surface |
 | Eye-in-hand projection | ✅ | Piper implementation; needs `T_flange_cam` and live flange pose |
 | Eye-to-hand projection | ✅ | SO-101 uses fixed `T_base_cam`; Cruzr prefers live TF with static-calibration fallback |
 | Multi-point/translation XY correction | ✅ | `apply_xy_correction()`; multi-point transform takes priority |
 | Grasp and place heights | ✅ | Vision grasp/place applies `grasp_z_offset_mm` (from the object's top) and `place_z_offset_mm` uniformly; for Cruzr's paddle clamp, `grasp_z_offset_mm` is measured from the box's vertical middle and shared by grasp and place |
 | Active search | ✅ | `motion/approach.search_target`: check cameras at the current heading, report bearing, and do not move; `approach_*` performs the sweep |
-| Reachability prior | ◐ | Derived `planning.reachability` when the body ships a URDF + arm chains; Cruzr provides a dual-arm + lift judge |
+| Reachability prior | ◐ | Derived `planning.reachability` when the body ships a URDF + arm chains; Cruzr provides a dual-arm + lift judge, Piper a joint-limit judge |
 | Hand-eye calibration script | ◐ | Install `calib`; see [Calibrate Hand-Eye Geometry](../how-to/calibrate-hand-eye.md) for Piper and [SO-101 Fixed-Camera Calibration](../how-to/calibrate-so101-eye-to-hand.md) for SO-101 |
 
 ## 7. User entry points and optional dependencies
@@ -185,7 +185,7 @@ Built-in skills include `visual_pick`, `visual_place`, and `transport`. See the 
 |---|---|---|
 | Python API | ✅ | Import `jiuwensymbiosis` after core installation |
 | Generic task runner | ✅ | `jiuwensymbiosis-run --config <robot>.yaml --query "<task>"` |
-| Piper adapter | ◐ | `pip install -e ".[piper]"` |
+| Piper adapter | ◐ | `pip install -e ".[piper]"`; add `.[reach]` for the URDF reach judge |
 | SO-101 adapter | ◐ | Python 3.12; `pip install -e ".[so101]"` |
 | Cruzr adapter | ◐ | `pip install -e ".[cruzr]"`; source the ROS workspace at runtime |
 | Remote HTTP inference clients | ◐ | `pip install -e ".[remote]"`; installs no vision/speech models |

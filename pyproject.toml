@@ -102,6 +102,12 @@ full = [
     "httpx>=0.28",
 ]
 piper = ["piper_sdk>=0.6.1"]
+reach = [
+    # pinocchio (pip name `pin`): the URDF reachability judge (pose IK), e.g. Piper's
+    # planning.reachability once urdf_path is set. Imported lazily. Wheels exist only for
+    # cp310-314 manylinux_2_28 and macOS, so it is not part of [piper].
+    "pin>=4.1",
+]
 cruzr = [
     # Cruzr 双臂机器人：pinocchio(pip 包名 `pin`)提供臂 IK(GN+restarts)与自碰撞检测
     # (coal/hppfcl 由 pinocchio 打包)。全部惰性 import + fail-open(无 pin 时臂 IK 退回

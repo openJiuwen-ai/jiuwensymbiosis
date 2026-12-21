@@ -370,7 +370,10 @@ class TestSensedLocationsCarryReachability:
         ).as_prompt_block()
         assert "够不着" not in block and "够得着" not in block
 
-    def test_out_of_reach_says_what_to_do(self):
+    @pytest.mark.parametrize(
+        "caps, move_first", [(("motion.base", "motion.cartesian"), True), (("motion.cartesian",), False)]
+    )
+    def test_out_of_reach_says_to_move_there_only_to_a_body_that_can(self, caps, move_first):
         block = WorldState(
             locations=[
                 {
@@ -380,9 +383,11 @@ class TestSensedLocationsCarryReachability:
                     "position_mm": [100.0, 0.0, 50.0],
                     "reachable": False,
                 }
-            ]
+            ],
+            capabilities=caps,
         ).as_prompt_block()
-        assert "够不着，需先移动过去" in block
+        assert "当前位置够不着" in block
+        assert ("需先移动过去" in block) is move_first
 
 
 def test_empty_close_never_establishes_payload_held():

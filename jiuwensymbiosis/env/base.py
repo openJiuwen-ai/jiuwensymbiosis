@@ -244,7 +244,7 @@ class BaseRobotEnv(ABC):
     _tool_offset_mm: float = 0.0
     # URDF model + arm kinematic chains for planning-time reachability (capability
     # ``planning.reachability``). ``None`` → the body has no URDF model → the reachability
-    # mixin degrades to a no-op (piper and other URDF-less bodies are unaffected).
+    # mixin degrades to a no-op (URDF-less bodies are unaffected).
     _urdf_path: str | None = None
     _arm_chains: dict[str, tuple[str, str]] | None = None
 
