@@ -17,6 +17,7 @@ import logging
 import math
 import random
 import threading
+from contextvars import copy_context
 from types import SimpleNamespace
 
 import numpy as np
@@ -26,14 +27,15 @@ from jiuwensymbiosis.adapters.piper import lowlevel
 from jiuwensymbiosis.adapters.piper.api import PiperApi
 from jiuwensymbiosis.adapters.piper.config import PiperConfig
 from jiuwensymbiosis.adapters.piper.env import PiperEnv
-from jiuwensymbiosis.adapters.piper.session import _attach_piper_cfg, _gripper_stop_on_cancel
-from jiuwensymbiosis.agent.cancel import CancelToken
+from jiuwensymbiosis.agent import run as task_runner
+from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled, bind_cancel_token, cancellable_call
 from jiuwensymbiosis.agent.fast import runner
 from jiuwensymbiosis.agent.fast.runner import TrackingConfig, run_sequence
 from jiuwensymbiosis.agent.fast.sequence import ActionStep
 from jiuwensymbiosis.agent.session import RobotSession
 from jiuwensymbiosis.api.actions import CLOSE_GRIPPER
-from jiuwensymbiosis.rails.recovery import recover_session
+from jiuwensymbiosis.api.world_state import WorldState
+from jiuwensymbiosis.rails.recovery import read_holding_payload, recover_session
 from jiuwensymbiosis.tools.robot_control_tool import record_action
 
 _OPEN_MM = 70.0
@@ -511,7 +513,7 @@ def test_a_close_whose_effort_reading_does_not_tell_leaves_what_is_held_unknown(
 
     assert "contact" not in robot.api.close_gripper()
 
-    assert robot.env.gripper_holding() is None
+    assert robot.env.holding_payload is None
     fingers.object_mm, fingers.stuck = None, None
     robot.api.open_gripper(40.0)
     assert fingers.commands[-1] == pytest.approx(_OPEN_MM)  # unknown: it opens fully
@@ -731,7 +733,8 @@ def _close_in_a_thread(robot, clock, action=None):
         clock.closer = threading.get_ident()
         box["result"] = (action or robot.api.close_gripper)()
 
-    thread = threading.Thread(target=run)
+    context = copy_context()
+    thread = threading.Thread(target=context.run, args=(run,))
     thread.start()
     assert clock.reached.wait(5.0)
     return thread, box
@@ -766,8 +769,8 @@ def test_cancelling_the_run_ends_a_running_close(gripper_robot):
     robot, fingers = gripper_robot(clock=clock)
     fingers.object_mm = 30.0
     token = CancelToken()
-    let_go = _gripper_stop_on_cancel(SimpleNamespace(env=robot.env, cancel_token=token))()
-    thread, box = _close_in_a_thread(robot, clock)
+    with bind_cancel_token(token):
+        thread, box = _close_in_a_thread(robot, clock)
 
     token.set()
     sent = list(fingers.commands)
@@ -777,10 +780,9 @@ def test_cancelling_the_run_ends_a_running_close(gripper_robot):
     assert not thread.is_alive() and fingers.commands == sent
     assert box["result"] == _SUPERSEDED
     assert clock.after_release == 0  # the watch ended it at its next poll, the one the sleep it was held in led to
-    let_go()
     resumed = len(sent)
     robot.api.close_gripper()
-    assert fingers.commands[resumed:]  # once let go of, the set token refuses nothing
+    assert fingers.commands[resumed:]
 
 
 @pytest.mark.parametrize("action", ["close", "open", "partial open", "env width", "driver close"])
@@ -789,20 +791,20 @@ def test_a_gripper_command_that_begins_after_the_run_was_cancelled_sends_nothing
     if action == "partial open":
         robot.api.close_gripper()  # on nothing: the width would be honoured
     token = CancelToken()
-    _gripper_stop_on_cancel(SimpleNamespace(env=robot.env, cancel_token=token))()
     token.set()
     sent, began = len(fingers.commands), fingers.clock.t
 
-    if action == "close":
-        result = robot.api.close_gripper()
-    elif action == "open":
-        result = robot.api.open_gripper()
-    elif action == "partial open":
-        result = robot.api.open_gripper(40.0)
-    elif action == "env width":
-        result = robot.env.set_gripper_width(40.0)
-    else:
-        result = robot.env.low_level.close_gripper_guarded()
+    with bind_cancel_token(token):
+        if action == "close":
+            result = robot.api.close_gripper()
+        elif action == "open":
+            result = robot.api.open_gripper()
+        elif action == "partial open":
+            result = robot.api.open_gripper(40.0)
+        elif action == "env width":
+            result = robot.env.set_gripper_width(40.0)
+        else:
+            result = robot.env.low_level.close_gripper_guarded()
 
     assert fingers.commands[sent:] == []
     assert fingers.clock.t == began  # ended at once, without a poll
@@ -819,11 +821,11 @@ def test_a_cancel_while_waiting_after_the_last_command_ends_the_wait_at_the_next
     if what == "open":
         fingers.width = fingers.target = 20.0
         fingers.responds = False  # never gets there
-    cancelled = []
-    robot.env.watch_cancel(lambda: bool(cancelled))
-    thread, box = _close_in_a_thread(robot, clock, None if what == "close" else robot.api.open_gripper)
+    token = CancelToken()
+    with bind_cancel_token(token):
+        thread, box = _close_in_a_thread(robot, clock, None if what == "close" else robot.api.open_gripper)
 
-    cancelled.append(True)
+    token.set()
     clock.released.set()
     thread.join(5.0)
 
@@ -831,86 +833,51 @@ def test_a_cancel_while_waiting_after_the_last_command_ends_the_wait_at_the_next
     assert clock.after_release <= 1
 
 
-def test_a_watched_token_reaches_the_driver_a_later_connect_builds(gripper_robot):
-    robot, fingers = gripper_robot()
-    token = CancelToken()
-    _gripper_stop_on_cancel(SimpleNamespace(env=robot.env, cancel_token=token))()
-    robot.env.disconnect()
-    robot.env.connect()
-    token.set()
-    sent = len(fingers.commands)
-
-    assert robot.api.close_gripper() == _SUPERSEDED
-    assert fingers.commands[sent:] == []
-
-
-def test_a_cancelled_run_ends_the_close_through_its_session(gripper_robot, tmp_path):
+def test_an_abandoned_close_stops_after_run_robot_task_restores_the_session_token(gripper_robot, monkeypatch):
     clock = _PausingClock(at=0.5)
     robot, fingers = gripper_robot(clock=clock)
-    fingers.object_mm = 30.0
+    session = RobotSession(env=robot.env, api=robot.api, name="piper")
     token = CancelToken()
-    session = _session(robot, token, tmp_path / "run")
-    session.connect()
-    thread, box = _close_in_a_thread(robot, clock)
+    next_token = CancelToken()
+    outcome = {}
 
-    token.set()
-    sent = list(fingers.commands)
-    clock.released.set()
-    thread.join(5.0)
-    session.disconnect()
+    def run_fast_task(_session, _query, _config, _conversation_id, active_token):
+        def close():
+            clock.closer = threading.get_ident()
+            outcome["gripper"] = robot.api.close_gripper()
 
-    assert not thread.is_alive() and fingers.commands == sent
-    assert box["result"] == _SUPERSEDED
+        return cancellable_call(close, active_token, poll=0.01)
 
+    monkeypatch.setattr(task_runner, "_run_fast_task", run_fast_task)
 
-def test_a_disconnected_session_stops_watching_its_token(gripper_robot, tmp_path):
-    robot, fingers = gripper_robot()
-    token = CancelToken()
-    session = _session(robot, token, tmp_path / "run")
-    session.connect()
-    session.disconnect()
-    token.set()  # set after its session let go of it
-    robot.env.connect()
-    sent = len(fingers.commands)
+    def invoke():
+        try:
+            task_runner.run_robot_task(session, "close", cancel_token=token)
+        except RunCancelled:
+            outcome["cancelled"] = True
 
-    robot.api.close_gripper()
+    task = threading.Thread(target=invoke)
+    task.start()
+    try:
+        assert clock.reached.wait(5.0)
+        token.set()
+        task.join(5.0)
+        assert not task.is_alive() and outcome["cancelled"]
+        assert session.cancel_token is None and session.cleanup_report().pending_work
+        with pytest.raises(RuntimeError, match="pending work"):
+            with session.task_scope(next_token):
+                pass
+        sent = list(fingers.commands)
+    finally:
+        clock.released.set()
+        task.join(5.0)
+    assert token.wait_for_idle(5.0)
 
-    assert fingers.commands[sent:]
-    assert fingers.commands[-1] == 0.0
-
-
-def test_a_session_re_used_under_a_new_token_after_a_cancelled_run_commands_the_gripper_again(gripper_robot, tmp_path):
-    robot, fingers = gripper_robot()
-    first = CancelToken()
-    session = _session(robot, first, tmp_path / "run")
-    session.connect()
-    first.set()  # the first run is cancelled; the host keeps the session connected
-    assert robot.api.close_gripper() == _SUPERSEDED
-    second = CancelToken()
-    session.cancel_token = second  # what run_robot_task(session, ..., cancel_token=second) does
-    sent = len(fingers.commands)
-
-    released_ok, _home_ok = recover_session(session, release=True, home=False, log_prefix="test")
-
-    assert released_ok is True and fingers.commands[sent:] == [pytest.approx(_OPEN_MM)]
-    second.set()  # the second run is cancelled in turn
-    sent = len(fingers.commands)
-    assert robot.api.close_gripper() == _SUPERSEDED and fingers.commands[sent:] == []
-    session.disconnect()
-
-
-def test_a_token_attached_after_the_session_connected_is_watched(gripper_robot, tmp_path):
-    robot, fingers = gripper_robot()
-    session = _session(robot, None, tmp_path / "run")
-    session.connect()  # no run token yet
-    token = CancelToken()
-    session.cancel_token = token  # run_robot_task(cancel_token=...) on the connected session
-    token.set()
-    sent = len(fingers.commands)
-
-    assert robot.api.close_gripper() == _SUPERSEDED
-    assert fingers.commands[sent:] == []
-    session.disconnect()
+    assert outcome["gripper"] == _SUPERSEDED
+    assert fingers.commands == sent
+    with session.task_scope(next_token):
+        assert robot.api.open_gripper()["settled"]
+    assert fingers.commands[len(sent) :] == [pytest.approx(_OPEN_MM)]
 
 
 @pytest.mark.parametrize("route", ["recover_session", "env"])
@@ -918,24 +885,18 @@ def test_a_release_the_driver_refuses_is_not_reported_as_released(gripper_robot,
     robot, fingers = gripper_robot()
     fingers.object_mm = 30.0
     robot.api.close_gripper()
-    robot.env.watch_cancel(lambda: True)  # the run is cancelled: the driver refuses every gripper command
+    token = CancelToken()
+    token.set()
     sent = len(fingers.commands)
 
-    if route == "env":
-        with pytest.raises(RuntimeError, match="superseded"):
-            robot.env.set_end_effector(False)
-    else:
-        session = SimpleNamespace(api=robot.api, env=robot.env)
-        assert recover_session(session, release=True, home=False, log_prefix="test") == (False, False)
+    with bind_cancel_token(token):
+        if route == "env":
+            with pytest.raises(RuntimeError, match="superseded"):
+                robot.env.set_end_effector(False)
+        else:
+            session = SimpleNamespace(api=robot.api, env=robot.env)
+            assert recover_session(session, release=True, home=False, log_prefix="test") == (False, False)
     assert fingers.commands[sent:] == []
-
-
-def _session(robot, token, motion_dir):
-    """A session around ``robot`` decorated as the Piper builder decorates its own, its run cancellable by ``token``."""
-    session = RobotSession(env=robot.env, api=robot.api, name="piper")
-    _attach_piper_cfg(session, robot.env.cfg)
-    session.cancel_token, session.motion_log_dir = token, str(motion_dir)
-    return session
 
 
 def test_closing_the_driver_ends_a_running_close_before_the_can_link_goes(gripper_robot):
@@ -957,17 +918,16 @@ def test_an_open_a_cancelled_run_takes_over_is_not_reported_open(gripper_robot):
     clock = _PausingClock(at=math.inf)
     robot, fingers = gripper_robot(clock=clock)
     robot.api.close_gripper()  # on nothing: a partial open would be honoured
-    cancelled = []
-    robot.env.watch_cancel(lambda: bool(cancelled))
+    token = CancelToken()
     clock.at = clock.t
-    thread, box = _close_in_a_thread(robot, clock, lambda: robot.api.open_gripper(40.0))
+    with bind_cancel_token(token):
+        thread, box = _close_in_a_thread(robot, clock, lambda: robot.api.open_gripper(40.0))
 
-    cancelled.append(True)  # the run is cancelled while the open settles
+    token.set()  # the run is cancelled while the open settles
     clock.released.set()
     thread.join(5.0)
 
     assert box["result"] == _SUPERSEDED
-    cancelled.clear()  # the next run's token
     robot.api.open_gripper(45.0)  # what is held is unknown again: this opens fully
     assert fingers.commands[-1] == pytest.approx(_OPEN_MM)
 
@@ -1001,6 +961,69 @@ def test_closing_the_driver_waits_for_a_gripper_command_already_being_sent(gripp
 
     assert still_closing  # the CAN link did not go while a gripper command was still going out
     assert order == ["sent", "disconnected"]
+
+
+def test_closing_the_driver_waits_for_feedback_and_blocks_further_reads(gripper_robot):
+    robot, fingers = gripper_robot()
+    driver = robot.env.low_level
+    read, disconnect = robot.arm.GetArmGripperMsgs, robot.arm.DisconnectPort
+    entered, release, closing = threading.Event(), threading.Event(), threading.Event()
+    order = []
+
+    def slow_read():
+        entered.set()
+        assert release.wait(5.0)
+        result = read()
+        order.append("feedback")
+        return result
+
+    def stop_camera():
+        closing.set()
+
+    def disconnecting():
+        order.append("disconnect")
+        disconnect()
+
+    robot.arm.GetArmGripperMsgs = slow_read
+    robot.arm.DisconnectPort = disconnecting
+    driver._camera = SimpleNamespace(stop=stop_camera)
+    reader = threading.Thread(target=driver.gripper_width_mm)
+    closer = threading.Thread(target=driver.close)
+    reader.start()
+    try:
+        assert entered.wait(5.0)
+        closer.start()
+        assert closing.wait(5.0)
+        closer.join(0.1)
+        assert closer.is_alive() and not order
+    finally:
+        release.set()
+        reader.join(5.0)
+        if closer.ident is not None:
+            closer.join(5.0)
+
+    assert not reader.is_alive() and not closer.is_alive()
+    assert order == ["feedback", "disconnect"]
+    assert driver.gripper_width_mm() is None
+    assert driver.set_gripper_width(40.0) is False
+    assert not fingers.commands
+
+
+def test_measured_payload_is_reported_to_recovery_and_the_world_state(gripper_robot):
+    robot, fingers = gripper_robot()
+    session = RobotSession(env=robot.env, api=robot.api, name="piper")
+
+    fingers.object_mm = 30.0
+    assert robot.api.close_gripper()["contact"] is True
+    assert read_holding_payload(session) is True
+    assert "payload.held" in WorldState.snapshot(session).tokens
+    assert robot.env.get_observation().extra["holding_payload"] is True
+
+    fingers.object_mm = None
+    assert robot.api.open_gripper()["settled"] is True
+    assert read_holding_payload(session) is False
+    assert "payload.held" not in WorldState.snapshot(session).tokens
+    assert robot.env.get_observation().extra["holding_payload"] is False
 
 
 # --------------------------------------------------------------------------- a driver that only opens and closes
@@ -1114,7 +1137,7 @@ def test_partial_opens_keep_the_hand_known_empty_when_the_stroke_ends_short_of_t
 
     assert fingers.commands[-2:] == [pytest.approx(_OPEN_MM)] * 2  # both honoured, neither narrows
     assert first["holding_payload"] is False and second["holding_payload"] is False
-    assert robot.env.gripper_holding() is False
+    assert robot.env.holding_payload is False
 
 
 def test_a_close_verdict_does_not_overwrite_what_a_command_that_took_over_established(gripper_robot, caplog):
@@ -1137,7 +1160,7 @@ def test_a_close_verdict_does_not_overwrite_what_a_command_that_took_over_establ
 
     assert measured == (pytest.approx(30.0, abs=0.15), True)  # what the close found
     assert handler.opened is True and fingers.width == pytest.approx(_OPEN_MM)
-    assert robot.env.gripper_holding() is False  # what the open after it established
+    assert robot.env.holding_payload is False  # what the open after it established
 
 
 def test_a_width_command_that_narrows_the_command_in_force_does_not_make_the_hand_known_empty(gripper_robot):
@@ -1165,7 +1188,7 @@ def test_a_width_command_that_settles_on_a_held_object_does_not_make_the_hand_kn
     assert set_width(29.5) is True
 
     assert 29.5 < fingers.width <= 30.0 and fingers.effort() > 0.0  # still clamped
-    assert robot.env.gripper_holding() is None
+    assert robot.env.holding_payload is None
     result = robot.api.open_gripper(29.8)  # what is held is unknown: this opens fully
     assert fingers.commands[-1] == pytest.approx(_OPEN_MM)
     assert result["settled"] is True and result["holding_payload"] is False
@@ -1175,10 +1198,10 @@ def test_an_open_close_open_cycle_knows_the_hand_empty_after_each_open(gripper_r
     robot, fingers = gripper_robot()
     fingers.object_mm = 30.0
     assert robot.api.close_gripper()["contact"] is True
-    assert robot.env.gripper_holding() is True
+    assert robot.env.holding_payload is True
 
     assert robot.api.open_gripper()["holding_payload"] is False  # a full open releases what was held
-    assert robot.env.gripper_holding() is False
+    assert robot.env.holding_payload is False
     fingers.object_mm = None
     assert robot.api.close_gripper()["contact"] is False  # closed on nothing
     first = robot.api.open_gripper(40.0)  # the hand is known empty: both widths are honoured
@@ -1186,19 +1209,19 @@ def test_an_open_close_open_cycle_knows_the_hand_empty_after_each_open(gripper_r
 
     assert fingers.commands[-2:] == [pytest.approx(40.0), pytest.approx(50.0)]
     assert first["holding_payload"] is False and second["holding_payload"] is False
-    assert robot.env.gripper_holding() is False
+    assert robot.env.holding_payload is False
 
 
 def test_a_partial_width_that_settles_while_what_is_held_is_unknown_leaves_it_unknown(gripper_robot):
     robot, fingers = gripper_robot(opened=False)  # just connected: the command in force is the enable's 0
-    assert robot.env.gripper_holding() is None
+    assert robot.env.holding_payload is None
 
     assert robot.env.set_gripper_width(40.0) is True  # opens from 0 and settles, short of gripper_open_mm
 
-    assert robot.env.gripper_holding() is None
+    assert robot.env.holding_payload is None
     robot.api.open_gripper(45.0)
     assert fingers.commands[-1] == pytest.approx(_OPEN_MM)
-    assert robot.env.gripper_holding() is False  # a full open that settled
+    assert robot.env.holding_payload is False  # a full open that settled
 
 
 def test_reopening_to_the_command_in_force_keeps_the_hand_known_empty(gripper_robot):
@@ -1208,7 +1231,7 @@ def test_reopening_to_the_command_in_force_keeps_the_hand_known_empty(gripper_ro
     robot.api.open_gripper(40.0)  # raised to 50, the command in force: it does not narrow it
 
     assert fingers.commands[-2:] == [pytest.approx(50.0), pytest.approx(50.0)]
-    assert robot.env.gripper_holding() is False
+    assert robot.env.holding_payload is False
     robot.api.open_gripper(45.0)
     assert fingers.commands[-1] == pytest.approx(50.0)  # still honoured as a width, not a full open
 
@@ -1233,7 +1256,7 @@ def test_a_full_open_that_cannot_move_fingers_standing_wider_does_not_make_the_h
 
     assert fingers.commands[sent:] == [pytest.approx(standing, abs=0.01)]
     assert fingers.width < fingers.object_mm and fingers.effort() > 0.0  # still pressing on it
-    assert robot.env.gripper_holding() is None
+    assert robot.env.holding_payload is None
 
 
 @pytest.mark.parametrize("route", ["api open", "env release"])
@@ -1255,7 +1278,7 @@ def test_a_full_open_raised_less_than_a_millimetre_on_a_held_object_does_not_mak
         robot.env.set_end_effector(False)  # RecoveryRail's fallback
 
     assert fingers.commands[sent:] == [pytest.approx(70.5, abs=0.01)]
-    assert robot.env.gripper_holding() is None
+    assert robot.env.holding_payload is None
 
 
 @pytest.mark.parametrize("before, after", [("unknown", None), ("empty", False)])
@@ -1270,7 +1293,7 @@ def test_an_open_raised_to_fingers_standing_wider_keeps_what_was_known(gripper_r
 
     assert fingers.commands[sent:] == [pytest.approx(85.0)]
     assert result["settled"] is True and result["holding_payload"] is after
-    assert robot.env.gripper_holding() is after
+    assert robot.env.holding_payload is after
 
 
 def test_an_open_that_stops_short_of_its_width_has_not_settled_and_leaves_the_hand_unknown(gripper_robot):
@@ -1475,7 +1498,7 @@ def test_a_gripper_action_that_fails_midway_leaves_what_is_held_unknown(gripper_
 
 def test_a_gripper_command_whose_send_raises_leaves_what_is_held_unknown(gripper_robot):
     robot, fingers = gripper_robot()
-    assert robot.env.gripper_holding() is False  # the fixture's open settled
+    assert robot.env.holding_payload is False  # the fixture's open settled
 
     def failing(*_args):
         raise OSError("CAN tx buffer full")  # whether the frame went out is unknown
@@ -1484,7 +1507,7 @@ def test_a_gripper_command_whose_send_raises_leaves_what_is_held_unknown(gripper
     with pytest.raises(OSError):
         robot.env.set_gripper_width(40.0)
 
-    assert robot.env.gripper_holding() is None
+    assert robot.env.holding_payload is None
 
 
 # --------------------------------------------------------------------------- settings

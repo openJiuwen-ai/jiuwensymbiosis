@@ -110,7 +110,7 @@ reach = [
 ]
 cruzr = [
     # Cruzr 双臂机器人：pinocchio(pip 包名 `pin`)提供臂 IK(GN+restarts)与自碰撞检测
-    # (coal/hppfcl 由 pinocchio 打包)。全部惰性 import + fail-open(无 pin 时臂 IK 退回
+    # （coal/libcoal 为 PyPI 传递依赖，hppfcl 兼容模块由 coal 提供）。全部惰性 import + fail-open(无 pin 时臂 IK 退回
     # 传统 DLS)——不装本组仍可 import 适配器并跑 mock 单测；真机运行才需安装。
     # rclpy(ROS2 Jazzy)由 source 机器人工作区提供，非 pip 依赖，故不列于此。
     "pin>=4.1",

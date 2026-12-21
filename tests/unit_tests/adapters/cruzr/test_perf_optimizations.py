@@ -18,7 +18,7 @@ from jiuwensymbiosis.kinematics import ik_pinocchio
 
 
 def test_ik_warm_is_noop_without_pinocchio(monkeypatch):
-    monkeypatch.setattr(ik_pinocchio, "_PIN_OK", False)
+    monkeypatch.setattr(ik_pinocchio, "pin", None)
     assert ik_pinocchio.warm("/nonexistent.urdf") is False
 
 

@@ -18,6 +18,9 @@ from jiuwensymbiosis.perception.config import DetectorServerConfig as DetectorSe
 
 logger = logging.getLogger(__name__)
 
+# The empty fingers stop at 0-0.9 mm; measured grasp evidence requires a wider opening.
+HELD_MIN_WIDTH_MM = 2.0
+
 
 @dataclass
 class PiperConfig:
@@ -30,9 +33,8 @@ class PiperConfig:
     move_speed: int = 50
     # Tool-tip extension along flange-local +Z (mm); API rotates it into the base frame.
     tool_offset_mm: float = 135.8
-    # Sideways reach of the rounded fingertip from the tool axis (mm). A tool tilted by t reaches
-    # ``tool_tip_radius_mm * sin(t)`` below its TIP; the floor check holds that lowest point above
-    # the floor. 0 treats the TIP as the lowest point at every tilt.
+    # Fingertip disc radius around the tool axis (mm). The driver checks its whole disc against
+    # the constant floor and the optional table plane. 0 checks the TIP centre alone.
     tool_tip_radius_mm: float = 0.0
     # Optional arm URDF ending at the flange (AgileX piper_description's
     # ``piper_no_gripper_description.urdf``; not shipped). A missing file is a config error. With
@@ -51,9 +53,8 @@ class PiperConfig:
     # Calibration anchor object pose (used only when no calib_path).
     calib_object_xyzrxryrz_mm_deg: list[float] | None = None
     z_min_safe_mm: float = 50.0  # TIP Z floor when calibration has no object anchor.
-    # Optional position-dependent TIP floor [a, b, c] (mm, base frame): the floor at TIP (x, y)
-    # becomes max(z_min_safe, a*x + b*y + c). Use a touch-probed table plane plus clearance when
-    # the table is not level in the arm frame. None keeps the constant floor.
+    # Optional table plane [a, b, c] (mm, base frame): z = a*x + b*y + c. Use a touch-probed
+    # plane plus clearance when the table is not level in the arm frame.
     tip_floor_plane: list[float] | None = None
     home_use_init_pose: bool = False
 
@@ -106,8 +107,7 @@ class PiperConfig:
     #     gripper should close at, so the parallel fingers straddle the object BODY
     #     (a top-down parallel grasp can't grab a flat top). NEGATIVE = below the
     #     top. ``get_grasp_info_simple`` returns a ready ``grasp_z`` =
-    #     ``max(detected_top + this, z_min_safe)`` so the agent descends to it
-    #     directly and never computes the grasp depth itself.
+    #     ``detected_top + this`` clamped to the TIP floor for the grasp pose.
     grasp_z_offset_mm: float = -25.0
 
     # --- stacking place offset. When releasing a held object ON TOP of a target,

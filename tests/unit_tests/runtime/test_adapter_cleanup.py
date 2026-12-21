@@ -146,7 +146,8 @@ def test_piper_close_retries_only_camera_after_can_close_succeeds():
     driver = PiperLowLevel.__new__(PiperLowLevel)
     camera = _FailOnce("stop", error="camera still streaming")
     arm = _CallRecorder("DisconnectPort")
-    driver._lock, driver._gripper_generation = threading.RLock(), 0  # close() first ends a gripper loop
+    driver._lock = threading.RLock()
+    driver._feedback_lock = threading.Lock()
     driver._camera = camera
     driver._arm = arm
     driver._can_may_be_open = True
@@ -176,7 +177,8 @@ def test_piper_close_does_not_repeat_camera_after_can_disconnect_failure():
     driver = PiperLowLevel.__new__(PiperLowLevel)
     camera = _CallRecorder("stop")
     arm = _FailOnce("DisconnectPort", error="CAN disconnect failed")
-    driver._lock, driver._gripper_generation = threading.RLock(), 0
+    driver._lock = threading.RLock()
+    driver._feedback_lock = threading.Lock()
     driver._camera = camera
     driver._arm = arm
     driver._can_may_be_open = True

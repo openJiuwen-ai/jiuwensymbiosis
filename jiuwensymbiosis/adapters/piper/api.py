@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from jiuwensymbiosis.adapters.piper.arm_model import PiperArmModel
     from jiuwensymbiosis.env.protocol import PiperFullDriver
 
+from jiuwensymbiosis.adapters.piper.config import HELD_MIN_WIDTH_MM
 from jiuwensymbiosis.adapters.piper.env import PiperEnv
 from jiuwensymbiosis.adapters.piper.geometry import (
     FlangePose,
@@ -41,7 +42,6 @@ from jiuwensymbiosis.adapters.piper.geometry import (
     resolve_yaw,
     tip_offset_in_base,
 )
-from jiuwensymbiosis.adapters.piper.lowlevel import _HELD_MIN_WIDTH_MM
 from jiuwensymbiosis.agent.cancel import RunCancelled
 from jiuwensymbiosis.api import defaults
 from jiuwensymbiosis.api.actions import (
@@ -267,11 +267,11 @@ class PiperApi(BaseRobotApi):
     def open_gripper(self, width_mm: float | None = None) -> dict:
         """Open fully, or to ``width_mm`` while the hand is known empty.
 
-        Whether the hand holds something is the driver's (``PiperEnv.gripper_holding``): it is known
+        Whether the hand holds something is the driver's (``PiperEnv.holding_payload``): it is known
         empty once a close found nothing or a full open to ``gripper_open_mm`` settled, a partial
         open that settles keeps it so, and any other gripper command makes it unknown. A width is
         honoured only while it is known empty and the measured opening is known, and only a finite
-        width above ``_HELD_MIN_WIDTH_MM``; the measured opening and the command in force are lower
+        width above ``HELD_MIN_WIDTH_MM``; the measured opening and the command in force are lower
         bounds, so the fingers never close. While something is held, or that is unknown,
         it opens fully: how wide the close pressed it in, and so how far it springs back, is not
         measured. ``settled`` says whether a fresh reading showed the fingers at the width; an open
@@ -283,7 +283,7 @@ class PiperApi(BaseRobotApi):
         it settles fails (``ok`` False, ``state`` unknown) and leaves what is held unknown.
         """
         width = _partial_opening(
-            width_mm, self.env.gripper_holding(), self.env.gripper_width_mm(), self.env.gripper_command_mm()
+            width_mm, self.env.holding_payload, self.env.gripper_width_mm(), self.env.gripper_command_mm()
         )
         if width is None:
             if width_mm is not None:
@@ -299,7 +299,7 @@ class PiperApi(BaseRobotApi):
             "ok": True,
             "state": "open",
             "settled": bool(stood),
-            "holding_payload": False if stood and self.env.gripper_holding() is False else None,
+            "holding_payload": False if stood and self.env.holding_payload is False else None,
             "width_mm": self.env.gripper_width_mm(),
         }
 
@@ -309,7 +309,7 @@ class PiperApi(BaseRobotApi):
 
         The opening and the effort of the first reading that shows the fingers still after the
         close must agree: ``contact`` is True for fingers standing apart (wider than
-        ``_HELD_MIN_WIDTH_MM``; closed on nothing they stop at 0-0.9 mm) that press with at least
+        ``HELD_MIN_WIDTH_MM``; closed on nothing they stop at 0-0.9 mm) that press with at least
         half the effort they can show (``gripper_effort``, at most the reading's ceiling), and False
         for fingers closed below it that do not. Anything else (fingers stalled apart without
         pressing, pressing while closed, no effort reading, no still reading at all) is unknown:
@@ -680,7 +680,7 @@ def _partial_opening(
     if holding is not False or measured_mm is None or isinstance(width_mm, bool):
         return None
     width = float(width_mm) if isinstance(width_mm, (int, float)) else math.nan
-    if not math.isfinite(width) or width <= _HELD_MIN_WIDTH_MM:
+    if not math.isfinite(width) or width <= HELD_MIN_WIDTH_MM:
         return None
     return max(width, measured_mm, 0.0 if command_mm is None else command_mm)
 

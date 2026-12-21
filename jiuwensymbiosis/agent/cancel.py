@@ -8,7 +8,7 @@ it is a leaf module safe to import from ``agent`` / ``gui`` without a cycle). A
 host or task can bind a ``CancelToken`` to the session. Framework enforcement points
 poll it with ``raise_if_set``, wrap blocking calls with ``cancellable_call``, or
 use ``cancellable_await`` to cancel an asyncio task on its owning loop.
-``sleep_cancellable`` checks the token during a synchronous wait. Adapters never see it.
+Cooperative operations can read their own run's token with ``current_cancel_token``.
 
 Without a token, the helpers call, await or sleep directly.
 """
@@ -19,13 +19,39 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 from typing import Any, TypeVar
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
-__all__ = ["RunCancelled", "CancelToken", "cancellable_call", "cancellable_await", "sleep_cancellable"]
+__all__ = [
+    "RunCancelled",
+    "CancelToken",
+    "bind_cancel_token",
+    "current_cancel_token",
+    "cancellable_call",
+    "cancellable_await",
+    "sleep_cancellable",
+]
+_current_token: ContextVar[CancelToken | None] = ContextVar("robot_run_cancel_token", default=None)
+
+
+def current_cancel_token() -> CancelToken | None:
+    """Return the token bound to this execution context."""
+    return _current_token.get()
+
+
+@contextmanager
+def bind_cancel_token(token: CancelToken | None) -> Iterator[None]:
+    """Bind a run's token to its execution context for the duration of its work."""
+    binding = _current_token.set(token)
+    try:
+        yield
+    finally:
+        _current_token.reset(binding)
 
 
 class RunCancelled(Exception):
@@ -170,7 +196,8 @@ async def cancellable_await(fn: Callable[[], Awaitable[_T]], token: CancelToken 
     unregister = token.on_cancel(cancel_task)
     try:
         token.raise_if_set()
-        result = await fn()
+        with bind_cancel_token(token):
+            result = await fn()
         # Core can turn a cancelled tool into a result, including on the last op.
         token.raise_if_set()
         return result
@@ -197,10 +224,12 @@ def cancellable_call(fn: Callable[[], Any], token: CancelToken | None, *, poll: 
         return fn()
 
     box: dict[str, Any] = {}
+    context = copy_context()
 
     def _worker() -> None:
         try:
-            box["out"] = fn()
+            with bind_cancel_token(token):
+                box["out"] = fn()
         except Exception as exc:  # surfaced on the caller thread below
             box["err"] = exc
 
@@ -208,7 +237,7 @@ def cancellable_call(fn: Callable[[], Any], token: CancelToken | None, *, poll: 
 
     def _tracked_worker() -> None:
         try:
-            _worker()
+            context.run(_worker)
         finally:
             finish_work()
 

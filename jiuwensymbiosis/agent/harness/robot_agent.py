@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextvars import copy_context
 from copy import copy
 from dataclasses import dataclass
 from typing import Any
@@ -130,11 +129,10 @@ class _ToolGuard(AgentRail):
             # Synchronous hosts own this thread (e.g. Cruzr HighGUI). Only
             # a host with a cancellation lease can safely abandon a helper.
             return call()
-        context = copy_context()
 
         def invoke():
             token.raise_if_set()
-            return context.run(call)
+            return call()
 
         try:
             return await asyncio.to_thread(cancellable_call, invoke, token)

@@ -67,9 +67,9 @@ def _reach_of(robot, position) -> bool | None:
 def test_the_body_derives_planning_reachability_only_from_a_urdf_it_can_judge(tmp_path, monkeypatch, caplog):
     assert "planning.reachability" not in PiperEnv(PiperConfig()).effective_capabilities
     urdf = write_arm_urdf(tmp_path)
-    monkeypatch.setattr(piper_env, "_pinocchio_installed", lambda: True)
+    monkeypatch.setattr(ik_pinocchio, "pin_available", lambda: True)
     assert "planning.reachability" in PiperEnv(PiperConfig(urdf_path=urdf)).effective_capabilities
-    monkeypatch.setattr(piper_env, "_pinocchio_installed", lambda: False)
+    monkeypatch.setattr(ik_pinocchio, "pin_available", lambda: False)
     with caplog.at_level(logging.WARNING, logger=piper_env.__name__):
         assert "planning.reachability" not in PiperEnv(PiperConfig(urdf_path=urdf)).effective_capabilities
     assert "pinocchio" in caplog.text
@@ -86,21 +86,20 @@ def test_without_a_urdf_or_a_point_reach_is_unknown(piper_factory, tmp_path):
 
 
 def test_without_pinocchio_reach_is_unknown(piper_factory, tmp_path, monkeypatch):
-    monkeypatch.setattr(piper_env, "_pinocchio_installed", lambda: True)
-    robot, _urdf = _robot(piper_factory, tmp_path, joints_rad=_GRASP, yaw_deg=180.0)
     monkeypatch.setattr(ik_pinocchio, "pin_available", lambda: False)
+    robot, _urdf = _robot(piper_factory, tmp_path, joints_rad=_GRASP, yaw_deg=180.0)
     assert _reach_of(robot, [250.0, 0.0, 100.0]) is None
 
 
 def test_without_a_joint_reading_reach_is_unknown(piper_factory, tmp_path, monkeypatch):
-    monkeypatch.setattr(piper_env, "_pinocchio_installed", lambda: True)
+    monkeypatch.setattr(ik_pinocchio, "pin_available", lambda: True)
     robot, _urdf = _robot(piper_factory, tmp_path, joints_rad=_GRASP, yaw_deg=180.0)
     del robot.arm.GetArmJointMsgs
     assert robot.api.check_reachable([250.0, 0.0, 100.0]) is None
 
 
 def test_before_connect_reach_is_unknown_without_a_warning_per_target(tmp_path, monkeypatch, caplog):
-    monkeypatch.setattr(piper_env, "_pinocchio_installed", lambda: True)
+    monkeypatch.setattr(ik_pinocchio, "pin_available", lambda: True)
     api = PiperApi(PiperEnv(PiperConfig(urdf_path=write_arm_urdf(tmp_path))))
     with caplog.at_level(logging.WARNING):
         assert [api.check_reachable([250.0, 0.0, 100.0]) for _ in range(3)] == [None, None, None]
@@ -108,7 +107,7 @@ def test_before_connect_reach_is_unknown_without_a_warning_per_target(tmp_path, 
 
 
 def test_a_urdf_that_does_not_load_is_reported_once_and_then_unknown(piper_factory, tmp_path, monkeypatch, caplog):
-    monkeypatch.setattr(piper_env, "_pinocchio_installed", lambda: True)
+    monkeypatch.setattr(ik_pinocchio, "pin_available", lambda: True)
     robot, urdf = _robot(piper_factory, tmp_path, joints_rad=_GRASP, yaw_deg=180.0)
     with open(urdf, "w", encoding="utf-8") as broken:
         broken.write("<robot")
@@ -293,7 +292,7 @@ def test_a_target_behind_the_live_arm_is_found_from_its_bearing(piper_factory, t
 
 @needs_pinocchio
 def test_a_urdf_whose_joints_are_not_single_angles_is_reported_once(piper_factory, tmp_path, monkeypatch, caplog):
-    monkeypatch.setattr(piper_env, "_pinocchio_installed", lambda: True)
+    monkeypatch.setattr(ik_pinocchio, "pin_available", lambda: True)
     urdf = write_arm_urdf(tmp_path, first_joint="continuous")
     robot = piper_factory(urdf_path=urdf, tool_offset_mm=_TOOL_MM)
     with caplog.at_level(logging.WARNING):

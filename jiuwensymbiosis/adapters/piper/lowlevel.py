@@ -15,7 +15,6 @@ import numbers
 import os
 import threading
 import time
-from collections.abc import Callable
 from dataclasses import astuple, dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -24,12 +23,14 @@ from weakref import WeakSet
 import numpy as np
 
 from jiuwensymbiosis.adapters.piper._calibration import load_calibration
+from jiuwensymbiosis.adapters.piper.config import HELD_MIN_WIDTH_MM
 from jiuwensymbiosis.adapters.piper.geometry import (
     FlangePose,
     normalize_flange_pose,
     rpy_deg_to_rot,
     tip_offset_in_base,
 )
+from jiuwensymbiosis.agent.cancel import current_cancel_token
 from jiuwensymbiosis.agent.lifecycle import HardwareCleanupError
 from jiuwensymbiosis.errors import SafetyViolationError
 from jiuwensymbiosis.perception.camera import RealSenseCamera
@@ -70,8 +71,6 @@ _GRIPPER_PRESS_SHARE = 0.5
 # the limit (bench, 2026-11-21: 2058-2086 at limits 3000 and 5000). A higher gripper_effort holds
 # no harder, so pressing is judged against this ceiling instead.
 _GRIPPER_EFFORT_CEILING = 2000
-# Fingers closed on nothing stop at 0-0.9 mm; anything held thicker than this keeps them apart.
-_HELD_MIN_WIDTH_MM = 2.0
 # Accepted close ramp speeds (mm/s). At the slowest a full stroke takes under 10 s; at the fastest
 # one poll's step is 2 mm.
 _GRIPPER_MIN_CLOSE_SPEED_MM_S = 10.0
@@ -261,11 +260,11 @@ class GripperClose(NamedTuple):
 
         Fingers apart that press hold something; fingers closed that do not press hold nothing.
         Apart without pressing (stalled in mid-air, a lost command) or pressing while closed (on
-        each other, or on something thinner than ``_HELD_MIN_WIDTH_MM``) tells neither.
+        each other, or on something thinner than ``HELD_MIN_WIDTH_MM``) tells neither.
         """
         if self.width_mm is None or self.pressing is None:
             return None
-        apart = self.width_mm > _HELD_MIN_WIDTH_MM
+        apart = self.width_mm > HELD_MIN_WIDTH_MM
         return apart if apart == self.pressing else None
 
 
@@ -412,8 +411,7 @@ class PiperLowLevel:
         can_port: str = "can_left",
         move_speed: int = 50,
         tool_offset_mm: float = 0.0,
-        # Fingertip rounding seen from the side: a tool tilted by t reaches this far times sin(t)
-        # below its TIP, and the floor check holds that lowest point, not the TIP, above the floor.
+        # Radius of the fingertip disc tested against the horizontal and optional sloped floors.
         tool_tip_radius_mm: float = 0.0,
         # Calibration (preferred): tf_flange_cam + intrinsics + object anchor.
         calib_path: str | None = None,
@@ -423,7 +421,7 @@ class PiperLowLevel:
         home_pose_xyzrxryrz_mm_deg: list[float] | None = None,
         calib_object_xyzrxryrz_mm_deg: list[float] | None = None,
         z_min_safe_mm: float | None = None,
-        # Optional floor plane [a, b, c]: floor(x, y) = max(z_min_safe, a*x + b*y + c).
+        # Optional table plane [a, b, c]: z = a*x + b*y + c.
         tip_floor_plane: list[float] | None = None,
         home_use_init_pose: bool = False,
         # Cartesian workspace box (mm). None disables that bound.
@@ -465,8 +463,7 @@ class PiperLowLevel:
         # Every gripper command takes the next generation (under ``_lock``); a running close or
         # settle loop stops sending once its generation is no longer the latest.
         self._gripper_generation = 0
-        # While this says so, a cancelled run's: no gripper command sends anything (watch_cancel).
-        self._run_cancelled: Callable[[], bool] | None = None
+        self._closing = False
         # Whether the fingers hold something (see gripper_holding); None, unknown, until a command
         # establishes it.
         self._holding: bool | None = None
@@ -737,21 +734,24 @@ class PiperLowLevel:
     def tip_z_floor(self, x_mm: float, y_mm: float, rx_deg: float, ry_deg: float, rz_deg: float) -> float:
         """Lowest TIP Z (mm) a target at base-frame TIP (x, y) with this orientation may have.
 
-        The floor there is ``z_min_safe``, raised by ``tip_floor_plane`` when one is set. The
-        fingertip is modelled as a disc of ``tool_tip_radius_mm`` around the tool axis, so a tool
-        tilted by t from vertical reaches ``radius * sin(t)`` below its TIP, and the TIP must stay
-        that much higher. Not a whole-robot collision constraint.
+        The fingertip is a disc perpendicular to the tool axis. For each floor, the
+        clearance is its radius times the norm of the floor normal projected onto the disc.
+        This checks the entire fingertip disc at the target orientation.
         """
         floor = self._z_min_safe
+        radius = self._tool_tip_radius_mm
+        disc_axes = None
+        if radius:
+            disc_axes = rpy_deg_to_rot(rx_deg, ry_deg, rz_deg)[:, :2]
+            floor += radius * math.hypot(*disc_axes[2])
         if self._tip_floor_plane is not None:
             a, b, c = self._tip_floor_plane
             plane_z = a * float(x_mm) + b * float(y_mm) + c
+            if disc_axes is not None:
+                plane_z += radius * math.hypot(*(np.array([a, b, -1.0]) @ disc_axes))
             if not math.isfinite(plane_z):
                 raise SafetyViolationError(f"[Piper] no TIP floor at ({x_mm}, {y_mm}): plane height {plane_z}")
             floor = max(floor, plane_z)
-        if self._tool_tip_radius_mm:
-            axis_z = float(rpy_deg_to_rot(rx_deg, ry_deg, rz_deg)[2, 2])
-            floor += self._tool_tip_radius_mm * math.sqrt(max(0.0, 1.0 - axis_z * axis_z))
         return floor
 
     def workspace_refusal_any_yaw(
@@ -981,6 +981,8 @@ class PiperLowLevel:
         target = max(0.0, _finite(width_mm, "gripper width"))
         eff = None if effort is None else _checked_effort(effort, "effort")
         generation = self._claim_gripper()
+        if generation is None:
+            return False
         sent = time.monotonic()
         with self._lock:  # any later command takes a later generation, which refuses this one
             # Read before _send_gripper makes the hand unknown.
@@ -988,7 +990,6 @@ class PiperLowLevel:
             empties = target == self._gripper_open_mm or (known_empty and target >= self._gripper_sent_mm)
         if not self._send_gripper(target, generation, eff):
             return False
-        self._gripper_state = target <= 0.0
         settled = self._settle_gripper(target, generation, since=sent)
         if settled and empties:
             self._establish_holding(generation, False)
@@ -1016,24 +1017,18 @@ class PiperLowLevel:
         """
         return self._holding
 
-    def watch_cancel(self, cancelled: Callable[[], bool] | None) -> None:
-        """End gripper commands while ``cancelled()`` is true: a cancelled run's token; None stops watching.
-
-        A close or an open that begins once it is true sends nothing and ends at once as if another
-        command took over; one running ends at its next poll.
-        """
-        self._run_cancelled = cancelled
-
-    def _claim_gripper(self) -> int:
-        """Take the next gripper command generation, superseding any running gripper loop."""
+    def _claim_gripper(self) -> int | None:
+        """Start a new gripper command unless its run was cancelled or teardown has begun."""
         with self._lock:
+            if self._superseded(self._gripper_generation):
+                return None
             self._gripper_generation += 1
             return self._gripper_generation
 
     def _superseded(self, generation: int) -> bool:
         """Whether another gripper command took over from ``generation``, or the run it serves was cancelled."""
-        cancelled = self._run_cancelled
-        return generation != self._gripper_generation or (cancelled is not None and cancelled())
+        token = current_cancel_token()
+        return self._closing or generation != self._gripper_generation or (token is not None and token.is_set())
 
     def _establish_holding(self, generation: int, holding: bool | None) -> None:
         """Record what ``generation``'s command found the hand holding, unless another one took over."""
@@ -1053,7 +1048,7 @@ class PiperLowLevel:
         frame, idle = self._poll_gripper_frame()
         if idle:
             deadline = time.monotonic() + _GRIPPER_FEEDBACK_MAX_AGE_S
-            while not self._fresh(frame) and time.monotonic() < deadline:
+            while not self._closing and not self._fresh(frame) and time.monotonic() < deadline:
                 time.sleep(_GRIPPER_POLL_S)
                 frame, _ = self._poll_gripper_frame()
         return frame if self._fresh(frame) else None
@@ -1079,10 +1074,12 @@ class PiperLowLevel:
         thread updates in place, so the fields read here may mix two consecutive frames: at most
         one frame behind.
         """
-        read = getattr(self._arm, "GetArmGripperMsgs", None)
-        if not callable(read):
-            return None, False
         with self._feedback_lock:
+            if self._closing:
+                return None, False
+            read = getattr(self._arm, "GetArmGripperMsgs", None)
+            if not callable(read):
+                return None, False
             started = time.monotonic()
             try:
                 msg = read()
@@ -1122,6 +1119,8 @@ class PiperLowLevel:
         gripper command, :meth:`close` or a cancelled run ended the close.
         """
         generation = self._claim_gripper()
+        if generation is None:
+            return None
         start = self._gripper_sent_mm
         began = time.monotonic()
         deadline = began + start / self._gripper_close_speed + self._gripper_settle_s
@@ -1161,7 +1160,6 @@ class PiperLowLevel:
             if not self._send_gripper(command, generation, log=command <= 0.0):
                 return None
             if command <= 0.0:
-                self._gripper_state = True
                 return now
             time.sleep(_GRIPPER_POLL_S)
 
@@ -1195,6 +1193,7 @@ class PiperLowLevel:
             self._holding = None  # unknown until this command reports, also when it raises
             self._arm.GripperCtrl(width_int, eff, _GRIPPER_ENABLE, 0)
             self._gripper_sent_mm = width_int / _FACTOR
+            self._gripper_state = width_mm <= 0.0
         return True
 
     def _settle_gripper(self, target_mm: float, generation: int, *, since: float) -> bool | None:
@@ -1208,6 +1207,8 @@ class PiperLowLevel:
         deadline = since + self._gripper_settle_s
         while not self._superseded(generation):
             frame = self._frame_since(since)
+            if self._superseded(generation):
+                return False
             if frame is not None and abs(frame.width_mm - target_mm) <= _GRIPPER_AT_TARGET_MM:
                 return True
             if time.monotonic() >= deadline:
@@ -1218,41 +1219,44 @@ class PiperLowLevel:
     # ============================================================== teardown
     def close(self) -> None:
         """End a running gripper loop, stop camera and disconnect CAN, retaining failed resources for retry."""
-        if self._closed:
-            return
-        self._claim_gripper()  # a close or settle another thread is running sends nothing more
-        errors: list[BaseException] = []
-        if self._camera is not None:
-            try:
-                self._camera.stop()
-            except BaseException as exc:
-                errors.append(exc)
-            else:
-                self._camera = None
-        # Leave the arm ENERGIZED and holding its pose: do NOT DisableArm
-        # (that makes it go limp and drop whatever it is holding) and do NOT
-        # force standby. Just drop the CAN connection — the firmware keeps the
-        # last enabled state, so the arm holds position until power-cycled or
-        # explicitly disabled.
-        if self._can_may_be_open and self._arm is not None:
-            try:
-                self._arm.DisconnectPort()
-            except BaseException as exc:
-                errors.append(exc)
-            else:
-                self._can_may_be_open = False
+        with self._lock:
+            if self._closed:
+                return
+            self._closing = True
+            self._holding = None
+            errors: list[BaseException] = []
+            if self._camera is not None:
+                try:
+                    self._camera.stop()
+                except BaseException as exc:
+                    errors.append(exc)
+                else:
+                    self._camera = None
+            # Leave the arm ENERGIZED and holding its pose: do NOT DisableArm
+            # (that makes it go limp and drop whatever it is holding) and do NOT
+            # force standby. Just drop the CAN connection — the firmware keeps the
+            # last enabled state, so the arm holds position until power-cycled or
+            # explicitly disabled.
+            with self._feedback_lock:
+                if self._can_may_be_open and self._arm is not None:
+                    try:
+                        self._arm.DisconnectPort()
+                    except BaseException as exc:
+                        errors.append(exc)
+                    else:
+                        self._can_may_be_open = False
 
-        hardware_closed = self._camera is None and not self._can_may_be_open
-        if hardware_closed:
-            self._arm = None
-            logger.info("[Piper] Closed.")
-            try:
-                _release_cmd_log_handler(self)
-            except BaseException as exc:
-                errors.append(exc)
-        self._closed = hardware_closed and self not in _CMD_LOG_OWNERS
-        if errors:
-            raise HardwareCleanupError("PiperLowLevel.close", cleanup_errors=errors) from errors[0]
+            hardware_closed = self._camera is None and not self._can_may_be_open
+            if hardware_closed:
+                self._arm = None
+                logger.info("[Piper] Closed.")
+                try:
+                    _release_cmd_log_handler(self)
+                except BaseException as exc:
+                    errors.append(exc)
+            self._closed = hardware_closed and self not in _CMD_LOG_OWNERS
+            if errors:
+                raise HardwareCleanupError("PiperLowLevel.close", cleanup_errors=errors) from errors[0]
 
     # ============================================================== private helpers
     def _read_pose(self) -> PiperPose | None:

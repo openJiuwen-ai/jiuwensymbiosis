@@ -11,11 +11,9 @@ other motion/end-effector operations use the inherited Env verbs.
 
 from __future__ import annotations
 
-import importlib.util
 import logging
 import math
 import os
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -46,14 +44,12 @@ def _reach_urdf(urdf_path: str | None) -> str | None:
         return None
     if not os.path.isfile(urdf_path):
         raise ValueError(f"PiperConfig.urdf_path: no file at {urdf_path!r}")
-    if not _pinocchio_installed():
-        logger.warning('[Piper] urdf_path is set but pinocchio is not (pip install -e ".[reach]"): no reach judge')
+    from jiuwensymbiosis.kinematics.ik_pinocchio import pin_available
+
+    if not pin_available():
+        logger.warning('[Piper] pinocchio is unavailable (pip install -e ".[reach]"): no reach judge')
         return None
     return urdf_path
-
-
-def _pinocchio_installed() -> bool:
-    return importlib.util.find_spec("pinocchio") is not None
 
 
 class PiperEnv(BaseRobotEnv):
@@ -83,8 +79,6 @@ class PiperEnv(BaseRobotEnv):
         self.cfg = cfg
         self._inner: CartesianDriver | None = None  # PiperLowLevel
         self._connected = False
-        # A cancelled run's token the driver watches (watch_cancel), kept for the next connect.
-        self._run_cancelled: Callable[[], bool] | None = None
         # The Env half of the derived planning.reachability: the model the judge reads.
         self.urdf_path = _reach_urdf(cfg.urdf_path)
         self.arm_chains = {"arm": (_URDF_BASE_LINK, _URDF_FLANGE_LINK)}
@@ -274,20 +268,11 @@ class PiperEnv(BaseRobotEnv):
         command = getattr(self._inner, "gripper_command_mm", None)
         return None if command is None else float(command)
 
-    def gripper_holding(self) -> bool | None:
-        """Whether the gripper holds something (``PiperLowLevel.gripper_holding``); None when unknown or untracked."""
+    @property
+    def holding_payload(self) -> bool | None:
+        """Measured grasp state (held, empty, or unknown) from the last gripper command."""
         holding = getattr(self._inner, "gripper_holding", None)
-        return None if holding is None else bool(holding)
-
-    def watch_cancel(self, cancelled: Callable[[], bool] | None) -> None:
-        """Have the driver end gripper commands while ``cancelled()`` is true (``PiperLowLevel.watch_cancel``).
-
-        Kept across ``connect``, which hands it to the new driver; None stops watching.
-        """
-        self._run_cancelled = cancelled
-        watch = getattr(self._inner, "watch_cancel", None)
-        if callable(watch):
-            watch(cancelled)
+        return holding if isinstance(holding, bool) else None
 
     # ----------------------------------------------------------- target checks
     def workspace_refusal_any_yaw(
@@ -356,7 +341,6 @@ class PiperEnv(BaseRobotEnv):
             kwargs["camera_serial"] = self.cfg.camera_serial
 
         self._inner = PiperLowLevel(**kwargs)
-        self.watch_cancel(self._run_cancelled)
         self._connected = True
         logger.info("PiperEnv connected (can_port=%s)", self.cfg.can_port)
 
@@ -422,7 +406,8 @@ class PiperEnv(BaseRobotEnv):
             extra={
                 "flange_pose": flange_pose,
                 "z_min_safe": self.z_min_safe,
-                # GripperDriver sibling protocol; grasp.parallel-capability-gated
+                "holding_payload": self.holding_payload,
+                # The legacy gripper_state records the commanded open/closed state.
                 "gripper_state": (
                     self._inner.gripper_state  # type: ignore[attr-defined]
                     if "grasp.parallel" in self.capabilities

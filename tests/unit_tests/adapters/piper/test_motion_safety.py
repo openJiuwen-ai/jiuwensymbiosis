@@ -330,6 +330,30 @@ def test_a_tilted_rounded_fingertip_keeps_its_lowest_point_above_the_floor(piper
     assert robot.api.get_pose()["z"] == pytest.approx(50)
 
 
+@pytest.mark.parametrize("mode", ["blocking", "servo"])
+@pytest.mark.parametrize(
+    "pitch, yaw, flat_floor, floor",
+    [
+        (0.0, 0.0, 15, 32.0),  # the +x edge of the horizontal disc rises 2 mm along the plane
+        (30.0, 0.0, 15, 30.0 + 20.0 * (0.1 * cos(radians(30.0)) + 0.5)),
+        (30.0, 180.0, 15, 30.0 + 20.0 * (0.5 - 0.1 * cos(radians(30.0)))),
+        (30.0, 0.0, 35, 45.0),  # the horizontal floor sets the greater required height
+    ],
+)
+def test_rounded_fingertip_clears_a_sloped_floor_at_its_edges(piper_factory, mode, pitch, yaw, flat_floor, floor):
+    robot = piper_factory(
+        tool_offset_mm=0, z_min_safe_mm=flat_floor, tool_tip_radius_mm=20, tip_floor_plane=[0.1, 0.0, 10]
+    )
+
+    with pytest.raises(SafetyViolationError, match="below TIP floor"):
+        _send_flange(robot, (200, 20, floor - 0.1, 0, pitch, yaw), mode)
+    assert robot.arm.commands == []
+
+    _send_flange(robot, (200, 20, floor, 0, pitch, yaw), mode)
+    encoded_z = robot.arm.commands[-1][2] / 1000.0
+    assert floor <= encoded_z < floor + 0.001
+
+
 def test_a_flange_at_its_floor_reference_clears_the_floor_at_every_tilt(piper_factory):
     robot = piper_factory(tool_offset_mm=95, z_min_safe_mm=50, tool_tip_radius_mm=20)
     reference = robot.env.low_level.flange_z_min_safe
@@ -361,7 +385,7 @@ def test_floor_rejection_states_the_flange_height_once(piper_factory):
     assert str(exc.value).count("FLANGE z=") == 1
 
 
-@pytest.mark.parametrize("radius, floor", [(0.0, 30.0), (20.0, 40.0)])
+@pytest.mark.parametrize("radius, floor", [(0.0, 30.0), (20.0, 30.0 + 20.0 * (0.5 - 0.1 * cos(radians(30.0))))])
 def test_grasp_height_clamped_to_local_tip_floor(piper_factory, monkeypatch, radius, floor):
     robot = piper_factory(calibration="anchorless", tool_offset_mm=95, tool_tip_radius_mm=radius, **_SLOPED_FLOOR)
     _detect_top_at(robot.api, monkeypatch, [200.0, 20.0, 45.0])

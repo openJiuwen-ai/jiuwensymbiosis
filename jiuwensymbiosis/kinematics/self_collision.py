@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import math
 from pathlib import Path
+from threading import Lock
 
 import numpy as np
 
@@ -23,7 +24,7 @@ try:
 except ImportError:  # pragma: no cover
     pin = None
 
-# (urdf_path, package_dir) -> (model, data, geom_model, geom_data, excluded_set) or None
+# (urdf_path, package_dir) -> (model, data, geom_model, geom_data, excluded_set, lock) or None
 _GEOM: dict[tuple[str, str], tuple | None] = {}
 
 
@@ -60,9 +61,13 @@ def _geom(urdf_path: str, package_dir: str | None):
                     adjacent.add(k)
             pin.computeCollisions(model, data, gm, gd, pin.neutral(model), False)
             excluded = adjacent | {k for k, r in enumerate(gd.collisionResults) if r.isCollision()}
-            result = (model, data, gm, gd, excluded)
-            logger.info("self-collision model: %d pairs, %d excluded (%d adjacent + neutral)",
-                        len(gm.collisionPairs), len(excluded), len(adjacent))
+            result = (model, data, gm, gd, excluded, Lock())
+            logger.info(
+                "self-collision model: %d pairs, %d excluded (%d adjacent + neutral)",
+                len(gm.collisionPairs),
+                len(excluded),
+                len(adjacent),
+            )
         except Exception as exc:  # noqa: BLE001  # missing meshes / build failure -> degrade, never crash
             logger.warning("self-collision geometry UNAVAILABLE (%s); collision checks DISABLED", exc)
     else:
@@ -126,7 +131,8 @@ def in_self_collision(urdf_path: str, package_dir: str | None, q_full) -> bool:
     g = _geom(urdf_path, package_dir)
     if g is None:
         return False
-    model, data, gm, gd, excluded = g
-    pin.computeCollisions(model, data, gm, gd, np.asarray(q_full, dtype=float), False)
-    hits = {k for k, r in enumerate(gd.collisionResults) if r.isCollision()}
+    model, data, gm, gd, excluded, lock = g
+    with lock:
+        pin.computeCollisions(model, data, gm, gd, np.asarray(q_full, dtype=float), False)
+        hits = {k for k, r in enumerate(gd.collisionResults) if r.isCollision()}
     return bool(hits - excluded)

@@ -17,7 +17,6 @@ pose.
 from __future__ import annotations
 
 import math
-import threading
 
 import numpy as np
 
@@ -35,8 +34,6 @@ _RESTARTS = 8
 # Converged: within these of the target (m, rad), far below what a command resolves.
 _POS_TOL_M = 1e-4
 _ROT_TOL = 1e-3
-# The shared solver keeps one pinocchio scratch space per URDF, so judgements take turns.
-_SOLVE_LOCK = threading.Lock()
 
 
 class PiperArmModel:
@@ -50,7 +47,7 @@ class PiperArmModel:
         self, urdf_path: str, base_link: str, flange_link: str, *, limit_margin_deg: float = LIMIT_MARGIN_DEG
     ) -> None:
         if not ik_pinocchio.pin_available():
-            raise RuntimeError("pinocchio is not installed")
+            raise RuntimeError("pinocchio is unavailable")
         chain = parse_chain(urdf_path, base_link, flange_link)
         joints = chain.movable_names()
         limits = chain.limits()
@@ -89,16 +86,15 @@ class PiperArmModel:
                 return None
         live = [float(q) for q in seed]
         turned = [math.atan2(position[1], position[0]), *live[1:]]
-        with _SOLVE_LOCK:
-            for start in (live, turned):
-                # The solver keeps a seed that already fits as it is, so seeds start inside the limits.
-                inside = {
-                    name: min(max(q, self._limits[name][0]), self._limits[name][1])
-                    for name, q in zip(self._joints, start, strict=True)
-                }
-                if self._solve(target, position, inside, restarts=0):
-                    return True
-            return True if self._solve(target, position, None, restarts=_RESTARTS - 1) else None
+        for start in (live, turned):
+            # The solver keeps a seed that already fits as it is, so seeds start inside the limits.
+            inside = {
+                name: min(max(q, self._limits[name][0]), self._limits[name][1])
+                for name, q in zip(self._joints, start, strict=True)
+            }
+            if self._solve(target, position, inside, restarts=0):
+                return True
+        return True if self._solve(target, position, None, restarts=_RESTARTS - 1) else None
 
     def _solve(self, target: np.ndarray, position: np.ndarray, q_init: dict | None, *, restarts: int) -> bool:
         # The rotation as two of its axes: the tool x axis onto target x, the tool z axis onto target z.
