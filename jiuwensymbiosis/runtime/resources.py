@@ -18,7 +18,18 @@ from typing import IO
 
 from jiuwensymbiosis.agent.lifecycle import CleanupReport
 
-__all__ = ["ResourceManager", "ResourceLease", "ResourceBusyError", "ResourceBlockedError"]
+__all__ = [
+    "TASK_OPERATION",
+    "ResourceManager",
+    "ResourceLease",
+    "ResourceBusyError",
+    "ResourceBlockedError",
+    "ProcessSlotBusyError",
+    "ProcessSlotBlockedError",
+]
+
+# The operation a Runtime single task's lease records (``Runtime.submit_task``); a maintenance lease names its own.
+TASK_OPERATION = "task"
 
 _PROCESS_LOCK = threading.RLock()
 _PROCESS_OWNER: str | None = None
@@ -32,6 +43,14 @@ class ResourceBusyError(RuntimeError):
 
 class ResourceBlockedError(ResourceBusyError):
     """Previous cleanup has not been confirmed."""
+
+
+class ProcessSlotBusyError(ResourceBusyError):
+    """Another operation of this process holds its one hardware slot, whichever devices either one names."""
+
+
+class ProcessSlotBlockedError(ProcessSlotBusyError, ResourceBlockedError):
+    """An earlier operation of this process has not confirmed its hardware cleanup."""
 
 
 @dataclass
@@ -90,7 +109,7 @@ class ResourceManager:
         finally:
             temp.unlink(missing_ok=True)
 
-    def acquire(self, resources: tuple[str, ...], *, operation: str = "task") -> ResourceLease:
+    def acquire(self, resources: tuple[str, ...], *, operation: str = TASK_OPERATION) -> ResourceLease:
         """Reserve every resource or roll back, without starting any hardware."""
         global _PROCESS_OWNER, _PROCESS_PID, _PROCESS_BLOCKED
         if not resources or any(not isinstance(key, str) or not key.strip() for key in resources):
@@ -101,8 +120,8 @@ class ResourceManager:
                 _PROCESS_PID, _PROCESS_OWNER, _PROCESS_BLOCKED = os.getpid(), None, False
             if _PROCESS_OWNER is not None:
                 if _PROCESS_BLOCKED:
-                    raise ResourceBlockedError("当前进程的硬件清理尚未确认")
-                raise ResourceBusyError("当前进程已有任务或维护操作占用硬件")
+                    raise ProcessSlotBlockedError("当前进程的硬件清理尚未确认")
+                raise ProcessSlotBusyError("当前进程已有任务或维护操作占用硬件")
             lease = ResourceLease(uuid.uuid4().hex, keys, operation, os.getpid(), uuid.uuid4().hex)
             written: list[str] = []
             try:
@@ -213,6 +232,17 @@ class ResourceManager:
                 _PROCESS_OWNER = None
                 _PROCESS_BLOCKED = False
             return True
+
+    def held_operation_ids(self) -> frozenset[str]:
+        """Operation ids of the leases this manager holds in this process, blocked ones included.
+
+        A lease counts from ``acquire`` until ``finish`` confirms its release. A durable record whose
+        ``operation_id`` is not among these is no lease of this manager, whatever ``pid`` it names (a pid
+        can be reused, and every program in a container may run as PID 1): it may be another process's, an
+        earlier one's, or another manager's of this process sharing the directory.
+        """
+        with _PROCESS_LOCK:
+            return frozenset(self._leases)
 
     def records(self) -> list[dict]:
         """Inspect durable resource records without opening device connections."""

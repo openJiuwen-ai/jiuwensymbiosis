@@ -277,7 +277,7 @@ Rails 由配置和适用能力决定是否启用，各自在不同事件上工�
 |---|---|---|
 | `SafetyRail` | `before_tool_call`，并在 `after_tool_call` / `on_tool_exception` 清理未消费的解析目标 | 检查受监控动作的参数及已声明安全边界 |
 | `RecoveryRail` | `on_tool_exception`、`after_tool_call` | 对受监控的运动或抓取异常/失败尝试恢复 |
-| `StepReachRail` | `before_tool_call` | 仅工作台「对话」页挂载：限制单次 `goto_xyzr` / `goto_pose` / `move_direction` 的末端位移（`gui.chat_max_step_mm`，默认 350 mm），读不到当前位姿时不判断；关节运动不在其内 |
+| `StepReachRail` | `before_invoke` / `before_tool_call` | 仅工作台「对话」页挂载：限制单次 `goto_xyzr` / `goto_pose` / `move_direction` 的末端位移（`gui.chat_max_step_mm`，默认 350 mm），读不到当前位姿时不判断；关节运动没有距离上限。拒绝一次后，同一轮（agent 的一次 invoke，对话里即一句话）中之后让机器人或其所持物体运动的动作一律拒绝，`before_invoke` 时复位 |
 | `VisualFeedbackRail` | `after_tool_call`、`before_model_call` | 暂存动作后图像，在后续模型调用前注入 |
 | `DiagnosisRail` | 异常或工具结果事件、`before_model_call` | 收集失败证据，在后续模型调用前注入诊断 |
 | `TraceRail` | 调用与任务生命周期事件 | 记录轨迹、日志和可选图像 |

@@ -11,7 +11,7 @@ from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled
 from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
 from jiuwensymbiosis.errors import error_code
 from jiuwensymbiosis.runtime.log_capture import LogCapture, Sanitizer
-from jiuwensymbiosis.runtime.session_cleanup import settle_deferred, settle_session
+from jiuwensymbiosis.runtime.session_cleanup import redacted_report, settle_deferred, settle_session
 from jiuwensymbiosis.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -146,7 +146,7 @@ def run_job(request: JobRequest) -> None:
         session = binding.build_session()
         session.cancel_token = token
         config.prepare_session(session)
-        config.extra_rails = [TaskEventRail(emitter, session, should_stop=token.is_set)]
+        config.extra_rails = [TaskEventRail(emitter, session, should_stop=token.is_set, redact=sanitize)]
         runtime.store.update(job_id, {"phase": "connecting"}, event_kind="connecting", event_data={})
         session.connect()
         token.raise_if_set()
@@ -222,22 +222,24 @@ def run_job(request: JobRequest) -> None:
                 job_id,
                 {"phase": phase if report.released else "blocked", "result": sanitize(outcome)},
                 event_kind="run_finished" if report.released else "blocked",
-                event_data=sanitize(outcome)
-                if report.released
-                else {
-                    "cleanup": {
-                        "pending_work": report.pending_work,
-                        "errors": report.errors,
-                        "connected": report.connected,
-                        "released": False,
+                event_data=sanitize(
+                    outcome
+                    if report.released
+                    else {
+                        "cleanup": {
+                            "pending_work": report.pending_work,
+                            "errors": report.errors,
+                            "connected": report.connected,
+                            "released": False,
+                        }
                     }
-                },
+                ),
             )
             # Final facts and log capture belong to this operation. Finish them
             # before another task can acquire the process slot.
             if report.released:
                 detach_log()
-            released = runtime.record_cleanup(job_id, lease, report)
+            released = runtime.record_cleanup(job_id, lease, report, sanitize=sanitize)
             if not released and report.pending_work:
                 report = settle_deferred(session, token, errors=unrecoverable_cleanup)
                 if report.released:
@@ -245,7 +247,7 @@ def run_job(request: JobRequest) -> None:
                         job_id, {"phase": phase}, event_kind="run_finished", event_data=sanitize(outcome)
                     )
                     detach_log()
-                runtime.record_cleanup(job_id, lease, report)
+                runtime.record_cleanup(job_id, lease, report, sanitize=sanitize)
         except Exception as exc:
             runtime.storage_failed(exc)
             # A persistence failure must not skip resource cleanup. Preserve
@@ -267,7 +269,7 @@ def run_job(request: JobRequest) -> None:
             try:
                 if report.released:
                     detach_log()
-                runtime.resources.finish(lease, report)
+                runtime.resources.finish(lease, redacted_report(report, sanitize))
             except Exception:
                 logger.exception("Resource cleanup could not be recorded")
         finally:

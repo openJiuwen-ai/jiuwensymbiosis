@@ -1,10 +1,17 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Core selection is process-wide. Only the extension types in __all__ are public."""
+"""Core selection is process-wide. Only the extension types and host helpers in __all__ are public.
+
+The host helpers cover what a host reads beyond the hook API: whether a hook asked the agent to finish
+(:func:`force_finish_requested`), writing into the invocation's stream (:func:`write_stream_chunk`), and whether
+an agent runs the tool calls of one model reply one at a time (:func:`tool_calls_run_one_at_a_time`). They serve
+trusted in-process hosts such as the workbench conversation and are not plugin API (see the GUI plugin guide).
+"""
 
 # ruff: noqa: F401 - Internal Core bindings are intentionally excluded from __all__.
 import os
+from typing import Any
 
 from jiuwensymbiosis.agent.harness.types import ToolOutput
 from jiuwensymbiosis.utils.proxy import clear_proxy_env
@@ -29,6 +36,7 @@ if CORE_BACKEND == "python":
     from openjiuwen.core.runner.callback.errors import AbortError
     from openjiuwen.core.session.agent import Session, create_agent_session
     from openjiuwen.core.session.checkpointer import CheckpointerFactory
+    from openjiuwen.core.session.stream import OutputSchema
     from openjiuwen.core.single_agent.ability_manager import AbilityManager
     from openjiuwen.core.single_agent.agent_callback_manager import AgentCallbackManager
     from openjiuwen.core.single_agent.agents.react_agent import ReActAgent, ReActAgentConfig
@@ -79,4 +87,47 @@ __all__ = [
     "Model",
     "ModelClientConfig",
     "ModelRequestConfig",
+    "force_finish_requested",
+    "tool_calls_run_one_at_a_time",
+    "write_stream_chunk",
 ]
+
+
+def force_finish_requested(ctx: AgentCallbackContext) -> bool:
+    """Whether a rail hook asked the agent to finish (``request_force_finish``) instead of running on.
+
+    openjiuwen reads the same request once the ``before`` hooks of a guarded call have run, and then skips
+    the call (a tool call does not execute) and ends the invocation with the requested result.
+    """
+    return bool(ctx.has_force_finish_request)
+
+
+async def write_stream_chunk(ctx: AgentCallbackContext, kind: str, payload: dict[str, Any]) -> bool:
+    """Write one chunk of type ``kind`` into the invocation's session stream; ``False`` when it has none.
+
+    The agent's ``stream`` yields it to its reader in the order it was written among the model's own chunks. A
+    context without a session, or with a session that has no ``write_stream``, has no stream.
+    """
+    write = getattr(ctx.session, "write_stream", None)
+    if not callable(write):
+        return False
+    await write(OutputSchema(type=kind, index=0, payload=payload))
+    return True
+
+
+def tool_calls_run_one_at_a_time(agent: Any) -> bool:
+    """Whether ``agent`` runs the tool calls of one model reply one after another, each through its ``after`` hooks.
+
+    Then the next call's ``before`` hooks start only once the previous call has finished, so a hook may yield the
+    event loop without letting the next call pass its checks early. Run concurrently, any suspension between a
+    call's ``before`` hooks and its tool lets the next call pass its checks first.
+
+    ``agent`` is what ``build_robot_agent`` builds (its Core agent is ``agent.react_agent``) or a Core
+    ``ReActAgent``. The answer is read from the setting the agent's execution reads, the Core agent's public
+    ``config.parallel_tool_calls``, so it holds for the agent as configured when asked: reconfiguring it later
+    changes how the calls run, and the answer with it. Anything else answers ``False``.
+    """
+    core = agent if isinstance(agent, ReActAgent) else getattr(agent, "react_agent", None)
+    if not isinstance(core, ReActAgent):
+        return False
+    return core.config.parallel_tool_calls is False

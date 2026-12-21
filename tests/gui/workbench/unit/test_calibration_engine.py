@@ -280,11 +280,15 @@ class _MaintenanceAdmission:
         self.snapshots: list[tuple[dict, str, object]] = []
         self.reports: list[CleanupReport] = []
 
-    def acquire(self, snapshot, operation, *, stop=None):
-        self.snapshots.append((snapshot, operation, stop))
+    def prepare(self, snapshot):
+        self.snapshot = snapshot
+        return object()
+
+    def admit(self, _binding, operation, *, stop=None):
+        self.snapshots.append((self.snapshot, operation, stop))
         if self.error is not None:
             raise self.error
-        return object(), object()
+        return object()
 
     def finish(self, _lease, report: CleanupReport) -> bool:
         self.reports.append(report)

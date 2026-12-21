@@ -247,3 +247,14 @@ def test_applied_model_reaches_frozen_binding_and_is_redacted(tmp_path):
     assert "model" not in config
     assert "secret" not in source.read_text()
     assert "secret" not in engine._config.to_yaml()
+
+
+def test_a_return_is_refused_before_it_takes_the_hardware_when_its_run_cannot_give_it(running_engine, tmp_path):
+    """The layout asks before the conversation yields; the start refuses the same way, with the same words."""
+    never_ran = RunEngine(registry.get_task("pick_box"), {}, workspace=str(tmp_path), body_key="piper")
+    assert "没有开始" in never_ran.return_refusal([0.0] * 6)
+
+    refusal = running_engine.return_refusal([9.9] * 6)  # not the pose the run started from
+    assert "对不上" in refusal
+    with pytest.raises(ValueError, match=refusal):
+        running_engine.start_return_to([9.9] * 6)

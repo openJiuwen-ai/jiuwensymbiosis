@@ -177,6 +177,132 @@ def test_cleanup_failure_is_not_successfully_released(runtime, monkeypatch):
     runtime.resources.finish(lease, CleanupReport())
 
 
+def test_a_still_connected_session_keeps_a_job_s_lease_after_its_report_is_redacted(runtime, monkeypatch):
+    """Redacting a report changes its texts only: one that says nothing but "still connected" still blocks."""
+    runtime, binding = runtime
+    binding.session.cleanup_report.side_effect = None
+    binding.session.cleanup_report.return_value = CleanupReport(connected=True)
+    monkeypatch.setattr(worker, "run_robot_task", lambda *a, **kw: {"output": "done"})
+    job = runtime.submit_task(binding.binding_id, "req", "hello")
+    lease = runtime._operations[job["job_id"]][2]
+    try:
+        final = wait_job(runtime, job)
+        assert final["phase"] == "blocked" and not final["cleanup"]["released"] and not lease.released
+        assert [record["state"] for record in runtime.resources.records()] == ["blocked"]
+    finally:
+        runtime.resources.finish(lease, CleanupReport())
+
+
+def test_an_unconfirmed_cleanup_quoting_a_credential_is_recorded_redacted(runtime, monkeypatch):
+    """The blocked and cleanup facts carry the cleanup errors, which may quote the configuration."""
+    import json
+
+    runtime, binding = runtime
+    binding.session.cleanup_report.side_effect = None
+    binding.session.cleanup_report.return_value = CleanupReport(
+        errors=("driver close failed at https://user:sensitive-key@arm.local",), connected=True
+    )
+    monkeypatch.setattr(worker, "run_robot_task", lambda *a, **kw: {"output": "done"})
+    job = runtime.submit_task(binding.binding_id, "req", "hello")
+    try:
+        final = wait_job(runtime, job)
+        events = runtime.read_events(job["job_id"], limit=500)["events"]
+    finally:
+        runtime.resources.finish(runtime._operations[job["job_id"]][2], CleanupReport())
+
+    recorded = [event for event in events if event["kind"] in ("blocked", "cleanup")]
+    shown = json.dumps([final["cleanup"], recorded], ensure_ascii=False)
+    assert final["phase"] == "blocked" and len(recorded) == 2
+    assert "driver close failed" in shown and "[redacted]" in shown and "sensitive-key" not in shown
+
+
+def _what_the_operator_reads_of_the_resources(runtime, monkeypatch, capsys) -> str:
+    """The durable resource records as the Runtime, its state snapshot and the ``resources`` command show them."""
+    import json
+
+    from jiuwensymbiosis.runtime.__main__ import main
+
+    monkeypatch.setenv("JIUWENSYMBIOSIS_RUNTIME_DIR", str(runtime.resources.directory))
+    capsys.readouterr()
+    assert main(["resources"]) == 0
+    listed = capsys.readouterr().out
+    records, operations = runtime.resources.records(), runtime.get_runtime_state()["operations"]
+    assert any(record.get("state") == "blocked" for record in records)
+    return json.dumps([records, operations], ensure_ascii=False) + listed
+
+
+def test_a_task_s_unconfirmed_cleanup_quoting_a_credential_leaves_none_in_the_resource_records(
+    runtime, monkeypatch, capsys
+):
+    """A blocked record outlives the job; every Runtime sharing the directory and the operator read it."""
+    runtime, binding = runtime
+    binding.session.cleanup_report.side_effect = None
+    binding.session.cleanup_report.return_value = CleanupReport(
+        errors=("driver close failed at https://user:sensitive-key@arm.local",), connected=True
+    )
+    monkeypatch.setattr(worker, "run_robot_task", lambda *a, **kw: {"output": "done"})
+    job = runtime.submit_task(binding.binding_id, "req", "hello")
+    try:
+        assert wait_job(runtime, job)["phase"] == "blocked"
+        shown = _what_the_operator_reads_of_the_resources(runtime, monkeypatch, capsys)
+    finally:
+        runtime.resources.finish(runtime._operations[job["job_id"]][2], CleanupReport())
+
+    assert "driver close failed" in shown and "sensitive-key" not in shown
+
+
+def test_a_cleanup_recorded_after_the_job_store_failed_leaves_no_credential_in_the_resource_records(
+    runtime, monkeypatch, capsys
+):
+    """When the job's final facts cannot be stored, the worker still records the cleanup, redacted the same way."""
+    runtime, binding = runtime
+    binding.session.cleanup_report.side_effect = None
+    binding.session.cleanup_report.return_value = CleanupReport(
+        errors=("driver close failed at https://user:sensitive-key@arm.local",), connected=True
+    )
+    store_update = runtime.store.update
+
+    def update(job_id, changes, **kwargs):
+        if kwargs.get("event_kind") in ("run_finished", "blocked"):
+            raise OSError("disk full")
+        return store_update(job_id, changes, **kwargs)
+
+    monkeypatch.setattr(runtime.store, "update", update)
+    monkeypatch.setattr(worker, "run_robot_task", lambda *a, **kw: {"output": "done"})
+    job = runtime.submit_task(binding.binding_id, "req", "hello")
+    lease = runtime._operations[job["job_id"]][2]
+    try:
+        runtime.wait_for_job(job["job_id"], 3)
+        shown = _what_the_operator_reads_of_the_resources(runtime, monkeypatch, capsys)
+    finally:
+        runtime.resources.finish(lease, CleanupReport())
+
+    assert "driver close failed" in shown and "sensitive-key" not in shown
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        CleanupReport(errors=("disconnect failed at https://user:sensitive-key@arm.local",), connected=True),
+        CleanupReport(pending_work=("disconnect failed at https://user:sensitive-key@arm.local",)),
+    ],
+    ids=["errors", "pending work"],
+)
+def test_a_maintenance_lease_s_unconfirmed_cleanup_quoting_a_credential_leaves_none_in_the_resource_records(
+    runtime, monkeypatch, capsys, report
+):
+    """A workbench tool (a conversation, a calibration stage) records its cleanup through the same Runtime."""
+    runtime, binding = runtime
+    lease = runtime.acquire_maintenance(binding, "chat_session")
+    try:
+        assert runtime.finish_maintenance(lease, report) is False
+        shown = _what_the_operator_reads_of_the_resources(runtime, monkeypatch, capsys)
+    finally:
+        runtime.finish_maintenance(lease, CleanupReport())
+
+    assert "disconnect failed" in shown and "sensitive-key" not in shown
+
+
 @pytest.mark.parametrize(
     "joint_driver,joints,expected", [(True, [1.0, 2.0], True), (False, [1.0], False), (True, None, False)]
 )
@@ -239,8 +365,8 @@ def test_next_job_cannot_enter_until_finalization_and_logs_are_detached(runtime,
             assert finish_finalization.wait(5)
         return original_update(job_id, changes, **kwargs)
 
-    def cleanup(job_id, lease, report):
-        result = original_cleanup(job_id, lease, report)
+    def cleanup(job_id, lease, report, **kwargs):
+        result = original_cleanup(job_id, lease, report, **kwargs)
         if held_job == [job_id]:
             lease_released.set()
             assert finish_old_worker.wait(5)
@@ -329,3 +455,38 @@ def test_synchronous_action_timeout_retains_lease(runtime, monkeypatch, tmp_path
     assert len(script.requests) == 1
     assert final["cleanup"]["released"] and session.cleanup_report().released
     assert counts(session) == (1, 0, 0)
+
+
+def test_a_job_s_events_show_no_configured_credential_however_short_or_wherever_cut(runtime, monkeypatch):
+    """A three-character password is replaced like a long token, and a step output cut to its bound keeps
+    none of a credential the cut runs through."""
+    import asyncio
+    import json
+
+    runtime, binding = runtime
+    short, long_secret = "Zq7", "do-not-show-this-credential"
+    config = {
+        "model": {"api_key": "EMPTY"},
+        "detector": {"password": short, "token": long_secret},
+        "agent": {"execution": {"mode": "stepagent"}},
+    }
+    monkeypatch.setattr(binding, "config_data", lambda: config)
+    padding = "y" * (16000 - len("{'log': '") - 5)  # the bound falls five characters into the credential
+
+    def run(_session, _query, agent_config, **_kwargs):
+        rail = agent_config.extra_rails[0]
+        inputs = SimpleNamespace(tool_name="get_pose", tool_args={}, tool_result={"log": padding + long_secret})
+        ctx = SimpleNamespace(inputs=inputs, extra={}, request_force_finish=lambda _result: None)
+        asyncio.run(rail.before_tool_call(ctx))
+        asyncio.run(rail.after_tool_call(ctx))
+        logging.getLogger("jiuwensymbiosis.job_credentials").warning("login with %s refused", short)
+        return {"result_type": "success", "output": f"done, key {short}"}
+
+    monkeypatch.setattr(worker, "run_robot_task", run)
+    job = runtime.submit_task(binding.binding_id, "request-credentials", f"use {short}")
+    final = wait_job(runtime, job)
+
+    events = runtime.read_events(job["job_id"], limit=500)["events"]
+    shown = json.dumps([final, events], ensure_ascii=False)
+    assert final["phase"] == "succeeded" and "[redacted]" in shown
+    assert short not in shown and long_secret[:5] not in shown

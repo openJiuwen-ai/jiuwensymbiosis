@@ -250,3 +250,138 @@ class TestHardwareRelease:
         view._engine, _ = _fake_engine(is_running=lambda: running[0], stop=stop)
 
         assert view.stop(wait=True) is True
+
+
+class TestHardwareHolder:
+    """Hardware control takes the arm through the same gate as a run, judged at the click."""
+
+    @pytest.fixture
+    def chat(self, view):
+        from jiuwensymbiosis_gui.workbench import registry
+        from tests.gui.workbench.host_chat import HostChat
+
+        state = view._state
+        state.current_body = registry.list_bodies()[0].key
+        state.current_task = registry.list_tasks()[0].key
+        chat = HostChat()
+        state.host._tools.append(chat)  # what AppHost.start_chat does
+        state.host._chat = chat
+        return chat
+
+    def test_the_connect_button_is_not_held_off_by_a_conversation(self, view, chat):
+        chat.stopping = True
+        view.refresh()
+        assert not view._blocker.visible and view._btn_connect.enabled
+
+    def test_an_idle_conversation_yields_when_connecting(self, view, chat, monkeypatch):
+        started: list[object] = []
+        monkeypatch.setattr(view._state.host, "start_tool", lambda tool, start=None: started.append(tool))
+
+        view._connect()
+
+        assert chat.shutdowns == [True] and len(started) == 1
+
+    def test_a_conversation_running_a_turn_keeps_the_arm(self, view, chat, monkeypatch):
+        from nicegui import ui
+
+        notes: list[str] = []
+        monkeypatch.setattr(ui, "notify", lambda message, **_kw: notes.append(str(message)))
+        started: list[object] = []
+        monkeypatch.setattr(view._state.host, "start_tool", lambda tool, start=None: started.append(tool))
+        chat.turn_active = True
+
+        view._connect()
+
+        assert chat.shutdowns == [] and started == []
+        assert len(notes) == 1 and "「对话」页正在执行一轮指令" in notes[0]
+
+    def test_a_connect_that_cannot_start_leaves_an_idle_conversation_alone(self, view, chat, monkeypatch):
+        """Its own conditions come first: with no task chosen nothing would start, so nothing yields."""
+        from nicegui import ui
+
+        notes: list[str] = []
+        monkeypatch.setattr(ui, "notify", lambda message, **_kw: notes.append(str(message)))
+        view._state.current_task = None
+
+        view._connect()
+
+        assert chat.shutdowns == [] and len(notes) == 1 and "选择" in notes[0]
+
+    def test_a_connect_whose_preparation_fails_leaves_an_idle_conversation_alone(self, view, chat, monkeypatch):
+        """Its admission is prepared before an idle conversation yields; a closing application refuses it."""
+        from nicegui import ui
+
+        notes: list[str] = []
+        monkeypatch.setattr(ui, "notify", lambda message, **_kw: notes.append(str(message)))
+        started: list[object] = []
+        monkeypatch.setattr(view._state.host, "start_tool", lambda tool, start=None: started.append(tool))
+
+        def closing(_workspace):
+            raise RuntimeError("application is closing")
+
+        monkeypatch.setattr(view._state.host, "runtime", closing)
+
+        view._connect()
+
+        assert chat.shutdowns == [] and chat.is_ready() and started == [] and view._engine is None
+        assert len(notes) == 1 and "application is closing" in notes[0]
+
+    def test_a_connect_whose_binding_cannot_be_frozen_leaves_an_idle_conversation_alone(self, view, chat, monkeypatch):
+        """The binding is frozen before the claim, touching no hardware: the reason is told, nothing yields."""
+        from nicegui import ui
+
+        from jiuwensymbiosis.runtime import bindings
+
+        notes: list[str] = []
+        monkeypatch.setattr(ui, "notify", lambda message, **_kw: notes.append(str(message)))
+        started: list[object] = []
+        monkeypatch.setattr(view._state.host, "start_tool", lambda tool, start=None: started.append(tool))
+
+        def unbindable(*_args, **_kwargs):
+            raise ValueError("adapter 配置无法解析")
+
+        monkeypatch.setattr(bindings, "prepare_binding", unbindable)
+
+        view._connect()
+
+        assert chat.shutdowns == [] and chat.is_ready() and started == [] and view._engine is None
+        assert len(notes) == 1 and "adapter 配置无法解析" in notes[0]
+
+    def test_a_finished_session_gives_the_connect_button_back(self, view, chat):
+        """The engine reports done before its thread lets go; the button must not wait for a page change."""
+        view._engine, _calls = _fake_engine()  # still running when ``done`` arrives
+        view._btn_connect.disable()
+
+        view._on_done({})
+
+        assert view._btn_connect.enabled
+
+    def test_another_program_holding_the_device_is_named_by_its_device(self, view, chat, other_program):
+        """Only this workbench's holders are gated; another program's device is refused by the admission."""
+        chat.end()  # nothing in this workbench holds the hardware
+
+        view._connect()
+        view._drain()
+
+        shown = view._blocker.text
+        assert other_program.held and other_program.held[0] in shown and "Error" not in shown
+        assert view._btn_connect.enabled
+
+    def test_this_workbench_holding_the_hardware_is_not_called_another_program(
+        self, view, chat, another_operation_here
+    ):
+        chat.end()
+
+        view._connect()
+        view._drain()
+
+        shown = view._blocker.text
+        assert "本程序的另一个操作" in shown and "命令行" not in shown
+
+    def test_a_body_that_cannot_release_torque_gives_the_connect_button_back(self, view, chat):
+        """Unsupported mode disconnects at once and sends neither ``done`` nor ``error``."""
+        view._btn_connect.disable()
+
+        view._on_mode({"mode": "unsupported"})
+
+        assert view._btn_connect.enabled

@@ -20,6 +20,7 @@ from jiuwensymbiosis.agent import RobotAgentConfig
 ```
 
 根包还重导出 Core 的 `AgentRail`、`Tool`、`ToolCard`、`LocalFunction` 和本仓定义的 `ToolOutput`。
+`jiuwensymbiosis.agent.abstractions` 另导出 `force_finish_requested`、`write_stream_chunk` 和 `tool_calls_run_one_at_a_time`，它们只供受信的进程内宿主（如工作台的对话）复用，不属于插件接口，见[接入一个 GUI 插件](../how-to/add-gui.md#通过共享-runtime-执行任务)。
 默认使用 Python Core，依赖 `openjiuwen==0.1.17` 的工具超时和按实例清理能力。可在导入前显式设置 `SYMBIOSIS_CORE_BACKEND=python`。Rust 绑定待联调，选择不可用的后端会报错。
 
 ## 单机器人调用与兼容性

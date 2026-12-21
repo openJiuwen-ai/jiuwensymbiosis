@@ -26,10 +26,12 @@ EXTENSIONS = {
     "rails": {"AgentRail", "AbortError", "UserMessage"},
     "runtime": {"AgentRail"},
     "simulators": {"LocalFunction", "ToolCard", "AgentRail", "AssistantMessage", "UserMessage"},
+    # The workbench conversation's rail reads the rail context and checks the agent it built.
+    "cli": {"force_finish_requested", "write_stream_chunk", "tool_calls_run_one_at_a_time"},
 }
 DEVICE = {"session", "cancel", "lifecycle"}
 PUBLIC = {
-    "cli": {"agent", "config", "session", "lifecycle", "trace_html"},
+    "cli": {"agent", "config", "session", "lifecycle", "trace_html", "abstractions"},
     "runtime": {"agent", "cancel", "lifecycle", "session", "observation", "abstractions"},
     "tools": {"abstractions"},
     "rails": {"abstractions", "trace", "observation"},

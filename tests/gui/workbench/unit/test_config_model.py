@@ -360,3 +360,34 @@ def test_validate_flags_a_chat_step_limit_the_chat_would_refuse(bad):
 
 def test_validate_accepts_a_sensible_chat_step_limit():
     assert ConfigModel.from_dict({"gui": {"chat_max_step_mm": 120}}).validate() == []
+
+
+def test_a_gui_block_that_is_not_a_mapping_is_not_read_as_unset():
+    """Falling back to the default would widen the cap the operator meant to set."""
+    from jiuwensymbiosis_gui.workbench.config_model import chat_step_limit
+
+    with pytest.raises(ValueError):
+        chat_step_limit({"gui": ["chat_max_step_mm", 50]})
+    assert any("gui" in w for w in ConfigModel.from_dict({"gui": "chat_max_step_mm: 50"}).validate())
+
+
+def test_the_form_reads_the_rail_s_step_cap_default_without_loading_a_rail():
+    """The form shows the default the rail applies, and importing the form loads no rail or openjiuwen."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    probe = (
+        "import sys\n"
+        "from jiuwensymbiosis_gui.workbench.config_model import FIELD_GROUPS, chat_step_limit\n"
+        "spec = next(s for s in FIELD_GROUPS if s.path == 'gui.chat_max_step_mm')\n"
+        "loaded = sorted(m for m in sys.modules if m.startswith(('openjiuwen', 'jiuwensymbiosis.rails')))\n"
+        "assert not loaded, loaded\n"
+        "from jiuwensymbiosis.rails.step_reach import StepReachRail\n"
+        "assert spec.default == chat_step_limit({}) == StepReachRail.__init__.__kwdefaults__['max_step_mm']\n"
+    )
+    root = str(Path(__file__).resolve().parents[4])
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in (root, os.environ.get("PYTHONPATH")) if p)}
+    result = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr

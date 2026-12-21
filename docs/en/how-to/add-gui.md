@@ -145,7 +145,10 @@ values. For example, Cruzr's `ros_domain_id` defaults to `ROS_DOMAIN_ID` at that
 
 `request_id` makes network retries idempotent; reusing an ID with different content is a conflict. Distinguish
 `ResourceBusyError` (a resource is in use) from `ResourceBlockedError` (cleanup from a previous operation has not
-been confirmed). A blocked state requires checking and confirming real cleanup; do not delete a lock record to
+been confirmed); catching these two is enough. Their subclasses `ProcessSlotBusyError` and `ProcessSlotBlockedError`
+narrow the holder down: another operation of this process holds its one hardware slot (or has not confirmed its
+cleanup), whichever Runtime it went through, rather than another program. `jiuwensymbiosis.runtime` exports all four
+for plugins to catch. A blocked state requires checking and confirming real cleanup; do not delete a lock record to
 force another operation. Cancellation is cooperative, and the application must wait for cleanup after requesting
 it.
 
@@ -159,6 +162,30 @@ latest 10,000 events per job; `gap=true` means earlier events have expired, so r
 Runtime also exposes `latest_frame()` and `read_artifact()` for opaque preview/trace references: at most 128 step
 frames are stored per job, and each artifact read is limited to 32 MiB. Read previews only as needed and bound any
 client-side cache.
+
+Text in events, logs and results is redacted, and so is the cleanup evidence that Runtime jobs and the workbench's
+maintenance leases keep in resource records (`get_runtime_state()`, `python -m jiuwensymbiosis.runtime resources`):
+a field named like a credential (`api_key`, `token`, ...) is hidden whole, and the values such fields hold in the
+configuration are replaced wherever they occur in text, however short, as are such a value without surrounding
+whitespace and either as Python's `repr()` escapes it (backslashes, control characters, quotes). The replacement is
+normally `[redacted]`; a marker never contains a configured credential, so when one would, the `Sanitizer` takes the
+next of `<redacted>` and `[REDACTED]`, or else a run of a character no credential contains (`Sanitizer.marker`).
+The text redacted is every string value and the `repr()` of every other value except null, booleans, integers and
+finite floats; mapping keys are kept as they are (only a key named like a credential has its whole value hidden), so
+do not put a credential in a key. Every credential in a redacted text is replaced, also where credentials overlap in
+the text (the stretch they cover together becomes one marker); only a credential that itself contains a marker
+character can be spelled again, by the text beside a marker together with the marker. Only a placeholder that means
+"not set" (empty or blank, or `EMPTY`, `ModelSpec`'s default, in any case) is not replaced in text. A text longer
+than 16,000 characters is redacted and then cut once: it keeps its first 16,000 characters and ends with a
+truncation marker, normally `…[truncated]` and chosen by the same rule (`Sanitizer.truncated`), which tells a client
+the text is incomplete; it is not part of the original. A step's output (`summarize_output`) is cut the same way.
+Records that the official CLIs write through their own admission (`admitted_session`: `jiuwensymbiosis-run`,
+`jiuwensymbiosis-state`, `jiuwensymbiosis-calibrate-hand-eye`), which `resources` lists too, are redacted the same way
+with the configuration of the binding they were admitted with (for the hand-eye calibration CLI, the YAML it loaded
+the session from) and, for `jiuwensymbiosis-run`, the model settings it runs with (a key from `--api-key` or
+`$OPENJIUWEN_API_KEY` included). A text that cannot be redacted is withheld, and the `ResourceBlockedError` raised
+when the release is not confirmed (a failure to finish the lease included) carries the session's own exception, or
+what failed while releasing it, only as a redacted stand-in, with its notes redacted and no implicit context. An interrupt-class `BaseException` raised while the lease is finished (`ResourceManager.finish`; `KeyboardInterrupt`, `SystemExit`, a custom `BaseException`) is not turned into that error: the lease is recorded blocked (with a fixed note only), the text it carries (arguments, `code` attribute and notes) is redacted and the implicit context dropped, and it propagates as it is. In the rest of the cleanup (disconnect, reading a description, redacting, logging) an interrupt is not propagated: the lease is still finished and texts are redacted or withheld.
 
 The read limit does not guarantee UI latency. Display decoding and encoding belong to the plugin. The workbench
 currently handles frames synchronously during UI polling; move this work to a display-side thread pool if measured
@@ -178,12 +205,46 @@ workbench and is not part of the plugin API:
   `chat_session`, together with the detector sidecars a task run would start. Browser clients receive no lease,
   callback, or maintenance handle; a page only sends sentences and reads the conversation's events.
 - A dropped browser connection neither ends it nor releases hardware; a reopened page attaches to it again. One page
-  shows it at a time: the page that attached last takes it over, and the earlier page stops offering input. It ends
-  on "■ 结束对话" (End chat), when the page showing it leaves the Chat tab, when a run, rerun, or return-to-start needs
-  the hardware while it is idle, or when the application quits (`AppHost.close` stops it and reports whether it has
-  released the hardware).
-- It reuses the Runtime's log capture and redaction (`runtime/log_capture.py`), teardown protocol
+  shows it at a time: the page that attached last takes it over; the earlier page keeps what it already shows but no
+  longer receives or shows new events and no longer accepts input. "■ 结束对话" (End chat) on any open page's Chat tab ends the conversation the host owns, whether or
+  not that page shows it. It ends on "■ 结束对话", when the page showing it leaves the Chat tab, when a run, rerun,
+  return-to-start or a Tools-page tool (perception test, hand-eye calibration, hardware control) needs the hardware
+  while it is idle, or when the application quits (`AppHost.close` stops it and reports whether it has released the
+  hardware). A turn that fails unexpectedly (anything but an error answer of the agent's own, which fails only that
+  turn) ends it too, as "■ 结束对话" does: the agent may still be running part of that turn, and nothing public tells
+  which part, so every task on the conversation's loop is cancelled, the arm is released, and the page shows why.
+  Its agent runs the tool calls of one model reply one at a time (`parallel_tool_calls` off): the stop and the
+  reach cap judge each call before it runs, which holds back the reply's later moves only while they wait for the
+  current one. The engine checks the agent it builds before it opens the input, and lets go of everything if that
+  agent runs them together.
+  While it runs a turn or is ending, or when anything else in this application holds the hardware, those
+  actions are refused and the conversation is left as it is; so is an action whose own preparation fails (its
+  configuration or engine, the Tools page not letting go, a start pose that no longer belongs to the run), which is
+  refused before the conversation yields. That gate only counts holders in this process, judged
+  by the leases this process's Runtimes actually hold, never by the pid a reservation record names (a pid is reused,
+  and every program in a container may run as PID 1). When another program (the command line, another workbench)
+  holds the same device, the Runtime's per-device admission refuses it and the page names the device; when another
+  operation of this application takes the hardware after the gate and before the admission, the page says so.
+  Since the gate counts only this process, an idle conversation yields first; if another program then holds another
+  device the operation needs, the admission still refuses it, and the conversation has already ended.
+- It reuses the Runtime's log capture and redaction (`runtime/log_capture.py`; the same redaction covers the steps,
+  replies, safety events and errors the page shows, camera frames aside; model text and the operator's sentence are
+  not cut short, a log record keeps the Runtime's bound on one text, and a step's output is the Runtime's summary;
+  streamed reply fragments are redacted as they accumulate, so a credential split across fragments never shows, not
+  even its beginning; a configured credential is replaced in text however short, with the `Sanitizer`'s marker, also without
+  surrounding whitespace and as `repr()` escapes it, except a placeholder such as
+  `ModelSpec`'s default `EMPTY`, a field named like a credential is hidden whole, and a step's output is redacted
+  before it is cut once, ending with the truncation marker), teardown protocol
   (`runtime/session_cleanup.py`) and agent-block rule (`runtime_agent_block`); its turns are not Runtime jobs.
+  `jiuwensymbiosis.runtime` exports these names (`TaskEventRail`, `LogCapture`, `Sanitizer`, `settle_session`,
+  `settle_deferred`, `with_cleanup_errors`, `runtime_agent_block`) for trusted in-process hosts such as this
+  workbench (its conversation and its maintenance tools). They may change with the worker and are not part of the
+  plugin API: a plugin does not import them. The same holds for the three host helpers
+  `jiuwensymbiosis.agent.abstractions` exports for the conversation, which reads its rail context and checks the
+  agent it built only through them, never through openjiuwen: `force_finish_requested` (whether a hook asked the
+  agent to finish), `write_stream_chunk` (write into the invocation's stream) and `tool_calls_run_one_at_a_time`
+  (whether the agent runs one reply's tool calls one at a time). They are trusted in-process host helpers, not
+  plugin API.
 
 The cost of the exception: its turns and events are not in the job store, so there is no durable record or
 cursor-based replay, and a reopened page does not show earlier messages. It moves into the Runtime once the Runtime

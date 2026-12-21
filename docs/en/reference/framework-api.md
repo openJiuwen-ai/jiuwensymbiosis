@@ -23,6 +23,7 @@ from jiuwensymbiosis.agent import RobotAgentConfig
 ```
 
 The root package re-exports Core’s `AgentRail`, `Tool`, `ToolCard`, and `LocalFunction` alongside the local `ToolOutput` contract.
+`jiuwensymbiosis.agent.abstractions` also exports `force_finish_requested`, `write_stream_chunk` and `tool_calls_run_one_at_a_time`. They are helpers for trusted in-process hosts such as the workbench conversation, not plugin API; see [Add a GUI plugin](../how-to/add-gui.md#execute-tasks-through-the-shared-runtime).
 Python Core is the default. Symbiosis uses `openjiuwen==0.1.17` for tool deadlines and per-agent cleanup. You can set `SYMBIOSIS_CORE_BACKEND=python` before import. Rust integration is pending. Selecting an unavailable backend raises an error.
 
 ## Single-robot calls and compatibility

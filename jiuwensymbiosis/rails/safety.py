@@ -59,7 +59,7 @@ from jiuwensymbiosis.agent.abstractions import AbortError, AgentRail
 from jiuwensymbiosis.agent.trace import TraceEventSink
 from jiuwensymbiosis.errors import SAFETY_ERROR_CODE_KEY, PreDispatchRefusal, SafetyViolationError
 from jiuwensymbiosis.kinematics.urdf_chain import MalformedJointLimit
-from jiuwensymbiosis.rails.tool_args import coerce_tool_args
+from jiuwensymbiosis.rails.tool_args import coerce_tool_args, dispatched_action
 
 logger = logging.getLogger(__name__)
 
@@ -181,15 +181,8 @@ class SafetyRail(AgentRail):
 
         inputs = getattr(ctx, "inputs", None)
         tool_name = getattr(inputs, "tool_name", "") or ""
-        args = coerce_tool_args(getattr(inputs, "tool_args", None))
-
         # Unwrap robot_control dispatch: tool_name="robot_control", action inside args
-        if tool_name == "robot_control":
-            action = args.get("action", "")
-            params = args.get("params", {})
-            if isinstance(params, dict) and action:
-                tool_name = str(action)
-                args = params
+        tool_name, args = dispatched_action(tool_name, coerce_tool_args(getattr(inputs, "tool_args", None)))
 
         if tool_name == "move_direction":
             # Drop a leftover stash from a cancelled previous call.

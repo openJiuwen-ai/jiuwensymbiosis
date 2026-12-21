@@ -760,6 +760,16 @@ class TestSafetyRailJointLimits:
             await rail.before_tool_call(ctx)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("params", [None, ""])
+    async def test_robot_control_with_no_params_is_judged_as_its_action(self, mock_session, params):
+        """RobotControlTool runs the named action with ``params or {}``: the rail must judge that action."""
+        mock_session.env.joint_limits = self.LIMITS
+        rail = SafetyRail(mock_session)
+        ctx = FakeCtx(tool_name="robot_control", tool_args={"action": "move_joint", "params": params})
+        with pytest.raises(AbortError, match="missing required joint targets"):
+            await rail.before_tool_call(ctx)
+
+    @pytest.mark.asyncio
     async def test_string_args_move_joint(self, mock_session):
         """tool_args arrives as a JSON string (openjiuwen contract)."""
         mock_session.env.joint_limits = self.LIMITS

@@ -7,7 +7,14 @@ from pathlib import Path
 import pytest
 
 from jiuwensymbiosis.agent.lifecycle import CleanupReport
-from jiuwensymbiosis.runtime.resources import ResourceBlockedError, ResourceBusyError, ResourceManager
+from jiuwensymbiosis.runtime.resources import (
+    TASK_OPERATION,
+    ProcessSlotBlockedError,
+    ProcessSlotBusyError,
+    ResourceBlockedError,
+    ResourceBusyError,
+    ResourceManager,
+)
 
 
 def test_process_slot_spans_managers_and_workspaces(tmp_path):
@@ -16,8 +23,10 @@ def test_process_slot_spans_managers_and_workspaces(tmp_path):
     lease = first.acquire(("camera:123", "can:can0"))
     try:
         assert all(not handle.closed for handle in lease.handles)
-        with pytest.raises(ResourceBusyError):
+        # Its own type, so a host can tell this process's slot from a device another program holds.
+        with pytest.raises(ProcessSlotBusyError) as refused:
             second.acquire(("serial:/dev/ttyACM0",))
+        assert isinstance(refused.value, ResourceBusyError) and not isinstance(refused.value, ResourceBlockedError)
     finally:
         first.finish(lease, CleanupReport())
     assert all(handle.closed for handle in lease.handles)
@@ -31,12 +40,48 @@ def test_uncertain_cleanup_keeps_admission_closed(tmp_path):
     try:
         assert not manager.finish(lease, CleanupReport(pending_work=("motion",)))
         assert manager.records()[0]["state"] == "blocked"
-        with pytest.raises(ResourceBusyError):
+        with pytest.raises(ProcessSlotBlockedError) as refused:
             manager.acquire(("can:can0",))
+        assert isinstance(refused.value, ResourceBlockedError)
     finally:
         assert manager.finish(lease, CleanupReport())
     assert not manager.records()
     assert manager.finish(lease, CleanupReport())
+
+
+def test_the_leases_this_process_holds_are_known_by_their_operation_until_released(tmp_path):
+    """A record names a pid, which a later process can reuse; the manager's own bookkeeping cannot."""
+    manager = ResourceManager(tmp_path)
+    lease = manager.acquire(("can:can0",), operation="perception_preview")
+    try:
+        assert manager.held_operation_ids() == {lease.operation_id}
+        assert not manager.finish(lease, CleanupReport(connected=True))
+        assert manager.held_operation_ids() == {lease.operation_id}  # a blocked lease is still this process's
+    finally:
+        assert manager.finish(lease, CleanupReport())
+    assert manager.held_operation_ids() == frozenset()
+
+
+def test_a_lease_naming_no_operation_is_recorded_as_a_runtime_task(tmp_path):
+    """``Runtime.submit_task`` names none; a host labels its record by the exported name."""
+    manager = ResourceManager(tmp_path)
+    lease = manager.acquire(("can:can0",))
+    try:
+        assert [record["operation"] for record in manager.records()] == [TASK_OPERATION]
+    finally:
+        manager.finish(lease, CleanupReport())
+
+
+def test_a_record_left_by_another_process_is_not_held_here(tmp_path):
+    script = """
+import sys
+from jiuwensymbiosis.runtime.resources import ResourceManager
+ResourceManager(sys.argv[1]).acquire(('can:can0',))
+"""
+    subprocess.run([sys.executable, "-c", script, str(tmp_path)], check=True)
+    manager = ResourceManager(tmp_path)
+
+    assert manager.records() and manager.held_operation_ids() == frozenset()
 
 
 def test_dead_process_is_blocked_until_explicit_reconciliation(tmp_path):
