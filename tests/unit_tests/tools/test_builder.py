@@ -5,7 +5,13 @@
 
 from __future__ import annotations
 
+import importlib
+
+import pytest
+
 from jiuwensymbiosis.agent.abstractions import LocalFunction
+from jiuwensymbiosis.api.actions import HOME, implements
+from jiuwensymbiosis.api.decorators import implemented_actions
 from jiuwensymbiosis.env.mock import MockArmEnv
 from jiuwensymbiosis.tools.builder import build_robot_tools, list_tool_meta
 from tests.mocks.mock_api import MockApi
@@ -105,3 +111,72 @@ class TestEnvIntersectionGating:
         names = {m["name"] for m in list_tool_meta(api, env=env)}
         assert "close_gripper" not in names
         assert "home" in names
+
+
+class _Base:
+    @implements(HOME)
+    def home(self):
+        return "base"
+
+
+class _DecoratedOverride(_Base):
+    @implements(HOME)
+    def home(self, settle_s: float = 0.0):
+        return "decorated override"
+
+
+class _UndecoratedOverride(_Base):
+    def home(self):
+        return "undecorated override"
+
+
+# The api classes the package ships (adapters and simulators), as "module:class".
+_BUNDLED_APIS = (
+    "jiuwensymbiosis.api.base:BaseRobotApi",
+    "jiuwensymbiosis.adapters.piper.api:PiperApi",
+    "jiuwensymbiosis.adapters.so101.api:So101Api",
+    "jiuwensymbiosis.adapters.cruzr.api:CruzrApi",
+    "jiuwensymbiosis.simulators.common.agent:SimulationApi",
+    "jiuwensymbiosis.simulators.common.agent:SimulationPerceptionApi",
+    "jiuwensymbiosis.simulators.common.agent:SimulationPerceptionMotionApi",
+    "jiuwensymbiosis.simulators.common.agent:SimulationTruthApi",
+    "jiuwensymbiosis.simulators.common.agent:SimulationTruthMotionApi",
+    "jiuwensymbiosis.simulators.common.agent:JumperApi",
+    "jiuwensymbiosis.simulators.common.agent:SimulationArmMotionApi",
+    "jiuwensymbiosis.simulators.common.agent:SimulationManipulationApi",
+)
+
+
+def _bundled(path: str):
+    module, name = path.split(":")
+    cls = getattr(importlib.import_module(module), name)
+    return cls.__new__(cls)  # the scan and the tool builder read the class, not the instance's state
+
+
+class TestImplementedActions:
+    """``api.decorators.implemented_actions``: the one scan that decides which tools a body offers, what
+    ``robot_control`` dispatches and how the rails judge a call. Per attribute name once, the definition nearest
+    the api's own class first. Metas compare by identity: two ``ToolMeta`` of one spec can be equal."""
+
+    def test_a_decorated_override_is_offered_once_under_its_own_meta(self):
+        [(name, meta)] = implemented_actions(_DecoratedOverride())
+        assert name == "home" and meta is _DecoratedOverride.__dict__["home"].__tool_meta__
+
+    def test_an_undecorated_override_is_offered_once_under_its_base_s_meta_and_reached(self):
+        api = _UndecoratedOverride()
+        [(name, meta)] = implemented_actions(api)
+        assert name == "home" and meta is _Base.__dict__["home"].__tool_meta__
+        assert api.home() == "undecorated override"
+
+    @pytest.mark.parametrize("path", _BUNDLED_APIS)
+    def test_no_bundled_body_offers_a_tool_twice(self, path):
+        names = [tool.card.name for tool in build_robot_tools(_bundled(path))]
+        assert names and len(names) == len(set(names)), sorted({name for name in names if names.count(name) > 1})
+
+    def test_cruzr_s_own_home_wins_over_the_base_one(self):
+        """``CruzrApi`` implements ``home`` again over ``BaseRobotApi.home``: one ``home``, Cruzr's."""
+        from jiuwensymbiosis.adapters.cruzr.api import CruzrApi
+
+        found = implemented_actions(_bundled("jiuwensymbiosis.adapters.cruzr.api:CruzrApi"))
+        [home] = [meta for _name, meta in found if meta.name == "home"]
+        assert home is CruzrApi.__dict__["home"].__tool_meta__

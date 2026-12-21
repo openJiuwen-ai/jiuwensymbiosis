@@ -44,15 +44,16 @@ from typing import Any
 import yaml
 
 from jiuwensymbiosis.agent.lifecycle import CleanupReport
+from jiuwensymbiosis.runtime import with_cleanup_errors
 from jiuwensymbiosis.utils.logging import get_logger
-from jiuwensymbiosis_gui.workbench import imaging
+from jiuwensymbiosis_gui.workbench import imaging, operations
 from jiuwensymbiosis_gui.workbench.board_print import BoardParams
 from jiuwensymbiosis_gui.workbench.maintenance import (
     BoundedEventQueue,
     MaintenanceOwner,
-    append_cleanup_errors,
     cleanup_report_for,
     cleanup_report_message,
+    failure_reason,
     finish_admission,
 )
 from jiuwensymbiosis_gui.workbench.run_engine import QueueLogHandler
@@ -124,13 +125,22 @@ class CalibrationEngine:
         self._profile_dir: tempfile.TemporaryDirectory | None = None
 
     # ------------------------------------------------------------------ 控制
+    def prepare(self) -> None:
+        """Freeze the binding a stage connects with, touching no hardware (once); raises why it cannot.
+
+        Profile overrides are part of that exact config. The page prepares before it claims the hardware, so a
+        configuration that cannot run ends nothing.
+        """
+        if self._admission is not None and self._binding is None:
+            self._binding = self._admission.prepare(self._session_config())
+
     def start_teaching(self) -> None:
         """起线程:连接 → 松力矩示教 → 写出 waypoint 归档。幂等。"""
-        self._spawn(self._run_teaching, "jiuwen-gui-calib-teach", "calibration_teaching")
+        self._spawn(self._run_teaching, "jiuwen-gui-calib-teach", operations.CALIBRATION_TEACHING)
 
     def start_capture(self, *, dry_run: bool) -> None:
         """起线程:沿 waypoint 归档自动采集 → 求解 → 发布。``dry_run`` 只校验不动。"""
-        operation = "calibration_dry_run" if dry_run else "calibration_capture"
+        operation = operations.CALIBRATION_DRY_RUN if dry_run else operations.CALIBRATION_CAPTURE
         self._spawn(lambda: self._run_capture(dry_run=dry_run), "jiuwen-gui-calib-capture", operation)
 
     def confirm_teaching(self) -> None:
@@ -200,12 +210,11 @@ class CalibrationEngine:
         _drain_queue(self._commands)
         if self._admission is not None:
             try:
-                # Profile overrides are part of the exact config this phase connects with.
-                self._binding, self._lease = self._admission.acquire(self._session_config(), operation, stop=self.stop)
+                self.prepare()
+                self._lease = self._admission.admit(self._binding, operation, stop=self.stop)
             except Exception as exc:
-                self._binding = None
                 self._lease = None
-                self._emit("error", {"reason": f"{type(exc).__name__}: {exc}", "fatal": False})
+                self._emit("error", {"reason": failure_reason(exc), "fatal": False})
                 return
 
         def _run_stage() -> None:
@@ -214,11 +223,11 @@ class CalibrationEngine:
             finally:
                 report = cleanup_report_for(self._active_session)
                 if self._fatal_recovery_error is not None:
-                    report = append_cleanup_errors(
+                    report = with_cleanup_errors(
                         report, [f"manual guidance torque recovery state is unknown: {self._fatal_recovery_error}"]
                     )
                 if self._hardware_cleanup_error is not None:
-                    report = append_cleanup_errors(
+                    report = with_cleanup_errors(
                         report, [f"hardware cleanup unconfirmed: {self._hardware_cleanup_error}"]
                     )
                 released, report = finish_admission(self._admission, self._lease, report)

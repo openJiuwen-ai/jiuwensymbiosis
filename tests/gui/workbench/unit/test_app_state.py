@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import replace
 from pathlib import Path
@@ -154,8 +155,8 @@ def test_start_pose_keeps_original_job_config_when_client_selected_another(tmp_p
     assert state.start_pose_joints() == [1.0]
 
 
-def test_not_busy_before_any_run():
-    assert AppState().is_busy() is False
+def test_nothing_holds_the_hardware_before_anything_ran():
+    assert AppState().hardware_refusal("运行") is None
 
 
 def _detector_config(use_sam2=True):
@@ -375,3 +376,207 @@ def test_missing_selected_config_does_not_fall_back(tmp_path):
     with pytest.raises(ConfigLoadError, match="missing.yaml"):
         state.config_for("piper", "pick_box")
     assert state._configs == {}
+
+
+class TestHardwareRefusal:
+    """Who holds the hardware is named, so the operator knows where to end it (or that it is not here)."""
+
+    @pytest.fixture
+    def state(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("JIUWENSYMBIOSIS_RUNTIME_DIR", str(tmp_path / "runtime"))
+        return AppState(workspace=str(tmp_path / "workspace"))
+
+    @staticmethod
+    def _hold(state, operation):
+        runtime = state.host.runtime(state.workspace)
+        return runtime, runtime.acquire_maintenance(SimpleNamespace(resources=("device:arm",)), operation)
+
+    def test_an_ending_conversation_is_waited_for_not_ended_again(self, state):
+        from tests.gui.workbench.host_chat import HostChat
+
+        chat = state.host._chat = HostChat()
+        chat.stopping = True
+        notes: list[str] = []
+
+        assert state.claim_hardware("运行", lambda message, **_kw: notes.append(message)) is False
+        assert chat.shutdowns == [] and len(notes) == 1 and "正在结束" in notes[0]
+
+    def test_a_conversation_whose_release_is_unconfirmed_is_named_as_such(self, state):
+        from tests.gui.workbench.host_chat import HostChat
+
+        chat = state.host._chat = HostChat()
+        chat.released = False
+        chat.end()
+        state.host._tools.append(chat)
+
+        assert "对话已结束，但机械臂未确认放开" in state.hardware_refusal("运行")
+
+    @pytest.mark.parametrize(
+        ("operation", "holder"),
+        [("return_to_start", "「运行」页的回到起始位"), ("hardware_guiding", "「工具」页的硬件控制")],
+    )
+    def test_a_lease_of_this_process_is_named_by_its_operation(self, state, operation, holder):
+        from jiuwensymbiosis.agent.lifecycle import CleanupReport
+
+        runtime, lease = self._hold(state, operation)
+        try:
+            refusal = state.hardware_refusal("开始对话")
+        finally:
+            runtime.finish_maintenance(lease, CleanupReport())
+        assert holder in refusal and "工具或上一段对话" not in refusal
+
+    @pytest.mark.parametrize("pid", [os.getpid(), 1], ids=["this-pid", "pid-1"])
+    def test_another_program_s_device_is_left_to_the_per_device_admission(self, state, pid):
+        """The command line holds the left arm: the workbench may still take the right one.
+
+        Its record may name any pid: this one (reused, or PID 1 in a container) or one this test cannot signal
+        (PID 1 here); the gate neither counts it as this process's nor probes its owner.
+        """
+        from jiuwensymbiosis.agent.lifecycle import CleanupReport
+        from tests.gui.workbench.other_program import OtherProgram
+
+        runtime = state.host.runtime(state.workspace)
+        other = OtherProgram(pid)
+        other.hold(runtime.resources, ["can:left"])
+        try:
+            assert state.hardware_refusal("开始感知测试") is None
+            lease = runtime.acquire_maintenance(SimpleNamespace(resources=("can:right",)), "perception_preview")
+            runtime.finish_maintenance(lease, CleanupReport())
+        finally:
+            other.leave()
+
+    def test_a_lease_of_this_process_whose_release_is_unconfirmed_says_so(self, state):
+        from jiuwensymbiosis.agent.lifecycle import CleanupReport
+
+        runtime, lease = self._hold(state, "perception_preview")
+        runtime.finish_maintenance(lease, CleanupReport(connected=True))  # its cleanup was not confirmed
+        try:
+            refusal = state.hardware_refusal("运行")
+        finally:
+            runtime.finish_maintenance(lease, CleanupReport())  # confirmed after all: the process slot is free
+        assert "「工具」页的感知测试" in refusal and "未确认" in refusal
+
+    def test_a_record_naming_no_operation_is_not_shown_as_an_empty_name(self, state):
+        record = {"operation_id": "op-x", "state": "reserved"}
+        resources = SimpleNamespace(records=lambda: [record], held_operation_ids=lambda: frozenset({"op-x"}))
+        state.host._runtimes["elsewhere"] = SimpleNamespace(resources=resources)
+
+        refusal = state.hardware_refusal("运行")
+
+        assert refusal is not None and "「」" not in refusal
+
+    def test_a_record_left_with_this_process_s_pid_but_not_held_here_does_not_block_the_gate(self, state):
+        """A crashed run left a reservation; its pid is this process's again (reused, or PID 1 in a container).
+
+        Not this process's lease, so not this workbench's holder: the gate lets every entry point through, the
+        Runtime admits the other device, and refuses that one saying its last holder never confirmed the release.
+        """
+        from jiuwensymbiosis.agent.lifecycle import CleanupReport
+        from jiuwensymbiosis.runtime import ResourceBlockedError
+        from jiuwensymbiosis_gui.workbench.maintenance import failure_reason
+
+        runtime = state.host.runtime(state.workspace)
+        record = runtime.resources._path("can:left", ".json")
+        owner = {"operation_id": "crashed-run", "generation": "g", "pid": os.getpid(), "operation": "task"}
+        record.write_text(json.dumps({"resource": "can:left", **owner, "state": "reserved"}))
+
+        assert state.hardware_refusal("运行") is None and not state.host.is_busy()
+        lease = runtime.acquire_maintenance(SimpleNamespace(resources=("can:right",)), "perception_preview")
+        runtime.finish_maintenance(lease, CleanupReport())
+        with pytest.raises(ResourceBlockedError) as refused:
+            runtime.acquire_maintenance(SimpleNamespace(resources=("can:left",)), "perception_preview")
+        shown = failure_reason(refused.value)
+        assert "can:left" in shown and "没有确认放开" in shown and "本程序" not in shown
+
+    def test_a_task_run_holding_no_lease_is_named(self, state):
+        """A run that is starting (or winding down) holds no lease yet, but it is still this workbench's."""
+        state.engine = SimpleNamespace(is_running=lambda: True)
+
+        refusal = state.hardware_refusal("开始对话")
+
+        assert refusal is not None and "「运行」页" in refusal
+
+    def test_a_tool_winding_down_after_its_lease_is_named_as_winding_down(self, state):
+        """A tool takes its lease inside ``start``: owned without one, it is past its lease."""
+        tool = SimpleNamespace(can_dispose=lambda: False)
+        state.host._tools.append(tool)
+
+        refusal = state.hardware_refusal("运行")
+
+        assert refusal is not None and "仍在收尾" in refusal
+
+    def test_a_conversation_ended_by_the_claim_without_a_confirmed_release_is_named_as_such(self, state):
+        """Its cleanup failed: it will not let go by waiting, so the operator is sent to the records."""
+        from tests.gui.workbench.host_chat import HostChat
+
+        chat = state.host._chat = HostChat()
+        chat.released = False
+        state.host._tools.append(chat)
+        notes: list[str] = []
+
+        assert state.claim_hardware("运行", lambda message, **_kw: notes.append(message)) is False
+        assert chat.shutdowns == [True] and len(notes) == 1 and "未确认放开" in notes[0]
+
+    def test_a_conversation_that_cannot_let_go_in_time_refuses_and_starts_nothing(self, state):
+        from tests.gui.workbench.host_chat import HostChat
+
+        chat = state.host._chat = HostChat()
+        chat.holds_on = True  # its release does not come within the wait
+        notes: list[str] = []
+
+        assert state.claim_hardware("运行", lambda message, **_kw: notes.append(message)) is False
+        assert chat.shutdowns == [True] and len(notes) == 1
+
+    def test_a_conversation_that_lets_go_just_after_the_wait_does_not_refuse(self, state):
+        """The wait gave up a moment before the release came: asked again, nothing holds the hardware."""
+        from tests.gui.workbench.host_chat import HostChat
+
+        chat = state.host._chat = HostChat()
+        chat.holds_on = True
+        shutdown = chat.shutdown
+
+        def let_go_just_after_the_wait(**kwargs):
+            still_holding = shutdown(**kwargs)
+            chat.end()
+            return still_holding
+
+        chat.shutdown = let_go_just_after_the_wait
+        notes: list[str] = []
+
+        assert state.claim_hardware("运行", lambda message, **_kw: notes.append(message)) is True
+        assert chat.shutdowns == [True] and notes == []
+
+    def test_a_holder_that_appears_while_the_conversation_lets_go_refuses(self, state):
+        """Ending the conversation takes a while; another page may start a tool meanwhile."""
+        from unittest.mock import Mock
+
+        from tests.gui.workbench.host_chat import HostChat
+
+        chat = state.host._chat = HostChat()
+        shutdown = chat.shutdown
+        tool = Mock()
+        tool.can_dispose.return_value = False
+
+        def shutdown_while_a_tool_starts(**kwargs):
+            state.host._tools.append(tool)
+            return shutdown(**kwargs)
+
+        chat.shutdown = shutdown_while_a_tool_starts
+        notes: list[str] = []
+
+        assert state.claim_hardware("运行", lambda message, **_kw: notes.append(message)) is False
+        assert chat.shutdowns == [True]
+
+    def test_a_conversation_that_let_go_between_two_reads_is_not_reported_unreleased(self, state):
+        from tests.gui.workbench.host_chat import HostChat
+
+        chat = state.host._chat = HostChat(running=False)
+        chat.stopping = True  # an engine that has ended stays "stopping"
+        answers = iter([False])  # the host still owned it, then its release was recorded
+        chat.can_dispose = lambda: next(answers, True)
+
+        assert state.hardware_refusal("运行") is None
+
+    def test_a_closing_application_says_so(self, state):
+        state.host._closing = True
+        assert "退出或重启" in state.hardware_refusal("运行")

@@ -278,7 +278,7 @@ Configuration and applicable capabilities determine which Rails are enabled. Eac
 |---|---|---|
 | `SafetyRail` | `before_tool_call`, plus `after_tool_call` / `on_tool_exception` to drop an unused resolved target | Check parameters and declared safety limits for watched actions |
 | `RecoveryRail` | `on_tool_exception`, `after_tool_call` | Attempt recovery for watched motion or grasp exceptions/failures |
-| `StepReachRail` | `before_tool_call` | Attached only by the workbench Chat page: caps the tip displacement of one `goto_xyzr` / `goto_pose` / `move_direction` call (`gui.chat_max_step_mm`, 350 mm by default) and does not judge when the current pose is unreadable; joint-space motion is outside it |
+| `StepReachRail` | `before_invoke` / `before_tool_call` | Attached only by the workbench Chat page: caps the tip displacement of one `goto_xyzr` / `goto_pose` / `move_direction` call (`gui.chat_max_step_mm`, 350 mm by default) and does not judge when the current pose is unreadable; joint-space motion has no distance cap. After one refusal it refuses every later action that moves the robot or what it holds in the same invocation (one sentence in a chat), and resets on `before_invoke` |
 | `VisualFeedbackRail` | `after_tool_call`, `before_model_call` | Stage post-action images and inject them before a later model call |
 | `DiagnosisRail` | Exception or tool-result events, `before_model_call` | Collect failure evidence and inject a diagnosis before a later model call |
 | `TraceRail` | Tool-call and task lifecycle events | Record traces, logs, and optional images |

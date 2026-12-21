@@ -14,14 +14,20 @@ from pathlib import Path
 from typing import Any
 
 from jiuwensymbiosis.agent.lifecycle import CleanupReport
-from jiuwensymbiosis.runtime.session_cleanup import with_cleanup_errors
+from jiuwensymbiosis.runtime import (
+    ProcessSlotBlockedError,
+    ProcessSlotBusyError,
+    ResourceBlockedError,
+    ResourceBusyError,
+    with_cleanup_errors,
+)
 
 __all__ = [
     "BoundedEventQueue",
     "MaintenanceOwner",
-    "append_cleanup_errors",
     "cleanup_report_for",
     "cleanup_report_message",
+    "failure_reason",
     "finish_admission",
 ]
 
@@ -106,6 +112,15 @@ class MaintenanceOwner:
         include_sidecars: bool = False,
     ) -> tuple[Any, Any]:
         """Prepare actual execution config and reserve its complete device set (and sidecars when asked)."""
+        binding = self.prepare(config_snapshot, include_sidecars=include_sidecars)
+        return binding, self.admit(binding, operation, stop=stop)
+
+    def prepare(self, config_snapshot: Mapping[str, Any], *, include_sidecars: bool = False) -> Any:
+        """Freeze the actual execution config and its device identities; touches no hardware and takes no lease.
+
+        The 「工具」 page's tools prepare before the page claims the hardware, so a configuration that cannot run
+        ends nothing.
+        """
         from jiuwensymbiosis.runtime.bindings import prepare_binding
 
         config_snapshot = dict(config_snapshot)
@@ -113,14 +128,16 @@ class MaintenanceOwner:
             if config_snapshot.get("adapter", self.adapter) != self.adapter:
                 raise ValueError("配置中的 adapter 与当前选择的本体不一致，请重新选择本体和配置。")
             config_snapshot.setdefault("adapter", self.adapter)
-        binding = prepare_binding(
+        return prepare_binding(
             self.config_source,
             config_snapshot=config_snapshot,
             workspace=self.workspace,
             include_sidecars=include_sidecars,
         )
-        lease = self.runtime.acquire_maintenance(binding, operation, stop=stop)
-        return binding, lease
+
+    def admit(self, binding: Any, operation: str, *, stop=None) -> Any:
+        """Reserve a prepared binding's complete device set under the Runtime's admission; returns the lease."""
+        return self.runtime.acquire_maintenance(binding, operation, stop=stop)
 
     def finish(self, lease: Any, report: CleanupReport) -> bool:
         """Release the reservation only when the cleanup report is clear."""
@@ -159,11 +176,6 @@ def cleanup_report_for(session: Any) -> CleanupReport:
         if not isinstance(report, CleanupReport):
             report = CleanupReport(errors=("session returned an invalid cleanup report",), connected=True)
 
-    return append_cleanup_errors(report, errors)
-
-
-def append_cleanup_errors(report: CleanupReport, errors: tuple[str, ...] | list[str]) -> CleanupReport:
-    """Return a copy of ``report`` carrying additional uncertainty evidence (the runtime's one rule)."""
     return with_cleanup_errors(report, errors)
 
 
@@ -177,6 +189,26 @@ def cleanup_report_message(report: CleanupReport) -> str:
     return "; ".join(details) or "cleanup is not confirmed"
 
 
+def failure_reason(exc: BaseException) -> str:
+    """How a failure to start reads on the page.
+
+    A Runtime admission refusal says the device is held. A refusal of this process's one hardware slot
+    (``ProcessSlotBusyError``) is this workbench's own: another of its operations took the slot after the gate
+    (``AppState.claim_hardware``) let this one through, through whichever Runtime. Any other refusal is a
+    device another program holds, and the Runtime's message, quoted, names it. Anything else reads as its
+    type and message.
+    """
+    if isinstance(exc, ProcessSlotBlockedError):
+        return "设备正被占用：本程序上一个操作的硬件释放未确认，请核对占用记录后再试。"
+    if isinstance(exc, ProcessSlotBusyError):
+        return "设备正被占用：本程序的另一个操作刚占用了硬件，请等它结束后再试。"
+    if isinstance(exc, ResourceBlockedError):
+        return f"设备正被占用：上一个占用者没有确认放开它（{exc}），请核对占用记录后再试。"
+    if isinstance(exc, ResourceBusyError):
+        return f"设备正被占用（{exc}），请等占用它的程序（如命令行或另一个工作台）结束后再试。"
+    return f"{type(exc).__name__}: {exc}"
+
+
 def finish_admission(owner: MaintenanceOwner | None, lease: Any, report: CleanupReport) -> tuple[bool, CleanupReport]:
     """Apply cleanup evidence to the optional Runtime lease without losing errors."""
     if owner is None or lease is None:
@@ -184,8 +216,8 @@ def finish_admission(owner: MaintenanceOwner | None, lease: Any, report: Cleanup
     try:
         released = owner.finish(lease, report)
         if not released and report.released:
-            report = append_cleanup_errors(report, ["runtime did not confirm maintenance resource release"])
+            report = with_cleanup_errors(report, ["runtime did not confirm maintenance resource release"])
         return released, report
     except BaseException as exc:
-        report = append_cleanup_errors(report, [f"resource release record failed: {type(exc).__name__}: {exc}"])
+        report = with_cleanup_errors(report, [f"resource release record failed: {type(exc).__name__}: {exc}"])
         return False, report

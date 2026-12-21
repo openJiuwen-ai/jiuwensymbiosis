@@ -25,7 +25,7 @@ from nicegui import ui
 
 from jiuwensymbiosis_gui.workbench import registry
 from jiuwensymbiosis_gui.workbench.app_state import AppState, ConfigLoadError
-from jiuwensymbiosis_gui.workbench.maintenance import MaintenanceOwner
+from jiuwensymbiosis_gui.workbench.maintenance import MaintenanceOwner, failure_reason
 from jiuwensymbiosis_gui.workbench.pages.calibration_view import CalibrationView
 from jiuwensymbiosis_gui.workbench.pages.hardware_view import HardwareView
 from jiuwensymbiosis_gui.workbench.perception_engine import PerceptionEngine
@@ -253,22 +253,36 @@ class ToolsView:
         config_source = Path(self._state.current_config_file) if self._state.current_config_file else body.config_path()
         cfg_data = self._state.config_for(body_key, task_key).data
         z_correction = float(_dig(cfg_data, "env", "cfg", "low_level", "z_correction_mm") or 0.0)
-        admission = MaintenanceOwner(
-            self._state.host.runtime(self._state.workspace), config_source, self._state.workspace, adapter=body.adapter
-        )
-        self._engine = PerceptionEngine(
+        try:
+            runtime = self._state.host.runtime(self._state.workspace)
+        except RuntimeError as exc:  # the application is closing: its host refuses a new Runtime
+            ui.notify(f"无法开始感知测试：{exc}", type="negative")
+            return
+        engine = PerceptionEngine(
             lambda: body.build_real_session(cfg_data, include_sidecars=False),
             z_correction_mm=z_correction,
-            admission=admission,
+            admission=MaintenanceOwner(runtime, config_source, self._state.workspace, adapter=body.adapter),
             config_snapshot=cfg_data,
         )
+        try:
+            engine.prepare()  # its binding, frozen without touching the hardware, as a run's is
+        except Exception as exc:  # the configuration cannot be bound (adapter, device identities): nothing yields
+            ui.notify(f"无法开始感知测试：{failure_reason(exc)}", type="negative")
+            return
+        # Whoever holds the hardware is judged at the click, once the preview is ready to start: an idle
+        # conversation yields, anything else refuses (the same gate as a run).
+        if not self._state.claim_hardware("开始感知测试", ui.notify):
+            return
+        self._engine = engine
         self._errored = False
         self._reset_readout()
         self._banner.set_visibility(False)
         self._start_btn.disable()
         self._stop_btn.enable()
         self._status.set_text("正在连接相机…")
-        self._state.host.start_tool(self._engine)
+        # Only the Runtime's admission inside ``start`` can still refuse (a device another program holds); the
+        # engine reports it on this page.
+        self._state.host.start_tool(engine)
 
     def _stop(self) -> None:
         if self._engine is not None:

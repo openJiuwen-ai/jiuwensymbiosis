@@ -20,6 +20,8 @@ from typing import Any, Literal
 
 import yaml
 
+from jiuwensymbiosis.limits import DEFAULT_MAX_STEP_MM
+
 __all__ = [
     "FieldSpec",
     "FIELD_GROUPS",
@@ -33,7 +35,8 @@ __all__ = [
     "chat_step_limit",
 ]
 
-# Smallest per-step cap ``gui.chat_max_step_mm`` accepts; the form field and the check below share it.
+# Smallest ``gui.chat_max_step_mm`` the form and the check below accept; unset, the rail's own default
+# (``DEFAULT_MAX_STEP_MM``, from a module that loads no rail) applies.
 CHAT_MIN_STEP_MM = 1.0
 
 FieldKind = Literal["text", "str", "int", "float", "bool", "choice"]
@@ -156,11 +159,14 @@ FIELD_GROUPS: tuple[FieldSpec, ...] = (
     ),
     FieldSpec(
         "gui.chat_max_step_mm",
-        "对话单步上限(mm)",
+        "对话单次运动上限(mm)",
         "float",
         "安全与反馈",
-        help="「对话」页一条指令最多让末端移动多远(goto_xyzr/goto_pose/move_direction),超出即拒绝;关节运动不在其内。",
-        default=350.0,
+        help=(
+            "「对话」页单次运动调用(goto_xyzr/goto_pose/move_direction)最多让末端移动多远,超出即拒绝;"
+            "被拒绝后这一句话里的运动一律拒绝,等操作员确认、说下一句话。关节运动不受距离上限约束。"
+        ),
+        default=DEFAULT_MAX_STEP_MM,
         min_value=CHAT_MIN_STEP_MM,
         step=10.0,
     ),
@@ -318,17 +324,21 @@ def chat_step_limit(config_data: dict[str, Any]) -> float:
     The value is a number of at least :data:`CHAT_MIN_STEP_MM`, the same range the form offers.
     """
     cap = _explicit_chat_step(config_data)
-    if cap is None:
-        from jiuwensymbiosis.rails.step_reach import DEFAULT_MAX_STEP_MM
-
-        return DEFAULT_MAX_STEP_MM
-    return cap
+    return DEFAULT_MAX_STEP_MM if cap is None else cap
 
 
 def _explicit_chat_step(config_data: dict[str, Any]) -> float | None:
-    """The configured cap, checked; ``None`` when the YAML sets none."""
+    """The configured cap, checked; ``None`` when the YAML sets none.
+
+    A ``gui`` block that is not a mapping is an error rather than "unset": silently falling back
+    to the default would widen a safety cap the operator meant to narrow.
+    """
     gui = config_data.get("gui")
-    value = gui.get("chat_max_step_mm") if isinstance(gui, dict) else None
+    if gui is None:
+        return None
+    if not isinstance(gui, dict):
+        raise ValueError(f"gui 必须是映射（键值对），当前为 {type(gui).__name__}")
+    value = gui.get("chat_max_step_mm")
     if value is None:
         return None
     message = f"gui.chat_max_step_mm 必须是不小于 {CHAT_MIN_STEP_MM:.0f} 的毫米数，当前为 {value!r}"

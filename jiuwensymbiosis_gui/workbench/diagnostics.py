@@ -130,6 +130,16 @@ _GRASP_NOT_CONFIRMED = Diagnosis(
     cause="夹爪已合拢到全闭位置,中间没有物体,动作序列因此中止。",
     steps=(_CHECK_PERCEPTION, "确认物体尺寸在夹爪行程内。"),
 )
+# A Runtime admission refusal (``maintenance.failure_reason``); its cause is that sentence, which names the holder:
+# the device another program holds, or another operation of this workbench.
+_DEVICE_HELD = Diagnosis(
+    title="设备正被占用",
+    cause="",
+    steps=(
+        "等原因里写明的占用者结束后再试。",
+        "占用者已经退出、设备仍显示被占用时，核对占用记录。",
+    ),
+)
 _FALLBACK = Diagnosis(
     title="运行失败",
     cause="暂时无法自动判断具体原因。",
@@ -160,6 +170,7 @@ class _Rule:
             两者至少要有一个非空。
         log_needles: 非空时,还要求日志尾里任一命中(佐证,用来在同一种错误形态里做区分)。
         err_excludes: 主错误串里任一命中则本条作废(排除更具体的子系统)。
+        quote_error: 命中后以主错误串的首行作原因(它本身就是写给人看的一句话,且带着具体对象)。
     """
 
     diagnosis: Diagnosis
@@ -167,6 +178,7 @@ class _Rule:
     err_patterns: tuple[re.Pattern[str], ...] = ()
     log_needles: tuple[str, ...] = ()
     err_excludes: tuple[str, ...] = ()
+    quote_error: bool = False
 
     def matches(self, err: str, log: str) -> bool:
         if not _has(err, *self.err_needles) and not any(p.search(err) for p in self.err_patterns):
@@ -179,6 +191,7 @@ class _Rule:
 # 顺序即优先级,命中第一条即返回。前半段是自家写出来的结构化 reason,后半段是只能靠
 # 文本猜的外部错误(鉴权/网络/显存/接口),needle 越泛排越后。
 _RULES: tuple[_Rule, ...] = (
+    _Rule(_DEVICE_HELD, err_needles=("设备正被占用",), quote_error=True),
     # 检测器 sidecar 起不来时端口始终不开,唯一的错误形态就是这句超时(见
     # perception/detector_sidecar.py);子进程 stderr 没接进 logging,拿不到更细的证据。
     _Rule(_DETECTOR_TIMEOUT, err_needles=("detector server did not start",)),
@@ -279,16 +292,20 @@ def _fallback_title(status: str) -> str:
     return _FALLBACK.title
 
 
-def _fallback_cause(error_text: str) -> str:
-    """Keep the 'cannot classify' line, then a short slice of the original text."""
-    raw = (error_text or "").strip()
-    if not raw:
-        return _FALLBACK.cause
-    first = raw.splitlines()[0].strip()
+def _first_line(error_text: str) -> str:
+    """The original text's first line, cut to ``_FALLBACK_CAUSE_MAX`` characters."""
+    first = (error_text or "").strip().splitlines()[0].strip()
     if len(first) > _FALLBACK_CAUSE_MAX:
         first = first[:_FALLBACK_CAUSE_MAX].rstrip() + "…"
+    return first
+
+
+def _fallback_cause(error_text: str) -> str:
+    """Keep the 'cannot classify' line, then a short slice of the original text."""
+    if not (error_text or "").strip():
+        return _FALLBACK.cause
     prefix = _FALLBACK.cause.rstrip("。")
-    return f"{prefix}。{first}"
+    return f"{prefix}。{_first_line(error_text)}"
 
 
 def diagnose(error_text: str, log_tail: str = "", *, code: str = "", status: str = "") -> Diagnosis:
@@ -305,7 +322,7 @@ def diagnose(error_text: str, log_tail: str = "", *, code: str = "", status: str
     log = (log_tail or "").lower()
     for rule in _RULES:
         if rule.matches(err, log):
-            return rule.diagnosis
+            return replace(rule.diagnosis, cause=_first_line(error_text)) if rule.quote_error else rule.diagnosis
     title = _fallback_title(status)
     err_display = (error_text or "").strip()
     if err_display:

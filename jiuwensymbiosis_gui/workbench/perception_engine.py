@@ -25,14 +25,15 @@ from threading import Thread
 from typing import TYPE_CHECKING, Any
 
 from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
+from jiuwensymbiosis.runtime import with_cleanup_errors
 from jiuwensymbiosis.utils.logging import get_logger
-from jiuwensymbiosis_gui.workbench import imaging
+from jiuwensymbiosis_gui.workbench import imaging, operations
 from jiuwensymbiosis_gui.workbench.maintenance import (
     BoundedEventQueue,
     MaintenanceOwner,
-    append_cleanup_errors,
     cleanup_report_for,
     cleanup_report_message,
+    failure_reason,
     finish_admission,
 )
 
@@ -80,6 +81,16 @@ class PerceptionEngine:
         self._lease: Any = None
 
     # ------------------------------------------------------------------ control
+    def prepare(self) -> None:
+        """Freeze the binding the preview connects with, touching no hardware (once); raises why it cannot.
+
+        The page prepares before it claims the hardware, so a configuration that cannot run ends nothing.
+        """
+        if self._admission is not None and self._binding is None:
+            if self._config_snapshot is None:
+                raise ValueError("maintenance admission requires an execution config snapshot")
+            self._binding = self._admission.prepare(self._config_snapshot)
+
     def start(self) -> None:
         """Admit the actual config, then start preview; busy resources never connect."""
         if self._thread is not None and self._thread.is_alive():
@@ -91,15 +102,11 @@ class PerceptionEngine:
         self._stop = False
         if self._admission is not None:
             try:
-                if self._config_snapshot is None:
-                    raise ValueError("maintenance admission requires an execution config snapshot")
-                self._binding, self._lease = self._admission.acquire(
-                    self._config_snapshot, "perception_preview", stop=self.stop
-                )
+                self.prepare()
+                self._lease = self._admission.admit(self._binding, operations.PERCEPTION_PREVIEW, stop=self.stop)
             except Exception as exc:
-                self._binding = None
                 self._lease = None
-                self._emit("error", {"reason": f"{type(exc).__name__}: {exc}", "fatal": False})
+                self._emit("error", {"reason": failure_reason(exc), "fatal": False})
                 self._emit("preview_stopped", {})
                 return
         self._thread = Thread(target=self._run, name="jiuwen-gui-perception", daemon=True)
@@ -187,7 +194,7 @@ class PerceptionEngine:
         finally:
             report = cleanup_report_for(session)
             if hardware_cleanup_error is not None:
-                report = append_cleanup_errors(report, [f"hardware cleanup unconfirmed: {hardware_cleanup_error}"])
+                report = with_cleanup_errors(report, [f"hardware cleanup unconfirmed: {hardware_cleanup_error}"])
             self._finish_admission(report)
             self._events.put(("preview_stopped", {}))
 

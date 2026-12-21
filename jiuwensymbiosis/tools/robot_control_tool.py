@@ -33,7 +33,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from jiuwensymbiosis.agent.abstractions import Tool, ToolCard, ToolOutput
-from jiuwensymbiosis.api.decorators import ToolMeta
+from jiuwensymbiosis.api.decorators import ToolMeta, implemented_actions
 from jiuwensymbiosis.api.memory import ExecutionMemory, action_succeeded, payload_confirmation
 from jiuwensymbiosis.env.base import env_capabilities
 from jiuwensymbiosis.errors import error_code, find_skip_recovery_exception
@@ -195,11 +195,11 @@ def _effective_capabilities(api: Any, env: Any) -> frozenset[str]:
 
 
 def _build_action_index(api: Any, env: Any = None, *, planner_only: bool = False) -> dict[str, Callable[..., Any]]:
-    """扫描 ``type(api).__mro__`` 收集带 ``ToolMeta`` 的方法，按 ``meta.name`` 索引。
+    """按 ``meta.name`` 索引 ``implemented_actions(api)`` 给出的动作（绑定的是 ``getattr(api, attr_name)``）。
 
     与 ``builder.py`` 的扫描策略一致：
 
-    - ``seen`` 按 ``attr_name`` 去重（子类 override 优先）。
+    - 同一个 ``implemented_actions``：按 ``attr_name`` 去重（子类 override 优先）。
     - capability gate 与 ``build_robot_tools`` 一致：传入 ``env`` 时使用
       ``api.capabilities & env.effective_capabilities``，否则仅使用 API 能力。
 
@@ -212,22 +212,12 @@ def _build_action_index(api: Any, env: Any = None, *, planner_only: bool = False
     """
     effective_caps = _effective_capabilities(api, env)
     index: dict[str, Callable[..., Any]] = {}
-    seen: set[str] = set()
-    for cls in type(api).__mro__:
-        for attr_name, attr_value in cls.__dict__.items():
-            if attr_name in seen:
-                continue
-            if not callable(attr_value):
-                continue
-            meta = getattr(attr_value, "__tool_meta__", None)
-            if meta is None:
-                continue
-            seen.add(attr_name)
-            if planner_only and not meta.planner_visible:
-                continue
-            if meta.capability and meta.capability not in effective_caps:
-                continue
-            index[meta.name] = getattr(api, attr_name)
+    for attr_name, meta in implemented_actions(api):
+        if planner_only and not meta.planner_visible:
+            continue
+        if meta.capability and meta.capability not in effective_caps:
+            continue
+        index[meta.name] = getattr(api, attr_name)
     return index
 
 

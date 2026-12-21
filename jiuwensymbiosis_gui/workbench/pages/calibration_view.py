@@ -33,7 +33,7 @@ from jiuwensymbiosis_gui.workbench import board_print, registry
 from jiuwensymbiosis_gui.workbench.app_state import AppState, ConfigLoadError
 from jiuwensymbiosis_gui.workbench.board_print import BoardParams, BoardParamsError
 from jiuwensymbiosis_gui.workbench.calibration_engine import CalibrationEngine, CalibrationSetup
-from jiuwensymbiosis_gui.workbench.maintenance import MaintenanceOwner
+from jiuwensymbiosis_gui.workbench.maintenance import MaintenanceOwner, failure_reason
 
 logger = get_logger(__name__)
 
@@ -1075,14 +1075,32 @@ class CalibrationView:
             min_corners=int(self._in_corners.value or 16),
             n_stations=int(self._in_stations.value or 20),
         )
-        self._setup = setup
-        if self._engine is not None:
-            self._engine.close()
-        admission = MaintenanceOwner(
-            self._state.host.runtime(self._state.workspace), config_source, self._state.workspace, adapter=body.adapter
+        try:
+            runtime = self._state.host.runtime(self._state.workspace)
+        except RuntimeError as exc:  # the application is closing: its host refuses a new Runtime
+            ui.notify(f"无法标定：{exc}", type="negative")
+            return None
+        engine = CalibrationEngine(
+            setup, admission=MaintenanceOwner(runtime, config_source, self._state.workspace, adapter=body.adapter)
         )
-        self._engine = CalibrationEngine(setup, admission=admission)
-        return self._engine
+        try:
+            engine.prepare()  # its binding, frozen without touching the hardware, as a run's is
+        except Exception as exc:  # the configuration cannot be bound (adapter, device identities): nothing yields
+            ui.notify(f"无法标定：{failure_reason(exc)}", type="negative")
+            return None
+        # The last stage's temporary profile goes before the claim as well, so that only the start can fail after
+        # it. A worker still running reads it, so its stage keeps it (the gate then refuses: the host holds that
+        # stage); a refused claim leaves the last engine on the page.
+        if self._engine is not None and not self._engine.is_running():
+            self._engine.close()
+        # Judged at the click, once this stage is ready to start: an idle conversation yields. The callers only
+        # update the page before starting it; the Runtime's admission inside the start can still refuse a device
+        # another program holds, and the engine reports that.
+        if not self._state.claim_hardware("标定", ui.notify):
+            return None
+        self._setup = setup
+        self._engine = engine
+        return engine
 
     def stop(self, *, wait: bool = False) -> bool:
         """停止后台标定并释放硬件(离开页面 / 重新开始时调用;幂等),返回是否真的停下了。

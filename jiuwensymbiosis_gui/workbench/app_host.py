@@ -8,6 +8,7 @@ from pathlib import Path
 
 from jiuwensymbiosis.agent.lifecycle import HardwareCleanupError
 from jiuwensymbiosis.runtime import CleanupReport, Runtime
+from jiuwensymbiosis_gui.workbench import operations
 
 
 class AppHost:
@@ -48,10 +49,12 @@ class AppHost:
     def start_chat(self, engine, start=None):
         """Own the workbench conversation like any tool, and keep it findable from every page.
 
-        A page reload or a dropped browser connection does not end it; quitting does (``close``).
+        A page reload or a dropped browser connection does not end it; quitting does (``close``). It becomes the
+        host's conversation under the lock it is started under, so no reader sees it owned but not yet as the
+        conversation, which takes its lease later on its own thread.
         """
-        self.start_tool(engine, start)
         with self._lock:
+            self.start_tool(engine, start)
             self._chat = engine
 
     @property
@@ -65,30 +68,42 @@ class AppHost:
             return engine
 
     def is_busy(self):
-        with self._lock:
-            self._prune_tools()
-            return (
-                self._closing
-                or bool(self._tools)
-                or any(runtime.get_runtime_state()["busy"] for runtime in self._runtimes.values())
-            )
+        """Whether this process holds hardware: closing, a tool it owns, or a Runtime lease of this process.
+
+        Only this process counts. Another process's lease (the command line, another workbench) is the
+        Runtime admission's to refuse, per device, when this process asks for that device.
+        """
+        return self.busy_besides(None)
 
     def busy_besides(self, tool):
         """Busy for a reason other than ``tool`` itself: another tool, another lease, or closing.
 
         ``tool`` may expose ``operation_id`` (the Runtime lease it holds); that lease is not counted.
         """
-        own = getattr(tool, "operation_id", None)
         with self._lock:
             self._prune_tools()
             if self._closing or any(other is not tool for other in self._tools):
                 return True
+        return bool(self.operations(besides=tool))
+
+    def operations(self, besides=None):
+        """Records of the leases this process holds, one per operation, except the lease ``besides`` holds.
+
+        Each names its ``operation`` and ``state``. A lease is this process's when one of the host's Runtimes
+        holds it (``ResourceManager.held_operation_ids``), never because its record names this process's pid:
+        a record an earlier process with the same pid left behind is another holder's, which the Runtime
+        admission refuses per device. No owner is probed.
+        """
+        with self._lock:
             runtimes = list(self._runtimes.values())
-        return any(
-            record.get("operation_id") is None or record.get("operation_id") != own
-            for runtime in runtimes
-            for record in runtime.get_runtime_state()["operations"]
-        )
+        held = set().union(*(runtime.resources.held_operation_ids() for runtime in runtimes))
+        held.discard(getattr(besides, "operation_id", None))
+        records = []
+        for record in (record for runtime in runtimes for record in runtime.resources.records()):
+            if record.get("operation_id") in held:
+                held.discard(record.get("operation_id"))  # one record per operation
+                records.append(record)
+        return records
 
     @property
     def is_closing(self):
@@ -138,7 +153,7 @@ class ReturnToStart:
         self._lease = None
 
     def start(self):
-        self._lease = self.runtime.acquire_maintenance(self.binding, "return_to_start", stop=self.stop)
+        self._lease = self.runtime.acquire_maintenance(self.binding, operations.RETURN_TO_START, stop=self.stop)
         self._thread = threading.Thread(target=self._run, name="jiuwen-return", daemon=True)
         try:
             self._thread.start()

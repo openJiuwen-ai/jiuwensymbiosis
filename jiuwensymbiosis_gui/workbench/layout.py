@@ -20,11 +20,13 @@ from typing import Any
 from nicegui import app, ui
 
 from jiuwensymbiosis.agent.config import ModelSpec
+from jiuwensymbiosis.runtime import ResourceBusyError, RuntimeClosedError
+from jiuwensymbiosis.utils.logging import get_logger
 from jiuwensymbiosis_gui.workbench import ABOUT_TEXT, APP_NAME, registry
 from jiuwensymbiosis_gui.workbench.app_state import AppState, ConfigLoadError
 from jiuwensymbiosis_gui.workbench.chat_engine import ChatEngine, chat_agent_config
 from jiuwensymbiosis_gui.workbench.config_model import ConfigModel, chat_step_limit
-from jiuwensymbiosis_gui.workbench.maintenance import MaintenanceOwner
+from jiuwensymbiosis_gui.workbench.maintenance import MaintenanceOwner, failure_reason
 from jiuwensymbiosis_gui.workbench.pages.chat_view import ChatView
 from jiuwensymbiosis_gui.workbench.pages.config_view import ConfigView
 from jiuwensymbiosis_gui.workbench.pages.genesis_view import GenesisView
@@ -35,6 +37,8 @@ from jiuwensymbiosis_gui.workbench.pages.run_view import RunView
 from jiuwensymbiosis_gui.workbench.pages.settings_view import SettingsView
 from jiuwensymbiosis_gui.workbench.pages.tools_view import ToolsView
 from jiuwensymbiosis_gui.workbench.run_engine import RunEngine
+
+logger = get_logger(__name__)
 
 __all__ = ["build_layout", "Layout"]
 
@@ -53,10 +57,6 @@ _DROP_JS = (
     " if (!f || !/\\.ya?ml$/i.test(f.name) || f.size > 2000000) return;"
     " emit({name: f.name, text: await f.text()}); }"
 )
-
-
-def _chat_turn_busy(who: str) -> str:
-    return f"「对话」页正在执行一轮指令，请先到那一页点「■ 结束对话」再{who}。"
 
 
 class Layout:
@@ -119,7 +119,9 @@ class Layout:
                     on_return_to_start=self._confirm_return_to_start,
                 )
             with ui.tab_panel(self._chat_tab):
-                self._chat = ChatView(on_start=self._start_chat, on_stop=self._stop_chat)
+                self._chat = ChatView(
+                    on_start=self._start_chat, on_stop=self._stop_chat, host_chat=lambda: self._state.chat
+                )
                 owned = self._state.chat
                 if owned is not None:  # a reload re-attaches to the conversation the host still owns
                     self._chat.resume(owned)
@@ -374,35 +376,88 @@ class Layout:
         except (TypeError, ValueError) as exc:
             ui.notify(str(exc), type="negative")
             return
-        # 自身条件都满足了才让空闲对话让位:配置有误时不该白白结束对话。
-        if not self._hardware_free_for("运行", "已有任务在运行,请等待其结束或先停止。"):
-            return
-        # 开始正常运行前,确保工具页已放开相机与机械臂(阻塞等待)。放不开就不开跑:标定的
-        # 自动采集阶段中途停不下来,硬上会变成两边同时占相机、同时对机械臂下指令。
-        if not self._tools.release_hardware():
-            ui.notify("「工具」页还在占用相机与机械臂，等它结束后再运行。", type="negative")
-            return
-        self._state.current_task = task_key
+        # Every check and preparation that touches nothing comes first (configuration, local models, the engine
+        # and its frozen binding): one that fails says why and leaves the 「工具」 page's tool and an idle
+        # conversation as they are.
         # 真机运行前先把已下好的本地视觉模型喂给检测器(避免它去 huggingface.co 联网下载
         # 933MB 卡住);找不到就直接展示「错误诊断」引导用户定位/换镜像,而非空跑到超时。
         missing = self._state.prime_detector_models(body_key, task_key)
         if missing:
-            self._goto(self._run_tab)
-            self._run.show_model_help(missing)
+            if not self._run_page_kept("运行"):
+                self._goto(self._run_tab)
+                self._run.show_model_help(missing)
             return
-        task = registry.get_task(task_key)
-        engine = RunEngine(
-            task,
-            model.data,
-            workspace=self._state.workspace,
-            body_key=body_key,
-            config_source=self._state.current_config_file,
-            host=self._state.host,
-            model_spec=selected_model,
-        )
+        engine = self._new_run_engine(task_key, body_key, model.data, selected_model)
+        if engine is None:
+            return
+        # 准备好了才要工具页放开相机与机械臂(阻塞等待)。放不开就不开跑:标定的
+        # 自动采集阶段中途停不下来,硬上会变成两边同时占相机、同时对机械臂下指令。
+        if engine.prepare() and not self._tools.release_hardware():
+            ui.notify("「工具」页还在占用相机与机械臂，等它结束后再运行。", type="negative")
+            return
+        # Then the gate: only now may an idle conversation yield, for a run that can start.
+        if not self._admit_run(engine, "运行"):
+            return
+        self._state.current_task = task_key
         self._state.engine = engine
         self._goto(self._run_tab)
+        # Only the Runtime's admission can still refuse now (a device another program holds); the run page says so.
         self._run.attach(engine)
+
+    def _new_run_engine(
+        self, task_key: str, body_key: str, config_data: dict[str, Any], model_spec: ModelSpec
+    ) -> RunEngine | None:
+        """The run's engine, not started yet; ``None`` (told on the page) when the application is closing."""
+        try:
+            return RunEngine(
+                registry.get_task(task_key),
+                config_data,
+                workspace=self._state.workspace,
+                body_key=body_key,
+                config_source=self._state.current_config_file,
+                host=self._state.host,
+                model_spec=model_spec,
+            )
+        except RuntimeError as exc:  # the application is closing: its host refuses a new Runtime
+            ui.notify(f"无法运行：{exc}", type="negative")
+            return None
+
+    def _admit_run(self, engine: RunEngine, who: str) -> bool:
+        """Whether ``engine`` may become the current run: only once the hardware gate admitted it.
+
+        A prepared engine claims the hardware, so an idle conversation yields only for a run that can start.
+        One whose binding could not be frozen touches no hardware and becomes the current run, so that the run
+        page shows why; an idle conversation and the 「工具」 page are left alone. A running task, or a closing
+        application, keeps the run page (:meth:`_run_page_kept`): then the click is refused with the gate's
+        message, and the current run stays, a running task's 「停止」 still reaching it.
+        """
+        if engine.prepare():
+            return self._state.claim_hardware(who, ui.notify)
+        return not self._run_page_kept(who)
+
+    def _run_page_kept(self, who: str) -> bool:
+        """Whether the run page keeps what it shows; if so the gate's refusal says why.
+
+        Asked before a failed preparation is shown there, which would replace that display. A running task (or its
+        return to start) keeps it, and so does a closing application, which starts nothing: the refusal names that
+        task, or says the application is closing.
+        """
+        engine = self._state.engine
+        running = engine is not None and engine.is_running()
+        if not running and not self._state.host.is_closing:
+            return False
+        self._hardware_held(who)  # the refusal names the task, or the closing application
+        return True
+
+    def _hardware_held(self, who: str) -> bool:
+        """Whether a holder other than an idle conversation keeps the hardware; if so the page names it.
+
+        Only checks: an idle conversation yields at :meth:`AppState.claim_hardware`, once ``who`` can start.
+        """
+        refusal = self._state.hardware_refusal(who)
+        if refusal is not None:
+            ui.notify(refusal, type="warning")
+        return refusal is not None
 
     def _stop_run(self) -> None:
         if self._state.engine is not None:
@@ -427,68 +482,31 @@ class Layout:
         except (TypeError, ValueError) as exc:
             ui.notify(str(exc), type="negative")
             return
-        if not self._hardware_free_for("重新执行", "已有任务在运行,请等待其结束或先停止。"):
-            return
         source = self._state.current_config_file or registry.get_body(engine.body_key).config_path()
         fresh = engine.rerun_with(
             model.data,
             config_source=source,
             model_spec=selected_model,
         )
+        # Everything the rerun needs is ready, its binding included: only now may an idle conversation yield. A
+        # binding that cannot be frozen touches no hardware; the run page shows why, as for a first run.
+        if not self._admit_run(fresh, "重新执行"):
+            return
         self._state.engine = fresh
         self._goto(self._run_tab)
+        # Only the Runtime's admission can still refuse now (a device another program holds); the run page says so.
         self._run.attach(fresh)
 
     # ------------------------------------------------------------------ 对话
-    def _hardware_obtainable(self, who: str, busy_message: str) -> bool:
-        """``who`` 能不能拿到硬件,只判断、不动手;拦下时总给出提示。
-
-        唯一可以让位的是空闲对话:它只是连着在等下一句话,没有什么"跑完"可等,拦下来只会逼人
-        多跑一趟对话页。正在跑一轮就不一样 —— 机械臂可能在动,得由看得见它的人去停。对话以外
-        还有占用时也不让位,否则对话白白结束、操作照样被拒。对话的租约本身让宿主显示为忙,所以
-        这里看的是"对话以外"的占用。
-        """
-        chat = self._state.chat
-        if chat is not None and chat.is_running():
-            if chat.is_turn_active():
-                ui.notify(_chat_turn_busy(who), type="negative")
-                return False
-            busy = self._state.busy_besides_chat(chat)
-        else:
-            busy = self._state.is_busy()
-        if busy:
-            ui.notify(busy_message, type="warning")
-            return False
-        return True
-
-    def _hardware_free_for(self, who: str, busy_message: str) -> bool:
-        """开跑、重跑、回位共用的一道门:能拿到才让空闲对话放开硬件(对话归应用宿主所有,
-        结束的是宿主手里那一段,与本页是否显示它无关),之后再确认无人占用。"""
-        if not self._hardware_obtainable(who, busy_message):
-            return False
-        chat = self._state.chat
-        if chat is not None and chat.is_running():
-            if not chat.shutdown():
-                ui.notify("「对话」还在放开机械臂，稍候再试。", type="negative")
-                return False
-            ui.notify("已结束对话并放开机械臂。", type="info", timeout=2000)
-        if self._state.is_busy():
-            ui.notify(busy_message, type="warning")
-            return False
-        return True
-
     def _start_chat_from_home(self) -> None:
         """主页「开始对话」:切到对话页并开跑,走的是对话页那颗按钮同一条路径。"""
         self._goto(self._chat_tab)
         self._start_chat()
 
     def _start_chat(self) -> None:
-        """开始一段对话:要回硬件、建引擎、交给对话页开跑。"""
+        """开始一段对话:先建好引擎,再要回硬件、过门、交给对话页开跑。"""
         if self._state.chat_holding():
             ui.notify("已经在对话中了。", type="warning")
-            return
-        if self._state.is_busy():
-            ui.notify("硬件正被占用(任务在运行，或工具/上一段对话仍在收尾)，请稍后再试。", type="warning")
             return
         if not self._models.ready:
             ui.notify("正在恢复统一模型设置，请稍后再试。", type="warning")
@@ -508,19 +526,18 @@ class Layout:
         except (TypeError, ValueError) as exc:
             ui.notify(str(exc), type="negative")
             return
-        if not self._tools.release_hardware():
-            ui.notify("「工具」页还在占用相机与机械臂，等它结束后再开始对话。", type="negative")
-            return
+        # Every check and preparation that touches nothing comes first, as for a run (configuration, local models,
+        # the engine and its frozen binding): one that fails says why and leaves the 「工具」 page's tool and the
+        # hardware as they are.
         # 与「运行」同样先把已下好的本地视觉模型交给检测器,缺了就给同一份指引,不让对话卡在联网下载上。
         missing = self._state.prime_detector_models(body_key, task_key)
         if missing:
-            self._goto(self._run_tab)
-            self._run.show_model_help(missing)
+            if not self._run_page_kept("开始对话"):
+                self._goto(self._run_tab)
+                self._run.show_model_help(missing)
             return
         body = registry.get_body(body_key)
         config_source = Path(self._state.current_config_file) if self._state.current_config_file else body.config_path()
-        self._goto(self._chat_tab)
-        # The application host owns it: a page reload re-attaches; quitting stops it and reports its release.
         try:
             engine = ChatEngine(
                 body_key,
@@ -535,8 +552,27 @@ class Layout:
                 ),
                 disable_vision=bool(model.get("gui.disable_vision")),
             )
+        except RuntimeError as exc:  # the application is closing: its host refuses a new Runtime
+            ui.notify(f"无法开始对话：{exc}", type="negative")
+            return
+        try:
+            engine.prepare()  # its binding, frozen without touching the hardware, as a run's is
+        except Exception as exc:  # the configuration cannot be bound (adapter, device identities): nothing yields
+            ui.notify(f"无法开始对话：{failure_reason(exc)}", type="negative")
+            return
+        # Only now does the 「工具」 page let go (waited for), and then the gate judges whoever else holds the hardware.
+        if not self._tools.release_hardware():
+            ui.notify("「工具」页还在占用相机与机械臂，等它结束后再开始对话。", type="negative")
+            return
+        refusal = self._state.hardware_refusal("开始对话")
+        if refusal is not None:
+            ui.notify(refusal, type="warning")
+            return
+        self._goto(self._chat_tab)
+        # The application host owns it: a page reload re-attaches; quitting stops it and reports its release.
+        try:
             self._state.host.start_chat(engine, lambda: self._chat.attach(engine))
-        except RuntimeError as exc:  # the application is closing (its runtime or its host refuses)
+        except RuntimeError as exc:  # the application is closing: its host refuses a new tool
             ui.notify(f"无法开始对话：{exc}", type="negative")
 
     def _stop_chat(self) -> None:
@@ -556,7 +592,9 @@ class Layout:
 
         这里只判断、不让位:用户可能在确认框里点取消,空闲对话要到确认之后才结束。
         """
-        if not self._hardware_obtainable("回位", "有任务正在运行，请先停止再回位。"):
+        refusal = self._state.hardware_refusal("回位")
+        if refusal is not None:
+            ui.notify(refusal, type="warning")
             return
         if self._state.start_pose_joints() is None:
             ui.notify("换过本体或配置文件后，上次的起始姿态就不适用了；重新跑一次即可。", type="warning")
@@ -570,17 +608,38 @@ class Layout:
         engine = self._state.engine
         if joints is None or engine is None:
             return
-        # 确认框开着的这段时间里别处可能开了对话或任务:真正动之前再过一次同一道门。
-        if not self._hardware_free_for("回位", "有任务正在运行，请先停止再回位。"):
+        # 回位自己的前提(起始姿态仍属于这次运行、运行已结束)先查,不满足就不必让对话让位。
+        refusal = engine.return_refusal(joints)
+        if refusal is not None:
+            ui.notify(f"未能回到起始位：{refusal}", type="warning")
             return
-        # 与开跑同一道门:回位同样要独占机械臂。
+        # 与开跑同一道门:回位同样要独占机械臂。工具页先放开,放不开就不必让对话让位。
         if not self._tools.release_hardware():
             ui.notify("「工具」页还在占用机械臂，等它结束后再回位。", type="negative")
+            return
+        # 确认框开着的这段时间里别处可能开了对话或任务:真正动之前再过一次同一道门。
+        if not self._state.claim_hardware("回位", ui.notify):
             return
         # 沿用刚跑完那个引擎实例,而不是 clone():运行页的事件轮询盯的就是它,换一个
         # 实例回位进度就送不到界面上了。回位线程不看运行留下的停止标志与取消 token。
         self._goto(self._run_tab)
-        engine.start_return_to(joints)
+        try:
+            # The Runtime admission is taken only here, so it can still refuse a device another program
+            # holds after the claim; the reason is told below.
+            engine.start_return_to(joints)
+        except Exception as exc:  # admission refused the devices, or the target no longer matches the run
+            logger.warning("回到起始位未能开始: %s: %s", type(exc).__name__, exc)
+            ui.notify(f"未能回到起始位：{self._return_failure(exc)}", type="negative")
+
+    def _return_failure(self, exc: Exception) -> str:
+        """Why the return did not start, in the operator's words; the exception itself goes to the log."""
+        if isinstance(exc, ResourceBusyError):  # the Runtime admission refused the devices
+            return failure_reason(exc)
+        if isinstance(exc, ValueError):  # the engine's refusal (checked before the claim, so the run changed since)
+            return str(exc)
+        if self._state.host.is_closing or isinstance(exc, RuntimeClosedError):
+            return "程序正在退出或重启，暂时不能回位。"
+        return "回位没能开始，原因见日志。"
 
     def _set_workspace(self, workspace: str) -> None:
         self._state.workspace = workspace

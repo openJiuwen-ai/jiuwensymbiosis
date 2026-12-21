@@ -36,8 +36,9 @@ Exactly one mutually-exclusive mode is required:
 from __future__ import annotations
 
 import argparse
+import copy
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -62,9 +63,18 @@ logger = logging.getLogger("jiuwensymbiosis.calibration.cli")
 
 @dataclass(frozen=True)
 class _CalibrationResourceBinding:
-    """The admitted resource identities for an already-built calibration session."""
+    """The admitted resource identities for an already-built calibration session, and the YAML it was built from.
+
+    ``config_data()`` gives the admission that YAML, as a Runtime ``BindingSnapshot`` does, so the credentials it
+    configures are redacted from the cleanup evidence recorded for this session.
+    """
 
     resources: tuple[str, ...]
+    source_data: dict[str, Any] = field(repr=False, compare=False)
+
+    def config_data(self) -> dict[str, Any]:
+        """Return an isolated copy of the parsed YAML."""
+        return copy.deepcopy(self.source_data)
 
 
 def _build_parser(prog: str | None = None) -> argparse.ArgumentParser:
@@ -186,8 +196,8 @@ def _prepare_calibration_binding(config_path: str | Path, spec: Any, session: An
     typed-config loader and keeps ownership of adapter-specific relative-path
     semantics. Resource identities are derived from that session's
     ``env.cfg``. The YAML is read only for the supplemental top-level
-    ``physical_device_id`` metadata; no second config factory or session is
-    created here.
+    ``physical_device_id`` metadata and kept as the binding's ``config_data()``
+    for redaction; no second config factory or session is created here.
     """
     import yaml
 
@@ -212,7 +222,7 @@ def _prepare_calibration_binding(config_path: str | Path, spec: Any, session: An
         physical_device_id=metadata.get("physical_device_id"),
         include_sidecars=False,
     )
-    return _CalibrationResourceBinding(resources=resources)
+    return _CalibrationResourceBinding(resources=resources, source_data=metadata)
 
 
 def main(

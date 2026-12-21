@@ -132,6 +132,10 @@ gui = [
     "nicegui>=2,<3",
     "httpx>=0.28",  # Explicit model discovery; no SDK provider dependency.
     "keyring>=25,<26",  # OS credential storage only; no plaintext fallback.
+    # Imported directly to render replies with raw HTML escaped; NiceGUI 2's range, capped below the next major.
+    "markdown2>=2.4.7,!=2.4.11,<3",
+    # Imported directly for the history page's replay response; NiceGUI 2 runs on it. Project-wide floor.
+    "fastapi>=0.136",
     # Project-wide Pillow 13 floor; LeRobot 0.7 no longer caps it for the SO-101 wizard.
     "pillow>=13.0.0",
 ]
