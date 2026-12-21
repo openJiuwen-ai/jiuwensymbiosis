@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from functools import partial
 from typing import Any, NoReturn
 
 from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
@@ -35,7 +36,7 @@ def _described(exc: BaseException) -> str:
     """``exc`` as "<type>: <text>", never raising: a text that cannot be read is replaced by a fixed note."""
     try:
         text = str(exc)
-    except Exception:  # an exception whose text cannot be read is described by its type
+    except BaseException:  # an exception whose text cannot be read is described by its type
         text = "[its text could not be read]"
     return f"{type(exc).__name__}: {text}"
 
@@ -83,9 +84,10 @@ class _Redaction:
     binding has it; a binding without it contributes no credential), plus ``redact_config``, settings an entry point
     resolved beyond the binding (a model key from its command line or environment). A text that cannot be redacted,
     because that configuration cannot be read or the text cannot be redacted, is withheld (:data:`_WITHHELD`), so
-    nothing unredacted is recorded or raised and the lease is still finished. Only the failure's type is logged. A
-    ``Sanitizer`` that cannot be built is not tried again: every later text is withheld, and that failure is logged
-    once.
+    nothing unredacted is recorded or raised and the lease is still finished. Nothing here raises, an interrupt-class
+    ``BaseException`` included: the cleanup path must reach the lease's finish, and evidence is withheld when it
+    cannot be redacted. Only the failure's type is logged. A ``Sanitizer`` that cannot be built is not tried again:
+    every later text is withheld, and that failure is logged once.
     """
 
     def __init__(self, binding: Any, redact_config: dict[str, Any] | None) -> None:
@@ -101,21 +103,59 @@ class _Redaction:
             try:
                 config_data = getattr(self._binding, "config_data", None)
                 sanitizer = Sanitizer([config_data() if callable(config_data) else {}, self._redact_config])
-            except Exception as exc:  # no text can be redacted: each is withheld, and this is said once
+            except BaseException as exc:  # no text can be redacted: each is withheld, and this is said once
                 self._unbuildable = True
-                logger.warning(
-                    "cleanup evidence withheld: no redaction could be built from the configuration (%s)",
-                    type(exc).__name__,
+                _warn_withheld(
+                    "cleanup evidence withheld: no redaction could be built from the configuration (%s)", exc
                 )
             self._sanitizer = sanitizer
         if sanitizer is None:
             return _WITHHELD
         try:
             text = str(sanitizer(str(value)))
-        except Exception as exc:  # this text cannot be shown safely: it is withheld
-            logger.warning("cleanup evidence withheld: redacting it failed (%s)", type(exc).__name__)
+        except BaseException as exc:  # this text cannot be shown safely: it is withheld
+            _warn_withheld("cleanup evidence withheld: redacting it failed (%s)", exc)
             text = _WITHHELD
         return text
+
+
+def _quietly(action: Callable[[], Any]) -> bool:
+    """Run ``action``; whether it finished without raising. Nothing on the cleanup path may escape it."""
+    try:
+        action()
+    except BaseException:  # the lease must still be finished, whatever a report or a log handler raises
+        return False
+    return True
+
+
+def _warn_withheld(message: str, exc: BaseException) -> None:
+    """Log why a text was withheld, by exception type only; a log handler that fails cannot break the cleanup."""
+    _quietly(partial(logger.warning, message, type(exc).__name__))
+
+
+def _redact_exception(exc: BaseException, redact: _Redaction) -> None:
+    """Replace the text ``exc`` carries — its message and its notes — with the redacted form; never raises.
+
+    The exception stays the same object, so an interrupt keeps its type and an explicit exit its code (a
+    ``SystemExit`` whose code is not text keeps it).
+    """
+    notes = getattr(exc, "__notes__", None)
+    if isinstance(notes, list):
+        exc.__notes__ = [redact(note) for note in notes]
+    if isinstance(exc, SystemExit) and not isinstance(exc.code, str):
+        return
+    exc.args = (redact(exc),)
+
+
+def _record_blocked(manager: ResourceManager, lease: Any) -> None:
+    """Record ``lease`` blocked on disk with a text-free report after an interrupt cut its finish short; never raises.
+
+    ``ResourceManager.finish`` sets the blocked state in this process before raising; finishing the lease again
+    with a withheld report writes the durable blocked records for the resources not yet confirmed released. If
+    that fails too, the records this lease holds are still on disk as they were (not released) and admission
+    stays blocked.
+    """
+    _quietly(partial(manager.finish, lease, CleanupReport(errors=(_WITHHELD,), connected=True)))
 
 
 def _finish_lease(
@@ -126,10 +166,13 @@ def _finish_lease(
     Returns the report as recorded, whether the release is confirmed, and what failed, if anything. A failure (the
     lease's records no longer its own, a lock that cannot be released) leaves the release unconfirmed and is returned,
     not raised: raised here, while the session's own exception propagates, it would carry that exception as its
-    implicit context, and its own text and notes, all unredacted. Redacting cannot fail (``redact`` never raises); if
-    it did, the lease would stay held and the report would say only that its text is withheld.
+    implicit context, and its own text and notes, all unredacted. Redacting never raises (``_Redaction``).
+
+    An interrupt-class ``BaseException`` (``KeyboardInterrupt``, ``SystemExit``, a custom ``BaseException``) is not
+    turned into a returned failure: the blocked state is recorded first, the text the exception carries — its
+    message and its notes — is redacted, the implicit context is dropped, and the interrupt itself propagates.
     """
-    recorded = CleanupReport(errors=(_WITHHELD,), connected=True)  # what is reported if redacting it fails
+    recorded = CleanupReport(errors=(_WITHHELD,), connected=True)  # what is recorded if an interrupt cuts this short
     released = False
     failure: Exception | None = None
     try:
@@ -138,6 +181,13 @@ def _finish_lease(
         released = manager.finish(lease, recorded)
     except Exception as exc:  # reported as an unconfirmed release, with a redacted stand-in
         failure = exc
+    except BaseException as exc:  # an interrupt: record the blocked state, redact what it carries, propagate it
+        _record_blocked(manager, lease)
+        _redact_exception(exc, redact)
+        try:
+            raise exc
+        finally:
+            exc.__context__ = None
     return recorded, released, failure
 
 
@@ -191,7 +241,10 @@ def admitted_session(
     release is not confirmed, a failure to finish the lease included, the
     ``ResourceBlockedError`` raised carries what failed (that failure, the failed
     disconnect, or else the session's own exception) only as a redacted stand-in,
-    its notes redacted, and no implicit context.
+    its notes redacted, and no implicit context. An interrupt-class
+    ``BaseException`` during the cleanup is not turned into that error: the lease
+    is recorded blocked, the text the interrupt carries (message and notes) is
+    redacted and the implicit context dropped, and the interrupt propagates.
     """
     manager = resource_manager or ResourceManager()
     lease = manager.acquire(binding.resources, operation=operation)

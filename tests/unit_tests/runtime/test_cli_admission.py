@@ -418,6 +418,149 @@ def test_a_redaction_that_fails_withholds_the_texts_and_still_finishes_the_lease
     assert "sensitive-key" not in shown and "configuration vanished" not in shown
 
 
+class _CustomInterrupt(BaseException):
+    """An interrupt-class exception that is not an ``Exception``, as ``KeyboardInterrupt`` is not."""
+
+
+class _FinishInterruptedOnce(ResourceManager):
+    """A manager whose first ``finish`` is cut short by ``interrupt`` (with a credential-quoting note); later finish."""
+
+    def __init__(self, directory: Path, interrupt: BaseException) -> None:
+        super().__init__(directory)
+        self.interrupt: BaseException | None = interrupt
+
+    def finish(self, lease, report):
+        interrupt, self.interrupt = self.interrupt, None
+        if interrupt is not None:
+            interrupt.add_note(
+                "Resource release failed for 'camera:test': OSError: lock close failed with sensitive-key"
+            )
+            raise interrupt
+        return super().finish(lease, report)
+
+
+@pytest.mark.parametrize(
+    "interrupt",
+    [
+        pytest.param(
+            lambda: KeyboardInterrupt("interrupted at https://user:sensitive-key@arm.local"), id="keyboard interrupt"
+        ),
+        pytest.param(
+            lambda: _CustomInterrupt("interrupted at https://user:sensitive-key@arm.local"),
+            id="custom base exception",
+        ),
+    ],
+)
+def test_an_interrupt_while_finishing_records_the_lease_blocked_and_carries_nothing_unredacted(
+    tmp_path: Path, interrupt
+) -> None:
+    """An interrupt-class ``BaseException`` raised while finishing the lease is not turned into a
+    ``ResourceBlockedError``: the blocked state is recorded (with a withheld text only), the text the interrupt
+    carries — its message and notes — is redacted, its implicit context (the session's own exception) dropped, and
+    the interrupt itself propagates."""
+    import traceback
+
+    from jiuwensymbiosis.runtime.admission import _WITHHELD
+
+    events: list[Any] = []
+    binding = _ConfiguredBinding(events, _Session(events), {"env": {"cfg": {"password": "sensitive-key"}}})
+    raised = interrupt()
+    manager = _FinishInterruptedOnce(tmp_path, raised)
+
+    try:
+        with pytest.raises(type(raised)) as caught:
+            with admitted_session(binding, resource_manager=manager):
+                raise ValueError("task failed at https://user:sensitive-key@arm.local")
+        records = manager.records()
+        with pytest.raises(ResourceBlockedError):  # the next operation is told the release is not confirmed
+            ResourceManager(tmp_path).acquire(("camera:test",), operation="next")
+    finally:
+        _clear_blocked(manager)
+
+    assert caught.value is raised
+    assert raised.__context__ is None and raised.__cause__ is None
+    assert records[0]["state"] == "blocked" and records[0]["cleanup"]["errors"] == [_WITHHELD]
+    assert str(raised) == "interrupted at https://user:[redacted]@arm.local"
+    assert getattr(raised, "__notes__", []) == [
+        "Resource release failed for 'camera:test': OSError: lock close failed with [redacted]"
+    ]
+    assert "sensitive-key" not in "".join(traceback.format_exception(raised))
+
+
+def test_a_cleanup_failure_whose_text_raises_an_interrupt_is_still_described_by_its_type(tmp_path: Path) -> None:
+    """Reading a failed disconnect's text may raise anything; a ``BaseException`` from it is not let through: the
+    lease is still finished blocked and the text is described by its type only."""
+    import traceback
+
+    events: list[Any] = []
+
+    class _Unreadable(RuntimeError):
+        def __str__(self) -> str:
+            raise KeyboardInterrupt("interrupted at https://user:sensitive-key@arm.local")
+
+    class _FailingDisconnect(_Session):
+        def disconnect(self) -> None:
+            super().disconnect()
+            raise _Unreadable()
+
+    binding = _ConfiguredBinding(events, _FailingDisconnect(events), {"env": {"cfg": {"password": "sensitive-key"}}})
+    manager = ResourceManager(tmp_path)
+
+    try:
+        with pytest.raises(ResourceBlockedError) as blocked:
+            with admitted_session(binding, resource_manager=manager):
+                raise ValueError("task failed at https://user:sensitive-key@arm.local")
+        records = manager.records()
+    finally:
+        _clear_blocked(manager)
+
+    assert records[0]["state"] == "blocked"
+    assert records[0]["cleanup"]["errors"] == ["_Unreadable: [its text could not be read]"]
+    assert blocked.value.__context__ is None
+    assert "sensitive-key" not in "".join(traceback.format_exception(blocked.value))
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(lambda: KeyboardInterrupt("interrupted at sensitive-key"), id="interrupt"),
+        pytest.param(lambda: SystemExit(2), id="exit"),
+    ],
+)
+def test_a_redaction_interrupted_while_reading_the_configuration_withholds_the_texts(failure) -> None:
+    """``_Redaction`` never raises: an interrupt-class ``BaseException`` while building it withholds every later
+    text and is not tried again."""
+    from jiuwensymbiosis.runtime.admission import _WITHHELD, _Redaction
+
+    reads: list[int] = []
+
+    class _Interrupted:
+        def config_data(self) -> dict[str, Any]:
+            reads.append(1)
+            raise failure()
+
+    redact = _Redaction(_Interrupted(), None)
+
+    assert [redact("first sensitive-key"), redact(ValueError("second"))] == [_WITHHELD] * 2
+    assert len(reads) == 1
+
+
+def test_a_failing_log_cannot_stop_a_withheld_redaction(monkeypatch) -> None:
+    """Logging why a text is withheld must not raise; the text is withheld all the same."""
+    from jiuwensymbiosis.runtime import admission
+    from jiuwensymbiosis.runtime.admission import _WITHHELD, _Redaction
+
+    class _Unreadable:
+        def config_data(self) -> dict[str, Any]:
+            raise OSError("configuration vanished")
+
+    def _broken(*args, **kwargs):
+        raise KeyboardInterrupt("logger interrupted")
+
+    monkeypatch.setattr(admission.logger, "warning", _broken)
+    assert _Redaction(_Unreadable(), None)("sensitive-key") == _WITHHELD
+
+
 def test_domain_recovery_failure_blocks_even_when_session_reports_clean(tmp_path: Path) -> None:
     events: list[Any] = []
     session = _Session(events)
