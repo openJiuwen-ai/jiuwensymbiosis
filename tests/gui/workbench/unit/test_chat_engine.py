@@ -875,7 +875,8 @@ class _SessionFailingItsRelease(_SessionLoggingItsRelease):
 
 def test_an_ordinary_failed_turn_and_an_unconfirmed_cleanup_are_both_on_the_page(tmp_path):
     """A turn failing for a reason other than a cleanup error, then a release that is not confirmed: the page is
-    told why the conversation ended and why the arm may still be held, with what the release attempt logged."""
+    told why the conversation ended and, apart from it, why the arm may still be held, with what the release
+    attempt logged."""
     session = _SessionFailingItsRelease()
     engine, _session, _agent, _admission = _engine(tmp_path, session=session)
     _failing_once_on(engine, "thinking_delta", "page queue broke")
@@ -887,8 +888,8 @@ def test_an_ordinary_failed_turn_and_an_unconfirmed_cleanup_are_both_on_the_page
     end = next(data for tag, data in engine.drain() if tag == "chat_finished")
     assert end["cleanup_blocked"] and session.disconnected
     assert end["error"].startswith(chat_engine_mod._TURN_FAILED) and "page queue broke" in end["error"]
-    assert f"{chat_engine_mod._CLEANUP_UNCONFIRMED}session teardown failed" in end["error"]
-    assert "bus refused the release" in end["error"]
+    assert "session teardown failed" in end["cleanup_reason"] and "bus refused the release" in end["cleanup_reason"]
+    assert "bus refused the release" not in end["error"]
     assert "releasing the gripper: still clamped" in end["log_tail"]
 
 
@@ -914,7 +915,34 @@ def test_an_unconfirmed_release_after_a_stop_carries_the_release_attempt_and_its
 
     end = next(data for tag, data in engine.drain() if tag == "chat_finished")
     assert end["ok"] is False and end["cleanup_blocked"] and "bus refused the release" in end["cleanup_reason"]
+    assert "error" not in end  # nothing failed but the release
     assert "releasing the gripper: still clamped" in end["log_tail"]
+    assert f"机械臂未确认放开：{end['cleanup_reason']}" in end["log_tail"]
+
+
+def test_a_clear_release_that_cannot_be_recorded_keeps_its_reason_in_the_log_tail(tmp_path):
+    """The session let go cleanly, so log capture pauses while the lease is finished; finishing it fails, the lease is
+    still held, and capture resumes: the warning saying why the release is not confirmed is in the log tail."""
+    engine, session, agent, admission = _engine(tmp_path)
+
+    def finish(_lease, report):
+        admission.finished.append(report)
+        raise OSError("resource record could not be written")
+
+    admission.finish = finish
+    engine.start()
+    try:
+        assert _wait(engine, engine.is_ready)
+        engine.request_stop()
+        assert _wait(engine, lambda: not engine.is_running())
+    finally:
+        agent.gate.set()
+        engine.request_stop()
+        engine.join(5)
+
+    end = next(data for tag, data in engine.drain() if tag == "chat_finished")
+    assert admission.finished[-1].released and session.disconnected
+    assert end["cleanup_blocked"] and "resource record could not be written" in end["cleanup_reason"]
     assert f"机械臂未确认放开：{end['cleanup_reason']}" in end["log_tail"]
 
 
@@ -1662,7 +1690,7 @@ def test_what_the_page_is_told_about_a_turn_and_the_release_is_redacted(tmp_path
 
     events = engine.drain()
     finished = [data for kind, data in events if kind == "chat_finished"]
-    assert finished and finished[0]["cleanup_blocked"] and "bus refused key" in finished[0]["error"]
+    assert finished and finished[0]["cleanup_blocked"] and "bus refused key" in finished[0]["cleanup_reason"]
     assert [data["text"] for kind, data in events if kind == "turn_started"] == ["密钥是 [redacted] 吗"]
     assert secret not in repr(events) and secret not in repr(engine.outcome)
 

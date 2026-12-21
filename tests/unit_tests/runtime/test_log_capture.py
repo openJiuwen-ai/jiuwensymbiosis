@@ -267,10 +267,10 @@ def test_a_credential_is_redacted_as_repr_writes_it_and_without_surrounding_whit
     assert sanitize(f"key={core};") == "key=[redacted];"
 
 
-def test_the_configuration_is_searched_once_per_container_and_to_a_bounded_depth():
-    """A container met again is searched once: a cycle ends, and so does a shared container met along 2**60 paths.
-    Nesting far deeper than any configuration does not exhaust the interpreter's recursion, and a credential at a
-    realistic depth is still found."""
+def test_the_configuration_search_ends_for_cycles_and_shared_containers_and_is_bounded_in_depth():
+    """A container met again no nearer the top is not searched again: a cycle ends, and so does a shared container
+    met along 2**60 paths. Nesting far deeper than any configuration does not exhaust the interpreter's recursion,
+    and a credential at a realistic depth is still found."""
     import threading
 
     shared = {"api_key": "shared-key"}
@@ -296,6 +296,38 @@ def test_the_configuration_is_searched_once_per_container_and_to_a_bounded_depth
 
     assert built, "searching the configuration did not end"
     assert built[0]("shared-key and nested-key") == f"{REDACTED} and {REDACTED}"
+
+
+def test_a_container_met_past_the_depth_bound_first_is_searched_again_where_it_is_met_nearer_the_top():
+    """A shared container first met so deep that its credential lies past the depth bound, then met near the top, is
+    searched again there, and its credential is found. Searching again only nearer the top still ends quickly: for a
+    cycle through that container, and for a container shared along 2**60 paths that is itself met deep first."""
+    import threading
+
+    def under(value, lists: int):
+        for _ in range(lists):
+            value = [value]
+        return value
+
+    shared: dict = {"cfg": {"api_key": "deep-first-key"}}
+    shared["cfg"]["loop"] = shared
+    paths: dict = {"token": "dag-key"}
+    for _ in range(60):
+        paths = {"left": paths, "right": paths}
+    config: dict = {
+        "deep": under(shared, log_capture._CONFIG_DEPTH - 1),  # at the bound: its "cfg" mapping lies past it
+        "dag": under(paths, 49),  # at depth 50: its credential 60 levels further down, past the bound
+        "near": [shared, paths],
+    }
+    config["itself"] = config
+    built: list = []
+
+    search = threading.Thread(target=lambda: built.append(Sanitizer(config)), daemon=True)
+    search.start()
+    search.join(30)
+
+    assert built, "searching the configuration did not end"
+    assert built[0]("deep-first-key and dag-key") == f"{REDACTED} and {REDACTED}"
 
 
 def test_records_are_sanitized_before_they_are_published_or_kept():

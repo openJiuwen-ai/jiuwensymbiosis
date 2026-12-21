@@ -78,6 +78,8 @@ _UNRELEASED = "上一段对话已结束，但机械臂未确认放开，资源�
 # 机械臂未确认放开时，诊断卡在原因之后附上的最近日志行数（含释放尝试记下的日志），和多出的一步。
 _RELEASE_TAIL_LINES = 20
 _CHECK_RELEASE = "检查机械臂与连接的实际状态，确认已停下、放开后，核对占用记录再开始。"
+# 对话没有出错（停止、正常结束）、只是机械臂未确认放开时，诊断卡的标题。
+_UNRELEASED_TITLE = "机械臂未确认放开"
 
 
 class ChatView:
@@ -348,6 +350,8 @@ class ChatView:
         if phase == "unreleased" or outcome.get("cleanup_blocked"):
             self._set_badge("失败")
             self._narration.set_text(_UNRELEASED)
+            if outcome.get("cleanup_blocked"):  # why, and what the release attempt logged, as the page that showed it
+                self._show_diagnosis(_ending_card(outcome))
         elif outcome.get("ok"):
             self._set_badge("已停止")
             self._narration.set_text("对话已结束，机械臂已放开")
@@ -669,24 +673,16 @@ class ChatView:
             self._narration.set_text("已结束，机械臂已放开")
             return
         self._set_badge("失败")
-        error = str(info.get("error", ""))
+        error = str(info.get("error") or "")
         if info.get("cleanup_blocked"):
             self._narration.set_text("对话已结束，但机械臂未确认放开，原因见下方「错误诊断」")
         elif self._was_ready:
             self._narration.set_text("对话中途结束，机械臂已放开；原因见下方「错误诊断」")
         else:
             self._narration.set_text("对话未能开始，原因见下方「错误诊断」")
-        preflight = info.get("preflight")
-        log_tail = str(info.get("log_tail", ""))
-        diagnosis = (
-            preflight
-            if isinstance(preflight, Diagnosis)
-            else diagnose(error, log_tail, code=str(info.get("error_code") or ""))
-        )
-        if info.get("cleanup_blocked"):
-            diagnosis = _with_unconfirmed_release(diagnosis, str(info.get("cleanup_reason") or ""), log_tail)
-        self._show_diagnosis(diagnosis)
-        self._log.push(f"ERROR 对话失败: {error}")
+        self._show_diagnosis(_ending_card(info))
+        if error:  # an unconfirmed release's reason is already in the log, logged before this event
+            self._log.push(f"ERROR 对话失败: {error}")
 
     def _finish_ui(self) -> None:
         """把界面切回"未开始":这里是对话结束后唯一还能操作的状态。"""
@@ -801,13 +797,33 @@ class ChatView:
         return "\n".join(lines)
 
 
-def _with_unconfirmed_release(diagnosis: Diagnosis, reason: str, log_tail: str) -> Diagnosis:
+def _ending_card(info: dict) -> Diagnosis:
+    """The card that explains how a conversation ended, from its ``chat_finished`` payload.
+
+    A failure is diagnosed from its own text: a preflight's card, one looked up by error code, or one matched from
+    the text. An unconfirmed release joins that card; with no failure (a stop, a normal end) the release is the card,
+    not matched against the rules, which a cleanup reason naming a serial port or a refused connection would fool.
+    """
+    log_tail = str(info.get("log_tail") or "")
+    error = str(info.get("error") or "")
+    code = str(info.get("error_code") or "")
+    preflight = info.get("preflight")
+    if not info.get("cleanup_blocked"):
+        return preflight if isinstance(preflight, Diagnosis) else diagnose(error, log_tail, code=code)
+    card = preflight if isinstance(preflight, Diagnosis) else None
+    if card is None and (error or code):
+        card = diagnose(error, log_tail, code=code)
+    return _with_unconfirmed_release(card, str(info.get("cleanup_reason") or ""), log_tail)
+
+
+def _with_unconfirmed_release(diagnosis: Diagnosis | None, reason: str, log_tail: str) -> Diagnosis:
     """``diagnosis`` plus why the arm may still be held and the last records of the attempt to release it.
 
     Whichever card explains how the conversation ended (a preflight's, one looked up by error code, one matched
     from the text), an unconfirmed release is the more urgent fact, so it joins that card instead of being left
-    to the raw log.
+    to the raw log. With no such card (``None``: nothing failed) it makes a card of its own.
     """
+    diagnosis = diagnosis or Diagnosis(title=_UNRELEASED_TITLE, cause="")
     cause = f"{diagnosis.cause}\n机械臂未确认放开：{reason or '原因未知'}".strip()
     tail = log_tail.strip().splitlines()[-_RELEASE_TAIL_LINES:]
     if tail:

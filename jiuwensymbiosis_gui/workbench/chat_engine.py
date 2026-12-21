@@ -176,9 +176,6 @@ _REFUSED_CONNECTING = "还在连接机械臂，连上后再发。"
 # Why a conversation ended after one of its turns failed unexpectedly (the turn's reason follows).
 _TURN_FAILED = "这一轮执行出错，对话已结束："
 
-# Joins the cleanup's reason to a failure the conversation already ended with, when the release is not confirmed.
-_CLEANUP_UNCONFIRMED = "；机械臂未确认放开："
-
 # Why a conversation cannot start without a Runtime maintenance lease.
 _NO_ADMISSION = "对话需要 Runtime 维护租约"
 
@@ -825,20 +822,14 @@ class ChatEngine:
             errors = (f"hardware cleanup unconfirmed: {hardware_error}",) if hardware_error is not None else ()
             try:
                 report = self._settle(session, errors)
-                # Log capture ends before a clear release is recorded, as in the runtime worker: once the
-                # lease is free another operation may start, and its records are not this conversation's.
-                if report.released:
-                    _detach_log(handler, loggers)
-                released, report = self._finish_admission(report)
+                released, report = self._finish_admission_captured(report, handler, loggers)
                 if not released and report.pending_work:
                     # A helper (an abandoned connect, an inference call) is still running: keep the
                     # lease, say so on the page, wait for it to return, then disconnect and account again.
                     self.events.put(("cleanup_wait", {"pending_work": self._sanitize(list(report.pending_work))}))
                     logger.warning("等待进行中的硬件调用结束后再断开: %s", ", ".join(report.pending_work))
                     report = self._settle(session, errors, deferred=True)
-                    if report.released:
-                        _detach_log(handler, loggers)
-                    released, report = self._finish_admission(report)
+                    released, report = self._finish_admission_captured(report, handler, loggers)
                 if not released:  # part of the log tail the page shows, after what the release attempt logged
                     logger.warning("机械臂未确认放开：%s", self._sanitize(cleanup_report_message(report)))
             finally:
@@ -848,20 +839,19 @@ class ChatEngine:
     def _events_finished(self, released: bool, report: CleanupReport, log_tail: str) -> None:
         """Publish the single terminal event, carrying cleanup uncertainty when there is any.
 
-        An unconfirmed release adds its reason to the error the conversation ended with, so the page shows both, and
-        on its own as ``cleanup_reason``. ``log_tail`` is read once the release was tried, so it holds what that
-        attempt logged and, when it is not confirmed, why: an outcome written before the release (a failure) carries
-        it, and so does every ending whose release is not confirmed, a stop or a normal end included.
+        An unconfirmed release is reported on its own, as ``cleanup_blocked`` and ``cleanup_reason``; ``error`` stays
+        the failure the conversation ended with, if any (a stop or a normal end has none), so the page diagnoses that
+        failure from its own text and adds the release once. ``log_tail`` is read once the release was tried, so it
+        holds what that attempt logged and, when it is not confirmed, why: an outcome written before the release (a
+        failure) carries it, and so does every ending whose release is not confirmed, a stop or a normal end included.
         """
         outcome = dict(self._outcome or {"ok": True})
         if self._outcome is not None or not released:
             outcome["log_tail"] = log_tail
         if not released:
             outcome["ok"] = False
-            reason = cleanup_report_message(report)
-            outcome["error"] = f"{outcome['error']}{_CLEANUP_UNCONFIRMED}{reason}" if "error" in outcome else reason
             outcome["cleanup_blocked"] = True
-            outcome["cleanup_reason"] = reason
+            outcome["cleanup_reason"] = cleanup_report_message(report)
         self._publish_finished(outcome)
 
     def _publish_finished(self, outcome: dict[str, Any]) -> None:
@@ -1161,6 +1151,24 @@ class ChatEngine:
             model_spec=self._model_spec,
             disable_vision=self._disable_vision,
         )
+
+    def _finish_admission_captured(
+        self, report: CleanupReport, handler: LogCapture, loggers: tuple[Any, ...]
+    ) -> tuple[bool, CleanupReport]:
+        """:meth:`_finish_admission`, capturing this conversation's records whenever its lease is still held.
+
+        Capture pauses before a clear report is recorded, as in the runtime worker: once the lease is free another
+        operation may start, and its records are not this conversation's. A finish that does not confirm the release
+        keeps the lease, so capture resumes: why the release is not confirmed is logged next and belongs in the tail.
+        """
+        if report.released:
+            for log in loggers:
+                log.removeHandler(handler)
+        released, report = self._finish_admission(report)
+        if not released:
+            for log in loggers:
+                log.addHandler(handler)
+        return released, report
 
     def _finish_admission(self, report: CleanupReport) -> tuple[bool, CleanupReport]:
         """Persist cleanup evidence; retain an uncertain lease for host shutdown/review.

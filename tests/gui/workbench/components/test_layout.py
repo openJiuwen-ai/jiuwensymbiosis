@@ -598,6 +598,31 @@ def _chat_rows(view) -> list[tuple[str, str]]:
     return rows
 
 
+_SECRET = "do-not-show-this-credential"
+
+
+def _published_unconfirmed_ending(tmp_path, outcome: dict | None) -> dict:
+    """``chat_finished`` as the engine publishes an ending whose release is not confirmed, every text redacted.
+
+    ``outcome`` is what the conversation ended with (``None``: a stop, nothing failed). The cleanup's reason names a
+    serial port and a refused connection; it and the log tail read after the release attempt quote ``_SECRET``, the
+    configured model key.
+    """
+    from jiuwensymbiosis.agent.lifecycle import CleanupReport
+    from jiuwensymbiosis_gui.workbench.chat_engine import ChatEngine
+
+    engine = ChatEngine("piper", {"model": {"api_key": _SECRET}}, workspace=str(tmp_path))
+    engine._outcome = outcome
+    reason = f"session teardown failed: RuntimeError: serial port /dev/ttyUSB0 connection refused by {_SECRET}"
+    log_tail = (
+        "INFO jiuwensymbiosis.test: connected\n"
+        f"WARNING jiuwensymbiosis.test: releasing with {_SECRET}: still clamped\n"
+        f"WARNING jiuwensymbiosis_gui.workbench.chat_engine: 机械臂未确认放开：{reason}"
+    )
+    engine._events_finished(False, CleanupReport(errors=(reason,), connected=True), log_tail)
+    return next(data for tag, data in engine.drain() if tag == "chat_finished")
+
+
 class TestChatPage:
     """对话页与运行页共用一道硬件门:谁在动都能看见,谁闲着就让位。"""
 
@@ -1067,37 +1092,77 @@ class TestChatPage:
         assert not view._stop_btn.enabled and view._start_btn.enabled
         assert view._badge.text == "失败" and "中途结束，机械臂已放开" in view._narration.text
 
-    @pytest.mark.parametrize("ending", ["preflight", "known error code"])
-    def test_an_unconfirmed_release_joins_the_card_that_explains_the_ending(self, layout, ending):
-        """A preflight's card and one looked up by error code are shown as they are, except that an unconfirmed
-        release adds why the arm may still be held and the last log lines, the release attempt's among them."""
-        from jiuwensymbiosis_gui.workbench.chat_engine import _CLEANUP_UNCONFIRMED
-        from jiuwensymbiosis_gui.workbench.diagnostics import Diagnosis, diagnose
+    @pytest.mark.parametrize(
+        "ending", ["preflight", "known error code", "fallback card", "ordinary failed turn", "stop only"]
+    )
+    def test_an_unconfirmed_release_joins_the_card_that_explains_the_ending(self, layout, tmp_path, ending):
+        """The engine publishes the ending (every text redacted on the way). The card is the one for the failure's
+        own text: a preflight's, one looked up by error code, one matched from the text or the fallback. An
+        unconfirmed release joins it once: why the arm may still be held, the last log lines (the release attempt's
+        among them), and a step to check it. A stop with only a cleanup error is an unconfirmed release, never a
+        rule card the cleanup's words happen to match ("connection refused" reads as an unreachable model service)."""
+        from jiuwensymbiosis_gui.workbench.chat_engine import _TURN_FAILED
+        from jiuwensymbiosis_gui.workbench.diagnostics import _FALLBACK, Diagnosis, diagnose
+        from jiuwensymbiosis_gui.workbench.pages.chat_view import _CHECK_RELEASE, _UNRELEASED_TITLE
 
         view = layout._chat
         chat = layout._state.host._chat = HostChat()
         view.resume(chat)
-        reason = "session teardown failed: RuntimeError: bus refused the release"
-        info = {
-            "ok": False,
-            "cleanup_blocked": True,
-            "cleanup_reason": reason,
-            "log_tail": "INFO jiuwensymbiosis.test: connected\nWARNING jiuwensymbiosis.test: releasing: still clamped",
-        }
-        if ending == "preflight":
-            card = Diagnosis(title="相机没有画面", cause="相机连上了，但取不到画面。", steps=("检查相机连线。",))
-            info.update(error=f"{card.title}:{card.cause}{_CLEANUP_UNCONFIRMED}{reason}", preflight=card)
-        else:
-            card = diagnose("", code="no_camera")
-            info.update(error=f"no frame{_CLEANUP_UNCONFIRMED}{reason}", error_code="no_camera")
+        card = Diagnosis(title="相机没有画面", cause="相机连上了，但取不到画面。", steps=("检查相机连线。",))
+        outcome = {
+            "preflight": {"ok": False, "error": f"{card.title}:{card.cause}", "preflight": card},
+            "known error code": {"ok": False, "error": "no frame", "error_code": "no_camera"},
+            "fallback card": {"ok": False, "error": f"RuntimeError: nobody classified {_SECRET}"},
+            "ordinary failed turn": {"ok": False, "error": f"{_TURN_FAILED}RuntimeError: page queue broke {_SECRET}"},
+            "stop only": None,
+        }[ending]
+        info = _published_unconfirmed_ending(tmp_path, outcome)
+        if ending == "stop only":
+            card = Diagnosis(title=_UNRELEASED_TITLE, cause="")
+            assert "error" not in info and diagnose(info["cleanup_reason"]).title != _UNRELEASED_TITLE
+        elif ending != "preflight":
+            card = diagnose(info["error"], info["log_tail"], code=info.get("error_code", ""))
+            assert (card.title == _FALLBACK.title) == (ending in ("fallback card", "ordinary failed turn"))
         chat.drain = lambda: [("chat_finished", info)]
 
         view._drain()
 
-        shown = view._diag_cause.text
+        shown, steps = view._diag_cause.text, view._diag_steps.content
+        before_the_log = shown.split("最近的日志：")[0]
         assert view._diag_title.text == f"❌ {card.title}" and shown.startswith(card.cause)
-        assert f"机械臂未确认放开：{reason}" in shown and "releasing: still clamped" in shown
-        assert all(step in view._diag_steps.content for step in card.steps)
+        assert before_the_log.count("机械臂未确认放开：") == 1
+        assert f"机械臂未确认放开：{info['cleanup_reason']}" in before_the_log
+        assert "connection refused by [redacted]" in info["cleanup_reason"]
+        assert "releasing with [redacted]: still clamped" in shown
+        assert _CHECK_RELEASE in steps and all(step in steps for step in card.steps)
+        assert _SECRET not in shown + view._diag_title.text + steps
+
+    @pytest.mark.parametrize("how", ["reopened", "ended on another page"])
+    def test_a_page_not_showing_a_conversation_tells_why_its_release_is_not_confirmed(self, layout, tmp_path, how):
+        """A page that reopens a conversation whose release is not confirmed, or one following a conversation another
+        page showed and ended, shows the cleanup's reason and the last log lines too, not only that it is held."""
+        from jiuwensymbiosis_gui.workbench.pages.chat_view import _CHECK_RELEASE, _UNRELEASED, _UNRELEASED_TITLE
+
+        view = layout._chat
+        chat = layout._state.host._chat = HostChat()
+        info = _published_unconfirmed_ending(tmp_path, None)
+        if how == "reopened":
+            chat.running, chat.released, chat.outcome = False, False, info
+            view.resume(chat)
+        else:
+            chat.viewer = object()  # another page shows it
+            view._drain()
+            assert view._badge.text == "已在别处"
+            chat.released = False
+            chat.end()
+            chat.outcome = info
+            view._drain()
+
+        shown = view._diag_cause.text
+        assert view._badge.text == "失败" and view._narration.text == _UNRELEASED
+        assert view._diag_title.text == f"❌ {_UNRELEASED_TITLE}"
+        assert f"机械臂未确认放开：{info['cleanup_reason']}" in shown and "still clamped" in shown
+        assert _CHECK_RELEASE in view._diag_steps.content and _SECRET not in shown
 
     def test_a_conversation_ended_from_another_page_stops_offering_input_and_end_here(self, layout):
         """Ended elsewhere (another page, a run taking the arm): this page says so before the end event."""

@@ -551,7 +551,7 @@ Runtime job 用 worker 的 `Sanitizer`，维护租约由 `Runtime.finish_mainten
 `ResourceManager` 不读配置。官方 CLI 经 `admitted_session` 写入的记录（`jiuwensymbiosis-run`、`jiuwensymbiosis-state`、
 手眼标定 CLI）同样先脱敏，按准入时 binding 的 `config_data()`（手眼标定 CLI 为它建会话所读的那份 YAML），
 `jiuwensymbiosis-run` 另加它实际使用的模型设置（`redact_config`）。无法脱敏的文本以固定说明代替，租约照常结束；
-收尾未确认时的 `ResourceBlockedError` 只以脱敏后的替身作为 cause，不带隐式 context。
+收尾未确认时（结束租约本身出错也算）的 `ResourceBlockedError` 只以脱敏后的替身作为 cause（替身带的 note 同样脱敏），不带隐式 context。
 
 TraceRail 继续拥有既有轨迹及帧文件；runtime 登记引用并提供实时事件。
 提取 bridge 时复用已有观测/采集出口，避免再为同一步独立采一份相机图像。

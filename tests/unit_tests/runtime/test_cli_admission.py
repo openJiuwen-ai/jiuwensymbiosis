@@ -263,6 +263,131 @@ def test_a_blocked_error_chains_no_configured_credential(tmp_path: Path, quoted_
     assert ("release refused" if quoted_by == "the failed release" else "task failed") in printed
 
 
+class _FinishFailingOnce(ResourceManager):
+    """A manager whose first ``finish`` raises ``failure``, as ``ResourceManager.finish`` can; later ones finish."""
+
+    def __init__(self, directory: Path, failure: Exception) -> None:
+        super().__init__(directory)
+        self.failure: Exception | None = failure
+
+    def finish(self, lease, report):
+        failure, self.failure = self.failure, None
+        if failure is not None:
+            raise failure
+        return super().finish(lease, report)
+
+
+def _release_failure() -> Exception:
+    """A failed lock release as ``ResourceManager.finish`` re-raises it, with its notes."""
+    failure = OSError("lock close failed at https://user:sensitive-key@arm.local")
+    failure.add_note("Resource release failed for 'camera:test': OSError: lock close failed with sensitive-key")
+    return failure
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason", "notes"),
+    [
+        pytest.param(
+            lambda: ResourceBlockedError("record of another generation: sensitive-key"),
+            "record of another generation: [redacted]",
+            [],
+            id="record mismatch",
+        ),
+        pytest.param(
+            _release_failure,
+            "lock close failed at https://user:[redacted]@arm.local",
+            ["Resource release failed for 'camera:test': OSError: lock close failed with [redacted]"],
+            id="release error with notes",
+        ),
+    ],
+)
+def test_a_lease_that_cannot_be_finished_is_reported_blocked_with_nothing_unredacted(
+    tmp_path: Path, failure, reason: str, notes: list[str]
+) -> None:
+    """Finishing the lease fails while the session's own exception, quoting a configured credential, propagates: the
+    failure is reported as an unconfirmed release, a ``ResourceBlockedError`` whose cause is a redacted stand-in for
+    that failure, carrying its notes redacted, with no implicit context. The credential is nowhere in the chain, its
+    notes or the printed traceback; the reasons still show."""
+    import traceback
+
+    from jiuwensymbiosis.runtime.admission import _RedactedCause
+
+    events: list[Any] = []
+    binding = _ConfiguredBinding(events, _Session(events), {"env": {"cfg": {"password": "sensitive-key"}}})
+    manager = _FinishFailingOnce(tmp_path, failure())
+
+    try:
+        with pytest.raises(ResourceBlockedError) as blocked:
+            with admitted_session(binding, resource_manager=manager):
+                raise ValueError("task failed at https://user:sensitive-key@arm.local")
+    finally:
+        _clear_blocked(manager)
+
+    chain = _exception_chain(blocked.value)
+    printed = "".join(traceback.format_exception(blocked.value))
+    assert blocked.value.__context__ is None and isinstance(blocked.value.__cause__, _RedactedCause)
+    assert all("sensitive-key" not in f"{type(error).__name__}: {error}" for error in chain)
+    assert [note for error in chain for note in getattr(error, "__notes__", [])] == notes
+    assert "sensitive-key" not in printed
+    assert f"finishing the lease failed: {type(failure()).__name__}: {reason}" in str(blocked.value)
+    assert reason in str(blocked.value.__cause__) and all(note in printed for note in notes)
+
+
+def test_a_cleanup_failure_whose_text_cannot_be_read_still_finishes_the_lease_blocked(tmp_path: Path) -> None:
+    """Describing a failed disconnect reads its text; one that cannot be read is described by its type, so the lease
+    is still finished (blocked) and the blocked error carries the task's failure no further than its stand-in."""
+    import traceback
+
+    events: list[Any] = []
+
+    class _Unreadable(RuntimeError):
+        def __str__(self) -> str:
+            raise TypeError("no text")
+
+    class _FailingDisconnect(_Session):
+        def disconnect(self) -> None:
+            super().disconnect()
+            raise _Unreadable()
+
+    binding = _ConfiguredBinding(events, _FailingDisconnect(events), {"env": {"cfg": {"password": "sensitive-key"}}})
+    manager = ResourceManager(tmp_path)
+
+    try:
+        with pytest.raises(ResourceBlockedError) as blocked:
+            with admitted_session(binding, resource_manager=manager):
+                raise ValueError("task failed at https://user:sensitive-key@arm.local")
+        records = manager.records()
+    finally:
+        _clear_blocked(manager)
+
+    assert records[0]["state"] == "blocked"
+    assert records[0]["cleanup"]["errors"] == ["_Unreadable: [its text could not be read]"]
+    assert blocked.value.__context__ is None
+    chain = _exception_chain(blocked.value)
+    assert all("sensitive-key" not in f"{type(error).__name__}: {error}" for error in chain)
+    assert "sensitive-key" not in "".join(traceback.format_exception(blocked.value))
+
+
+def test_a_redaction_that_cannot_be_built_is_tried_once_and_said_once(caplog) -> None:
+    """Each later text is withheld without reading the configuration again, and the failure is logged once, by type,
+    without the text it held."""
+    from jiuwensymbiosis.runtime.admission import _WITHHELD, _Redaction
+
+    reads: list[int] = []
+
+    class _Unreadable:
+        def config_data(self) -> dict[str, Any]:
+            reads.append(1)
+            raise OSError("configuration at sensitive-key vanished")
+
+    redact = _Redaction(_Unreadable(), None)
+
+    assert [redact("first sensitive-key"), redact("second"), redact(ValueError("third"))] == [_WITHHELD] * 3
+    assert len(reads) == 1
+    withheld = [record.getMessage() for record in caplog.records if "withheld" in record.getMessage()]
+    assert withheld == ["cleanup evidence withheld: no redaction could be built from the configuration (OSError)"]
+
+
 def test_a_redaction_that_fails_withholds_the_texts_and_still_finishes_the_lease(tmp_path: Path) -> None:
     """The binding's configuration cannot be read, so its credentials cannot be redacted: the recorded and raised
     texts are withheld instead of shown as they are, the lease is still finished (blocked), and the blocked error is

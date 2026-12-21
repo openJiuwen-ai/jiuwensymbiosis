@@ -57,13 +57,14 @@ class Sanitizer:
     """Bounded JSON facts with configured credentials removed before persistence.
 
     A field named like a credential (``api_key``, ``token``, ...) is redacted whole, whatever it holds. The
-    string values such fields hold in ``config`` (its mappings and lists, searched 100 levels deep, a container
-    met again, shared or in a cycle, searched once) are replaced wherever they occur in text, however short,
-    except a placeholder (:data:`PLACEHOLDER_SECRETS`): as configured, without surrounding whitespace, and as
-    ``repr()`` writes either (``secrets`` holds every such form). Both replacements write ``marker``, normally
-    :data:`REDACTED`. The text is redacted before it is cut: a text longer than ``max_text`` characters keeps
-    its first ``max_text`` characters followed by ``truncated``, normally :data:`TRUNCATED`, so a reader can tell
-    it was cut (:func:`truncate_text`; cutting it again changes nothing); ``max_text=None`` only redacts.
+    string values such fields hold in ``config`` (its mappings and lists, searched 100 levels deep; a container
+    met again, shared or in a cycle, is searched again only where it is nearer the top) are replaced wherever
+    they occur in text, however short, except a placeholder (:data:`PLACEHOLDER_SECRETS`): as configured,
+    without surrounding whitespace, and as ``repr()`` writes either (``secrets`` holds every such form). Both
+    replacements write ``marker``, normally :data:`REDACTED`. The text is redacted before it is cut: a text
+    longer than ``max_text`` characters keeps its first ``max_text`` characters followed by ``truncated``,
+    normally :data:`TRUNCATED`, so a reader can tell it was cut (:func:`truncate_text`; cutting it again changes
+    nothing); ``max_text=None`` only redacts.
     Neither marker contains a credential form: each is the first candidate that holds none, else a run of
     a character no credential contains.
 
@@ -82,12 +83,17 @@ class Sanitizer:
     def __init__(self, config, *, max_text: int | None = MAX_TEXT):
         self.max_text = max_text
         self.secrets: set[str] = set()
-        searched: set[int] = set()  # containers already searched: a shared one is searched once, a cycle ends
+        # The smallest depth each container was searched at. One met again nearer the top is searched again, since
+        # more of it is within the depth bound there; met again no nearer, it is skipped. So a cycle ends, and a
+        # container is searched at most once per depth however many paths share it.
+        searched: dict[int, int] = {}
 
         def collect(value, depth):
-            if not isinstance(value, (dict, list)) or depth > _CONFIG_DEPTH or id(value) in searched:
+            if not isinstance(value, (dict, list)) or depth > _CONFIG_DEPTH:
                 return
-            searched.add(id(value))
+            if searched.get(id(value), depth + 1) <= depth:
+                return
+            searched[id(value)] = depth
             if isinstance(value, list):
                 for item in value:
                     collect(item, depth + 1)
