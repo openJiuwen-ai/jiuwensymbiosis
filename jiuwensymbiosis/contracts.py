@@ -161,6 +161,7 @@ class GraspResult(TypedDict, total=False):
     grasp_position: list  # [x, y, z]_mm
     place_z: float
     place_position: list  # [x, y, z]_mm
+    tip_floor_yaw_deg: float  # yaw to pass as r with the returned grasp and place positions
     place_z_clamped_from_mm: float  # place_z before the TIP floor raised it; only when it did
     score: float
     pixel_uv: list  # [u, v]

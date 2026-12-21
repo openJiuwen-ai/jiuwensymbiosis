@@ -409,6 +409,28 @@ def test_place_height_is_clamped_to_the_local_tip_floor_too(piper_factory, monke
     assert 30 <= robot.api.get_pose()["z"] < 30.001
 
 
+@pytest.mark.parametrize("position_key", ["grasp_position", "place_position"])
+def test_grasp_and_place_heights_stay_commandable_at_the_reported_yaw(piper_factory, monkeypatch, position_key):
+    robot = piper_factory(calibration="anchorless", tool_offset_mm=95, tool_tip_radius_mm=20, **_SLOPED_FLOOR)
+    _detect_top_at(robot.api, monkeypatch, [200.0, 20.0, -60.0])
+    grasp = robot.api.get_grasp_info_simple("tray")
+    yaw = grasp["tip_floor_yaw_deg"]
+    assert yaw == pytest.approx(0.0)
+
+    robot.api.goto_xyzr(200.0, 20.0, 180.0, r=180.0)
+    sent = list(robot.arm.commands)
+    target = grasp[position_key]
+
+    with pytest.raises(SafetyViolationError, match="below TIP floor") as failure:
+        robot.api.goto_xyzr(*target)
+    assert failure.value.code == "safety_rejected"
+    assert robot.arm.commands == sent
+
+    robot.api.goto_xyzr(*target, r=yaw)
+    assert robot.api.get_pose()["rz"] == pytest.approx(yaw)
+    assert target[2] <= robot.api.get_pose()["z"] < target[2] + 0.001
+
+
 def test_a_place_height_above_the_floor_is_not_reported_as_clamped(piper_factory, monkeypatch, caplog):
     robot = piper_factory(calibration="anchorless", tool_offset_mm=95, **_SLOPED_FLOOR)
     _detect_top_at(robot.api, monkeypatch, [200.0, 20.0, 45.0])

@@ -13,6 +13,7 @@ in the command stream.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import random
@@ -35,8 +36,10 @@ from jiuwensymbiosis.agent.fast.sequence import ActionStep
 from jiuwensymbiosis.agent.session import RobotSession
 from jiuwensymbiosis.api.actions import CLOSE_GRIPPER
 from jiuwensymbiosis.api.world_state import WorldState
-from jiuwensymbiosis.rails.recovery import read_holding_payload, recover_session
+from jiuwensymbiosis.rails.recovery import RecoveryRail, read_holding_payload, recover_session
+from jiuwensymbiosis.tools.dispatch import ActionDispatch, begin_dispatch, dispatch_scope
 from jiuwensymbiosis.tools.robot_control_tool import record_action
+from tests.helpers import FakeCtx, RecordingRailSink
 
 _OPEN_MM = 70.0
 _EFFORT = 1000  # gripper_effort, 0.001 N·m
@@ -897,6 +900,45 @@ def test_a_release_the_driver_refuses_is_not_reported_as_released(gripper_robot,
             session = SimpleNamespace(api=robot.api, env=robot.env)
             assert recover_session(session, release=True, home=False, log_prefix="test") == (False, False)
     assert fingers.commands[sent:] == []
+
+
+@pytest.mark.parametrize("release_via_env", [False, True], ids=["api", "env-fallback"])
+def test_recovery_release_stops_with_direct_session_token(gripper_robot, monkeypatch, release_via_env):
+    clock = _PausingClock(at=math.inf)
+    robot, fingers = gripper_robot(clock=clock, opened=False)
+    fingers.width = fingers.target = 20.0
+    fingers.responds = False
+    assert robot.env.gripper_width_mm() == pytest.approx(20.0)
+    clock.at = clock.t + 0.05
+
+    # The chat host sets the session token and invokes the rail without a task scope.
+    session = RobotSession(env=robot.env, api=robot.api, name="piper")
+    session.cancel_token = token = CancelToken()
+    if release_via_env:
+        monkeypatch.setattr(robot.api, "open_gripper", None)
+    sink = RecordingRailSink()
+    rail = RecoveryRail(session, trace_sink=sink)
+    ctx = FakeCtx(tool_name="goto_xyzr", exception=RuntimeError("move failed"))
+
+    async def recover():
+        with dispatch_scope():
+            begin_dispatch(ctx, ActionDispatch(started=True, finished=True, failed=True))
+            await rail.on_tool_exception(ctx)
+
+    thread, _ = _close_in_a_thread(robot, clock, lambda: asyncio.run(recover()))
+
+    try:
+        assert fingers.commands == [_OPEN_MM]
+        token.set()
+    finally:
+        clock.released.set()
+        thread.join(5.0)
+
+    assert not thread.is_alive()
+    assert clock.after_release == 0
+    assert fingers.commands == [_OPEN_MM] and robot.arm.commands == []
+    ((_, _, detail, _),) = sink.events
+    assert detail["released_ok"] is False and detail["home_ok"] is False
 
 
 def test_closing_the_driver_ends_a_running_close_before_the_can_link_goes(gripper_robot):

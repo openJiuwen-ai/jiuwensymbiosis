@@ -358,6 +358,10 @@ class PiperApi(BaseRobotApi):
 
     @implements(GET_GRASP_INFO_SIMPLE)
     def get_grasp_info_simple(self, object_name: str) -> GraspResult | GraspFailure:
+        """Return grasp and place coordinates for the yaw sampled during detection.
+
+        Pass the returned ``tip_floor_yaw_deg`` as ``r`` in ``goto_xyzr`` when using these heights.
+        """
         ll = self._ll()
         captured_monotonic_s = time.monotonic()
         frames = ll.grab_frames()
@@ -480,7 +484,8 @@ class PiperApi(BaseRobotApi):
         #   releases the held object higher than planned, so the result says from where.
         top_z = float(xyz_final[2])
         x_f, y_f = float(xyz_final[0]), float(xyz_final[1])
-        z_floor = self.env.tip_z_floor(x_f, y_f, _TOOL_DOWN_RX, _TOOL_DOWN_RY, flange_pose.rz_deg)
+        yaw_deg = flange_pose.rz_deg
+        z_floor = self.env.tip_z_floor(x_f, y_f, _TOOL_DOWN_RX, _TOOL_DOWN_RY, yaw_deg)
         grasp_z = top_z + self._grasp_z_offset_mm
         place_z = top_z + self._place_z_offset_mm
         place_z_below_floor = None
@@ -515,6 +520,7 @@ class PiperApi(BaseRobotApi):
             "grasp_position": [x_f, y_f, grasp_z],
             "place_z": place_z,
             "place_position": [x_f, y_f, place_z],
+            "tip_floor_yaw_deg": yaw_deg,
             "score": float(best["score"]),
             "pixel_uv": [u, v],
             "depth_m": depth_m,
