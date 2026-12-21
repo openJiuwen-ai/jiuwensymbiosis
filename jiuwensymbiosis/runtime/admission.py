@@ -134,17 +134,15 @@ def _warn_withheld(message: str, exc: BaseException) -> None:
 
 
 def _redact_exception(exc: BaseException, redact: _Redaction) -> None:
-    """Replace the text ``exc`` carries — its message and its notes — with the redacted form; never raises.
+    """Replace the text ``exc`` carries — its text arguments and its notes — with the redacted form; never raises.
 
-    The exception stays the same object, so an interrupt keeps its type and an explicit exit its code (a
-    ``SystemExit`` whose code is not text keeps it).
+    The exception stays the same object, so an interrupt keeps its type and an argument that is not text (an
+    explicit exit code) keeps its value.
     """
     notes = getattr(exc, "__notes__", None)
     if isinstance(notes, list):
         exc.__notes__ = [redact(note) for note in notes]
-    if isinstance(exc, SystemExit) and not isinstance(exc.code, str):
-        return
-    exc.args = (redact(exc),)
+    exc.args = tuple(redact(arg) if isinstance(arg, str) else arg for arg in exc.args)
 
 
 def _record_blocked(manager: ResourceManager, lease: Any) -> None:
@@ -168,9 +166,9 @@ def _finish_lease(
     not raised: raised here, while the session's own exception propagates, it would carry that exception as its
     implicit context, and its own text and notes, all unredacted. Redacting never raises (``_Redaction``).
 
-    An interrupt-class ``BaseException`` (``KeyboardInterrupt``, ``SystemExit``, a custom ``BaseException``) is not
+    An interrupt-class ``BaseException`` (``KeyboardInterrupt``, an explicit exit, a custom ``BaseException``) is not
     turned into a returned failure: the blocked state is recorded first, the text the exception carries — its
-    message and its notes — is redacted, the implicit context is dropped, and the interrupt itself propagates.
+    arguments and its notes — is redacted, the implicit context is dropped, and the interrupt itself propagates.
     """
     recorded = CleanupReport(errors=(_WITHHELD,), connected=True)  # what is recorded if an interrupt cuts this short
     released = False

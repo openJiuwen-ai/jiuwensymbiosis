@@ -524,7 +524,7 @@ def test_a_cleanup_failure_whose_text_raises_an_interrupt_is_still_described_by_
     "failure",
     [
         pytest.param(lambda: KeyboardInterrupt("interrupted at sensitive-key"), id="interrupt"),
-        pytest.param(lambda: SystemExit(2), id="exit"),
+        pytest.param(lambda: _CustomInterrupt(2), id="non-text argument"),
     ],
 )
 def test_a_redaction_interrupted_while_reading_the_configuration_withholds_the_texts(failure) -> None:
@@ -543,6 +543,20 @@ def test_a_redaction_interrupted_while_reading_the_configuration_withholds_the_t
 
     assert [redact("first sensitive-key"), redact(ValueError("second"))] == [_WITHHELD] * 2
     assert len(reads) == 1
+
+
+def test_redacting_an_interrupt_keeps_an_argument_that_is_not_text() -> None:
+    """An argument that is not text (an explicit exit code) is kept as it is; text arguments and notes are redacted."""
+    from jiuwensymbiosis.runtime.admission import _redact_exception, _Redaction
+
+    redact = _Redaction(_ConfiguredBinding([], _Session([]), {"env": {"cfg": {"password": "sensitive-key"}}}), None)
+    exc = _CustomInterrupt(2, "failed at https://user:sensitive-key@arm.local")
+    exc.add_note("note with sensitive-key")
+
+    _redact_exception(exc, redact)
+
+    assert exc.args == (2, "failed at https://user:[redacted]@arm.local")
+    assert exc.__notes__ == ["note with [redacted]"]
 
 
 def test_a_failing_log_cannot_stop_a_withheld_redaction(monkeypatch) -> None:
