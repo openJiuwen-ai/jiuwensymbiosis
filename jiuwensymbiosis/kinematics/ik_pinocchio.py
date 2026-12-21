@@ -19,8 +19,8 @@ logger = logging.getLogger(__name__)
 
 try:  # pinocchio is optional; solve_arm_ik falls back to the legacy DLS without it
     import pinocchio as pin
-except Exception as exc:  # noqa: BLE001 - optional wheel may fail to load its native extensions
-    logger.debug("pinocchio import failed: %s", exc)
+except Exception as pin_import_error:  # noqa: BLE001 - native extension can fail to load
+    logger.debug("pinocchio import failed: %s", pin_import_error)
     pin = None
 
 _MODELS: dict[str, object] = {}
