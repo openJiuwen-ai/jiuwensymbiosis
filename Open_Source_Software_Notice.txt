@@ -958,7 +958,7 @@ Copyright (c) 2014-2023, CNRS
 Copyright (c) 2018-2025, INRIA
 All rights reserved.
 
-License: BSD 2-Clause License
+License: BSD-2-Clause (upstream Pinocchio code)
 BSD 2-Clause License
 
 Copyright (c) 2014-2023, CNRS
@@ -985,9 +985,16 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-Sources: pin-4.1.0.dist-info/licenses/LICENSE and libpinocchio-4.1.0.dist-info/licenses/LICENSE,
-both matching https://github.com/stack-of-tasks/pinocchio/blob/v4.1.0/LICENSE .
-Both wheels declare License-Expression BSD-3-Clause in METADATA and ship the BSD 2-Clause text above.
+This Notice attributes the upstream Pinocchio code under BSD-2-Clause based on the
+v4.1.0 LICENSE and package.xml, and the matching .dist-info/licenses/LICENSE
+shipped in each wheel.
+Upstream LICENSE: https://github.com/stack-of-tasks/pinocchio/blob/v4.1.0/LICENSE
+Upstream package.xml: https://github.com/stack-of-tasks/pinocchio/blob/v4.1.0/package.xml
+
+The optional extras install pin and libpinocchio as separate distributions. The published
+4.1.0 wheels declare BSD-3-Clause in their METADATA License-Expression. This is the
+publisher's declaration for the wheel archives and differs from the LICENSE they contain.
+PyPI releases: https://pypi.org/project/pin/4.1.0/ and https://pypi.org/project/libpinocchio/4.1.0/
 Their METADATA lists coal and libcoal as separate dependencies. The coal wheel supplies the
 hppfcl compatibility namespace and depends on eigenpy. Versions below reflect the inspected wheels.
 
