@@ -1,29 +1,202 @@
-"""Engine packages must remain usable in independently installed worker environments."""
+"""Import boundaries that keep the common layer and the engine packages independently loadable.
+
+Engine packages must remain usable in independently installed worker environments,
+and the common layer must load without any engine SDK or Torch: it reaches an engine
+only through ``common.runtime``. The host and the worker therefore stay importable on
+machines that have just one engine installed, or none.
+"""
 
 import ast
+import json
+import subprocess
+import sys
 from importlib.util import resolve_name
 from pathlib import Path
 
 import pytest
 
+SIMULATORS = Path(__file__).resolve().parents[3] / "jiuwensymbiosis" / "simulators"
+COMMON = SIMULATORS / "common"
+ENGINE_PACKAGES = ("genesis", "mujoco")
+ENGINE_SDKS = ("torch", "genesis", "mujoco", "gs_nyx", "quadrants", "onnxruntime", "bam")
+# Engine SDK imports a common module may still hold, as ``(module, sdk)`` pairs. The NVENC
+# encoder stages Nyx CUDA frames through Torch; only a Genesis worker constructs it, and
+# the import happens at construction, never when the module itself is imported.
+HOST_SDK_IMPORTS = {("encoding.py", "torch")}
+# Engine modules a common module may still name outside ``runtime.py``. These host
+# modules read the MuJoCo policy-action contract, or the Genesis truth-navigation
+# executor, while assembling a session, a stream or a control request; both belong
+# to the session assembly that the adapter layering separates.
+HOST_ENGINE_IMPORTS = {
+    "agent.py": {"genesis.navigation_execution", "mujoco.policy_actions"},
+    "chat.py": {"mujoco.policy_actions"},
+    "preview.py": {"mujoco.policy_actions"},
+    "resident.py": {"mujoco.policy_actions"},
+    "stream.py": {"mujoco.policy_actions"},
+}
+
+
+def _sources(directory: Path):
+    """Yield ``(path, package)`` for every Python source under a simulator package."""
+    paths = sorted(directory.rglob("*.py"))
+    assert paths, f"Missing Python sources in {directory}"
+    for path in paths:
+        package = ".".join(("jiuwensymbiosis", "simulators", *path.parent.relative_to(SIMULATORS).parts))
+        yield path, package
+
+
+def _imports(path: Path, package: str):
+    """Yield ``(line, absolute module name)`` for every import in one file, at any nesting level."""
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.ImportFrom):
+            module = resolve_name("." * node.level + (node.module or ""), package)
+            yield from ((node.lineno, name) for name in (module, *(f"{module}.{alias.name}" for alias in node.names)))
+        elif isinstance(node, ast.Import):
+            yield from ((node.lineno, alias.name) for alias in node.names)
+
+
+def _engine_module(name: str) -> str | None:
+    """Return ``<engine>.<module>`` when the name is inside a simulator engine package."""
+    for engine in ENGINE_PACKAGES:
+        prefix = f"jiuwensymbiosis.simulators.{engine}"
+        if name == prefix or name.startswith(prefix + "."):
+            # ``from engine.module import symbol`` also yields ``engine.module.symbol``;
+            # the boundary is about the module that is reached, not the symbol.
+            parts = name.removeprefix(prefix).split(".")
+            return f"{engine}.{parts[1]}" if len(parts) > 1 else engine
+    return None
+
 
 @pytest.mark.parametrize(("engine", "other"), [("genesis", "mujoco"), ("mujoco", "genesis")])
 def test_backends_do_not_import_each_other(engine, other):
-    root = Path(__file__).resolve().parents[3] / "jiuwensymbiosis" / "simulators"
     forbidden = f"jiuwensymbiosis.simulators.{other}"
-    paths = sorted((root / engine).rglob("*.py"))
-    assert paths, f"Missing Python sources in {engine}"
-    for path in paths:
-        package = ".".join(("jiuwensymbiosis", "simulators", *path.parent.relative_to(root).parts))
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.ImportFrom):
-                module = resolve_name("." * node.level + (node.module or ""), package)
-                names = [module, *(f"{module}.{alias.name}" for alias in node.names)]
-            elif isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            else:
-                continue
-            assert not any(name == forbidden or name.startswith(forbidden + ".") for name in names), (
-                path.relative_to(root),
-                node.lineno,
+    for path, package in _sources(SIMULATORS / engine):
+        for line, name in _imports(path, package):
+            assert not (name == forbidden or name.startswith(forbidden + ".")), (
+                path.relative_to(SIMULATORS),
+                line,
             )
+
+
+def test_common_modules_import_while_engine_sdks_are_unavailable(tmp_path):
+    """Every common module imports with Genesis, MuJoCo and Torch absent from the interpreter.
+
+    A module whose own non-engine dependency is not installed in the interpreter is
+    reported as ``unavailable`` instead of ``imported``; its sources are still covered by
+    the source-level checks below. Reaching a blocked SDK is always a failure.
+    """
+    root = Path(__file__).resolve().parents[4]
+    probe = """
+import importlib, json, pkgutil, sys
+
+blocked = ("torch", "genesis", "mujoco", "gs_nyx", "quadrants", "onnxruntime", "bam")
+
+
+class Blocker:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in blocked:
+            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+        return None
+
+
+def chain(exc):
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        yield exc
+        exc = exc.__cause__ or exc.__context__
+
+
+def reached_sdk(exc):
+    for error in chain(exc):
+        if isinstance(error, ModuleNotFoundError) and (error.name or "").split(".")[0] in blocked:
+            return error.name.split(".")[0]
+    return None
+
+
+sys.meta_path.insert(0, Blocker())
+sys.path.insert(0, sys.argv[1])
+import jiuwensymbiosis.simulators.common as common
+
+report = {"names": [], "imported": [], "unavailable": {}, "failures": {}, "loaded": []}
+for info in pkgutil.walk_packages(common.__path__, common.__name__ + "."):
+    report["names"].append(info.name)
+    try:
+        importlib.import_module(info.name)
+    except ModuleNotFoundError as exc:
+        sdk = reached_sdk(exc)
+        if sdk or exc.name is None:
+            report["failures"][info.name] = f"reached the blocked SDK {sdk or exc.name}: {exc}"
+        else:
+            report["unavailable"][info.name] = exc.name
+    except Exception as exc:
+        sdk = reached_sdk(exc)
+        detail = f" (reached the blocked SDK {sdk})" if sdk else ""
+        report["failures"][info.name] = f"{type(exc).__name__}{detail}: {exc}"
+    else:
+        report["imported"].append(info.name)
+report["loaded"] = sorted(module for module in sys.modules if module.split(".")[0] in blocked)
+print(json.dumps(report))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", probe, str(root)], cwd=tmp_path, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    assert report["failures"] == {}
+    assert report["loaded"] == []
+    # An unavailable module may miss any package but an engine SDK.
+    unavailable = report["unavailable"]
+    assert all(
+        isinstance(package, str) and package.split(".")[0] not in ENGINE_SDKS for package in unavailable.values()
+    )
+    assert sorted(report["imported"]) == sorted(set(report["names"]) - set(unavailable))
+    for name in ("worker", "web.routes"):
+        assert f"jiuwensymbiosis.simulators.common.{name}" in report["imported"]
+
+
+def test_common_source_never_imports_an_engine_sdk():
+    used = set()
+    for path, package in _sources(COMMON):
+        for _, name in _imports(path, package):
+            sdk = name.split(".")[0]
+            if sdk in ENGINE_SDKS:
+                used.add((path.name, sdk))
+    # The allowlist is exact: a removed coupling must also drop its entry.
+    assert used == HOST_SDK_IMPORTS
+
+
+def test_common_reaches_engines_only_through_runtime():
+    used, entries = set(), set()
+    for path, package in _sources(COMMON):
+        for _, name in _imports(path, package):
+            engine_module = _engine_module(name)
+            if engine_module is None:
+                continue
+            if path == COMMON / "runtime.py":
+                entries.add(engine_module)
+            else:
+                used.add((path.name, engine_module))
+    expected = {(module, name) for module, names in HOST_ENGINE_IMPORTS.items() for name in names}
+    # The allowlist is exact: a removed coupling must also drop its entry.
+    assert used == expected
+    assert {"genesis.backend", "mujoco.backend"} <= entries
+
+
+def test_shared_base_validation_flows_from_common_to_engines():
+    """``validate_twist`` has one definition, in the common layer; engines import it from there."""
+    definitions = [
+        path.relative_to(SIMULATORS)
+        for engine in ENGINE_PACKAGES
+        for path, _ in _sources(SIMULATORS / engine)
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.FunctionDef) and node.name == "validate_twist"
+    ]
+    assert definitions == []
+    owners = set()
+    for engine in ENGINE_PACKAGES:
+        for path, package in _sources(SIMULATORS / engine):
+            for _, name in _imports(path, package):
+                if name.endswith(".validate_twist"):
+                    owners.add(name)
+    assert owners == {"jiuwensymbiosis.simulators.common.base_motion.validate_twist"}
