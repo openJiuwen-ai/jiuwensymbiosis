@@ -26,6 +26,7 @@ __all__ = [
     "ERROR_CODES",
     "SAFETY_REJECTED",
     "GRASP_NOT_CONFIRMED",
+    "GRASP_UNCONFIRMED",
     "DETECTOR_START_TIMEOUT",
     "JiuwenSymbiosisError",
     "SafetyViolationError",
@@ -47,6 +48,8 @@ SAFETY_REJECTED = "safety_rejected"
 # discards the ToolOutput, and with it ``data["error_code"]``).
 SAFETY_ERROR_CODE_KEY = "jiuwensymbiosis.safety_error_code"
 GRASP_NOT_CONFIRMED = "grasp_not_confirmed"
+# The close ran but its evidence cannot tell whether anything is held (no gripper feedback, say).
+GRASP_UNCONFIRMED = "grasp_unconfirmed"
 DETECTOR_START_TIMEOUT = "detector_start_timeout"
 
 # The codes this module defines. Not a whitelist: adapters carry their own stable
@@ -63,7 +66,11 @@ INFERENCE_ERROR_CODES = frozenset(
         "inference_result_stale",
     }
 )
-ERROR_CODES = DETECTION_REASONS | {SAFETY_REJECTED, GRASP_NOT_CONFIRMED, DETECTOR_START_TIMEOUT} | INFERENCE_ERROR_CODES
+ERROR_CODES = (
+    DETECTION_REASONS
+    | {SAFETY_REJECTED, GRASP_NOT_CONFIRMED, GRASP_UNCONFIRMED, DETECTOR_START_TIMEOUT}
+    | INFERENCE_ERROR_CODES
+)
 
 
 class JiuwenSymbiosisError(Exception):
@@ -117,7 +124,11 @@ class DetectionError(JiuwenSymbiosisError, RuntimeError):
 
 
 class GraspNotConfirmedError(JiuwenSymbiosisError, RuntimeError):
-    """The gripper closed without object contact."""
+    """The gripper closed without confirmed object contact.
+
+    ``code`` is ``grasp_not_confirmed`` when it closed on nothing, and ``grasp_unconfirmed`` when
+    whether it holds anything is unknown.
+    """
 
     code = GRASP_NOT_CONFIRMED
 

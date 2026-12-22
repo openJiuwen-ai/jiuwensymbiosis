@@ -20,6 +20,7 @@ env:
       can_port: "can_left"
       move_speed: 20                # 真机先慢，跑通再提
       tool_offset_mm: 95.0          # 法兰→指尖（真机实测夹爪长 ~9.5cm，2026-06-08）
+      # tool_tip_radius_mm: 0.0     # 指尖圆盘半径(mm)；检查整个圆盘是否高于水平下限和可选桌面平面
       z_correction_mm: -57.0        # 检测Z高估~57mm(T_flange_cam初值未标定)，触碰标定得；下拉
       grasp_z_offset_mm: -25.0      # 检测顶面下方多少 mm 夹盒身；get_grasp_info_simple 据此给出确定化 grasp_z
       place_z_offset_mm: 75.0       # 叠放偏移=被抓盒指尖到底面距离；get_grasp_info_simple 给出 place_z=目标顶+此值
@@ -28,7 +29,11 @@ env:
       calib_path: "piper_calib.json"   # 与本 yaml 同目录；T_flange_cam + 内参 + 锚点
       home_lift_mm: 250.0
       z_safe_margin_mm: -10.0
+      # tip_floor_plane: [0.0, 0.0, 50.0]  # 可选桌面平面 [a, b, c]（基座系，z = a*x + b*y + c）
+      #                                    # 桌面在臂坐标系不水平时用触碰测得的平面加余量
       home_use_init_pose: true         # 启动位姿 = 观察位（由操作者摆放）
+      # urdf_path: "/path/to/piper_description/urdf/piper_no_gripper_description.urdf"
+      #   可选：AgileX piper_ros 仓库的无夹爪 URDF（本仓库不附带）；配置并安装 pinocchio（.[reach]）后派生 planning.reachability
 
       # --- cartesian 安全盒（mm；TIP/FLANGE 的 XY 均检查，z_max 为法兰上限；越界拒绝）
       x_min_mm: 0.0
@@ -38,9 +43,13 @@ env:
       z_max_mm: 800.0
 
       # --- gripper（平行夹爪；piper 支持宽度+力）
-      gripper_open_mm: 90.0         # 真机确认：罩住黑盒需张到 ~90mm 才有容错
-      gripper_effort: 1000             # 0.001 N·m 单位（=1 N·m）
-      gripper_settle_s: 0.8
+      gripper_open_mm: 90.0         # 真机确认：罩住黑盒需张到 ~90mm 才有容错；须在夹爪行程内，否则张开永远报不到位
+      gripper_effort: 1000             # 0.001 N·m 单位（=1 N·m），1~5000；读数约在 2000 封顶，
+                                       #   超过后夹持力不再增大，接触按 2000 判断
+      gripper_settle_s: 0.8            # 等宽度命令到位、以及合爪斜坡到 0 后等手指静止读数的上限（s）；
+                                       #   有开口反馈时到即止。不低于 0.3：合爪要看到手指静止 0.15 s 的读数才能判定
+      # gripper_close_speed_mm_s: 40.0  # 合爪限速斜坡（mm/s，10~100）：命令按时钟匀速降到 0，力度上限
+                                       #   gripper_effort 决定夹持力
 
       # --- camera（腕部 RealSense）
       # camera_serial: "<your-camera-serial>"  # 替换为你的 RealSense 序列号，mock 模式无需设置

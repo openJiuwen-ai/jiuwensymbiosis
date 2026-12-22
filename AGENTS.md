@@ -39,6 +39,7 @@ pip install -e ".[so101]"                                  # + SO-101 / LeRobot 
 #   [so101] can combine with [full]/[vision-server] (Pillow 13); [genesis] needs a separate
 #   environment because it pins NumPy 2.3.5 while LeRobot 0.7 requires NumPy<2.3.
 pip install -e ".[piper]"                                  # + piper hardware SDK
+pip install -e ".[reach]"                                  # + pinocchio: URDF reachability judge (Piper urdf_path)
 pip install -e ".[gui]"                                    # + 图形界面 (NiceGUI, 浏览器模式)
 
 # Run tests (make test defaults to core; GUI tests are selected explicitly)
@@ -328,7 +329,8 @@ for the service in general; “sidecar” means only the Session-owned local sub
 A manually started localhost server is externally managed and uses remote mode. Official adapter builders
 inject one managed callable detector client per `RobotSession`; the session owns its
 cleanup and any local process, never the external server. Maintenance with
-`include_sidecars=False` registers only client cleanup: no model startup, credentials
+`include_sidecars=False` registers only the detector client's cleanup (starters an adapter's
+`decorate` adds, such as Piper's gripper stop on cancel, remain): no model startup, credentials
 resolution or network call until an explicit inference request.
 
 The body-agnostic `perception/` package provides `create_detector_client()`,

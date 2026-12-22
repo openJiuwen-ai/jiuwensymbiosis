@@ -47,6 +47,7 @@ import logging
 from typing import Any
 
 from jiuwensymbiosis.agent.abstractions import AgentRail
+from jiuwensymbiosis.agent.cancel import bind_cancel_token, current_cancel_token
 from jiuwensymbiosis.agent.observation import unwrap_tool_output
 from jiuwensymbiosis.agent.trace import TraceEventSink
 from jiuwensymbiosis.api.actions import MOVING_TAGS
@@ -124,9 +125,11 @@ def recover_session(
     home: bool,
     log_prefix: str,
 ) -> tuple[bool, bool]:
-    """Run the shared best-effort release/home actions, stopping between commands."""
+    """Run best-effort release/home actions with cooperative cancellation."""
     api = session.api
     token = getattr(session, "cancel_token", None)
+    if token is None:
+        token = current_cancel_token()
     released_ok = False
     if release:
         for stop_method in ("deactivate_suction", "open_gripper", "release_effector"):
@@ -136,7 +139,8 @@ def recover_session(
             if token is not None and token.is_set():
                 return False, False
             try:
-                result = fn()
+                with bind_cancel_token(token):
+                    result = fn()
                 if isinstance(result, dict) and result.get("ok") is False:
                     raise RuntimeError(str(result.get("reason") or "returned ok=False"))
                 released_ok = True
@@ -154,7 +158,8 @@ def recover_session(
                 if token is not None and token.is_set():
                     return False, False
                 try:
-                    result = set_end_effector(False)
+                    with bind_cancel_token(token):
+                        result = set_end_effector(False)
                     if isinstance(result, dict) and result.get("ok") is False:
                         raise RuntimeError(str(result.get("reason") or "returned ok=False"))
                     released_ok = True
@@ -173,7 +178,8 @@ def recover_session(
             if token is not None and token.is_set():
                 return released_ok, False
             try:
-                result = home_fn()
+                with bind_cancel_token(token):
+                    result = home_fn()
                 if isinstance(result, dict) and result.get("ok") is False:
                     raise RuntimeError(str(result.get("reason") or "returned ok=False"))
                 home_ok = True

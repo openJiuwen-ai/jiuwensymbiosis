@@ -47,10 +47,10 @@ class XxxEnv(BaseRobotEnv):
             # "vision.detection",   # [选填] Object detection (needs detector service)
             # "vision.eye_to_hand", # [选填] Camera fixed in base/world frame
             # "vision.search",      # [选填] Body can look around for a target
-            # "planning.reachability",  # [选填] URDF-based reachability for planning
         }
     )
     name: str = "xxx"
+    # For planning.reachability, expose urdf_path and arm_chains and implement Api.check_reachable.
 
     def __init__(self, cfg) -> None:
         """Store config reference; do NOT connect yet (deferred to connect())."""

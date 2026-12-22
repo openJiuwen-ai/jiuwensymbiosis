@@ -68,6 +68,7 @@ invalidates_locations: true
 ### 支 A — 夹爪 / 吸盘臂（`motion.cartesian` + `grasp.parallel` 或 `grasp.suction`）
 
 放置高度用检测返回的 `place_z`（= 放置面高度 + 已配置堆叠偏移，**已算好**），**不要**自己拿 `position.z` 加减。
+检测结果若包含 `tip_floor_yaw_deg`，去放置点上方和下降时把它传给 `goto_xyzr` 的 `r`。
 
 放置点 `(px, py, place_z)` 来源二选一：
 - **已知坐标**：visual_pick 阶段在 home 处已把放置目标坐标一并读好（腕部相机推荐做法）→ 直接用。

@@ -232,6 +232,9 @@ class ScaraEnv(BaseRobotEnv):
 > `low_level`，ScaraEnv 无需实现。`home` 是抽象方法——每个本体都要自己交代安全姿态，机械臂委托给驱动，
 > 移动本体则写自己的序列。`home_pose`/`tool_offset_mm` 已暴露为属性。
 
+若本体支持规划阶段的可达性判断，在 Env 提供 `urdf_path` 和 `arm_chains`，并在 Api 实现
+`check_reachable`。框架据此派生 `planning.reachability`。
+
 ## 5. 组合 Api
 
 每个方法用 `@implements(SPEC)` 绑定共享动作词表里的一条——动作名、能力门、参数与 effects 都来自

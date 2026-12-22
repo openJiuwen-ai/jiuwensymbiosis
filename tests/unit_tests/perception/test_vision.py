@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from jiuwensymbiosis.contracts import DETECTION_REASONS, GraspFailure, GraspResult
 from jiuwensymbiosis.perception.vision import (
@@ -138,6 +139,87 @@ class TestDetectAndCentroidReasonContract:
         assert det["ok"] is False
         assert det["reason"] == "no_detection"
         assert det["reason"] in DETECTION_REASONS
+
+
+class TestOffObjectCentroid:
+    """A silhouette's median can fall off the object (a ring's hole): its depth is the object's own."""
+
+    def test_a_ring_is_measured_on_its_surface_not_through_its_hole(self):
+        rgb = np.zeros((100, 200, 3), dtype=np.uint8)
+        depth = np.full((100, 200), 0.50, dtype=np.float32)  # the table, seen through the hole too
+        yy, xx = np.mgrid[0:100, 0:200]
+        r = np.hypot(xx - 100.0, yy - 50.0)
+        ring = (r >= 15.0) & (r <= 25.0)
+        depth[ring] = 0.40
+        half = ring[::2, ::2]  # the detector's mask on a coarser grid than the frame
+
+        det = detect_and_centroid(
+            rgb=rgb,
+            depth_img_m=depth,
+            seg_fn=lambda image, text_prompt: [{"box": [75, 25, 125, 75], "score": 0.9, "mask": half}],
+            object_name="tape roll",
+            tcp_at_grab=type("P", (), {"x": 0, "y": 0, "z": 0, "r": 0})(),
+        )
+        assert det["ok"] and det["depth_m"] == pytest.approx(0.40)
+        assert (det["u"], det["v"]) == pytest.approx((100.0, 50.0), abs=2.0)  # still where the ring is
+
+    def test_the_depth_is_the_median_over_the_usual_window_around_the_nearest_object_point(self):
+        # Half a ring: its median pixel (100, 36) lies in the hole, nearest to the ring at (100, 35).
+        # The ring is tilted, its depth growing 10 mm per pixel (Chebyshev) away from that point. The
+        # 11 x 11 window around it, the one an on-object centre is measured over, holds 66 ring
+        # pixels whose median lies 4 px out; a smaller or larger window, the point alone or the
+        # whole ring each give another depth.
+        yy, xx = np.mgrid[0:100, 0:200]
+        arc = (np.hypot(xx - 100.0, yy - 50.0) >= 15.0) & (np.hypot(xx - 100.0, yy - 50.0) <= 25.0) & (yy <= 50)
+        depth = np.full((100, 200), 0.60, dtype=np.float32)
+        out = np.maximum(np.abs(xx - 100), np.abs(yy - 35))
+        depth[arc] = 0.30 + 0.01 * out[arc]
+
+        det = detect_and_centroid(
+            rgb=np.zeros((100, 200, 3), dtype=np.uint8),
+            depth_img_m=depth,
+            seg_fn=lambda image, text_prompt: [{"box": [75, 25, 125, 50], "score": 0.9, "mask": arc}],
+            object_name="bent wire",
+            tcp_at_grab=type("P", (), {"x": 0, "y": 0, "z": 0, "r": 0})(),
+        )
+        assert det["ok"] and (det["u"], det["v"]) == (100.0, 36.0)
+        assert det["depth_m"] == pytest.approx(0.34)
+
+    def test_an_object_without_valid_depth_on_its_own_surface_has_none(self):
+        depth = np.full((100, 200), 0.50, dtype=np.float32)
+        yy, xx = np.mgrid[0:100, 0:200]
+        ring = (np.hypot(xx - 100.0, yy - 50.0) >= 15.0) & (np.hypot(xx - 100.0, yy - 50.0) <= 25.0)
+        depth[ring] = 0.0  # no return from the ring itself; the table behind the hole is not the object
+
+        det = detect_and_centroid(
+            rgb=np.zeros((100, 200, 3), dtype=np.uint8),
+            depth_img_m=depth,
+            seg_fn=lambda image, text_prompt: [{"box": [75, 25, 125, 75], "score": 0.9, "mask": ring}],
+            object_name="tape roll",
+            tcp_at_grab=type("P", (), {"x": 0, "y": 0, "z": 0, "r": 0})(),
+        )
+        assert det == {"ok": False, "reason": "no_valid_depth"}
+
+
+class TestOnObjectCentroid:
+    def test_an_on_object_centre_is_measured_over_the_11_by_11_window(self):
+        # A dimple 5 x 5 px at the centre is a minority of the 121 pixels around it, so the depth is
+        # the surface's; a 5 x 5 window would read the dimple.
+        yy, xx = np.mgrid[0:100, 0:200]
+        square = (np.abs(xx - 100) <= 20) & (np.abs(yy - 50) <= 20)
+        depth = np.full((100, 200), 0.60, dtype=np.float32)
+        depth[square] = 0.40
+        depth[(np.abs(xx - 100) <= 2) & (np.abs(yy - 50) <= 2)] = 0.30  # the dimple
+
+        det = detect_and_centroid(
+            rgb=np.zeros((100, 200, 3), dtype=np.uint8),
+            depth_img_m=depth,
+            seg_fn=lambda image, text_prompt: [{"box": [80, 30, 120, 70], "score": 0.9, "mask": square}],
+            object_name="box",
+            tcp_at_grab=type("P", (), {"x": 0, "y": 0, "z": 0, "r": 0})(),
+        )
+        assert det["ok"] and (det["u"], det["v"]) == (100.0, 50.0)
+        assert det["depth_m"] == pytest.approx(0.40)
 
 
 class _MockLowLevel:
@@ -310,6 +392,7 @@ class TestDefaultEyeInHandHelpers:
         assert abs(result["x"]) < 1e-6
         assert abs(result["y"]) < 1e-6
         assert abs(result["z"] - 500.0) < 1e-6
+
 
 class TestGraspDebugIndex:
     """Each run gets its own output dir, so the artifact index resets to 1

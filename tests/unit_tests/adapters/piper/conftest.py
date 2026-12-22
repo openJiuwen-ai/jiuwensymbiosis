@@ -19,6 +19,7 @@ class _InstantArm:
     def __init__(self, pose, calls):
         self.pose = tuple(round(value * 1000) for value in pose)
         self.commands = []
+        self.gripper_commands = []
         self.calls = calls
         self.motion_modes = []
 
@@ -38,6 +39,7 @@ class _InstantArm:
 
     def GripperCtrl(self, *args):
         self.calls.append("gripper")
+        self.gripper_commands.append(args)
 
     def EndPoseCtrl(self, *values):
         self.calls.append("end_pose")

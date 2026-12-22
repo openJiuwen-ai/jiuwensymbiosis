@@ -233,6 +233,8 @@ class _ContactAwareApi(_FakeApi):
     def close_gripper(self):
         state = next(self._close_states)
         self.calls.append(("close", state))
+        if state == "unknown":  # the close ran, but its reading does not tell whether it holds anything
+            return {"ok": True, "state": "closed", "holding_payload": None}
         return {"ok": True, "state": state}
 
     def is_grasp_confirmed(self, result):
@@ -320,11 +322,41 @@ def test_second_unconfirmed_grasp_returns_home_and_fails(monkeypatch):
 
     assert result["ok"] is False
     assert "grasp_not_confirmed" in result["steps"][-1]["reason"]
+    assert result["steps"][-1]["error_code"] == "grasp_not_confirmed"  # every close found nothing
     assert track_calls == ["banana", "banana"]
     assert api.calls.count(("close", "closed")) == 2
     # First open/home starts the retry; second open/home is final safe retreat.
     assert api.calls.count(("open",)) == 2
     assert api.calls.count(("home",)) == 2
+
+
+def test_a_retry_close_that_does_not_tell_ends_the_retries_as_unconfirmed(monkeypatch):
+    # The first close found nothing; the retry's close cannot tell, so the object may be held:
+    # neither "closed on nothing" nor another open-and-retry, which would drop it.
+    api = _ContactAwareApi(["closed", "unknown", "contact"])
+    detection = {"x": 100.0, "y": 50.0, "z": 70.0, "position": [100.0, 50.0, 70.0], "grasp_z": 40.0}
+    track_calls: list[str] = []
+
+    def fake_track(_session, object_name, _approach_mm, _cfg, _motion):
+        track_calls.append(object_name)
+        return dict(detection)
+
+    monkeypatch.setattr(runner_module, "_track_grasp", fake_track)
+    steps = parse_sequence(_track_grasp_sequence(), allowed_ops=set(_index(api)), special_ops={"track_grasp"})
+
+    result = run_sequence(
+        _session(api),
+        steps,
+        config=_tracking_config(settle_grip_s=0.0, max_grasp_retries=2),
+        action_index=_index(api),
+        recovery_enabled=False,
+    )
+
+    assert result["ok"] is False
+    assert result["steps"][-1]["error_code"] == "grasp_unconfirmed"
+    assert "grasp_confirmation_unknown" in result["steps"][-1]["reason"]
+    assert track_calls == ["banana", "banana"]
+    assert api.calls == [("close", "closed"), ("open",), ("home",), ("close", "unknown")]
 
 
 def test_track_grasp_uses_private_mask_hook_only_when_adapter_opts_in():
@@ -1321,6 +1353,7 @@ def test_unmeasured_close_cannot_continue_to_lift():
     assert result["ok"] is False
     assert result["steps_done"] == 1
     assert "grasp_confirmation_unknown" in result["steps"][0]["reason"]
+    assert result["steps"][0]["error_code"] == "grasp_unconfirmed"
     assert api.calls == [("close",)]
 
 

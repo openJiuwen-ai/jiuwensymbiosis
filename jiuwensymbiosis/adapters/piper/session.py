@@ -28,7 +28,7 @@ from jiuwensymbiosis.adapters.piper.env import PiperEnv
 
 
 def _attach_piper_cfg(session, cfg: PiperConfig) -> None:
-    """Expose the piper config to InProcessCodeTool-executed code."""
+    """Expose the Piper config to InProcessCodeTool-executed code."""
     session.extra_globals["piper_cfg"] = cfg
 
 

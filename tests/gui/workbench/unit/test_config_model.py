@@ -6,15 +6,22 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
+import importlib
+from typing import Any
 
 import pytest
 
+from jiuwensymbiosis_gui.workbench import registry
 from jiuwensymbiosis_gui.workbench.config_model import (
     DETECTOR_FIELDS,
     FIELD_GROUPS,
     GROUP_ORDER,
+    LOCAL_DETECTOR_FIELDS,
+    REMOTE_DETECTOR_FIELDS,
     ROBOT_PARAM_FIELDS,
     ConfigModel,
+    chat_step_limit,
     field_groups_for_body,
     field_groups_for_config,
 )
@@ -170,6 +177,89 @@ def test_field_groups_for_body_so101_exposes_so101_params():
 def test_field_groups_for_body_piper_keeps_move_speed():
     paths = {spec.path for spec in field_groups_for_body("piper")}
     assert "env.cfg.low_level.move_speed" in paths
+
+
+def _piper_driver_accepts(name, value):
+    """Whether the Piper driver's pre-CAN check accepts ``value`` for gripper setting ``name``."""
+    from jiuwensymbiosis.adapters.piper import lowlevel
+
+    settings = {"gripper_open_mm": 70.0, "gripper_settle_s": 0.8, "gripper_close_speed_mm_s": 40.0}
+    try:
+        if name == "gripper_effort":
+            lowlevel._checked_effort(value, name)
+        else:
+            settings[name] = value
+            lowlevel._gripper_settings(
+                settings["gripper_open_mm"], settings["gripper_settle_s"], settings["gripper_close_speed_mm_s"]
+            )
+    except ValueError:
+        return False
+    return True
+
+
+def _number_fields_with_a_default() -> list[Any]:
+    """Every int/float field of the form that declares a default: shared, per body, detector."""
+    cases = [(None, spec) for spec in FIELD_GROUPS + REMOTE_DETECTOR_FIELDS + LOCAL_DETECTOR_FIELDS]
+    cases += [(body, spec) for body, specs in ROBOT_PARAM_FIELDS.items() for spec in specs]
+    return [
+        pytest.param(body, spec, id=f"{body or 'shared'}:{spec.path}")
+        for body, spec in cases
+        if spec.kind in ("int", "float") and spec.default is not None
+    ]
+
+
+def _framework_default(body: str | None, path: str) -> Any:
+    """What the framework runs with when the configuration leaves ``path`` out."""
+    name = path.rsplit(".", 1)[1]
+    if path.startswith("agent."):
+        from jiuwensymbiosis.agent.config import RobotAgentConfig
+
+        node = RobotAgentConfig.from_dict({}).to_dict()
+        for key in path.removeprefix("agent.").split("."):
+            node = node[key]
+        return node
+    if path == "gui.chat_max_step_mm":
+        return chat_step_limit({})
+    if path.startswith("detector."):
+        from jiuwensymbiosis.perception.config import parse_detector_config
+
+        if path.startswith("detector.endpoint."):
+            remote = {"mode": "remote", "endpoint": {"url": "http://127.0.0.1:8114"}}
+            return getattr(parse_detector_config({"detector": remote}).endpoint, name)
+        return getattr(parse_detector_config({"detector": {"mode": "local", "local": {}}}).local, name)
+    if path.startswith("env.cfg.low_level.") and body is not None:
+        adapter = registry.get_body(body).adapter
+        builder = getattr(importlib.import_module(f"jiuwensymbiosis.adapters.{adapter}"), f"build_{adapter}_session")
+        return {f.name: f.default for f in dataclasses.fields(builder.config_factory)}[name]
+    raise AssertionError(f"{path}: say where its framework default comes from")
+
+
+@pytest.mark.parametrize(("body", "spec"), _number_fields_with_a_default())
+def test_a_number_fields_declared_default_is_the_framework_default(body, spec):
+    # 删空数字框会把声明的缺省值写进配置(ConfigView._set_number),表单在 YAML 不写这一项时也显示它:
+    # 它必须就是框架在这一项缺省时的取值,类型与字段一致,并落在字段的上下限内。
+    assert spec.default == _framework_default(body, spec.path)
+    assert type(spec.default) is (int if spec.kind == "int" else float)
+    assert spec.min_value is None or spec.default >= spec.min_value
+    assert spec.max_value is None or spec.default <= spec.max_value
+
+
+@pytest.mark.parametrize("name", ["gripper_open_mm", "gripper_effort", "gripper_close_speed_mm_s", "gripper_settle_s"])
+def test_piper_gripper_fields_offer_only_what_the_driver_accepts(name):
+    # 表单放行而驱动在连接时拒绝,用户只会在运行时才看到 ValueError。
+    from jiuwensymbiosis.adapters.piper.config import PiperConfig
+
+    spec = next(s for s in ROBOT_PARAM_FIELDS["piper"] if s.path == f"env.cfg.low_level.{name}")
+    step = 1 if spec.kind == "int" else 0.001
+    assert spec.default == getattr(PiperConfig(), name)
+    assert _piper_driver_accepts(name, spec.default)
+    assert _piper_driver_accepts(name, spec.min_value)
+    assert not _piper_driver_accepts(name, spec.min_value - step)
+    if spec.max_value is None:
+        assert _piper_driver_accepts(name, 1e6)  # the driver states no upper bound either
+    else:
+        assert _piper_driver_accepts(name, spec.max_value)
+        assert not _piper_driver_accepts(name, spec.max_value + step)
 
 
 def test_field_groups_for_unknown_body_is_shared_only():

@@ -34,8 +34,13 @@ import numpy as np
 
 from jiuwensymbiosis.errors import InferenceServiceError
 from jiuwensymbiosis.perception.detector_client import check_detection_completion, segment_image
+from jiuwensymbiosis.perception.object_geometry import _resize_mask_nearest
 
 logger = logging.getLogger(__name__)
+
+# Depth at an image point is the median of the valid depths within this many pixels of it, each
+# way: an 11 x 11 window.
+_DEPTH_WINDOW_HALF_PX = 5
 
 # Per-run detection index. Each run gets its own output directory (see
 # jiuwensymbiosis.utils.logging.current_run_dir), so the counter resets to 1
@@ -236,9 +241,9 @@ def _median_depth_window(
     v: float,
     log_prefix: str,
 ) -> float | None:
-    """Median of valid depths (m) in a 5x5 window around (u, v); None if none."""
+    """Median of valid depths (m) in the 11 x 11 window around (u, v) (``_DEPTH_WINDOW_HALF_PX``); None if none."""
     h, w = depth_img_m.shape
-    cu, cv, win = int(round(u)), int(round(v)), 5
+    cu, cv, win = int(round(u)), int(round(v)), _DEPTH_WINDOW_HALF_PX
     x0, x1 = max(0, cu - win), min(w, cu + win + 1)
     y0, y1 = max(0, cv - win), min(h, cv + win + 1)
     patch = depth_img_m[y0:y1, x0:x1]
@@ -259,6 +264,32 @@ def _median_depth_window(
     if valid.size == 0:
         return None
     return float(np.median(valid))
+
+
+def _on_mask(mask: np.ndarray, u: float, v: float) -> bool:
+    """Whether pixel (u, v) lies on ``mask`` (in the mask's own pixel grid)."""
+    h, w = mask.shape[:2]
+    cu, cv = int(round(u)), int(round(v))
+    return 0 <= cu < w and 0 <= cv < h and bool(mask[cv, cu])
+
+
+def _nearest_object_depth(mask: np.ndarray, depth_img_m: np.ndarray, u: float, v: float) -> float | None:
+    """Depth (m) of the object's own surface nearest pixel (u, v), for a centre that is off the object.
+
+    A silhouette's median pixel can fall off the object (the hole of a ring, the inside of a
+    bend); whatever is seen there is something else, the table through the hole say. So the
+    depth comes from the ``mask`` pixels (same grid as the depth image) with a valid depth: the
+    median over those in the 11 x 11 window (``_DEPTH_WINDOW_HALF_PX``) around the one nearest
+    (u, v), the window an on-object centre is measured over. None when the object has no valid
+    depth at all.
+    """
+    valid = mask & (depth_img_m > 0) & np.isfinite(depth_img_m)
+    ys, xs = np.nonzero(valid)
+    if len(xs) == 0:
+        return None
+    i = int(np.argmin((xs - u) ** 2 + (ys - v) ** 2))
+    near = (np.abs(xs - xs[i]) <= _DEPTH_WINDOW_HALF_PX) & (np.abs(ys - ys[i]) <= _DEPTH_WINDOW_HALF_PX)
+    return float(np.median(depth_img_m[ys[near], xs[near]]))
 
 
 def detect_all_object_geometry(
@@ -402,12 +433,13 @@ def detect_and_centroid(
         return {"ok": False, "reason": "empty_mask"}
 
     centroid = _mask_centroid(best, img_w, img_h, log_prefix)
-    depth_m = _median_depth_window(
-        depth_img_m,
-        centroid["u"],
-        centroid["v"],
-        log_prefix,
-    )
+    mask = np.asarray(best["mask"]).astype(bool)
+    if _on_mask(mask, centroid["u_mask"], centroid["v_mask"]):
+        depth_m = _median_depth_window(depth_img_m, centroid["u"], centroid["v"], log_prefix)
+    else:
+        # The centre is off the object, so its depth would be whatever lies behind it.
+        on_depth_grid = _resize_mask_nearest(mask, dep_h, dep_w)
+        depth_m = _nearest_object_depth(on_depth_grid, depth_img_m, centroid["u"], centroid["v"])
     if depth_m is None:
         return {"ok": False, "reason": "no_valid_depth"}
 

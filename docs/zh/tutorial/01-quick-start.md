@@ -68,6 +68,9 @@ python -m pip install -e ".[full]" \
 # Piper SDK
 python -m pip install -e ".[piper]"
 
+# pinocchio：URDF 可达性判据（配置了 urdf_path 的 Piper）
+python -m pip install -e ".[reach]"
+
 # SO-101 / LeRobot（Python 3.12）
 python -m pip install -e ".[so101]"
 

@@ -28,7 +28,7 @@
 | 升降 / 腰部 | — | — | — | ✅ `set_lift_pose`/`lift_to_clearance`/`turn_waist` |
 | 目标接近 | — | — | — | ✅ `approach_for_grasp`/`approach_for_place`（`motion.goal`） |
 | 双臂协同 | — | — | — | ✅ `dual_arm_grasp`/`dual_arm_place`（`motion.dual_arm`） |
-| 平行夹爪 | ✅ 仿真状态 | ✅ 两态开合，宽度/力由配置控制 | ✅ 百分比两态，带保守接触判断 | — |
+| 平行夹爪 | ✅ 仿真状态 | ✅ 限速合爪到 0，夹持力由配置的力度上限决定，以实测开口与力度作抓取证据；确知手中无物时张开可按宽度 | ✅ 百分比两态，带保守接触判断 | — |
 | 夹板夹取 | — | — | — | ✅ `grasp.paddle`（双夹板各夹一面，接触力确认） |
 | 吸盘 | ✅ `MockSuctionEnv`（仅测试；与夹爪 Mock 本体互斥） | — | — | — |
 | 开合屏障 | ✅ 仅 Mock 闩，不是真机机构 | — | — | — |
@@ -38,10 +38,10 @@
 | 主动搜索 | — | — | — | ✅ `vision.search` + `search_target`（当前朝向检查头/腰相机并报方位） |
 | 相机安装模型 | 合成场景 | eye-in-hand | eye-to-hand | eye-to-hand（腰部 + 头部随动） |
 | 手眼变换 | 测试几何 | `T_base_flange(live) @ T_flange_cam` | 固定 `T_base_cam` | 实时 `T_base_cam`（TF 查找，静态标定回退；头部按关节实时算） |
-| 可达性（URDF） | — | — | — | ✅ `planning.reachability`（双臂 + 自适应升降判据） |
+| 可达性（URDF） | — | ◐ 配置 `urdf_path` 并安装 pinocchio（`reach` extra）时派生 `planning.reachability`（关节限位判据） | — | ✅ `planning.reachability`（双臂 + 自适应升降判据） |
 | HTTP 检测服务 | — | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` |
 | 本地托管检测子进程（sidecar） | — | ◐ 仅 `mode: local` | ◐ 仅 `mode: local` | ◐ 仅 `mode: local` |
-| 主要可选依赖 | `dev`（测试） | `piper`；HTTP 客户端 `remote`；RealSense `camera` | Python 3.12 + `so101`；HTTP 客户端 `remote`；RealSense `camera` | `cruzr`；HTTP 客户端 `remote`；运行时需 source ROS 工作区 |
+| 主要可选依赖 | `dev`（测试） | `piper`；HTTP 客户端 `remote`；RealSense `camera`；可达性判据 `reach` | Python 3.12 + `so101`；HTTP 客户端 `remote`；RealSense `camera` | `cruzr`；HTTP 客户端 `remote`；运行时需 source ROS 工作区 |
 | 配置目录 | 测试或示例内构造 | `configs/piper/` | `configs/so101/` | `configs/cruzr/` |
 
 视觉条件有一处实现差异：
@@ -85,7 +85,7 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 | `vision.detection` | 标定 `CameraFrame` + 检测器钩子 + `perception/scene3d` | `get_grasp_info_simple`、`locate_for_grasp`、`locate_for_place`、`analyze_scene`、`locate_target` | ✅ | ◐ | ◐ | ◐ |
 | `vision.eye_to_hand` | 相机安装标记 | —（不生成独立动作） | — | — | ◐ | — |
 | `vision.search` | `motion/approach.search_target` | `search_target` | — | — | — | ✅ |
-| `planning.reachability` | `Reachability`（派生） | —（规划期判据） | — | — | — | ✅ |
+| `planning.reachability` | `Reachability`（派生） | —（规划期判据） | — | ◐ | — | ✅ |
 | `sorting.command` | 词表和适配器扩展点 | —（无内置通用工具） | — | — | — | — |
 | `speech.tts` | 词表标记；语音前端独立提供 TTS | —（无内置机器人动作） | — | — | — | — |
 | `simulation.truth` | 显式仿真快照契约 | `sim_list_entities`、`sim_get_robot_state`、`sim_get_entity_state` | ◐¹ | — | — | — |
@@ -155,18 +155,18 @@ Piper、SO-101、Cruzr 不提供该能力。
 
 | 特性 | 状态 | 实现或条件 |
 |---|---|---|
-| RGB + 对齐深度 | ◐ | RealSense/适配器 Driver；深度边界统一为米 |
+| RGB + 对齐深度 | ◐ | RealSense/适配器 Driver；深度边界统一为米；RealSense 启动时持续读帧，直到深度有效像素比例不再上升，最多 5 s，另加等待一帧的时间（最多 2 s） |
 | GroundingDINO 文本检测 | ◐ | Agent 安装 `remote` 连接 HTTP 推理服务；模型环境按需安装 `vision-server` |
 | SAM2 mask | ◐ | 推理服务端启用 SAM2；local 对应 `detector.local.use_sam2=true` |
 | HTTP 客户端生命周期 | ✅ | `managed_detector=True` 时由 Session 注入并关闭；remote 服务由外部管理 |
 | 本地托管子进程生命周期 | ✅ | `mode: local` 时 `make_detector_sidecar()` 随 Session 启停 |
-| mask 质心与中值深度 | ✅ | `scene3d.locate_for_grasp`/`analyze_scene` |
+| mask 质心与中值深度 | ✅ | `scene3d.locate_for_grasp`/`analyze_scene`；`detect_and_centroid` 的质心落在 mask 外（如环形物的孔）时，深度取物体自身最近表面 |
 | eye-in-hand 投影 | ✅ | Piper 提供实现；需要 `T_flange_cam` 与实时法兰位姿 |
 | eye-to-hand 投影 | ✅ | SO-101 使用固定 `T_base_cam`；Cruzr 优先使用实时 TF，静态标定回退 |
 | XY 多点/平移校正 | ✅ | `apply_xy_correction()`，多点变换优先 |
 | 抓取与放置高度 | ✅ | 视觉抓放统一应用 `grasp_z_offset_mm`（相对物体顶面）与 `place_z_offset_mm`；Cruzr 双夹板夹持的 `grasp_z_offset_mm` 以箱体竖直中线为参照，抓与放共用 |
 | 主动搜索 | ✅ | `motion/approach.search_target`：当前朝向各看一眼、报方位、不移动本体；扫视寻靶由 `approach_*` 内部完成 |
-| 可达性先验 | ◐ | 本体带 URDF + 臂链时派生 `planning.reachability`；Cruzr 提供双臂 + 升降判据 |
+| 可达性先验 | ◐ | 本体带 URDF + 臂链时派生 `planning.reachability`；Cruzr 提供双臂 + 升降判据，Piper 提供关节限位判据 |
 | 手眼标定脚本 | ◐ | 安装 `calib`；Piper 见[手眼标定指南](../how-to/calibrate-hand-eye.md)，SO-101 见[SO-101 固定相机标定指南](../how-to/calibrate-so101-eye-to-hand.md) |
 
 ## 7. 用户入口与可选依赖
@@ -175,7 +175,7 @@ Piper、SO-101、Cruzr 不提供该能力。
 |---|---|---|
 | Python API | ✅ | 核心安装后 import `jiuwensymbiosis` |
 | 通用任务运行器 | ✅ | `jiuwensymbiosis-run --config <robot>.yaml --query "<任务>"` |
-| Piper Adapter | ◐ | `pip install -e ".[piper]"` |
+| Piper Adapter | ◐ | `pip install -e ".[piper]"`；URDF 可达性判据另加 `.[reach]` |
 | SO-101 Adapter | ◐ | Python 3.12；`pip install -e ".[so101]"` |
 | Cruzr Adapter | ◐ | `pip install -e ".[cruzr]"`；运行时需 source ROS 工作区 |
 | 远程 HTTP 推理客户端 | ◐ | `pip install -e ".[remote]"`；不安装视觉/语音模型 |
