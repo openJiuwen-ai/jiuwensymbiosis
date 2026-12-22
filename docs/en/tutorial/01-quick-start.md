@@ -108,6 +108,7 @@ are not all pinned there. To install that runtime set and then the package itsel
 ```bash
 python -m pip install -r requirements.txt
 python -m pip install -e . --no-deps
+python -m pip check
 ```
 
 Before a first real-hardware run, validate the adapter connection, limits, E-stop, calibration, and workspace. Continue

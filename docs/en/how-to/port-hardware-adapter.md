@@ -61,6 +61,9 @@ class MyEnv(BaseRobotEnv):
 Api binds the actions the body supports from the shared vocabulary with `@implements(SPEC)`:
 
 ```python
+from typing import Literal
+
+
 class MyApi(BaseRobotApi):
     # Mandatory when the end effector has no measured channel: under fastagent a
     # successful command does not establish payload.held and unknown evidence fails
@@ -71,8 +74,8 @@ class MyApi(BaseRobotApi):
 
     @implements(GOTO_XYZR)
     def goto_xyzr(self, x: float, y: float, z: float, r: float | None = None,
-                  *, orientation_policy: str = "top_down") -> None:
-        return defaults.goto_xyzr(self, x, y, z, r)
+                  *, orientation_policy: Literal["top_down", "preserve"] = "top_down") -> None:
+        return defaults.goto_xyzr(self, x, y, z, r, orientation_policy=orientation_policy)
 
     @implements(CLOSE_GRIPPER)
     def close_gripper(self, force_n: float | None = None) -> dict:
@@ -120,6 +123,7 @@ members.
 
 ```python
 class MyDriver:
+    def __init__(self, can_port: str) -> None: ...
     def connect(self) -> None: ...
     def close(self) -> None: ...
     def get_pose(self): ...
@@ -127,12 +131,13 @@ class MyDriver:
     def move_to_pose_blocking(self, pose) -> None: ...
 
     # Supply only for declared capabilities
+    def get_angles(self) -> list[float]: ...
     def move_joint_blocking(self, q: list[float], *, timeout_s=30.0) -> None: ...
     def set_gripper(self, on: bool) -> None: ...
     def grab_frames(self): ...  # (rgb_uint8, depth_m_float32) or None
 ```
 
-The current `templates/xxx_adapter` and `scripts/new_adapter` legacy scaffold still names the low-level teardown method
+The `joint_ik` generator uses `close()`. The manual template and the standard SDK generator use the low-level teardown method
 `disconnect()`. A generated adapter is internally consistent because its Env calls that method, but it does not satisfy
 the formal `RobotDriver.close()` lifecycle member. Before treating generated code as a production `RobotDriver`, rename
 the method or add an idempotent `close()` alias and make the Env delegate to it.
@@ -171,6 +176,11 @@ class MyEnv(BaseRobotEnv):
             self.low_level = None
         self._connected = False
 
+    def home(self) -> None:
+        if not self._connected or self.low_level is None:
+            raise RuntimeError("robot is disconnected")
+        self.low_level.home()
+
     def get_observation(self) -> RobotObservation:
         if self.low_level is None:
             return RobotObservation()
@@ -192,11 +202,16 @@ Inherit ordinary motion, joint, grasp, and image operations. Override only publi
 vertical tool, TIP-to-FLANGE conversion can look like:
 
 ```python
+from typing import Literal
+
+
 @implements(GOTO_XYZR)   # the contract — description, gate, params — comes from the spec
-def goto_xyzr(self, x: float, y: float, z: float, r: float | None = None) -> None:
-    current = self.env.get_flange_pose()
-    flange = MyPose(x, y, z + self.env.tool_offset_mm,
-                    current.rx, current.ry, current.rz if r is None else r)
+def goto_xyzr(self, x: float, y: float, z: float, r: float | None = None,
+              *, orientation_policy: Literal["top_down"] = "top_down") -> None:
+    if orientation_policy != "top_down":
+        raise ValueError("This tool supports only top_down")
+    yaw = self.env.get_flange_pose().rz if r is None else r
+    flange = MyPose(x, y, z + self.env.tool_offset_mm, 180.0, 0.0, yaw)
     self.env.move_to_flange(flange)
 ```
 
@@ -369,7 +384,8 @@ joint_limits:
 
 - `z_min_safe` is a TIP-frame floor; the Driver's FLANGE floor includes the tool offset.
 - `workspace_bounds` order is `(xmin, ymin, xmax, ymax)`.
-- `joint_limits` key order and units match `move_joint(q)`.
+- The public action `move_joint(targets)` takes a nonempty name-to-position mapping. `joint_limits` may cover a subset in the same units. Set the full `joint_names` in driver vector order for indexed drivers.
+- Pair `get_angles()` with `move_joint_blocking(q)` for indexed drivers. A partial target requires a full finite reading. Verify no command is sent if that read fails. Pair `get_joint_positions()` with `move_joints_blocking(targets)` for named drivers. Reject unknown names and hold unspecified joints.
 - Test just below, exactly at, and just above every boundary.
 - SafetyRail is a software precheck; Driver and controller hard limits remain required.
 - Software `emergency_stop()` does not replace a physical E-stop, guarding, or operating procedure.

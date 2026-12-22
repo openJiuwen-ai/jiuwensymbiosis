@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
-from jiuwensymbiosis.adapters._common.config import load_yaml_config
+from jiuwensymbiosis.adapters._common.config import load_yaml_config, parse_joint_limits
 from jiuwensymbiosis.perception.config import DetectorConfig, parse_detector_config
 from jiuwensymbiosis.perception.config import DetectorServerConfig as DetectorServerConfig
 
@@ -125,6 +125,14 @@ class PiperConfig:
     task_prompt: str | None = None
     name: str = "piper"
 
+    def __post_init__(self) -> None:
+        if self.joint_limits is not None:
+            from jiuwensymbiosis.adapters.piper.lowlevel import PiperJointAngles
+
+            # Older YAML examples use J1..J6. SafetyRail compares the driver's lowercase names.
+            names = [f.name for f in dataclasses.fields(PiperJointAngles)]
+            self.joint_limits = parse_joint_limits(self.joint_limits, names, lowercase=True)
+
     # ----------------------------------------------------------------- loaders
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PiperConfig:
@@ -147,21 +155,6 @@ class PiperConfig:
                 f"PiperConfig: camera_mount must be 'eye_in_hand' (the camera is wrist-mounted), "
                 f"got {kw['camera_mount']!r}."
             )
-        if "joint_limits" in kw:
-            raw_limits = kw["joint_limits"]
-            if not isinstance(raw_limits, dict):
-                kw["joint_limits"] = None
-            else:
-                normalised: dict[str, tuple[float, float]] = {}
-                for k, v in raw_limits.items():
-                    if not isinstance(v, (list, tuple)) or len(v) != 2:
-                        continue
-                    try:
-                        normalised[str(k)] = (float(v[0]), float(v[1]))
-                    except (TypeError, ValueError):
-                        continue
-                kw["joint_limits"] = normalised if normalised else None
-
         if "chip_thickness_mm" in kw:
             if "place_z_offset_mm" in kw:
                 raise ValueError(

@@ -101,6 +101,7 @@ Genesis / MuJoCo 仿真按需使用独立环境，安装、资产接入与运行
 ```bash
 python -m pip install -r requirements.txt
 python -m pip install -e . --no-deps
+python -m pip check
 ```
 
 首次运行真机前必须验收适配器连接、限位、急停、标定和工作空间。下一步可阅读[构建第一个机器人适配器](02-build-first-adapter.md)或[图形界面配置](../how-to/configure-gui.md)。

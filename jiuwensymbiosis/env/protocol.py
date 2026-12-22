@@ -120,7 +120,7 @@ class JointDriver(Protocol):
     """
 
     def get_angles(self) -> Any:
-        """Return current joint angles as the vendor's JointAngles dataclass."""
+        """Return a finite vector in chain order, directly or via the result's ``as_tuple()``."""
 
     def move_joint_blocking(
         self,
@@ -141,7 +141,7 @@ class NamedJointDriver(Protocol):
     single contract holding both encodings would leave a bench arm — which has no named-joint
     interface — failing its own composite, the same "forces NotImplementedError stubs" reason
     this module splits by capability at all. A body implements the encoding its hardware
-    speaks; cruzr happens to speak both and implements both slices.
+    speaks. Cruzr uses this named interface.
 
     Two things the indexed form cannot express, which is why this slice exists:
 

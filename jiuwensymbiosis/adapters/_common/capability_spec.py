@@ -92,13 +92,14 @@ ACTIONS_WITH_GENERIC_DEFAULT: frozenset[str] = frozenset(
 
 # Capability → low-level driver members the Env/Api delegate to (structural
 # driver contract, mirrors env/protocol.py). Used by validate [D-14].
-# A member may be a tuple, meaning "any ONE of these" — the driver Protocols split
-# ``motion.joint`` into an indexed and a named encoding (``JointDriver`` /
-# ``NamedJointDriver``) and a body implements the one its hardware speaks, so requiring
-# both would fail every body for having exactly the surface it should have.
+# Tuples are alternative encodings. Match the same column for the whole capability:
+# BaseRobotEnv.move_joint prefers NamedJointDriver, then the indexed JointDriver.
 CAPABILITY_DRIVER_MEMBERS: dict[str, list[str | tuple[str, ...]]] = {
     "motion.cartesian": ["home", "get_pose", "move_to_pose_blocking"],
-    "motion.joint": [("move_joint_blocking", "move_joints_blocking")],
+    "motion.joint": [
+        ("move_joints_blocking", "move_joint_blocking"),
+        ("get_joint_positions", "get_angles"),
+    ],
     "grasp.parallel": ["set_gripper"],
     "grasp.suction": ["set_suction"],
     "vision.camera": ["grab_frames"],

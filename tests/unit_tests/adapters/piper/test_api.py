@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from math import sqrt
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -222,6 +223,7 @@ class TestPiperApiDelegatesThroughEnv:
         """The action names joints; the Piper SDK takes a vector. The Env converts using
         ``joint_names`` (j1..j6, read off PiperJointAngles)."""
         api, _env, driver = self._build()
+        driver.get_angles = Mock(side_effect=AssertionError("a full command needs no readback"))
         api.move_joint({"j1": 0.0, "j2": 1.0, "j3": 2.0, "j4": 3.0, "j5": 4.0, "j6": 5.0})
         assert ("joint", [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]) in driver.log
 
@@ -229,10 +231,36 @@ class TestPiperApiDelegatesThroughEnv:
         """Naming one joint must not zero the others: the Env fills the rest from the
         current reading before handing the indexed driver its vector."""
         api, _env, driver = self._build()
+        from jiuwensymbiosis.adapters.piper.lowlevel import PiperJointAngles
+
+        driver.get_angles = Mock(return_value=PiperJointAngles(1, 2, 3, 4, 5, 6))
         api.move_joint({"j2": 1.5})
-        sent = [entry for entry in driver.log if entry[0] == "joint"][-1][1]
-        assert sent[1] == 1.5
-        assert len(sent) == 6
+        driver.get_angles.assert_called_once_with()
+        assert driver.log == [("joint", [1, 1.5, 3, 4, 5, 6])]
+
+    @pytest.mark.parametrize(
+        "reading", [None, RuntimeError("offline"), [1, 2], [1, 2, 3, 4, 5, float("nan")], [1, 2, 3, 4, 5, True]]
+    )
+    def test_invalid_partial_readback_blocks_dispatch_and_recovery(self, reading):
+        from jiuwensymbiosis.errors import PreDispatchRefusal
+
+        api, _env, driver = self._build()
+        if reading is not None:
+            driver.get_angles = (
+                Mock(side_effect=reading) if isinstance(reading, Exception) else Mock(return_value=reading)
+            )
+        with pytest.raises(PreDispatchRefusal):
+            api.move_joint({"j2": 1.5})
+        assert driver.log == []
+
+    def test_readback_cancellation_stays_a_cancellation(self):
+        from jiuwensymbiosis.agent.cancel import RunCancelled
+
+        api, _env, driver = self._build()
+        driver.get_angles = Mock(side_effect=RunCancelled())
+        with pytest.raises(RunCancelled):
+            api.move_joint({"j2": 1.5})
+        assert driver.log == []
 
     def test_an_unknown_joint_name_is_refused(self):
         api, _env, _driver = self._build()

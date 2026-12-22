@@ -875,6 +875,23 @@ class TestNamedJointIsWatchedToo:
         assert "move_named_joint" not in SafetyRail(mock_session).watch_tools
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad", [True, "0.1", None, pytest.param(10**400, id="overflow")])
+    async def test_invalid_joint_positions_are_typed_refusals(self, joint_session, bad):
+        rail = SafetyRail(joint_session)
+        for action, params in (
+            ("move_joint", {"targets": {"J1": bad}}),
+            ("move_named_joint", {"joint_name": "J1", "position_rad": bad}),
+        ):
+            with pytest.raises(SafetyViolationError) as violation:
+                rail.validate_motion(action, params)
+            assert violation.value.skip_recovery
+            ctx = FakeCtx(tool_name=action, tool_args=params)
+            with pytest.raises(AbortError) as caught:
+                await rail.before_tool_call(ctx)
+            assert isinstance(caught.value.cause, SafetyViolationError)
+            assert ctx.extra[SAFETY_ERROR_CODE_KEY] == violation.value.code
+
+    @pytest.mark.asyncio
     async def test_out_of_range_is_refused(self, joint_session):
         mock_session = joint_session
         mock_session.env.joint_limits = self.LIMITS

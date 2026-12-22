@@ -33,7 +33,7 @@
 │                   │  BaseRobotApi                │  持有 env 引用
 ├──────────────────────────────────────────────────┤
 │  Env Layer        │  BaseRobotEnv                │  硬件契约面（唯一）
-│  (Hardware        │  connect/disconnect/observe  │  能力声明 (env.capabilities)
+│  (Hardware        │  connect / disconnect       │  能力声明 (env.capabilities)
 │   Abstraction)    │  move_to_flange/set_end_...  │  默认委托驱动；home 由本体实现
 │                   │  home_pose/tool_offset_mm    │  机器人常量属性
 │                   │  grab_rgb()                  │  单帧图像（默认走 get_observation）
@@ -85,7 +85,7 @@ cp -r templates/xxx_adapter/ jiuwensymbiosis/adapters/my_robot/
 # 2. 修改文件，并把所有 Xxx/xxx/build_xxx_session 占位符替换为机器人名称
 #  - config.py: 填写硬件连接参数
 #  - lowlevel.py: 实现硬件通信（或先写 Mock）
-#  - env.py: 声明 capabilities + connect/disconnect/observe
+#  - env.py: 声明 capabilities + connect/disconnect/get_observation
 #  - api.py: @implements(SPEC) 绑定每条动作；无差异的转发 defaults，有专属几何的写方法体
 #  - session.py: 保留声明式 make_builder 接线，但必须重命名类和 build_xxx_session
 #  - __init__.py: 同步重命名导出的 build_xxx_session
@@ -329,6 +329,6 @@ python scripts/validate_adapter.py --module jiuwensymbiosis.adapters.my_scara
 python scripts/smoke_test_adapter.py --module jiuwensymbiosis.adapters.my_scara --config configs/my_scara/default.yaml
 ```
 
-静态验证检查目录、签名和能力对齐；冒烟测试向 Env 注入桩驱动（不连接真实硬件）、调用生成工具并检查返回值可序列化。至此本教程目标已经完成。替换为真实驱动前，继续阅读[移植机器人硬件适配器](../how-to/port-hardware-adapter.md)中的厂商 SDK、坐标几何、工作空间、安全和真机验收要求。
+静态验证检查目录、签名和能力对齐；冒烟测试向 Env 注入桩驱动，离线检查工具调用和 JSON 序列化。`pass` 允许返回 `ok=False`，请单独验证业务结果。缺少安全默认参数的动作标记为 `skip`，需补充针对性测试。替换为真实驱动前，继续阅读[移植机器人硬件适配器](../how-to/port-hardware-adapter.md)中的厂商 SDK、坐标几何、工作空间、安全和真机验收要求。
 
 资源身份也是完成标准：S-17 检查工厂与资源回调接口，smoke 再用实际配置验证设备键。没有可推导设备键时须显式提供顶层 `physical_device_id`；相机或检测服务的键不能替代机器人的身份。若配置新增标定、URDF 等路径字段，在 Config 上声明 `path_fields: ClassVar[tuple[str, ...]]`，并沿用 `load_yaml_config`；Runtime 和 smoke 会使用同一解析规则，缺失文件也按来源目录定位。

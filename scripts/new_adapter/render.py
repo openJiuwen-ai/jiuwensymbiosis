@@ -380,9 +380,10 @@ def _config_optional_fields(spec: Spec) -> str:
     if spec.joint:
         blocks.append(
             _indent(
-                """
+                f"""
                 # ============== 关节软限位 [选填-仅 motion.joint] ==============
-                # 单位须与 move_joint 的 targets 一致。
+                # 驱动向量顺序。限位单位须与 move_joint 的 targets 一致。
+                joint_names: ClassVar[tuple[str, ...]] = {tuple(f"J{i + 1}" for i in range(spec.dof))!r}
                 joint_limits: Optional[dict[str, tuple[float, float]]] = None
                 """,
                 4,
@@ -409,26 +410,14 @@ def _config_optional_fields(spec: Spec) -> str:
 def render_config(spec: Spec) -> str:
     home_default = ", ".join(str(value) for _, value in _default_pose_pairs(spec))
     camera_resolution_fix = _camera_resolution_fix() if spec.has_camera else ""
-    joint_limits_fix = ""
+    joint_check = ""
     if spec.joint:
-        joint_limits_fix = _indent(
+        joint_check = _indent(
             """
-            if "joint_limits" in clean:
-                _raw = clean["joint_limits"]
-                if not isinstance(_raw, dict):
-                    clean["joint_limits"] = None
-                else:
-                    _norm: dict[str, tuple[float, float]] = {}
-                    for _k, _v in _raw.items():
-                        if not isinstance(_v, (list, tuple)) or len(_v) != 2:
-                            continue
-                        try:
-                            _norm[str(_k)] = (float(_v[0]), float(_v[1]))
-                        except (TypeError, ValueError):
-                            continue
-                    clean["joint_limits"] = _norm if _norm else None
+            def __post_init__(self) -> None:
+                self.joint_limits = parse_joint_limits(self.joint_limits, self.joint_names)
             """,
-            8,
+            4,
         )
     path_fields = ("calib_path",) if spec.detection else ()
 
@@ -447,7 +436,7 @@ def render_config(spec: Spec) -> str:
         from pathlib import Path
         from typing import Any, ClassVar, Optional
 
-        from jiuwensymbiosis.adapters._common.config import load_yaml_config
+        from jiuwensymbiosis.adapters._common.config import load_yaml_config{", parse_joint_limits" if spec.joint else ""}
 
 
         @dataclass
@@ -481,6 +470,8 @@ def render_config(spec: Spec) -> str:
 
         __OPTIONAL_FIELDS__
 
+        __JOINT_CHECK__
+
             # ==================== Loaders — 勿改 (框架契约) ====================
             @classmethod
             def from_dict(cls, data: dict[str, Any]) -> "{spec.config_cls}":
@@ -488,7 +479,6 @@ def render_config(spec: Spec) -> str:
                 valid = {{f.name for f in dataclasses.fields(cls)}}
                 clean: dict[str, Any] = {{k: v for k, v in data.items() if k in valid}}
         __CAMERA_RESOLUTION_FIX__
-        __JOINT_LIMITS_FIX__
                 return cls(**clean)
 
             @classmethod
@@ -499,7 +489,7 @@ def render_config(spec: Spec) -> str:
         CONNECTION_FIELDS=_connection_config_fields(spec),
         OPTIONAL_FIELDS=_config_optional_fields(spec),
         CAMERA_RESOLUTION_FIX=camera_resolution_fix,
-        JOINT_LIMITS_FIX=joint_limits_fix,
+        JOINT_CHECK=joint_check,
     )
 
 
@@ -514,7 +504,12 @@ def _lowlevel_joint_block(spec: Spec) -> str:
     return _indent(
         f"""
         # ----------------------- 关节 [选填-仅 motion.joint] -----------------------
-        def move_joint_blocking(self, q: list[float]) -> None:
+        def get_angles(self) -> list[float]:
+            \"\"\"Read measured joint angles in the configured driver-vector order.\"\"\"
+            {SENTINEL}
+            return list(self._angles)
+
+        def move_joint_blocking(self, q: list[float], *, timeout_s: float = 30.0) -> None:
             \"\"\"Blocking joint-space move.
 
             Reference shape::
@@ -525,7 +520,7 @@ def _lowlevel_joint_block(spec: Spec) -> str:
             Use the angle convention your adapter documents, commonly degrees.
             \"\"\"
             {SENTINEL}
-            return None
+            self._angles = list(q)
         """,
         4,
     )
@@ -696,6 +691,7 @@ def render_lowlevel(spec: Spec) -> str:
                         self._pose[key] = float(value)
                 self.home_pose = SimpleNamespace(**self._pose)
                 self.tool_offset_mm: float = float(tool_offset_mm)
+        __JOINT_ATTRS__
         __GRIPPER_ATTRS__
                 self._client: Optional[Any] = None
                 self._connected: bool = False
@@ -775,6 +771,7 @@ def render_lowlevel(spec: Spec) -> str:
         ''',
         DRIVER_PARAMS=_driver_params(spec),
         DRIVER_ASSIGNMENTS=_driver_assignments(spec),
+        JOINT_ATTRS=_indent(f"self._angles = [0.0] * {spec.dof}", 8) if spec.joint else "",
         GRIPPER_ATTRS=gripper_attrs,
         CALIBRATION_ATTRS=calibration_attrs,
         CONNECT_DOCSTRING=_connect_docstring(spec),
@@ -810,18 +807,18 @@ def _env_joint_limits_prop(spec: Spec) -> str:
             raise AttributeError(f"{type(self).__name__}.joint_limits is read-only (read from config)")
 
         # Joint names in driver-vector order: the shared ``move_joint`` action addresses joints
-        # by NAME and the driver takes a vector, so this is the ordering between them. Rename
-        # these to your vendor's own names — and keep ``joint_limits``' keys in step.
+        # by NAME and the driver takes a vector, so this is the ordering between them.
+        # Set the names on the config class and keep the ``joint_limits`` keys in step.
         @property
         def joint_names(self) -> Optional[list[str]]:
-            return __JOINT_NAMES__
+            return list(self._cfg.joint_names)
 
         @joint_names.setter
         def joint_names(self, _: Optional[list[str]]) -> None:
             raise AttributeError(f"{type(self).__name__}.joint_names is read-only")
         """,
         4,
-    ).replace("__JOINT_NAMES__", repr([f"J{i + 1}" for i in range(spec.dof)]))
+    )
 
 
 def render_env(spec: Spec) -> str:
@@ -1333,15 +1330,14 @@ def render_yaml(spec: Spec) -> str:
         lines += [
             "",
             "# ---- 关节软限位 [选填-仅 motion.joint] ----",
-            "# 单位须与 move_joint 的 targets 一致；键即关节名，顺序 = 驱动向量的索引顺序。",
+            "# 单位须与 move_joint 的 targets 一致。键须与配置类的 joint_names 一致，可只配部分关节。",
             "# 限位值以官方手册为准，示例仅为占位。未配置则 SafetyRail 跳过越限检查。",
             "# joint_limits:",
             "#   J1: [-360.0, 360.0]",
             "#   J2: [-135.0, 135.0]",
             "#   J3: [-135.0, 135.0]",
             "#   J4: [-360.0, 360.0]",
-            "#   J5: [-135.0, 135.0]",
-            "#   J6: [-360.0, 360.0]",
+            *(["#   J5: [-135.0, 135.0]", "#   J6: [-360.0, 360.0]"] if spec.dof == 6 else []),
         ]
     if spec.end_effector == "parallel":
         lines += ["", "# ---- 夹爪 ----", "gripper_open_mm: 70.0", "gripper_effort: 1000"]
@@ -1447,7 +1443,7 @@ def render_config_joint_ik(spec: Spec) -> str:
         from pathlib import Path
         from typing import Any, ClassVar, Optional
 
-        from jiuwensymbiosis.adapters._common.config import load_yaml_config
+        from jiuwensymbiosis.adapters._common.config import load_yaml_config, parse_joint_limits
 
 
         @dataclass
@@ -1491,26 +1487,15 @@ def render_config_joint_ik(spec: Spec) -> str:
             y_max_mm: Optional[float] = None
         __OPTIONAL_FIELDS__
 
+            def __post_init__(self) -> None:
+                self.joint_limits = parse_joint_limits(self.joint_limits, self.arm_joint_names)
+
             # ==================== Loaders — 勿改 (框架契约) ====================
             @classmethod
             def from_dict(cls, data: dict[str, Any]) -> "{spec.config_cls}":
                 """Construct from a flat dict; unknown keys ignored."""
                 valid = {{f.name for f in dataclasses.fields(cls)}}
                 clean: dict[str, Any] = {{k: v for k, v in data.items() if k in valid}}
-                if "joint_limits" in clean:
-                    _raw = clean["joint_limits"]
-                    if not isinstance(_raw, dict):
-                        clean["joint_limits"] = None
-                    else:
-                        _norm: dict[str, tuple[float, float]] = {{}}
-                        for _k, _v in _raw.items():
-                            if not isinstance(_v, (list, tuple)) or len(_v) != 2:
-                                continue
-                            try:
-                                _norm[str(_k)] = (float(_v[0]), float(_v[1]))
-                            except (TypeError, ValueError):
-                                continue
-                        clean["joint_limits"] = _norm if _norm else None
         __CAMERA_RESOLUTION_FIX__
                 return cls(**clean)
 

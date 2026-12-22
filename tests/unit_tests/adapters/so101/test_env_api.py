@@ -147,6 +147,7 @@ class TestSo101EnvReadOnlyProperties:
             ("z_min_safe", 50.0),
             ("workspace_bounds", (0.0, 0.0, 100.0, 100.0)),
             ("joint_limits", None),
+            ("joint_names", None),
             ("home_pose", So101Pose(1, 2, 3, 0, 0, 0)),
             ("tool_offset_mm", 10.0),
         ],
@@ -537,8 +538,9 @@ class TestSo101ApiDelegates:
         assert "home" in driver.log
 
     def test_move_joint_reaches_driver(self):
-        """Named in, vector out — the Env converts via ARM_JOINT_ORDER-keyed joint_limits."""
+        """Named in, vector out in the driver's explicit ARM_JOINT_ORDER."""
         api, _env, driver = _build_api()
+        driver.get_angles = MagicMock(side_effect=AssertionError("full targets need no readback"))
         api.move_joint(
             {
                 "shoulder_pan": 1.0,

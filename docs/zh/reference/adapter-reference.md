@@ -128,10 +128,10 @@ Protocol 定义在 `jiuwensymbiosis/env/protocol.py`，**按能力切片**——
 
 | 字段 | 类型 | 约定 |
 |---|---|---|
-| `pose` | `dict | None` | SCARA 常用 `x,y,z,r`；六轴常用 `x,y,z,rx,ry,rz` |
-| `joints` | `list[float] | None` | 单位按机器人约定 |
-| `rgb` | `np.ndarray | None` | H×W×3 `uint8` |
-| `depth` | `np.ndarray | None` | H×W `float32` 米，与 RGB 对齐 |
+| `pose` | `Optional[dict]` | SCARA 常用 `x,y,z,r`；六轴常用 `x,y,z,rx,ry,rz` |
+| `joints` | `Optional[list[float]]` | 单位按机器人约定 |
+| `rgb` | `Optional[np.ndarray]` | H×W×3 `uint8` |
+| `depth` | `Optional[np.ndarray]` | H×W `float32` 米，与 RGB 对齐 |
 | `extra` | `dict` | 夹爪、力矩或状态标志等轻量信息 |
 
 Env 属性：
@@ -142,12 +142,12 @@ Env 属性：
 | `z_min_safe` | `None` | SafetyRail 的 TIP Z 下限 |
 | `workspace_bounds` | `None` | SafetyRail，顺序 `(xmin,ymin,xmax,ymax)` |
 | `joint_limits` | `None` | SafetyRail，按关节名匹配；不在映射中的关节不检查 |
-| `joint_names` | `joint_limits` 的键序 | 索引式驱动的关节顺序。SafetyRail 按名匹配 `joint_limits`；`move_joint` 在索引式驱动上仍用 `joint_names` 把名字换成向量下标。未显式声明时回退为 `joint_limits` 的键序。限位是部分映射时必须显式声明与观测、驱动同序的完整 `joint_names`，否则回退出的名字集不全，未知名字会在 `move_joint` 抛 `ValueError` |
+| `joint_names` | `joint_limits` 的键序 | 索引式驱动的完整关节顺序。名称必须非空且唯一，与驱动读写向量同序。只配置部分限位时必须显式声明完整的 `joint_names` |
 | `home_pose` | `None` | `Api` 的 `get_home_pose()` |
 | `tool_offset_mm` | `0.0` | TIP↔FLANGE 几何；非数值或非有限则拒绝 |
 | `joint_units` | `None` | `move_joint`/观测关节的单位（`"deg"`/`"rad"`；未声明视为未知） |
 | `default_orientation_policy` | `None` | `goto_xyzr` 省略时的默认倾角 |
-| `base_step_limits` | `None` | SafetyRail，底盘单命令 `(max|translation|m, max|turn|rad)` |
+| `base_step_limits` | `None` | SafetyRail，底盘单命令 `(max_abs_translation_m, max_abs_turn_rad)` |
 | `lift_limits` | `None` | SafetyRail，`set_lifter` 的软限位 |
 | `waist_step_limit_rad` | `None` | SafetyRail，`turn_waist` 单命令上限 |
 | `cameras` | `(None,)` | 可感知相机列表（最佳优先）；`grab_calibrated_frame(camera)` |
@@ -162,9 +162,17 @@ Env 属性：
 |---|---|
 | `get_flange_pose()` | `driver.get_pose()` |
 | `move_to_flange(pose)` | `driver.move_to_pose_blocking(pose)` |
-| `move_joint(targets)` | 命名式直达 `move_joints_blocking`；索引式读当前配置后改写命名条目再 `move_joint_blocking(q)` |
+| `move_joint(targets)` | 命名式直达 `move_joints_blocking`。索引式按 `joint_names` 组装完整向量后调用 `move_joint_blocking(q)` |
 | `set_end_effector(True/False)` | 按能力调用 `set_gripper()` 或 `set_suction()` |
 | `grab_rgb()` | 默认返回 `get_observation().rgb` |
+
+`move_joint(targets)` 接收非空的关节名到绝对位置映射。每个位置以及 `move_named_joint` 的 `position_rad` 必须是可表示为有限浮点数的实数。布尔值、数字字符串、`null`、`NaN`、无穷大和转换溢出的数值均在下发前拒绝。旧调用方若使用 `"0.2"`，请改传 `0.2`。
+
+索引式驱动显式声明了完整的 `joint_names` 且目标覆盖全部关节时，Env 无需先读回。部分目标需要先用 `get_angles()` 读取完整的一维有限向量，保留其余关节的位置。沿用 `joint_limits` 键序的旧适配器即使目标覆盖全部限位键，也要读回并核对向量长度。读回失败、长度不符或名称未知时拒绝下发。
+
+Cruzr 的 `move_joints_blocking` 在当前连接从未收到状态帧时才允许已知关节开环，`open_loop=True` 不能证明已到位。收到过状态帧后，所有目标关节都必须有有效初始读数。空帧、名称重复或名称与位置数量不匹配时拒绝启动。到位判断需要在渐变运动结束后收到新的反馈帧。最终反馈缺失、无效或超出容差会报错。
+
+**Piper 配置迁移**　`joint_limits` 可以省略、设为 `null` 或空映射，也可以只列部分关节。旧键 `J1` 至 `J6` 会归一为 `j1` 至 `j6`。请删除重复的大小写别名并修正未知关节。上下界须为有限数值且下界不大于上界。旧版会跳过的错误条目现在会导致配置加载失败。
 
 `reset()` 和软件 `emergency_stop()` 默认无操作。物理急停始终属于硬件安全系统。
 
@@ -360,7 +368,7 @@ xyz_final, description = apply_xy_correction(
 | 入口 | 作用 |
 |---|---|
 | `scripts/validate_adapter.py --module ...` | 静态检查目录、签名、能力对齐和 Driver 成员 |
-| `scripts/smoke_test_adapter.py --module ...` | 向 Env 注入桩驱动（不真实连接硬件），调用所有生成工具并检查可序列化结果 |
+| `scripts/smoke_test_adapter.py --module ...` | 使用桩驱动检查调用和 JSON 序列化，允许 NumPy 数组和标量转换。`ok=False` 也可能通过，缺少安全默认参数的动作标为 `skip` |
 | `tests/unit_tests/env/` | Env、能力和安全属性参考测试 |
 | `tests/unit_tests/api/` | 动作词表、`@implements` 和 capability 推导 |
 | `tests/unit_tests/agent/` | Session、Builder、Rails 和工具装配 |

@@ -19,13 +19,18 @@ in this framework do *not* take over physical safety.
 from __future__ import annotations
 
 import logging
+import math
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+from numbers import Real
 from typing import Any, cast
 
 import numpy as np
 
+from jiuwensymbiosis.env.joints import normalize_joint_targets
 from jiuwensymbiosis.env.protocol import CartesianDriver, RobotDriver
+from jiuwensymbiosis.errors import PreDispatchRefusal, find_skip_recovery_exception
 
 logger = logging.getLogger(__name__)
 
@@ -216,12 +221,11 @@ class BaseRobotEnv(ABC):
     _low_level: RobotDriver | None = None
     _z_min_safe: float | None = None
     _workspace_bounds: tuple[float, float, float, float] | None = None
-    # Joint soft limits: {J1: (low, high), ...}. Unit MUST match the env's
-    # ``move_joint(q)`` convention (deg for Piper; rad for a ROS-style adapter);
-    # key order = q index order. ``None`` → SafetyRail skips the range check
-    # (only q-presence / type / finite checks run).
+    # Joint soft limits are keyed by name, in the units used by move_joint(targets).
+    # Omitted joints have no range check. Indexed drivers with partial maps need
+    # a separate, complete joint_names list in driver order.
     _joint_limits: dict[str, tuple[float, float]] | None = None
-    # The unit those limits, ``move_joint``'s ``q`` and the observed joints are in — ``"deg"``,
+    # The unit those limits, ``move_joint`` targets and the observed joints are in — ``"deg"``,
     # ``"rad"``, or ``None`` for "this body has not said". See the ``joint_units`` property.
     _joint_units: str | None = None
     # Which joints each arm actuates — see the arm_joints property.
@@ -286,8 +290,8 @@ class BaseRobotEnv(ABC):
 
         Needed only to serve an INDEXED driver: the action speaks names, ``move_joint_blocking``
         wants a vector, and this is the ordering that converts between them. A body whose driver
-        speaks ``NamedJointDriver`` never needs it. Defaults to ``joint_limits``' key order,
-        which every adapter already keys by name.
+        speaks ``NamedJointDriver`` never needs it. The legacy fallback to ``joint_limits``
+        key order requires a readback to verify the vector length.
         """
         if self._joint_names is not None:
             return self._joint_names
@@ -332,7 +336,7 @@ class BaseRobotEnv(ABC):
 
     @property
     def joint_units(self) -> str | None:
-        """``"deg"`` or ``"rad"`` — the unit of ``move_joint``'s ``q``, ``joint_limits`` and the
+        """``"deg"`` or ``"rad"`` — the unit of ``move_joint``'s ``targets``, ``joint_limits`` and the
         joint values in ``get_observation()``. ``None`` means the body has not stated it.
 
         This exists because the numbers alone are ambiguous and the ambiguity reaches the
@@ -468,48 +472,65 @@ class BaseRobotEnv(ABC):
 
         * a ``NamedJointDriver`` gets ``targets`` straight through, and the joints the caller
           left out are held by the HARDWARE;
-        * an indexed ``JointDriver`` needs the whole vector, so this reads the current
-          configuration and overwrites the named entries before dispatching. That read-modify-
+        * an indexed ``JointDriver`` takes a full vector. For partial targets, read the current
+          configuration and overwrite the named entries before dispatching. That read-modify-
           write is a property of the indexed driver — anything that moves the arm between the
           read and the command makes the untouched entries stale — and is exactly why a body
           that can speak names should.
 
         Units are the body's own (``joint_units``); names come from ``joint_names``.
         """
+        targets = normalize_joint_targets(targets)
         driver = self._require_driver()
         if hasattr(driver, "move_joints_blocking"):
             return driver.move_joints_blocking(targets)  # type: ignore[attr-defined]
 
         names = self.joint_names
         if not names:
-            raise RuntimeError(
+            raise PreDispatchRefusal(
                 f"{self.name}: move_joint needs joint names to address an indexed driver — "
                 "the body states neither joint_names nor joint_limits."
             )
+        if any(not isinstance(name, str) or not name for name in names) or len(set(names)) != len(names):
+            raise PreDispatchRefusal(f"{self.name}: joint_names must contain unique, non-empty names")
         unknown = sorted(set(targets) - set(names))
         if unknown:
-            raise ValueError(f"{self.name}: unknown joint(s) {unknown}; this body has {names}.")
-        current = self._require_driver_angles(names)
-        q = [float(targets.get(name, current[i])) for i, name in enumerate(names)]
+            raise PreDispatchRefusal(f"{self.name}: unknown joint(s) {unknown}; this body has {names}.")
+        # Only an explicit driver order proves a command is complete. A legacy
+        # adapter may have supplied limits for just the commanded subset.
+        inferred = self._joint_names is None and type(self).joint_names is BaseRobotEnv.joint_names
+        if not inferred and len(targets) == len(names):
+            q = [targets[name] for name in names]
+        else:
+            try:
+                q = self._require_driver_angles(names)
+            except Exception as exc:
+                if find_skip_recovery_exception(exc) is not None:
+                    raise
+                # No motion was dispatched. A recovery home would itself move the arm.
+                raise PreDispatchRefusal(f"{self.name}: cannot hold uncommanded joints: {exc}") from exc
+            for i, name in enumerate(names):
+                if name in targets:
+                    q[i] = targets[name]
         return driver.move_joint_blocking(q)  # type: ignore[attr-defined]
 
     def _require_driver_angles(self, names: list[str]) -> list[float]:
-        """Current joint vector for the read-modify-write above; zeros if unreadable."""
-        try:
-            angles = self._require_driver().get_angles()  # type: ignore[attr-defined]
-        except Exception as exc:  # a body that cannot read back still commands
-            logger.warning("%s: get_angles() failed, holding joints at 0.0: %s", self.name, exc)
-            return [0.0] * len(names)
-        values = list(getattr(angles, "as_tuple", lambda: angles)())
-        if len(values) != len(names):
-            logger.warning(
-                "%s: get_angles() returned %d values for %d joint names; holding at 0.0",
-                self.name,
-                len(values),
-                len(names),
-            )
-            return [0.0] * len(names)
-        return [float(v) for v in values]
+        """Check the vector length and preserve positions for all omitted joints."""
+        read = getattr(self._require_driver(), "get_angles", None)
+        if not callable(read):
+            raise RuntimeError(f"{self.name}: partial or inferred-order move_joint requires driver.get_angles()")
+        angles = read()
+        values = angles.as_tuple() if hasattr(angles, "as_tuple") else angles
+        if not isinstance(values, (Sequence, np.ndarray)) or isinstance(values, (str, bytes, bytearray)):
+            raise RuntimeError(f"{self.name}: get_angles() must return a joint vector")
+        if (isinstance(values, np.ndarray) and values.ndim != 1) or len(values) != len(names):
+            raise RuntimeError(f"{self.name}: get_angles() must return {len(names)} joint values")
+        result: list[float] = []
+        for name, value in zip(names, values, strict=True):
+            if isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value):
+                raise RuntimeError(f"{self.name}: invalid get_angles() reading for {name}")
+            result.append(float(value))
+        return result
 
     def move_named_joints(self, targets: dict[str, float], **kwargs: Any) -> Any:
         """Move the NAMED joints in ``targets``, holding the rest (blocking).
@@ -529,6 +550,7 @@ class BaseRobotEnv(ABC):
         base signature.
         """
         # NamedJointDriver sibling protocol; motion.joint-capability-gated
+        targets = normalize_joint_targets(targets)
         return self._require_driver().move_joints_blocking(targets, **kwargs)  # type: ignore[attr-defined]
 
     def servo_to_flange(self, pose: Any) -> bool | None:

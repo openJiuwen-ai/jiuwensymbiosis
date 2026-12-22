@@ -127,10 +127,10 @@ Abstract methods on `BaseRobotEnv`:
 
 | Field | Type | Convention |
 |---|---|---|
-| `pose` | `dict | None` | SCARA commonly `x,y,z,r`; six-axis `x,y,z,rx,ry,rz` |
-| `joints` | `list[float] | None` | Units per robot |
-| `rgb` | `np.ndarray | None` | H×W×3 `uint8` |
-| `depth` | `np.ndarray | None` | H×W `float32` metres, aligned to RGB |
+| `pose` | `Optional[dict]` | SCARA commonly `x,y,z,r`; six-axis `x,y,z,rx,ry,rz` |
+| `joints` | `Optional[list[float]]` | Units per robot |
+| `rgb` | `Optional[np.ndarray]` | H×W×3 `uint8` |
+| `depth` | `Optional[np.ndarray]` | H×W `float32` metres, aligned to RGB |
 | `extra` | `dict` | Lightweight gripper/force/status flags |
 
 Env properties:
@@ -141,12 +141,12 @@ Env properties:
 | `z_min_safe` | `None` | SafetyRail TIP Z floor |
 | `workspace_bounds` | `None` | SafetyRail, `(xmin,ymin,xmax,ymax)` |
 | `joint_limits` | `None` | SafetyRail, matched by joint name; joints absent from the mapping are not range-checked |
-| `joint_names` | `joint_limits` key order | Joint order for an indexed driver. SafetyRail matches `joint_limits` by name; `move_joint` still uses `joint_names` to turn names into vector indexes. When unset, this falls back to `joint_limits` key order. A partial limit map must declare the full observation and driver order explicitly, or the fallback name set is incomplete and an unknown name raises `ValueError` in `move_joint` |
+| `joint_names` | `joint_limits` key order | Complete order for an indexed driver. Use unique, nonempty names in the driver's read and write order. A partial limit map requires an explicit, complete `joint_names` list |
 | `home_pose` | `None` | Api `get_home_pose()` |
 | `tool_offset_mm` | `0.0` | TIP↔FLANGE geometry; non-numeric or non-finite values are refused |
 | `joint_units` | `None` | `move_joint`/observed joint unit (`"deg"`/`"rad"`; unstated means unknown) |
 | `default_orientation_policy` | `None` | Default tilt `goto_xyzr` applies when omitted |
-| `base_step_limits` | `None` | SafetyRail, `(max|translation|m, max|turn|rad)` per base command |
+| `base_step_limits` | `None` | SafetyRail, `(max_abs_translation_m, max_abs_turn_rad)` per base command |
 | `lift_limits` | `None` | SafetyRail, `set_lifter` soft limits |
 | `waist_step_limit_rad` | `None` | SafetyRail, `turn_waist` per-command cap |
 | `holding_payload` | Not provided | World state and recovery. On failure of a `motion` action with confirmed payload, RecoveryRail retains the grip and attempts home (preferring `recovery_home`). |
@@ -161,9 +161,17 @@ Default delegations:
 |---|---|
 | `get_flange_pose()` | `driver.get_pose()` |
 | `move_to_flange(pose)` | `driver.move_to_pose_blocking(pose)` |
-| `move_joint(targets)` | Named: straight to `move_joints_blocking`; indexed: read current config, rewrite named entries, then `move_joint_blocking(q)` |
+| `move_joint(targets)` | Named drivers receive `move_joints_blocking(targets)`. Indexed drivers receive `move_joint_blocking(q)` in `joint_names` order. |
 | `set_end_effector(True/False)` | `set_gripper()` or `set_suction()` by capability |
 | `grab_rgb()` | default `get_observation().rgb` |
+
+Pass `move_joint(targets)` a nonempty map of joint names to absolute positions. Each position and `move_named_joint`’s `position_rad` must be a real number representable as a finite float. The framework rejects booleans, numeric strings, `null`, `NaN`, infinities and overflowing values before dispatch. Update callers that pass `"0.2"` to pass `0.2`.
+
+For an indexed driver, the Env can skip readback when `joint_names` explicitly declares the complete order and the targets cover every joint. Partial targets require a complete, finite, one-dimensional vector from `get_angles()` to hold omitted joints. Legacy adapters that rely on `joint_limits` key order must read back the vector to check its length even when the command covers all limit keys. An unreadable or wrong-length vector or an unknown name prevents dispatch.
+
+Cruzr's `move_joints_blocking` permits open-loop motion only for known joints when the current connection has never received a state frame. A result with `open_loop=True` gives no evidence of arrival. Once feedback has been received, every target joint needs a valid starting position. An empty frame, duplicate names or mismatched name and position counts prevent starting a move. Arrival requires a new frame after the ramp. Missing, invalid or out-of-tolerance final readings raise errors.
+
+**Piper configuration migration**　You can omit `joint_limits`, use `null` or an empty map, or list only joints that have limits. Legacy keys `J1` through `J6` normalize to `j1` through `j6`. Remove duplicate case aliases and correct unknown names. Each pair needs finite bounds with lower ≤ upper. Invalid entries that older versions skipped now fail configuration loading.
 
 `reset()` and software `emergency_stop()` default to no-ops. Physical E-stop always belongs to the hardware safety system.
 
@@ -370,7 +378,7 @@ Do not add strings casually to dodge an unknown-capability error. A marker capab
 | Entry | Purpose |
 |---|---|
 | `scripts/validate_adapter.py --module ...` | Static check of directory, signatures, capability alignment, and Driver members |
-| `scripts/smoke_test_adapter.py --module ...` | Inject a stub driver into the Env (no real hardware connection), invoke every generated tool, check serializable results |
+| `scripts/smoke_test_adapter.py --module ...` | Check stub calls and JSON serialization, including NumPy conversion. `ok=False` can pass. Actions without safe defaults are marked `skip`. |
 | `tests/unit_tests/env/` | Env, capability, and safety-property reference tests |
 | `tests/unit_tests/api/` | action vocabulary, `@implements`, and capability derivation |
 | `tests/unit_tests/agent/` | Session, Builder, Rails, and tool assembly |
