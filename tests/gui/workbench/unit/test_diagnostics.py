@@ -200,6 +200,59 @@ def test_code_lookup_survives_a_text_that_looks_like_something_else():
     assert d.title == "夹爪合拢后没夹到东西"
 
 
+def test_a_grasp_that_could_not_be_measured_is_not_shown_as_an_empty_close():
+    # 反馈缺失时夹爪可能正夹着物体:不能告诉用户"全闭、中间没有物体",再把他引去查感知。
+    unknown = diagnose(
+        "GraspNotConfirmedError: grasp_confirmation_unknown: no measured payload evidence", code="grasp_unconfirmed"
+    )
+    empty = diagnose("GraspNotConfirmedError: grasp_not_confirmed: gripper closed without object contact")
+    empty_by_code = diagnose("x", code="grasp_not_confirmed")
+
+    assert unknown != empty_by_code and "没有物体" not in unknown.cause
+    assert empty != unknown
+
+
+def test_the_unconfirmed_grasp_card_is_body_generic_and_says_where_the_object_likely_is():
+    # 错误码各本体共用:反馈通道不只有 CAN。失败恢复(默认开启)会先张开再回零,
+    # 物体多半已在抓取位置附近松开;只有关闭恢复时它才可能仍被夹着。
+    card = diagnose("x", code="grasp_unconfirmed")
+    feedback, find = card.steps
+
+    assert "反馈" in feedback and not feedback.startswith("检查夹爪反馈与 CAN")
+    assert "失败自动回零" in find and "抓取位置附近" in find
+    assert find.index("抓取位置附近") < find.index("关闭") < find.index("仍被夹着")
+
+
+def test_a_retry_close_that_could_not_tell_gets_the_unconfirmed_card(monkeypatch):
+    # 第一次合爪是空夹、重试的那次判断不了:卡片不能说"全闭、中间没有物体"。
+    from types import SimpleNamespace
+
+    from jiuwensymbiosis.agent.fast import runner
+    from jiuwensymbiosis.agent.fast.sequence import ActionStep
+
+    closes = iter([{"ok": True, "state": "closed", "contact": False}, {"ok": True, "holding_payload": None}])
+    api = SimpleNamespace(
+        close_gripper=lambda: next(closes), open_gripper=lambda: {"ok": True}, home=lambda: {"ok": True}
+    )
+    monkeypatch.setattr(runner, "_track_grasp", lambda *_args: {"position": [0.0, 0.0, 0.0], "grasp_z": 0.0})
+    steps = [
+        ActionStep(op="track_grasp", params={"object_name": "cube", "approach_mm": 50.0}),
+        ActionStep(op="close_gripper", params={}),
+    ]
+    result = runner.run_sequence(
+        SimpleNamespace(api=api, env=None),
+        steps,
+        config=runner.TrackingConfig(settle_grip_s=0.0),
+        action_index={"close_gripper": api.close_gripper, "open_gripper": api.open_gripper, "home": api.home},
+        recovery_enabled=False,
+    )
+    failed = result["steps"][-1]
+
+    card = diagnose(failed["reason"], code=failed["error_code"])
+
+    assert card.title == "无法确认夹爪是否夹住了物体"
+
+
 def test_safety_rejection_code_gets_its_own_card():
     d = diagnose("SafetyViolationError: SafetyRail: refusing goto_xyzr: z=-9 below z_floor=0", code="safety_rejected")
     assert d.title == "动作被安全护栏拦下"

@@ -395,7 +395,8 @@ GET_GRASP_INFO_SIMPLE = ActionSpec(
     description=(
         "One-shot: detect object_name in the live frame and project it to base XYZ via depth + "
         "calibration, returning a ready-to-use grasp height (grasp_z) and place height (place_z) "
-        "for a single gripper. Descend straight to grasp_z — do not re-derive it from position."
+        "for a single gripper. Use the returned heights directly. If tip_floor_yaw_deg is returned, "
+        "pass it as r to goto_xyzr when using either height."
     ),
     capability="vision.detection",
     params=("object_name",),

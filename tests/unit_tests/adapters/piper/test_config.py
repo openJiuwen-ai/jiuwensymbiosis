@@ -180,3 +180,17 @@ class TestPlaceZOffsetAlias:
     def test_both_names_conflict_raises(self):
         with pytest.raises(ValueError, match="cannot both be"):
             PiperConfig.from_dict({"place_z_offset_mm": 30.0, "chip_thickness_mm": 20.0})
+
+
+class TestGraspGeometryFields:
+    def test_geometry_changing_fields_are_off_by_default(self):
+        cfg = PiperConfig.from_dict({})
+        assert cfg.tip_floor_plane is None
+        assert cfg.tool_tip_radius_mm == 0.0
+        assert cfg.urdf_path is None
+
+    def test_a_relative_urdf_path_is_read_next_to_the_yaml(self, tmp_path):
+        p = tmp_path / "piper.yaml"
+        p.write_text(yaml.dump({"urdf_path": "urdf/piper_no_gripper_description.urdf"}), encoding="utf-8")
+        cfg = PiperConfig.from_yaml(p)
+        assert cfg.urdf_path == str(tmp_path / "urdf" / "piper_no_gripper_description.urdf")

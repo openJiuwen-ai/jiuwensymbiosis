@@ -72,6 +72,9 @@ python -m pip install -e ".[full]" \
 # Piper SDK
 python -m pip install -e ".[piper]"
 
+# pinocchio: URDF reachability judge (Piper with urdf_path)
+python -m pip install -e ".[reach]"
+
 # SO-101 / LeRobot (Python 3.12)
 python -m pip install -e ".[so101]"
 

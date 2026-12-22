@@ -140,6 +140,18 @@ _DEVICE_HELD = Diagnosis(
         "占用者已经退出、设备仍显示被占用时，核对占用记录。",
     ),
 )
+# 与上一张卡相反:不是"确知空夹",而是夹爪说不清自己夹没夹住,问题在夹爪反馈,不在感知。
+# 错误码各本体共用,措辞不写死某一种总线。fast runner 失败后若开着失败恢复(默认),在回零之前先张开
+# 末端(本体报告确知持物时除外,见 runner._safe_retreat),所以物体多半已在抓取位置附近松开。
+_GRASP_UNCONFIRMED = Diagnosis(
+    title="无法确认夹爪是否夹住了物体",
+    cause="夹爪合拢后的读数判断不了是否夹住了物体(夹爪反馈缺失或过期、手指一直没有静止,或开口与力度对不上),动作序列因此中止。",
+    steps=(
+        "检查夹爪或末端的反馈通道是否正常、是否持续发出反馈(Piper 为 CAN:线缆、总线状态)。",
+        "先找到物体再重新运行:开启「失败自动回零」(默认)时,夹爪通常已先张开再回零,物体多半留在抓取位置附近;"
+        "关闭时夹爪停在原处,物体可能仍被夹着。",
+    ),
+)
 _FALLBACK = Diagnosis(
     title="运行失败",
     cause="暂时无法自动判断具体原因。",
@@ -276,6 +288,7 @@ _CODE_TABLE: dict[str, Diagnosis] = {
     "detector_start_timeout": _DETECTOR_TIMEOUT,
     "safety_rejected": _SAFETY_REJECTED,
     "grasp_not_confirmed": _GRASP_NOT_CONFIRMED,
+    "grasp_unconfirmed": _GRASP_UNCONFIRMED,
     # 适配器自带的码(见 adapters/_common/kinematic_driver.py):servo 下发前的笛卡尔
     # 边界拒绝,与 safety_rejected 是同一件事,同卡。
     "cartesian_bounds_rejected": _SAFETY_REJECTED,

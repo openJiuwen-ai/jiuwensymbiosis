@@ -69,6 +69,7 @@ invalidates_locations: true
 ### 支 A — 夹爪 / 吸盘臂（`motion.cartesian` + `grasp.parallel` 或 `grasp.suction`）
 
 用 `get_grasp_info_simple(object_name)` 一站式拿抓取点，**不要**用 `analyze_scene` + `pixel_to_base_xyz` 手算。返回的 `grasp_z` 是**已算好**的夹取高度（顶面下方合适深度、且不低于桌面）——**下降一律降到 `grasp_z`，别自己拿 `position.z` 加减**。
+检测结果若包含 `tip_floor_yaw_deg`，接近和下降时把它传给 `goto_xyzr` 的 `r`。
 
 | # | action | params | 目的 |
 |---|---|---|---|

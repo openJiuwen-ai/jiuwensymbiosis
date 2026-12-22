@@ -17,12 +17,46 @@ the pipeline handle so its owner can retry cleanup.
 from __future__ import annotations
 
 import logging
+import time
+from typing import Any
 
 import numpy as np
 
 from jiuwensymbiosis.agent.lifecycle import HardwareCleanupError
 
 logger = logging.getLogger(__name__)
+
+# Start-up warm-up: at least this many frames (the historical fixed warm-up), then until the depth
+# fill rate rises by no more than _SETTLE_EPS over _SETTLE_WINDOW_S, for at most _SETTLE_MAX_S.
+_SETTLE_MIN_FRAMES = 10
+_SETTLE_WINDOW_S = 0.5
+_SETTLE_EPS = 0.01
+_SETTLE_MAX_S = 5.0
+
+
+def _depth_fill_rate(frames: Any) -> float | None:
+    """Fraction of depth pixels with a measurement, or None when the frameset carries no depth."""
+    if frames is None:
+        return None
+    try:
+        depth = frames.get_depth_frame()
+        data = np.asanyarray(depth.get_data()) if depth else None
+    except Exception as exc:
+        logger.debug("depth fill rate unreadable: %s", exc)
+        return None
+    return float((data > 0).mean()) if data is not None and data.size else None
+
+
+def _depth_settled(fills: list[tuple[float, float]], now: float) -> bool:
+    """Whether the best fill rate of the last window is no longer above the best before it.
+
+    True for a stream that delivered no depth at all, which keeps the fixed warm-up.
+    """
+    if not fills:
+        return True
+    recent = [fill for t, fill in fills if t >= now - _SETTLE_WINDOW_S]
+    earlier = [fill for t, fill in fills if t < now - _SETTLE_WINDOW_S]
+    return bool(recent and earlier) and max(recent) - max(earlier) <= _SETTLE_EPS
 
 
 class RealSenseCamera:
@@ -126,17 +160,7 @@ class RealSenseCamera:
                 ],
                 dtype=np.float64,
             )
-            for _ in range(10):
-                try:
-                    pipeline.wait_for_frames(timeout_ms=2000)
-                except Exception as e:  # noqa: BLE001
-                    # Transient timeouts are expected while the sensor warms
-                    # up; log at debug instead of silently swallowing.
-                    logger.debug(
-                        "%s warm-up frame grab failed (ignored): %s",
-                        self._log_prefix,
-                        e,
-                    )
+            self._warm_up(pipeline)
             logger.info(
                 "%s Camera SN=%s ready (%dx%d@%d). K=[fx=%.1f, fy=%.1f, ppx=%.1f, ppy=%.1f], depth_scale=%.5fm/unit.",
                 self._log_prefix,
@@ -172,6 +196,39 @@ class RealSenseCamera:
                 e,
             )
             return False
+
+    def _warm_up(self, pipeline: Any) -> None:
+        """Read frames until the depth fill rate stops rising, at most ``_SETTLE_MAX_S``.
+
+        Depth keeps filling in for a while after the stream starts, recessed and dark surfaces
+        last: on the Piper wrist camera an open box's floor went from 26 % to 83 % valid over
+        ~1.5 s, and a measurement inside that window read the box's walls instead of its floor.
+        So warm-up ends on a measurement rather than after a fixed frame count.
+        """
+        t0 = time.monotonic()
+        fills: list[tuple[float, float]] = []
+        count = 0
+        while True:
+            count += 1
+            try:
+                frames = pipeline.wait_for_frames(timeout_ms=2000)
+            except Exception as exc:
+                # Transient timeouts are expected while the sensor warms up.
+                logger.debug("%s warm-up frame grab failed (ignored): %s", self._log_prefix, exc)
+                frames = None
+            now = time.monotonic()
+            fill = _depth_fill_rate(frames)
+            if fill is not None:
+                fills.append((now, fill))
+            if count >= _SETTLE_MIN_FRAMES and _depth_settled(fills, now):
+                if fills:
+                    valid = 100.0 * fills[-1][1]
+                    logger.info("%s depth settled after %.2fs (%.0f%% valid)", self._log_prefix, now - t0, valid)
+                return
+            if now - t0 > _SETTLE_MAX_S:
+                state = "still filling in" if fills else "not arrived yet"
+                logger.warning("%s depth %s after %.1fs; continuing", self._log_prefix, state, _SETTLE_MAX_S)
+                return
 
     def stop(self) -> None:
         """Stop the pipeline. Safe to call multiple times or when never started."""

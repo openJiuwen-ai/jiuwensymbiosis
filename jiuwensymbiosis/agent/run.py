@@ -267,7 +267,7 @@ def _perceive_scene(
                 blind["reach_prior"] = prior
         return blind if (looked_for or "reach_prior" in blind) else None
     # Annotate each detected object with the framework reachability capability (URDF IK at the current
-    # body pose). Capability-gated: bodies without planning.reachability get no field (piper unchanged).
+    # body pose). Capability-gated: bodies without planning.reachability get no field.
     if has_reach:
         # References get it too: whether the drawer is within reach is exactly what decides
         # "open it from here" vs "drive up to it first".

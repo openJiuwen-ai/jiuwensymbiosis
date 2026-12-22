@@ -18,11 +18,14 @@ from jiuwensymbiosis.perception.config import DetectorServerConfig as DetectorSe
 
 logger = logging.getLogger(__name__)
 
+# The empty fingers stop at 0-0.9 mm; measured grasp evidence requires a wider opening.
+HELD_MIN_WIDTH_MM = 2.0
+
 
 @dataclass
 class PiperConfig:
     path_or_id_fields: ClassVar[tuple[str, ...]] = ("gdino_model_id", "sam2_model_id")
-    path_fields: ClassVar[tuple[str, ...]] = ("calib_path", "module_path", "tts_module_path")
+    path_fields: ClassVar[tuple[str, ...]] = ("calib_path", "module_path", "tts_module_path", "urdf_path")
 
     # --- arm (single-arm; LEFT arm only)
     can_port: str = "can_left"
@@ -30,6 +33,16 @@ class PiperConfig:
     move_speed: int = 50
     # Tool-tip extension along flange-local +Z (mm); API rotates it into the base frame.
     tool_offset_mm: float = 135.8
+    # Fingertip disc radius around the tool axis (mm). The driver checks its whole disc against
+    # the constant floor and the optional table plane. 0 checks the TIP centre alone.
+    tool_tip_radius_mm: float = 0.0
+    # Optional arm URDF ending at the flange (AgileX piper_description's
+    # ``piper_no_gripper_description.urdf``; not shipped). A missing file is a config error. With
+    # it and pinocchio installed (the ``reach`` extra) the body derives ``planning.reachability``:
+    # a planning prior that says a target is reachable when IK finds joints inside the limits and
+    # out of reach only when no yaw can reach it; anything else stays unknown. None, or no
+    # pinocchio (warned at Env creation): no reachability judge.
+    urdf_path: str | None = None
 
     # --- workspace constants
     calib_path: str | None = None
@@ -40,6 +53,9 @@ class PiperConfig:
     # Calibration anchor object pose (used only when no calib_path).
     calib_object_xyzrxryrz_mm_deg: list[float] | None = None
     z_min_safe_mm: float = 50.0  # TIP Z floor when calibration has no object anchor.
+    # Optional table plane [a, b, c] (mm, base frame): z = a*x + b*y + c. Use a touch-probed
+    # plane plus clearance when the table is not level in the arm frame.
+    tip_floor_plane: list[float] | None = None
     home_use_init_pose: bool = False
 
     # --- cartesian workspace box (mm). Both TIP and FLANGE targets must be
@@ -64,9 +80,19 @@ class PiperConfig:
     camera_mount: Literal["eye_in_hand"] = "eye_in_hand"
 
     # --- gripper (parallel; piper supports width + force, 0.001mm / 0.001 N·m).
-    gripper_open_mm: float = 70.0  # commanded width when "open"
-    gripper_effort: int = 1000  # 0.001 N·m units (=1 N·m)
-    gripper_settle_s: float = 0.8  # wait after a GripperCtrl before next motion
+    # Commanded width when "open" (> 0), within the gripper's stroke: an open to a width the
+    # fingers cannot reach never settles, so the hand never becomes known empty.
+    gripper_open_mm: float = 70.0
+    # 0.001 N·m units (=1 N·m), a whole number in [1, 5000]. The effort reading stops rising near
+    # 2.08 N·m, so above about 2000 the hold gets no stronger and contact is judged against 2000.
+    gripper_effort: int = 1000
+    # Longest wait for a width command to settle, and for a close, once its ramp reached 0, to read
+    # the fingers still (feedback ends both sooner). At least 0.3 s: a close is judged on frames
+    # that show the fingers still over 0.15 s after its last command.
+    gripper_settle_s: float = 0.8
+    # Closing is a ramp of width commands at this speed (mm/s, 10 to 100) down to 0, each at
+    # gripper_effort, which bounds the hold force; the firmware alone closes at ~590 mm/s at 1 N·m.
+    gripper_close_speed_mm_s: float = 40.0
 
     # --- detection correction. The eye-in-hand back-projection (tf_flange_cam,
     #     initial value not yet re-calibrated on this robot)
@@ -81,8 +107,7 @@ class PiperConfig:
     #     gripper should close at, so the parallel fingers straddle the object BODY
     #     (a top-down parallel grasp can't grab a flat top). NEGATIVE = below the
     #     top. ``get_grasp_info_simple`` returns a ready ``grasp_z`` =
-    #     ``max(detected_top + this, z_min_safe)`` so the agent descends to it
-    #     directly and never computes the grasp depth itself.
+    #     ``detected_top + this`` clamped to the TIP floor for the grasp pose.
     grasp_z_offset_mm: float = -25.0
 
     # --- stacking place offset. When releasing a held object ON TOP of a target,

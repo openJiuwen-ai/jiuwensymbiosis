@@ -57,6 +57,7 @@ python -m pip install -e .
 ```bash
 python -m pip install -e ".[dev]"       # 测试与开发工具
 python -m pip install -e ".[piper]"     # Piper SDK
+python -m pip install -e ".[reach]"     # pinocchio：URDF 可达性判据（Piper 配置 urdf_path 时）
 python -m pip install -e ".[so101]"     # SO-101 / LeRobot；Python 3.12
 python -m pip install -e ".[cruzr]"     # Cruzr 双臂（pinocchio 臂 IK；rclpy 由 ROS 工作区提供，非 pip 依赖）
 python -m pip install -e ".[voice]"     # ASR 与录音

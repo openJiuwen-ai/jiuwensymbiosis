@@ -26,6 +26,7 @@ from typing import Any
 
 from jiuwensymbiosis.agent.cancel import CancelToken as CancelToken
 from jiuwensymbiosis.agent.cancel import RunCancelled as RunCancelled
+from jiuwensymbiosis.agent.cancel import bind_cancel_token
 from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
 from jiuwensymbiosis.api.base import BaseRobotApi
 from jiuwensymbiosis.env.base import DERIVED_CAPABILITIES, BaseRobotEnv, env_capabilities
@@ -376,7 +377,8 @@ class RobotSession:
         try:
             if token is not None:
                 token.raise_if_set()
-            yield token
+            with bind_cancel_token(token):
+                yield token
         finally:
             with self._disconnect_lock:
                 if token is not None and token.pending_work:

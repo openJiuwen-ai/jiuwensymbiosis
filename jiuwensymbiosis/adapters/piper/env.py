@@ -12,6 +12,8 @@ other motion/end-effector operations use the inherited Env verbs.
 from __future__ import annotations
 
 import logging
+import math
+import os
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -21,9 +23,33 @@ from jiuwensymbiosis.adapters.piper.geometry import flange_pose_to_tip, normaliz
 from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
 
 if TYPE_CHECKING:
+    from jiuwensymbiosis.adapters.piper.lowlevel import PiperLowLevel
     from jiuwensymbiosis.env.protocol import CartesianDriver
 
 logger = logging.getLogger(__name__)
+
+# The arm chain of AgileX piper_description's URDF: its ``link6`` is the flange, whose FK of
+# the live joints equals the firmware's EndPose on current firmware (the kinematics the SDK's
+# default dh_is_offset=1 describes; see the reachability section of piper-coordinates).
+_URDF_BASE_LINK = "base_link"
+_URDF_FLANGE_LINK = "link6"
+
+
+def _reach_urdf(urdf_path: str | None) -> str | None:
+    """The URDF the reach judge reads, or None: none configured, or pinocchio not installed (warned).
+
+    ``planning.reachability`` is derived from it, so the body claims the judge only where it can run.
+    """
+    if not urdf_path:
+        return None
+    if not os.path.isfile(urdf_path):
+        raise ValueError(f"PiperConfig.urdf_path: no file at {urdf_path!r}")
+    from jiuwensymbiosis.kinematics.ik_pinocchio import pin_available
+
+    if not pin_available():
+        logger.warning('[Piper] pinocchio is unavailable (pip install -e ".[reach]"): no reach judge')
+        return None
+    return urdf_path
 
 
 class PiperEnv(BaseRobotEnv):
@@ -53,6 +79,9 @@ class PiperEnv(BaseRobotEnv):
         self.cfg = cfg
         self._inner: CartesianDriver | None = None  # PiperLowLevel
         self._connected = False
+        # The Env half of the derived planning.reachability: the model the judge reads.
+        self.urdf_path = _reach_urdf(cfg.urdf_path)
+        self.arm_chains = {"arm": (_URDF_BASE_LINK, _URDF_FLANGE_LINK)}
 
     @property
     def low_level(self) -> CartesianDriver | None:
@@ -81,6 +110,16 @@ class PiperEnv(BaseRobotEnv):
     @z_min_safe.setter
     def z_min_safe(self, _: float | None) -> None:
         raise AttributeError("PiperEnv.z_min_safe is read-only (computed from driver/config)")
+
+    def tip_z_floor(self, x_mm: float, y_mm: float, rx_deg: float, ry_deg: float, rz_deg: float) -> float | None:
+        """Lowest TIP Z (mm) the driver accepts at TIP (x, y) for this orientation; None before connect.
+
+        The driver owns the floor model (``z_min_safe``, ``tip_floor_plane``, the rounded
+        fingertip of ``tool_tip_radius_mm``); see ``PiperLowLevel.tip_z_floor``.
+        """
+        if self._inner is None:
+            return None
+        return float(self._piper().tip_z_floor(x_mm, y_mm, rx_deg, ry_deg, rz_deg))
 
     @property
     def joint_names(self) -> list[str] | None:
@@ -149,6 +188,118 @@ class PiperEnv(BaseRobotEnv):
     def tool_offset_mm(self, _: float) -> None:
         raise AttributeError("PiperEnv.tool_offset_mm is read-only (computed from driver/config)")
 
+    # ----------------------------------------------------------------- gripper
+    # Piper verbs beyond the two-state ``set_end_effector``: the close reports what it measured,
+    # the gripper takes a width and reports its opening, and a command says whether it stood.
+    def close_gripper(self) -> tuple[float | None, bool | None] | None:
+        """Close (``PiperLowLevel.close_gripper_guarded``): its still reading after the close, None where unknown.
+
+        (opening mm, whether the fingers hold something: ``GripperClose.holds``). None instead when
+        another gripper command or a cancelled run took over before the close ended. A driver
+        without that close (a simulator, a stub) closes through ``set_end_effector`` and measures
+        nothing.
+        """
+        close = getattr(self._inner, "close_gripper_guarded", None)
+        if not callable(close):
+            self.set_end_effector(True)
+            return None, None
+        measured = close()
+        if measured is None:
+            return None
+        return None if measured.width_mm is None else float(measured.width_mm), measured.holds
+
+    def open_gripper(self) -> bool | None:
+        """Open to ``gripper_open_mm`` within the stroke (see :meth:`set_gripper_width` for the result).
+
+        Fingers already standing wider keep their opening: the open is sent to where they stand, so
+        it releases nothing they hold, and a hand not already known empty is not taken to be empty
+        (the driver's ``set_gripper_width``). None also from a driver that only opens and closes:
+        whether it got there is unknown.
+        """
+        if not callable(getattr(self._inner, "set_gripper_width", None)):
+            super().set_end_effector(False)
+            return None
+        return self._piper().set_gripper_width(self._within_stroke(math.inf))
+
+    def set_end_effector(self, engaged: bool) -> None:
+        """Close as :meth:`close_gripper` does, or open as :meth:`open_gripper` does, never narrowing wider fingers.
+
+        An open that another gripper command or a cancelled run refused raises: nothing was released.
+        """
+        if engaged:
+            super().set_end_effector(True)
+        elif self.open_gripper() is False:
+            raise RuntimeError("PiperEnv: the open was superseded by another gripper command or a cancelled run")
+
+    def set_gripper_width(self, width_mm: float) -> bool | None:
+        """Open or close to ``width_mm`` and wait for it to settle.
+
+        The width is kept within [0, gripper_open_mm]; the upper bound never narrows fingers that
+        already stand wider than ``gripper_open_mm``, which keep their measured opening instead.
+        True once a fresh reading shows the fingers at the width; None when none did (they stopped
+        short of it, or no feedback), so where they stand is unknown; False when another gripper
+        command took over first.
+        """
+        width = float(width_mm)
+        if not math.isfinite(width):
+            raise ValueError(f"PiperEnv.set_gripper_width: width must be finite, got {width_mm!r}")
+        return self._piper().set_gripper_width(self._within_stroke(width))
+
+    def _within_stroke(self, width_mm: float) -> float:
+        """``width_mm`` kept within [0, gripper_open_mm], except that fingers standing wider are not narrowed.
+
+        They may stand as wide as the measured opening or the command in force, whichever is wider:
+        fingers are where they were sent unless something holds them wider. Without a measured
+        opening the command in force alone tells.
+        """
+        open_mm = float(self.cfg.gripper_open_mm)
+        if width_mm <= open_mm:
+            return max(0.0, width_mm)
+        standing = [w for w in (self.gripper_width_mm(), self.gripper_command_mm()) if w is not None]
+        return max(open_mm, min(width_mm, max(standing, default=open_mm)))
+
+    def gripper_width_mm(self) -> float | None:
+        """Measured finger opening (mm); None when it is unknown or the driver measures none."""
+        read = getattr(self._inner, "gripper_width_mm", None)
+        return read() if callable(read) else None
+
+    def gripper_command_mm(self) -> float | None:
+        """The width last sent to the gripper (``PiperLowLevel.gripper_command_mm``); None without such a driver."""
+        command = getattr(self._inner, "gripper_command_mm", None)
+        return None if command is None else float(command)
+
+    @property
+    def holding_payload(self) -> bool | None:
+        """Measured grasp state (held, empty, or unknown) from the last gripper command."""
+        holding = getattr(self._inner, "gripper_holding", None)
+        return holding if isinstance(holding, bool) else None
+
+    # ----------------------------------------------------------- target checks
+    def workspace_refusal_any_yaw(
+        self, x_mm: float, y_mm: float, z_mm: float, rx_deg: float, ry_deg: float
+    ) -> str | None:
+        """Why the driver refuses a TIP target with this tilt at every yaw; None before connect or if a yaw may pass.
+
+        See ``PiperLowLevel.workspace_refusal_any_yaw``.
+        """
+        if self._inner is None:
+            return None
+        return self._piper().workspace_refusal_any_yaw(x_mm, y_mm, z_mm, rx_deg, ry_deg)
+
+    def flange_target_refusal(self, pose: Any) -> str | None:
+        """Why the driver would refuse this FLANGE target before dispatch; None when it would send it.
+
+        Commands nothing. See ``PiperLowLevel.flange_target_refusal``; before connect there is no
+        driver to ask, which raises.
+        """
+        return self._piper().flange_target_refusal(normalize_flange_pose(pose))
+
+    def _piper(self) -> PiperLowLevel:
+        """The connected driver, typed as the Piper driver for its verbs beyond the shared protocols."""
+        if self._inner is None:
+            raise RuntimeError("PiperEnv: not connected. Call session.connect() / use `with session:`.")
+        return cast("PiperLowLevel", self._inner)
+
     # ----------------------------------------------------------------- connect
     def connect(self) -> None:
         """Instantiate and connect the PiperLowLevel driver from config."""
@@ -160,6 +311,7 @@ class PiperEnv(BaseRobotEnv):
             can_port=self.cfg.can_port,
             move_speed=self.cfg.move_speed,
             tool_offset_mm=self.cfg.tool_offset_mm,
+            tool_tip_radius_mm=self.cfg.tool_tip_radius_mm,
             home_lift_mm=self.cfg.home_lift_mm,
             z_safe_margin_mm=self.cfg.z_safe_margin_mm,
             home_use_init_pose=self.cfg.home_use_init_pose,
@@ -173,6 +325,7 @@ class PiperEnv(BaseRobotEnv):
             gripper_open_mm=self.cfg.gripper_open_mm,
             gripper_effort=self.cfg.gripper_effort,
             gripper_settle_s=self.cfg.gripper_settle_s,
+            gripper_close_speed_mm_s=self.cfg.gripper_close_speed_mm_s,
         )
         if self.cfg.calib_path:
             kwargs["calib_path"] = self.cfg.calib_path
@@ -183,6 +336,7 @@ class PiperEnv(BaseRobotEnv):
         if self.cfg.calib_object_xyzrxryrz_mm_deg:
             kwargs["calib_object_xyzrxryrz_mm_deg"] = self.cfg.calib_object_xyzrxryrz_mm_deg
         kwargs["z_min_safe_mm"] = self.cfg.z_min_safe_mm
+        kwargs["tip_floor_plane"] = self.cfg.tip_floor_plane
         if self.cfg.camera_serial:
             kwargs["camera_serial"] = self.cfg.camera_serial
 
@@ -252,7 +406,8 @@ class PiperEnv(BaseRobotEnv):
             extra={
                 "flange_pose": flange_pose,
                 "z_min_safe": self.z_min_safe,
-                # GripperDriver sibling protocol; grasp.parallel-capability-gated
+                "holding_payload": self.holding_payload,
+                # The legacy gripper_state records the commanded open/closed state.
                 "gripper_state": (
                     self._inner.gripper_state  # type: ignore[attr-defined]
                     if "grasp.parallel" in self.capabilities

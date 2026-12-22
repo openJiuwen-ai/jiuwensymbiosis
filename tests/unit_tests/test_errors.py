@@ -32,6 +32,9 @@ def test_reuses_the_same_object_as_the_result_contract():
 def test_typed_errors_carry_their_code():
     assert error_code(SafetyViolationError("refused")) == errors.SAFETY_REJECTED
     assert error_code(GraspNotConfirmedError("no contact")) == errors.GRASP_NOT_CONFIRMED
+    unknown = GraspNotConfirmedError("unknown", code=errors.GRASP_UNCONFIRMED)
+    assert error_code(unknown) == errors.GRASP_UNCONFIRMED != errors.GRASP_NOT_CONFIRMED
+    assert errors.GRASP_UNCONFIRMED in ERROR_CODES
     assert error_code(DetectorStartError("no port")) == errors.DETECTOR_START_TIMEOUT
     assert error_code(DetectionError("miss", code="no_camera")) == "no_camera"
 

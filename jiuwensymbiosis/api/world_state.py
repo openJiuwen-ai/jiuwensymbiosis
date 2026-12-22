@@ -240,12 +240,14 @@ class WorldState:
             # Name the unit, or say it is unknown — never let a bare number imply one.
             unit = self.joint_units or "单位未声明"
             lines.append(f"关节({unit})：" + ", ".join(f"{float(j):.2f}" for j in self.joints))
+        # Only a body that can drive somewhere else is told to move there first.
+        out_of_reach = "，当前位置够不着" + ("，需先移动过去" if "motion.base" in self.capabilities else "")
         for loc in self.locations:
             pos = loc.get("position_mm")
             pos_s = f"[{', '.join(f'{float(c):.0f}' for c in pos)}]mm" if isinstance(pos, (list, tuple)) else "?"
             reach = loc.get("reachable")
             # Only stated when the body could actually decide; absent means unknown.
-            reach_s = "" if reach is None else ("，当前位置够得着" if reach else "，当前位置够不着，需先移动过去")
+            reach_s = "" if reach is None else ("，当前位置够得着" if reach else out_of_reach)
             lines.append(f"已感知 {loc['referent']}：{pos_s}（{loc['sensed_by']}，{loc['age_s']}s 前{reach_s}）")
         if not lines:
             return ""

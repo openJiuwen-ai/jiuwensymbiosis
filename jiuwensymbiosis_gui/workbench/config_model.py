@@ -194,11 +194,55 @@ FIELD_GROUPS: tuple[FieldSpec, ...] = (
 
 ROBOT_PARAM_FIELDS: dict[str, tuple[FieldSpec, ...]] = {
     "piper": (
-        FieldSpec("env.cfg.low_level.move_speed", "运动速度", "int", "机器人参数", help="真机上建议从小值起步。"),
-        FieldSpec("env.cfg.low_level.gripper_open_mm", "夹爪开度(mm)", "float", "机器人参数"),
-        FieldSpec("env.cfg.low_level.gripper_effort", "夹爪力度", "int", "机器人参数"),
         FieldSpec(
-            "env.cfg.low_level.tool_offset_mm", "工具偏置(mm)", "float", "机器人参数", help="末端工具相对法兰的长度。"
+            "env.cfg.low_level.move_speed", "运动速度", "int", "机器人参数", help="真机上建议从小值起步。", default=50
+        ),
+        # 夹爪四项的上下限与驱动连接前的校验一致(adapters/piper/lowlevel.py),越界的值连接时会被拒绝。
+        FieldSpec(
+            "env.cfg.low_level.gripper_open_mm",
+            "夹爪开度(mm)",
+            "float",
+            "机器人参数",
+            help="须大于 0 且不超过夹爪实际行程,否则张开永远报不到位。",
+            default=70.0,
+            min_value=0.001,  # 驱动要求 > 0;控件精度 0.001
+        ),
+        FieldSpec(
+            "env.cfg.low_level.gripper_effort",
+            "夹爪力度",
+            "int",
+            "机器人参数",
+            help="0.001 N·m,1 到 5000;读数约在 2000 封顶,更大的力度不会夹得更紧。",
+            default=1000,
+            min_value=1,
+            max_value=5000,
+        ),
+        FieldSpec(
+            "env.cfg.low_level.gripper_close_speed_mm_s",
+            "夹爪合拢速度(mm/s)",
+            "float",
+            "机器人参数",
+            help="合爪时命令按此速度匀速降到 0。",
+            default=40.0,
+            min_value=10.0,
+            max_value=100.0,
+        ),
+        FieldSpec(
+            "env.cfg.low_level.gripper_settle_s",
+            "夹爪到位等待(s)",
+            "float",
+            "机器人参数",
+            help="宽度命令到位、合爪后等手指静止读数的最长等待;不低于 0.3。",
+            default=0.8,
+            min_value=0.3,
+        ),
+        FieldSpec(
+            "env.cfg.low_level.tool_offset_mm",
+            "工具偏置(mm)",
+            "float",
+            "机器人参数",
+            help="末端工具相对法兰的长度。",
+            default=135.8,
         ),
         FieldSpec(
             "env.cfg.low_level.camera_serial",

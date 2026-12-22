@@ -9,6 +9,7 @@ manufactured false "unreachable"). FK is identical to ``fk_chain`` (same URDF).
 from __future__ import annotations
 
 import logging
+from threading import Lock
 
 import numpy as np
 
@@ -18,25 +19,26 @@ logger = logging.getLogger(__name__)
 
 try:  # pinocchio is optional; solve_arm_ik falls back to the legacy DLS without it
     import pinocchio as pin
-    _PIN_OK = True
-except ImportError:  # pragma: no cover
+except Exception as pin_import_error:  # noqa: BLE001 - native extension can fail to load
+    logger.debug("pinocchio import failed: %s", pin_import_error)
     pin = None
-    _PIN_OK = False
 
-_MODELS: dict[str, tuple] = {}
+_MODELS: dict[str, object] = {}
+_MODEL_LOCK = Lock()
 
 
 def pin_available() -> bool:
-    """True when pinocchio imported successfully."""
-    return _PIN_OK
+    """True when Pinocchio and its native bindings imported successfully."""
+    return pin is not None
 
 
 def _model(urdf_path: str):
-    m = _MODELS.get(urdf_path)
-    if m is None:
-        model = pin.buildModelFromUrdf(urdf_path)
-        _MODELS[urdf_path] = m = (model, model.createData())
-    return m
+    # The cached model is read-only. Each solve allocates its own mutable Data.
+    with _MODEL_LOCK:
+        model = _MODELS.get(urdf_path)
+        if model is None:
+            model = _MODELS[urdf_path] = pin.buildModelFromUrdf(urdf_path)
+        return model
 
 
 class PinocchioScalarQUnsupported(RuntimeError):
@@ -88,7 +90,7 @@ def scalar_angle_capability(urdf_path: str, arm_joints: list[str], q_fixed: dict
     is — writing an angle into ``idx_q`` would fill the cosine slot.
     """
     try:
-        model, _data = _model(urdf_path)
+        model = _model(urdf_path)
     except Exception as exc:
         logger.debug("pinocchio capability probe failed: %s", exc)
         return "unknown"
@@ -98,12 +100,10 @@ def scalar_angle_capability(urdf_path: str, arm_joints: list[str], q_fixed: dict
     return kind
 
 
-def scalar_angle_non_scalar_detail(
-    urdf_path: str, arm_joints: list[str], q_fixed: dict | None = None
-) -> str:
+def scalar_angle_non_scalar_detail(urdf_path: str, arm_joints: list[str], q_fixed: dict | None = None) -> str:
     """Joint names and ``nq`` for a ``non_scalar`` capability, or empty."""
     try:
-        model, _data = _model(urdf_path)
+        model = _model(urdf_path)
     except Exception:
         return ""
     kind = _scalar_q_kind(model, arm_joints, q_fixed)
@@ -185,8 +185,9 @@ def solve_pose_ik_pin(
     :class:`PinocchioScalarQUnsupported` before any configuration is written;
     the caller falls back to DLS instead of storing an angle in the cosine slot.
     """
-    model, data = _model(urdf_path)
+    model = _model(urdf_path)
     _require_scalar_q(model, arm_joints, q_fixed)
+    data = model.createData()
     fid = model.getFrameId(leaf_link)
     r_target = _target_rotation(approach_target, paddle_target, tool_approach_local, tool_paddle_local)
     leaf_pos = np.asarray(target_pos_m, dtype=float) - r_target @ np.asarray(tcp_offset_local, dtype=float)
@@ -214,8 +215,8 @@ def solve_pose_ik_pin(
 
     gate = check_collision and _sc.available(urdf_path, package_dir)
 
-    cands: list[tuple[float, IKResult]] = []   # (dist_to_nominal, result) for collision-free converged
-    best: IKResult | None = None               # closest-error fallback (incl. converged-but-colliding)
+    cands: list[tuple[float, IKResult]] = []  # (dist_to_nominal, result) for collision-free converged
+    best: IKResult | None = None  # closest-error fallback (incl. converged-but-colliding)
     for restart in range(n_restarts + 1):
         q = _base_q()
         arm = q_warm.copy() if (restart == 0 and q_warm is not None) else lo + rng.random(len(arm_joints)) * (hi - lo)
@@ -224,7 +225,7 @@ def solve_pose_ik_pin(
 
         pos_err = rot_err = float("inf")
         it = 0
-        for it in range(1, max_iters + 1):
+        for it in range(1, max_iters + 1):  # noqa: B007 - retained for the result below
             pin.forwardKinematics(model, data, q)
             pin.updateFramePlacement(model, data, fid)
             i_md = data.oMf[fid].actInv(target_se3)
@@ -242,24 +243,37 @@ def solve_pose_ik_pin(
                 q[idx_q[j]] = float(np.clip(q[idx_q[j]] + step[k], lo[k], hi[k]))
 
         converged = pos_err < pos_tol_m and rot_err < rot_tol
-        cand = IKResult(q={j: float(q[idx_q[j]]) for j in arm_joints},
-                        converged=converged, pos_err_m=pos_err, normal_err=rot_err, iters=it)
+        cand = IKResult(
+            q={j: float(q[idx_q[j]]) for j in arm_joints},
+            converged=converged,
+            pos_err_m=pos_err,
+            normal_err=rot_err,
+            iters=it,
+        )
         if converged and gate and _sc.in_self_collision(urdf_path, package_dir, q.copy()):
-            converged = False   # self-colliding: unusable as a solution (kept only as best-effort)
-            cand.converged = False   # keep the returned result honest — never report a colliding pose as converged
+            converged = False  # self-colliding: unusable as a solution (kept only as best-effort)
+            cand.converged = False  # keep the returned result honest — never report a colliding pose as converged
         if converged:
             arm_vec = np.array([q[idx_q[j]] for j in arm_joints])
             dist = float(np.linalg.norm(arm_vec - nominal))
             if dist <= 1e-6:
-                return cand   # warm-start (nominal) itself, collision-free: optimal, early exit
+                return cand  # warm-start (nominal) itself, collision-free: optimal, early exit
             cands.append((dist, cand))
         elif best is None or (pos_err + rot_err) < (best.pos_err_m + best.normal_err):
             best = cand
 
     if cands:
         cands.sort(key=lambda c: c[0])
-        return cands[0][1]   # closest-to-nominal, collision-free (posture fix)
+        return cands[0][1]  # closest-to-nominal, collision-free (posture fix)
     # nothing usable: return best-effort; if a collision gate rejected everything, it is converged=False
-    return best if best is not None else IKResult(
-        q={j: float(nominal[k]) for k, j in enumerate(arm_joints)},
-        converged=False, pos_err_m=float("inf"), normal_err=float("inf"), iters=0)
+    return (
+        best
+        if best is not None
+        else IKResult(
+            q={j: float(nominal[k]) for k, j in enumerate(arm_joints)},
+            converged=False,
+            pos_err_m=float("inf"),
+            normal_err=float("inf"),
+            iters=0,
+        )
+    )

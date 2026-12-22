@@ -312,9 +312,14 @@ def test_without_sidecars_preserves_captured_resources_and_build_behavior(tmp_pa
     assert "camera:camera-after" not in without_sidecar.resources
     session = without_sidecar.build_session()
     assert session.env.cfg.camera_serial == "camera-before"
-    # Maintenance keeps a lazy session-owned client but never a model process.
-    assert len(session.sidecar_starters) == 1
-    assert session.sidecar_starters[0]() == session.api._seg_fn.close
+    # Maintenance keeps a lazy session-owned client as its only starter.
+    (client_starter,) = session.sidecar_starters
+    detector = session.api._seg_fn
+    close = client_starter()
+    assert close == detector.close
+    assert detector.cleanup_report().connected
+    close()
+    assert detector.cleanup_report().released
     assert session._connected is False
 
 

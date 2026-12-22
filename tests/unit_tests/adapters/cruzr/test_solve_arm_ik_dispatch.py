@@ -112,7 +112,7 @@ def _install_model(monkeypatch, nq_by_name: dict[str, int]) -> dict:
     import jiuwensymbiosis.kinematics.ik_pinocchio as pik
 
     model = _NQModel(nq_by_name)
-    monkeypatch.setattr(pik, "_model", lambda _path: (model, None))
+    monkeypatch.setattr(pik, "_model", lambda _path: model)
     seen: dict = {}
     real = pik.scalar_angle_capability
 
@@ -246,7 +246,7 @@ def test_solve_pose_ik_pin_rejects_nq_other_than_one():
     def _call(model: _NQModel, arm: list[str], q_fixed: dict) -> None:
         path = "/tmp/jiuwen-scalar-q-not-a-urdf"
         previous = pik._MODELS.get(path)
-        pik._MODELS[path] = (model, None)
+        pik._MODELS[path] = model
         try:
             pik.solve_pose_ik_pin(
                 path,

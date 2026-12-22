@@ -238,6 +238,9 @@ class ScaraEnv(BaseRobotEnv):
 > delegates to the driver while a mobile body writes its own sequence. `home_pose`/`tool_offset_mm` are exposed as
 > properties.
 
+For planning-time reachability, expose `urdf_path` and `arm_chains` on the Env and implement
+`check_reachable` on the Api. The framework derives `planning.reachability` from these pieces.
+
 ## 5. Compose the Api
 
 Each method binds one entry of the shared action vocabulary with `@implements(SPEC)` — the action name, capability

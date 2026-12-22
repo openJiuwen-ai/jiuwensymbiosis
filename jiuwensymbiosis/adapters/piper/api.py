@@ -9,8 +9,9 @@ Design notes:
     top-down pick prompts reuse the existing tool shape verbatim.
   * ``goto_xyzr`` uses the calibrated tilt; this API does not implement ``goto_pose``.
   * Parallel gripper (``open_gripper`` / ``close_gripper``) drives the piper
-    ``GripperCtrl``; v1 uses two-state open/close (width/force args accepted but
-    the configured open-width is used — richer control lives in the lowlevel).
+    ``GripperCtrl``: opening honours ``width_mm`` only while the hand is known empty; closing
+    is a speed-limited ramp down to 0 whose hold the configured effort limit bounds; its grasp
+    evidence is the measured opening and effort.
   * Vision: open-vocabulary detection (GroundingDINO + SAM2) on the wrist
     RealSense + 6-DoF eye-in-hand reprojection
     ``tf_base_cam = tf_base_flange(GetArmEndPose) @ tf_flange_cam``.
@@ -21,6 +22,7 @@ Design notes:
 from __future__ import annotations
 
 import logging
+import math
 import time
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -28,8 +30,10 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import numpy as np
 
 if TYPE_CHECKING:
+    from jiuwensymbiosis.adapters.piper.arm_model import PiperArmModel
     from jiuwensymbiosis.env.protocol import PiperFullDriver
 
+from jiuwensymbiosis.adapters.piper.config import HELD_MIN_WIDTH_MM
 from jiuwensymbiosis.adapters.piper.env import PiperEnv
 from jiuwensymbiosis.adapters.piper.geometry import (
     FlangePose,
@@ -87,11 +91,10 @@ class PiperApi(BaseRobotApi):
     or Piper vision (wrist eye-in-hand calibration).
     """
 
-    # The v1 gripper exposes no feedback channel, so there is nothing to measure a close
-    # against: command success is the best available evidence, declared here instead of
-    # failing closed. Remove this when the driver exposes jaw/contact feedback (see the
-    # grasp-evidence section of docs/zh/reference/adapter-reference.md).
-    trust_command_grasp = True
+    # Grasp evidence is measured: ``close_gripper`` reports ``contact`` from the opening and the
+    # effort the SDK's gripper feedback gives once the close has settled, and leaves it out when
+    # they do not tell, which fails closed (grasp-evidence section of the adapter reference).
+    env: PiperEnv
 
     # Marker capabilities: real things this body can do that no ACTION advertises, so the
     # class attr is the only way to declare them (see BaseRobotApi.capabilities). Leaving one
@@ -124,6 +127,9 @@ class PiperApi(BaseRobotApi):
         self._grasp_z_offset_mm = float(grasp_z_offset_mm)
         # Stack place offset above a target's top (see PiperConfig).
         self._place_z_offset_mm = float(place_z_offset_mm)
+        # The reach judge's arm model, built on first use; the error when it could not be.
+        self._arm_model: PiperArmModel | None = None
+        self._arm_model_error: str | None = None
 
     # ============================================================  Motion
     # ``home`` comes from BaseRobotApi — every body owes a safe posture.
@@ -254,15 +260,78 @@ class PiperApi(BaseRobotApi):
         return defaults.move_joint(self, targets)
 
     # ============================================================  Gripper
-    # v1 is two-state: the configured width/effort is used and width_mm / force_n are
-    # accepted for contract parity only.
+    # The width is honoured while the hand is known empty (fingers opened no wider than a grasp
+    # needs keep off its neighbours); force_n is accepted for contract parity: the hold force is
+    # bounded by the configured gripper_effort, and closing is a speed-limited ramp down to 0.
     @implements(OPEN_GRIPPER)
-    def open_gripper(self, width_mm: float = 80.0) -> dict:
-        return defaults.open_gripper(self, width_mm)
+    def open_gripper(self, width_mm: float | None = None) -> dict:
+        """Open fully, or to ``width_mm`` while the hand is known empty.
+
+        Whether the hand holds something is the driver's (``PiperEnv.holding_payload``): it is known
+        empty once a close found nothing or a full open to ``gripper_open_mm`` settled, a partial
+        open that settles keeps it so, and any other gripper command makes it unknown. A width is
+        honoured only while it is known empty and the measured opening is known, and only a finite
+        width above ``HELD_MIN_WIDTH_MM``; the measured opening and the command in force are lower
+        bounds, so the fingers never close. While something is held, or that is unknown,
+        it opens fully: how wide the close pressed it in, and so how far it springs back, is not
+        measured. ``settled`` says whether a fresh reading showed the fingers at the width; an open
+        that did not settle (stopped short, or no feedback) leaves what is held unknown and says
+        so with ``holding_payload`` None. A settled one says ``holding_payload`` False once the
+        driver took the hand to be empty, and None when it could not: fingers already standing
+        wider than ``gripper_open_mm`` are not narrowed, so a full open settles where they stood,
+        on whatever they hold. An open another gripper command or a cancelled run takes over before
+        it settles fails (``ok`` False, ``state`` unknown) and leaves what is held unknown.
+        """
+        width = _partial_opening(
+            width_mm, self.env.holding_payload, self.env.gripper_width_mm(), self.env.gripper_command_mm()
+        )
+        if width is None:
+            if width_mm is not None:
+                logger.warning("[PiperApi] open_gripper(width_mm=%r): width not honoured, opening fully", width_mm)
+            stood = self.env.open_gripper()
+        else:
+            stood = self.env.set_gripper_width(width)
+        if stood is False:
+            # Another gripper command (or a cancelled run) took over: the fingers went where that
+            # one sent them, so whether anything is still held is unknown.
+            return _superseded()
+        return {
+            "ok": True,
+            "state": "open",
+            "settled": bool(stood),
+            "holding_payload": False if stood and self.env.holding_payload is False else None,
+            "width_mm": self.env.gripper_width_mm(),
+        }
 
     @implements(CLOSE_GRIPPER)
     def close_gripper(self, force_n: float | None = None) -> dict:
-        return defaults.close_gripper(self, force_n)
+        """Close with the driver's speed-limited ramp to 0; ``contact`` when its still reading tells.
+
+        The opening and the effort of the first reading that shows the fingers still after the
+        close must agree: ``contact`` is True for fingers standing apart (wider than
+        ``HELD_MIN_WIDTH_MM``; closed on nothing they stop at 0-0.9 mm) that press with at least
+        half the effort they can show (``gripper_effort``, at most the reading's ceiling), and False
+        for fingers closed below it that do not. Anything else (fingers stalled apart without
+        pressing, pressing while closed, no effort reading, no still reading at all) is unknown:
+        the command ran (``ok`` True), but ``contact`` is left out, ``width_mm`` and
+        ``holding_payload`` are None and ``reason`` says so, so the grasp counts as unconfirmed. A
+        close another gripper command or a cancelled run took over before it ended fails like such
+        an open (``ok`` False, ``state`` unknown).
+        """
+        del force_n
+        measured = self.env.close_gripper()
+        if measured is None:
+            return _superseded()
+        width, holds = measured
+        if holds is None:
+            return {
+                "ok": True,
+                "state": "closed",
+                "width_mm": None,
+                "holding_payload": None,
+                "reason": "unknown whether anything is held: no reading after the close tells",
+            }
+        return {"ok": True, "state": "closed", "width_mm": width, "contact": holds}
 
     # ============================================================  Vision
     @implements(PIXEL_TO_BASE_XYZ)
@@ -289,6 +358,10 @@ class PiperApi(BaseRobotApi):
 
     @implements(GET_GRASP_INFO_SIMPLE)
     def get_grasp_info_simple(self, object_name: str) -> GraspResult | GraspFailure:
+        """Return grasp and place coordinates for the yaw sampled during detection.
+
+        Pass the returned ``tip_floor_yaw_deg`` as ``r`` in ``goto_xyzr`` when using these heights.
+        """
         ll = self._ll()
         captured_monotonic_s = time.monotonic()
         frames = ll.grab_frames()
@@ -404,17 +477,30 @@ class PiperApi(BaseRobotApi):
 
         # Deterministic grasp + stack-place geometry, computed HERE (perception side)
         # so the agent never does z math:
-        #   grasp_z = top + grasp_z_offset_mm  (descend HERE to grasp the body),
-        #             clamped to the safety floor;
+        #   grasp_z = top + grasp_z_offset_mm  (descend HERE to grasp the body);
         #   place_z = top + place_z_offset_mm  (descend HERE to release a held object
-        #             ON TOP of this object, so the held object's bottom rests on this top).
+        #             ON TOP of this object, so the held object's bottom rests on this top);
+        #   both clamped to the TIP floor goto_xyzr's tool reaches at this XY. A raised place_z
+        #   releases the held object higher than planned, so the result says from where.
         top_z = float(xyz_final[2])
-        z_floor = self.env.z_min_safe
+        x_f, y_f = float(xyz_final[0]), float(xyz_final[1])
+        yaw_deg = flange_pose.rz_deg
+        z_floor = self.env.tip_z_floor(x_f, y_f, _TOOL_DOWN_RX, _TOOL_DOWN_RY, yaw_deg)
         grasp_z = top_z + self._grasp_z_offset_mm
+        place_z = top_z + self._place_z_offset_mm
+        place_z_below_floor = None
         if z_floor is not None:
             grasp_z = max(grasp_z, float(z_floor))
-        place_z = top_z + self._place_z_offset_mm
-        x_f, y_f = float(xyz_final[0]), float(xyz_final[1])
+            if place_z < float(z_floor):
+                place_z_below_floor, place_z = place_z, float(z_floor)
+                logger.warning(
+                    "[PiperApi] %s: place_z %.1f mm is below the TIP floor, raised to %.1f mm: "
+                    "a held object is released %.1f mm higher than planned",
+                    object_name,
+                    place_z_below_floor,
+                    place_z,
+                    place_z - place_z_below_floor,
+                )
         logger.info(
             "[PiperApi] %s: pos=(%.1f, %.1f, %.1f) grasp_z=%.1f place_z=%.1f score=%.2f",
             object_name,
@@ -426,7 +512,7 @@ class PiperApi(BaseRobotApi):
             best["score"],
         )
         check_detection_completion(self._seg_fn, captured_monotonic_s, invalidate=self.invalidate_sensing_cache)
-        return {
+        result: GraspResult = {
             "ok": True,
             "object": object_name,
             "position": [x_f, y_f, top_z],
@@ -434,10 +520,14 @@ class PiperApi(BaseRobotApi):
             "grasp_position": [x_f, y_f, grasp_z],
             "place_z": place_z,
             "place_position": [x_f, y_f, place_z],
+            "tip_floor_yaw_deg": yaw_deg,
             "score": float(best["score"]),
             "pixel_uv": [u, v],
             "depth_m": depth_m,
         }
+        if place_z_below_floor is not None:
+            result["place_z_clamped_from_mm"] = place_z_below_floor
+        return result
 
     @implements(GET_IMAGE)
     def get_image(self):
@@ -485,6 +575,76 @@ class PiperApi(BaseRobotApi):
             "top_scores": scores[:5],
         }
 
+    # ============================================================  Planning
+    def check_reachable(self, target: Any) -> bool | None:
+        """Whether ``goto_xyzr`` can put the TIP on ``target`` from here (not an action).
+
+        The Api half of the derived ``planning.reachability`` (``api/reachability.py``); the
+        planner reads it directly. ``target`` is a mapping with ``position`` or ``center_mm``, or
+        an xyz sequence (mm). The tool points down at the calibrated tilt. A point below the TIP
+        floor is judged at the floor, the height ``get_grasp_info_simple`` clamps ``grasp_z`` and
+        ``place_z`` to; ``goto_xyzr`` itself refuses a target below it.
+
+        ``False`` only when no yaw reaches it: the TIP's XY or the flange's Z outside the
+        configured workspace box, or the flange beyond the arm's reach ball (any joint angles)
+        whatever the yaw. ``True`` when, at the live yaw that ``goto_xyzr`` keeps when its yaw is
+        omitted, the driver would send the target and IK on the URDF finds joints within the
+        limits (:class:`PiperArmModel`). Anything else is ``None``, unknown and never false: IK
+        that does not converge, a target the box refuses at the live yaw only, no URDF or
+        pinocchio, not connected, or no pose or joint reading.
+        """
+        xyz = _target_xyz(target)
+        model = None if xyz is None or self.env.low_level is None else self._reach_model()
+        if xyz is None or model is None:
+            return None
+        x, y, z = xyz
+        try:
+            yaw = float(self.env.get_flange_pose().rz)
+            floor = self.env.tip_z_floor(x, y, _TOOL_DOWN_RX, _TOOL_DOWN_RY, yaw)
+            tip_z = z if floor is None else max(z, floor)
+            if self._out_of_reach_any_yaw(model, x, y, tip_z):
+                return False
+            flange = self._tip_to_flange(x, y, tip_z, yaw)
+            if self.env.flange_target_refusal(flange) is not None:
+                return None
+            seed = np.radians(np.asarray(self.env.get_angles().as_tuple(), dtype=np.float64))
+            return model.reaches(flange.to_tf_base_flange(), seed)
+        except Exception as exc:
+            logger.debug("[PiperApi] reachability of %s unknown: %s", xyz, exc)
+            return None
+
+    def describe_reach(self) -> dict | None:
+        """No reach envelope: Piper's judge answers per target (:meth:`check_reachable`) only."""
+        return None
+
+    def _out_of_reach_any_yaw(self, model: PiperArmModel, x: float, y: float, tip_z: float) -> bool:
+        """Whether no yaw puts the TIP at (x, y, tip_z) tool-down: the workspace box or the reach ball refuses all."""
+        if self.env.workspace_refusal_any_yaw(x, y, tip_z, _TOOL_DOWN_RX, _TOOL_DOWN_RY) is not None:
+            return True
+        if model.reach_ball_mm is None:
+            return False
+        # As the yaw turns, the flange circles the TIP at the tool's horizontal reach, at one height.
+        centre, radius = model.reach_ball_mm
+        offset = tip_offset_in_base(_TOOL_DOWN_RX, _TOOL_DOWN_RY, 0.0, self.env.tool_offset_mm)
+        across = math.hypot(x - centre[0], y - centre[1]) - math.hypot(offset[0], offset[1])
+        return math.hypot(across, tip_z - offset[2] - centre[2]) > radius
+
+    def _reach_model(self) -> PiperArmModel | None:
+        """The arm model the reach judge reads, built once; None without one (a load failure warns once)."""
+        urdf, chains = self.env.urdf_path, self.env.arm_chains
+        if not urdf or not chains or self._arm_model_error is not None:
+            return None
+        if self._arm_model is None:
+            from jiuwensymbiosis.adapters.piper.arm_model import PiperArmModel  # pinocchio only when judged
+
+            base, flange = chains["arm"]
+            try:
+                self._arm_model = PiperArmModel(urdf, base, flange)
+            except Exception as exc:
+                self._arm_model_error = str(exc)
+                logger.warning("[PiperApi] no reachability judge from %s: %s", urdf, exc)
+        return self._arm_model
+
     # ---------------------------------------------------------------- helpers
     def _ll(self) -> PiperFullDriver:
         """The vendor driver, for vision/calibration reads only (motion/gripper go via ``self.env``).
@@ -507,6 +667,41 @@ class PiperApi(BaseRobotApi):
                 if self._detector_service_url is None
                 else init_detector(self._detector_service_url, request_scoped=True)
             )
+
+
+def _superseded() -> dict[str, Any]:
+    """The result of a gripper command another gripper command or a cancelled run took over."""
+    return {
+        "ok": False,
+        "state": "unknown",
+        "holding_payload": None,
+        "reason": "superseded by another gripper command or a cancelled run",
+    }
+
+
+def _partial_opening(
+    width_mm: Any, holding: bool | None, measured_mm: float | None, command_mm: float | None
+) -> float | None:
+    """The width ``open_gripper`` opens to, or None to open fully (see ``PiperApi.open_gripper``)."""
+    if holding is not False or measured_mm is None or isinstance(width_mm, bool):
+        return None
+    width = float(width_mm) if isinstance(width_mm, (int, float)) else math.nan
+    if not math.isfinite(width) or width <= HELD_MIN_WIDTH_MM:
+        return None
+    return max(width, measured_mm, 0.0 if command_mm is None else command_mm)
+
+
+def _target_xyz(target: Any) -> tuple[float, float, float] | None:
+    """The base-frame point (mm) of a reachability target, or None when it carries none."""
+    xyz = target
+    if isinstance(target, Mapping):
+        xyz = next((target[k] for k in ("position", "center_mm") if target.get(k) is not None), None)
+    try:
+        x, y, z = (float(c) for c in xyz)
+    except (TypeError, ValueError) as exc:
+        logger.debug("[PiperApi] no point in reachability target %r: %s", target, exc)
+        return None
+    return (x, y, z) if all(math.isfinite(c) for c in (x, y, z)) else None
 
 
 class _PoseShim:

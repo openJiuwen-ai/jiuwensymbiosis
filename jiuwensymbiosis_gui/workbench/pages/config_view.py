@@ -166,15 +166,15 @@ class ConfigView:
             return plain_sw
         if spec.kind == "int":
             start_i = int(value) if isinstance(value, int | float) else (spec.min_value or 0)
-            num_i = ui.number(spec.label, value=start_i, min=spec.min_value, precision=0, step=1)
-            num_i.on_value_change(lambda e, p=path: self._set(p, int(e.value) if e.value is not None else 0))
+            num_i = ui.number(spec.label, value=start_i, min=spec.min_value, max=spec.max_value, precision=0, step=1)
+            num_i.on_value_change(lambda e, s=spec: self._set_number(s, e.value, int))
             return num_i.classes("w-64")
         if spec.kind == "float":
             start_f = float(value) if isinstance(value, int | float) else 0.0
             num_f = ui.number(
                 spec.label, value=start_f, min=spec.min_value, max=spec.max_value, step=spec.step, precision=3
             )
-            num_f.on_value_change(lambda e, p=path: self._set(p, float(e.value) if e.value is not None else 0.0))
+            num_f.on_value_change(lambda e, s=spec: self._set_number(s, e.value, float))
             return num_f.classes("w-64")
         if spec.kind == "choice":
             options = dict(spec.choices)
@@ -192,6 +192,13 @@ class ConfigView:
         inp = ui.input(spec.label, value="" if value is None else str(value)).classes("w-full")
         inp.on_value_change(lambda e, p=path: self._set(p, e.value))
         return inp
+
+    def _set_number(self, spec: FieldSpec, value: Any, kind: type[int] | type[float]) -> None:
+        """数字框的值写回配置;清空时写字段的缺省值(与框架默认一致,落在上下限内),没有缺省值时写 0。"""
+        if value is None:
+            self._set(spec.path, spec.default if spec.default is not None else kind(0))
+        else:
+            self._set(spec.path, kind(value))
 
     def _set(self, path: str, value: Any) -> None:
         self._model.set(path, value)

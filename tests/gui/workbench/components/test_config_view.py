@@ -29,6 +29,93 @@ def page(tmp_path, monkeypatch):
     return SimpleNamespace(view=view, body_key=body_key, saved=saved)
 
 
+def test_number_fields_carry_their_bounds_to_the_input(tmp_path, monkeypatch):
+    """上下箭头与失焦校正都以控件的 min/max 为界;整数字段也要带上上限。"""
+    monkeypatch.setattr(registry, "configs_dir", lambda: tmp_path)
+    registry.get_body("piper").config_path().parent.mkdir(parents=True, exist_ok=True)
+    view = ConfigView(on_run=lambda: None, on_back=lambda: None, on_config_saved=lambda: None)
+    view.load("拾取盒子", ConfigModel.from_yaml_text(_YAML), body_key="piper")
+
+    effort = view._controls["env.cfg.low_level.gripper_effort"]
+    speed = view._controls["env.cfg.low_level.gripper_close_speed_mm_s"]
+
+    assert (effort._props.get("min"), effort._props.get("max")) == (1, 5000)
+    assert (speed._props.get("min"), speed._props.get("max")) == (10.0, 100.0)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "env.cfg.low_level.gripper_effort",
+        "env.cfg.low_level.gripper_open_mm",
+        "env.cfg.low_level.gripper_settle_s",
+        "env.cfg.low_level.gripper_close_speed_mm_s",
+    ],
+)
+def test_clearing_a_gripper_field_stores_its_default_not_a_zero_the_driver_refuses(tmp_path, monkeypatch, path):
+    """删空一个夹爪数字框:存 0 会在连接时被驱动拒绝;存的应是字段缺省值(即 PiperConfig 的默认值)。"""
+    from jiuwensymbiosis.adapters.piper import lowlevel
+    from jiuwensymbiosis.adapters.piper.config import PiperConfig
+
+    monkeypatch.setattr(registry, "configs_dir", lambda: tmp_path)
+    registry.get_body("piper").config_path().parent.mkdir(parents=True, exist_ok=True)
+    view = ConfigView(on_run=lambda: None, on_back=lambda: None, on_config_saved=lambda: None)
+    yaml_text = "env:\n  cfg:\n    low_level:\n      gripper_effort: 1500\n      gripper_open_mm: 85.0\n"
+    view.load("x", ConfigModel.from_yaml_text(yaml_text), body_key="piper")
+    control = view._controls[path]
+
+    control.set_value(None)  # 用户删空输入框;失焦时 sanitize 不会改动 None
+    control.sanitize()
+
+    name = path.rsplit(".", 1)[1]
+    stored = view._model.get(path)
+    assert stored == getattr(PiperConfig(), name)
+    settings = {"gripper_open_mm": 70.0, "gripper_settle_s": 0.8, "gripper_close_speed_mm_s": 40.0}
+    if name == "gripper_effort":
+        lowlevel._checked_effort(stored, name)
+    else:
+        lowlevel._gripper_settings(*{**settings, name: stored}.values())
+    control.set_value(1200 if name == "gripper_effort" else 50.0)  # 接着输入的新值照常写入
+    assert view._model.get(path) == (1200 if name == "gripper_effort" else 50.0)
+
+
+@pytest.mark.parametrize("name", ["tool_offset_mm", "move_speed"])
+def test_a_piper_field_the_yaml_leaves_out_shows_and_stores_the_framework_default(tmp_path, monkeypatch, name):
+    """YAML 不写这一项时运行用 PiperConfig 的默认值:表单应显示它,删空后存的也应是它,而不是 0。"""
+    from jiuwensymbiosis.adapters.piper.config import PiperConfig
+
+    monkeypatch.setattr(registry, "configs_dir", lambda: tmp_path)
+    registry.get_body("piper").config_path().parent.mkdir(parents=True, exist_ok=True)
+    view = ConfigView(on_run=lambda: None, on_back=lambda: None, on_config_saved=lambda: None)
+    yaml_text = "env:\n  cfg:\n    low_level:\n      can_port: can0\n"  # as the packaged Piper config: neither set
+    view.load("x", ConfigModel.from_yaml_text(yaml_text), body_key="piper")
+    path = f"env.cfg.low_level.{name}"
+    control = view._controls[path]
+    framework = getattr(PiperConfig(), name)
+
+    shown = control.value
+    control.set_value(None)  # 用户删空输入框
+    control.sanitize()
+
+    assert shown == framework
+    assert view._model.get(path) == framework
+
+
+@pytest.mark.parametrize("path", ["env.cfg.low_level.gripper_effort", "env.cfg.low_level.move_speed"])
+def test_an_int_field_stores_an_int_although_the_browser_sends_a_float(tmp_path, monkeypatch, path):
+    """浏览器每次编辑都经 ui.number 的 _event_args_to_value 变成 float,整数字段也一样;存回的应是 int。"""
+    monkeypatch.setattr(registry, "configs_dir", lambda: tmp_path)
+    registry.get_body("piper").config_path().parent.mkdir(parents=True, exist_ok=True)
+    view = ConfigView(on_run=lambda: None, on_back=lambda: None, on_config_saved=lambda: None)
+    view.load("x", ConfigModel.from_yaml_text("env:\n  cfg:\n    low_level: {}\n"), body_key="piper")
+    control = view._controls[path]
+
+    control.set_value(control._event_args_to_value(SimpleNamespace(args="30")))
+
+    stored = view._model.get(path)
+    assert stored == 30 and type(stored) is int
+
+
 def test_reveal_field_switches_to_the_group_that_holds_it(page):
     """别的页面把「这项没填」做成可点跳转,落点得是那一栏所在的分组,不是表单第一页。"""
     page.view._form_tabs.set_value("基础")
