@@ -4,12 +4,27 @@ Use this map when designing, implementing, or reviewing a change. Paths below
 are relative to the repository root. Select rows affected by the actual
 behavior or dependency changes; this is not a requirement to run every suite.
 
-For GitCode PR review, use this map only to locate test source and the behavior
-it should cover. Review is static: do not execute tests, lint, type checks,
-builds, scans, or other gates locally. CI owns those checks. Cite existing CI
-results with their revision when available; otherwise state that results were
-not read or are pending, without waiting for them. The execution guidance below
-applies to implementation and CI, not to the static PR review workflow.
+For GitCode PR review, use this map for static inspection only. CI owns test
+execution, lint, type checks, builds, scans and other gates. Do not run the
+commands below locally during review. Distinguish three kinds of evidence.
+
+- **Assertions.** Trace each changed behavior to the tests and assertions that
+  would detect a regression, including equivalent coverage in other suites.
+- **Selection.** Use available CI configuration to check which suites and
+  cases the job selects. Inspect optional dependencies, platform markers,
+  fixtures, skip conditions and xfail expectations. Flag unknown job selection.
+- **Execution.** Cite the job, link and revision for results already available.
+  A green job alone does not establish that a case ran and passed. Record
+  skipped or expected failures separately. Report unread or pending results
+  without waiting, claiming verification or blocking solely on that status.
+
+Require additional coverage only for an unmet explicit test requirement or
+a material regression risk on a changed critical path with no equivalent check.
+Examples include an untested safety rejection or a bug fix without regression
+protection. Identify the trigger, observable failure and missing assertion or
+job selection. Rate a material gap as **important** and useful extra cases as
+**suggestion**. A coverage gap alone does not prove a production defect.
+Preserve mandatory CI and release gates.
 
 Architecture requirements come from `AGENTS.md` and the relevant design
 documents; implementation and tests establish what is currently enforced.
