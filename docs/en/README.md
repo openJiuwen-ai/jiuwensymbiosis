@@ -35,6 +35,7 @@ pages follow the same paths and user tasks.
 ## Reference
 
 - [Robot Adapter Reference](reference/adapter-reference.md)
+- [Piper Coordinates, Safety Bounds and Migration](reference/piper-coordinates.md)
 - [Feature Matrix](reference/feature-matrix.md)
 - [Command-Line Reference](reference/cli.md)
 - [Agent and Framework API Reference](reference/framework-api.md)

@@ -37,6 +37,7 @@ a design document or a full review report.
 | [review-architecture-change](.claude/skills/review-architecture-change/SKILL.md) | Compare base/head architecture and explain findings; Markdown by default, HTML on request |
 | [python-testing](.claude/skills/python-testing/SKILL.md) | Select and implement project-specific tests using existing doubles and architecture checks |
 | [security-review](.claude/skills/security-review/SKILL.md) | Explicitly invoked safety/security review of actual execution paths; retains manual invocation |
+| [gitcode-pr-review](.claude/skills/gitcode-pr-review/SKILL.md) | Review a GitCode pull request and its test evidence |
 
 The shared [change-validation map](.claude/references/change-validation.md)
 links change types to existing checks. It is an on-demand selection aid,

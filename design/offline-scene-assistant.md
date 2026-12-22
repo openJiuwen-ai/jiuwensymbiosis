@@ -203,9 +203,9 @@ scripts/scene/                        # check / cache build / cache check
 examples/chat.py                      # 无 GUI 的同一入口
 ```
 
-目录表达职责，不要求每个类型独立成文件。Genesis 的已有代码来自另一 checkout，尚未合入本仓库；接入工作不能只添加 import 就宣称完成。
+目录表达职责，不要求每个类型独立成文件。初稿以独立的 Genesis 工作区为基线。当前仓库已有 [仿真公共模块](../jiuwensymbiosis/simulators/common/)，下图中公共 Chat 与场景上下文的接入仍属设计目标。
 
-![公共 Chat、可选 SceneContext 与既有机器人/仿真执行](../docs/images/architecture-scene.zh.png)
+![公共 Chat、可选 SceneContext 与既有机器人/仿真执行](../docs/images/architecture-scene.zh.svg)
 
 [可缩放 SVG 源图](../docs/images/architecture-scene.zh.svg)。scene 分支负责可选知识注入，robot / simulator 分支表示按现有配置接入的执行链。只读相机保留原机制；控制开启后通过同一 TaskExecutor 合同接入动作执行。所有事件返回同一 ChatRun；图中新增连接仍为目标设计。
 
@@ -967,15 +967,15 @@ M2a 准备两个不同路径的场景，主场景含两个房间、三把椅子�
 | 结果与清理 | [results.py](../jiuwensymbiosis/runtime/results.py)、[lifecycle.py](../jiuwensymbiosis/agent/lifecycle.py) |
 | 目标与位置记忆 | [actions.py](../jiuwensymbiosis/api/actions.py)、[memory.py](../jiuwensymbiosis/api/memory.py)、[scene3d.py](../jiuwensymbiosis/perception/scene3d.py) |
 | GUI 与配置入口 | [plugin.py](../jiuwensymbiosis_gui/plugin.py)、[launcher.py](../jiuwensymbiosis_gui/launcher.py)、[ConfigModel](../jiuwensymbiosis_gui/workbench/config_model.py)、[workbench app](../jiuwensymbiosis_gui/workbench/app.py)、[Piper YAML](../configs/piper/piper.yaml) |
-| HOVSG 格式及来源图片 | [schema.py](../../PAI/HOVSG/HOV-SG-main/hovsg/export/schema.py)、[export_object_views.py](../../PAI/HOVSG/HOV-SG-main/application/export_object_views.py) |
-| PAI 抽取与分块 | [extractor.py](../../PAI/3d_chat/backend_real/app/rag_workflow/core/extractor.py)、[chunker.py](../../PAI/3d_chat/backend_real/app/rag_workflow/core/chunker.py)、[image_chunker.py](../../PAI/3d_chat/backend_real/app/rag_workflow/core/image_chunker.py) |
-| PAI 检索与缓存 | [retriever.py](../../PAI/3d_chat/backend_real/app/rag_workflow/core/retriever.py)、[vector_store.py](../../PAI/3d_chat/backend_real/app/rag_workflow/interfaces/vector_store.py)、[构建脚本](../../PAI/3d_chat/backend_real/script/scripts_build_scene_index.py) |
-| PAI 聊天与模型 | [retriever_adapter.py](../../PAI/3d_chat/backend_real/app/chat/infrastructure/retriever_adapter.py)、[chat_turn.py](../../PAI/3d_chat/backend_real/app/chat/application/chat_turn.py)、[ports.py](../../PAI/3d_chat/backend_real/app/chat/domain/ports.py)、[llm_protocols.py](../../PAI/3d_chat/backend_real/app/chat/infrastructure/llm_protocols.py) |
-| PAI 三维视图 | [SceneViewer.tsx](../../PAI/3d_chat/frontend/src/components/SceneViewer/SceneViewer.tsx)、[scene.ts](../../PAI/3d_chat/frontend/src/types/scene.ts) |
-| Genesis 聊天与执行 | [chat.py](../../jiuwensymbiosis_zhixin/jiuwensymbiosis/jiuwensymbiosis/simulators/common/chat.py)、[agent.py](../../jiuwensymbiosis_zhixin/jiuwensymbiosis/jiuwensymbiosis/simulators/common/agent.py) |
-| Genesis 相机与控制 | [agent_camera.py](../../jiuwensymbiosis_zhixin/jiuwensymbiosis/jiuwensymbiosis/simulators/common/agent_camera.py)、[visual_policy.py](../../jiuwensymbiosis_zhixin/jiuwensymbiosis/jiuwensymbiosis/simulators/common/visual_policy.py)、[preview.py](../../jiuwensymbiosis_zhixin/jiuwensymbiosis/jiuwensymbiosis/simulators/common/preview.py) |
+| HOVSG 格式及来源图片 | `PAI/HOVSG/HOV-SG-main/hovsg/export/schema.py`、`PAI/HOVSG/HOV-SG-main/application/export_object_views.py` |
+| PAI 抽取与分块 | `PAI/3d_chat/backend_real/app/rag_workflow/core/extractor.py`、`PAI/3d_chat/backend_real/app/rag_workflow/core/chunker.py`、`PAI/3d_chat/backend_real/app/rag_workflow/core/image_chunker.py` |
+| PAI 检索与缓存 | `PAI/3d_chat/backend_real/app/rag_workflow/core/retriever.py`、`PAI/3d_chat/backend_real/app/rag_workflow/interfaces/vector_store.py`、`PAI/3d_chat/backend_real/script/scripts_build_scene_index.py` |
+| PAI 聊天与模型 | `PAI/3d_chat/backend_real/app/chat/infrastructure/retriever_adapter.py`、`PAI/3d_chat/backend_real/app/chat/application/chat_turn.py`、`PAI/3d_chat/backend_real/app/chat/domain/ports.py`、`PAI/3d_chat/backend_real/app/chat/infrastructure/llm_protocols.py` |
+| PAI 三维视图 | `PAI/3d_chat/frontend/src/components/SceneViewer/SceneViewer.tsx`、`PAI/3d_chat/frontend/src/types/scene.ts` |
+| Genesis 聊天与执行 | [chat.py](../jiuwensymbiosis/simulators/common/chat.py)、[agent.py](../jiuwensymbiosis/simulators/common/agent.py) |
+| Genesis 相机与控制 | [agent_camera.py](../jiuwensymbiosis/simulators/common/agent_camera.py)、[visual_policy.py](../jiuwensymbiosis/simulators/common/visual_policy.py)、[preview.py](../jiuwensymbiosis/simulators/common/preview.py) |
 
-当前主仓库尚未实现 Scene、公共 Chat/配置解析入口、SceneContext 注入、Chat 到 Runtime 的统一适配和场景 GUI；Genesis checkout 的局部实现不等于这些模块已合入。相邻仓库链接用于本地源码核对，不是运行时依赖。
+上表中 `PAI/` 开头的路径以外部参考工作区为根，仅用于核对设计来源。Genesis 条目链接到本仓库现有实现。SceneContext 注入、公共 Chat 统一适配 Runtime 和场景 GUI 的完成情况需按本文的验收条件单独核对。
 
 本轮基于此前源码核对补充合同与执行计划，并检查文档示例、引用及流程结构；配套 SVG/PNG 沿用此前已检查的架构版本。没有运行新 Chat 链路、真实模型、PAI 向量构建、Genesis 或硬件。此前单元测试和历史探针不作为本稿新架构已通过验收的证明，M0—M5（含 M2a/M2b）需分别留下可复现证据。
 
