@@ -1,4 +1,10 @@
-"""Worker world port and lazy engine dispatch; no simulation SDK imports."""
+"""Worker world port and lazy engine dispatch; no simulation SDK imports.
+
+The preview worker reaches Genesis or MuJoCo only through ``backend_for`` and
+through the ``SimulationRuntime`` a backend created, so the worker process
+imports without an engine SDK or Torch until a backend is actually selected.
+``tests/unit_tests/simulators/test_import_boundaries.py`` holds that boundary.
+"""
 
 from __future__ import annotations
 
@@ -55,6 +61,13 @@ class SimulationRuntime(Protocol):
     def query_truth(self, operation: str, params: dict) -> dict:
         pass
 
+    def object_positions(self) -> list[list[float]]:
+        """World-frame positions of the tracked free bodies, as plain lists.
+
+        The world reads its own engine state here; the worker never touches an
+        engine entity. A world without tracked bodies reports an empty list.
+        """
+
 
 class SimulationBackend(Protocol):
     """Engine-specific lifecycle used by the common preview worker."""
@@ -66,6 +79,14 @@ class SimulationBackend(Protocol):
         pass
 
     def reset_world(self, runtime, settings, directory, *, phase, stopping, startup):
+        pass
+
+    def precheck_scene(self, scene_id: str, directory: Path) -> None:
+        """Reject a scene this engine cannot load, before the current renderer is released."""
+        pass
+
+    def synchronize_render(self) -> None:
+        """Block until the frame the renderer just returned is complete on its device."""
         pass
 
 

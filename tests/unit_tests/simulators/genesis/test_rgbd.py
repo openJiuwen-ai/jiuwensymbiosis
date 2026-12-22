@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 
 from jiuwensymbiosis.simulators.common.preview import SimulationPreview
-from jiuwensymbiosis.simulators.genesis.rgbd import base_body_bounds, base_from_camera, effective_focal, rectified_grid
+from jiuwensymbiosis.simulators.common.rgbd_geometry import base_body_bounds, base_from_camera
+from jiuwensymbiosis.simulators.genesis.rgbd import effective_focal, rectified_grid
 
 
 @pytest.fixture

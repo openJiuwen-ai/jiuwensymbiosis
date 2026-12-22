@@ -253,6 +253,7 @@ def test_worker_publishes_startup_evidence_without_gpu(tmp_path, mode):
             def frame_size(self, name): return (320, 240)
             def step(self): self.steps += 1
             def selection_snapshot(self): return None
+            def object_positions(self): return []
             def close(self): calls.append('runtime_close')
             def close_renderer(self): calls.append('renderer_close')
             def build_renderer(self, settings): calls.append('renderer_build')

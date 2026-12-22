@@ -94,6 +94,11 @@ class MujocoPolicyRuntime(ABC):
         return None
 
     @staticmethod
+    def object_positions():
+        """Native worlds track no free demo bodies; policy scenes own only their model."""
+        return []
+
+    @staticmethod
     def pick(u, v):
         raise ValueError("MuJoCo 场景暂不支持物体点选。")
 
