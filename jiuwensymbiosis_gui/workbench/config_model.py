@@ -29,6 +29,8 @@ __all__ = [
     "DETECTOR_FIELDS",
     "field_groups_for_body",
     "field_groups_for_config",
+    "hardware_settings",
+    "camera_settings",
     "GROUP_ORDER",
     "ConfigModel",
     "CHAT_MIN_STEP_MM",
@@ -43,6 +45,28 @@ FieldKind = Literal["text", "str", "int", "float", "bool", "choice"]
 
 # 分组顺序(表单左侧小导航按此顺序展示)。
 GROUP_ORDER: tuple[str, ...] = ("基础", "执行方式", "安全与反馈", "机器人参数", "视觉服务", "模型")
+
+
+def hardware_settings(data: dict[str, Any]) -> dict[str, Any]:
+    """Return the mapping the adapter will read, without creating a new layer that hides flat settings."""
+    env = data.get("env")
+    cfg = env.get("cfg") if isinstance(env, dict) else None
+    nested = cfg.get("low_level") if isinstance(cfg, dict) else None
+    return nested if isinstance(nested, dict) and nested else data
+
+
+def camera_settings(hardware: dict[str, Any], adapter: str) -> tuple[str | None, str | None]:
+    """Serial and calibration path for the tool pages, before a session is built."""
+    serial = hardware.get("camera_serial")
+    calibration = hardware.get("calib_path")
+    if adapter == "piper":
+        from jiuwensymbiosis.adapters.piper.config import PiperConfig
+
+        serial = PiperConfig.resolve_camera_serial(hardware)
+    elif adapter == "so101" and isinstance(camera := hardware.get("camera"), dict):
+        serial = hardware.get("camera_serial", camera.get("serial"))
+        calibration = hardware.get("calib_path", camera.get("calibration"))
+    return serial, calibration
 
 
 @dataclass(frozen=True)
@@ -176,7 +200,7 @@ FIELD_GROUPS: tuple[FieldSpec, ...] = (
         "禁用视觉服务",
         "bool",
         "机器人参数",
-        help=("打开后本次真机运行不启动视觉检测器、不打开相机。"),
+        help="运行和对话时禁用检测器。Piper 和 SO-101 同时关闭相机，Cruzr 连接时仍会预热相机。",
         default=False,
     ),
     # -- 模型 --
@@ -249,7 +273,7 @@ ROBOT_PARAM_FIELDS: dict[str, tuple[FieldSpec, ...]] = {
             "相机序列号",
             "str",
             "机器人参数",
-            help=("腕部 RealSense 相机的序列号，留空则不会启用相机"),
+            help="腕部 RealSense 序列号。环境变量 CAMERA_SERIAL 优先，原始 YAML 中的显式 null 会禁用相机。",
         ),
     ),
     "so101": (
@@ -431,6 +455,7 @@ def field_groups_for_config(body_key: str, model: ConfigModel) -> tuple[FieldSpe
 
 _MISSING = object()
 _DETECTOR_PREFIX = "detector."
+_HARDWARE_PREFIX = "env.cfg.low_level."
 
 
 class ConfigModel:
@@ -473,6 +498,19 @@ class ConfigModel:
             raise ValueError(f"Agent 配置无效：{exc}") from exc
 
     # ------------------------------------------------------------- 点分路径读写
+    def _field_target(self, path: str) -> tuple[dict[str, Any], str]:
+        """Keep form IDs stable while editing the layer the adapter actually reads."""
+        if not path.startswith(_HARDWARE_PREFIX) or not self.data:
+            return self.data, path
+        hardware = hardware_settings(self.data)
+        key = path.removeprefix(_HARDWARE_PREFIX)
+        if self.data.get("adapter") == "so101" and key not in hardware:
+            camera = hardware.get("camera")
+            alias = {"camera_serial": "serial", "calib_path": "calibration"}.get(key)
+            if alias and isinstance(camera, dict) and alias in camera:
+                return camera, alias
+        return hardware, key
+
     def get(self, path: str, default: Any = None) -> Any:
         """按点分路径读取;任一层缺失则返回 ``default``。
 
@@ -488,7 +526,8 @@ class ConfigModel:
             if path == "detector.endpoint.url":
                 return entry.get("url") or f"http://{entry.get('host', '127.0.0.1')}:{entry.get('port', 8114)}"
             return entry.get(path.removeprefix(_DETECTOR_PREFIX), default)
-        node: Any = self.data
+        node: Any
+        node, path = self._field_target(path)
         for key in path.split("."):
             if not isinstance(node, dict) or key not in node:
                 return default
@@ -509,8 +548,8 @@ class ConfigModel:
         if path.startswith(_DETECTOR_PREFIX) and "detector" not in self.data:
             self.patch_detector(**{path.removeprefix(_DETECTOR_PREFIX): value})
             return
+        node, path = self._field_target(path)
         keys = path.split(".")
-        node = self.data
         for key in keys[:-1]:
             child = node.get(key)
             if not isinstance(child, dict):
@@ -660,8 +699,9 @@ class ConfigModel:
     def validate_agent(self) -> None:
         """Reject invalid agent settings before any execution or connection."""
         from jiuwensymbiosis.agent.config import RobotAgentConfig
+        from jiuwensymbiosis.runtime import runtime_agent_block
 
-        RobotAgentConfig.from_dict(self.data.get("agent")).validate(for_execution=True)
+        RobotAgentConfig.from_dict(runtime_agent_block(self.data)).validate(for_execution=True)
 
     def validate(self) -> list[str]:
         """返回一组人类可读的告警(不阻断运行,供界面提示)。"""

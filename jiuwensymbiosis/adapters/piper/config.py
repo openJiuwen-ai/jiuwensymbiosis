@@ -134,6 +134,13 @@ class PiperConfig:
             self.joint_limits = parse_joint_limits(self.joint_limits, names, lowercase=True)
 
     # ----------------------------------------------------------------- loaders
+    @staticmethod
+    def resolve_camera_serial(hardware: dict[str, Any]) -> str | None:
+        """An explicit YAML null disables even a host's CAMERA_SERIAL override."""
+        if hardware.get("camera_serial", "") is None:
+            return None
+        return os.environ.get("CAMERA_SERIAL", hardware.get("camera_serial"))
+
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PiperConfig:
         """Accept either a flat dict OR an ``env.cfg.low_level.*`` dict.
@@ -169,8 +176,7 @@ class PiperConfig:
         valid = {f.name for f in dataclasses.fields(cls)}
         clean = {k: v for k, v in kw.items() if k in valid}
         clean["detector"] = detector_cfg
-        if "CAMERA_SERIAL" in os.environ:
-            clean["camera_serial"] = os.environ["CAMERA_SERIAL"]
+        clean["camera_serial"] = cls.resolve_camera_serial(kw)
         if prompt is not None:
             clean["task_prompt"] = prompt
         return cls(**clean)

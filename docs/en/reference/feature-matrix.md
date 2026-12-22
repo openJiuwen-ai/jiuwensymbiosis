@@ -46,7 +46,7 @@ Support means that a code path and interface exist; it does not certify every ro
 
 Visual capability activation differs:
 
-- Piper's class-level capability set includes vision. With no `camera_serial`, no camera is created; a visual task still requires camera hardware, calibration, and a detector.
+- Piper's class-level capabilities include vision. The `CAMERA_SERIAL` environment variable takes precedence when `camera_serial` is omitted or a string. Explicit `null` disables the camera. Visual tasks require a camera, calibration and a detector.
 - SO-101 derives instance capabilities from `camera_serial`. With no configured camera it does not advertise vision, and a connected Driver can narrow capabilities further when it reports no camera. A configured camera that fails to start makes connection fail closed.
 - Cruzr declares waist + head cameras and depth and shares `detector.mode` and the HTTP client with the other official adapters.
 

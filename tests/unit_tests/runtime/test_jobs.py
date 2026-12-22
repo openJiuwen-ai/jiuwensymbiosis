@@ -84,6 +84,9 @@ def test_headless_submit_deduplicates_and_events_have_separate_cursors(runtime, 
     final = wait_job(runtime, job)
     assert final["phase"] == "succeeded"
     assert final["cleanup"]["released"]
+    runtime.storage_failed(OSError("disk full"))
+    with pytest.raises(RuntimeError, match="disk full"):
+        runtime.submit_task(binding.binding_id, "request2", "hello")
     assert runtime.submit_task(binding.binding_id, "request1", "hello")["job_id"] == job["job_id"]
     calls.assert_called_once()
     with pytest.raises(RequestConflictError):
@@ -142,6 +145,75 @@ def test_cancelled_helper_holds_resources_until_actual_completion(runtime, monke
     assert runtime.close()["closed"]
     with pytest.raises(RuntimeClosedError):
         runtime.submit_task(binding.binding_id, "new", "hello")
+
+
+def test_cancel_signals_the_owner_even_when_the_snapshot_cannot_be_read(runtime, monkeypatch):
+    runtime, binding = runtime
+    entered, release = Event(), Event()
+
+    def run(*args, cancel_token, **kwargs):
+        entered.set()
+        release.wait(3)
+        cancel_token.raise_if_set()
+
+    monkeypatch.setattr(worker, "run_robot_task", run)
+    job = runtime.submit_task(binding.binding_id, "cancel", "test")
+    try:
+        assert entered.wait(3)
+        with monkeypatch.context() as patch:
+            patch.setattr(runtime.store, "get", Mock(side_effect=OSError("read failed")))
+            with pytest.raises(OSError, match="read failed"):
+                runtime.cancel(job["job_id"])
+        assert binding.session.cancel_token.is_set()
+    finally:
+        release.set()
+        final = wait_job(runtime, job)
+    assert final["phase"] == "cancelled" and final["cleanup"]["released"]
+
+
+@pytest.mark.parametrize("fault", ["blocked", "cleanup", "persistent"])
+def test_storage_failure_does_not_abandon_the_owner_of_a_pending_action(runtime, monkeypatch, fault):
+    from tests.mocks.scripted_agent import robot
+
+    runtime, binding = runtime
+    binding.session = session = robot()
+    entered, release, failed = Event(), Event(), Event()
+    update = runtime.store.update
+
+    def fail_write(*args, event_kind, **kwargs):
+        if (event_kind == fault and not failed.is_set()) or (
+            fault == "persistent" and event_kind in {"blocked", "cleanup", "run_finished"}
+        ):
+            failed.set()
+            raise OSError("disk full")
+        return update(*args, event_kind=event_kind, **kwargs)
+
+    def slow_action():
+        entered.set()
+        release.wait(5)
+
+    def run(*args, cancel_token, **kwargs):
+        return cancellable_call(slow_action, cancel_token)
+
+    monkeypatch.setattr(runtime.store, "update", fail_write)
+    monkeypatch.setattr(worker, "run_robot_task", run)
+    job = runtime.submit_task(binding.binding_id, "cancel", "test")
+    thread, token, lease = runtime._operations[job["job_id"]]
+    try:
+        assert entered.wait(3)
+        runtime.cancel(job["job_id"])
+        assert failed.wait(3)
+        assert token.pending_work and session.cleanup_report().connected
+        assert not lease.released and not runtime.close(timeout=0.05)["closed"]
+    finally:
+        release.set()
+        thread.join(3)
+    assert runtime.get_runtime_state()["storage_error"]
+    assert session.cleanup_report().released and lease.released and runtime.close()["closed"]
+    assert not runtime.resources.records()
+    if fault != "persistent":
+        final = runtime.get_job(job["job_id"])
+        assert final["phase"] == "cancelled" and final["cleanup"]["released"]
 
 
 def test_failed_persistence_never_starts_hardware_and_rolls_back(runtime, monkeypatch):
@@ -348,6 +420,59 @@ def test_partial_construction_rollback_failure_stays_blocked(runtime, monkeypatc
         assert not final["cleanup"]["released"]
     finally:
         runtime.resources.finish(runtime._operations[job["job_id"]][2], CleanupReport())
+
+
+def test_connection_rollback_error_is_recorded_once_by_the_session_and_worker(runtime):
+    from jiuwensymbiosis.agent.session import RobotSession
+
+    runtime, binding = runtime
+    error = HardwareCleanupError("driver connect")
+    env = Mock()
+    env.connect.side_effect = error
+    binding.session = RobotSession(env=env, api=Mock())
+    job = runtime.submit_task(binding.binding_id, "connect", "hello")
+    lease = runtime._operations[job["job_id"]][2]
+    try:
+        final = wait_job(runtime, job)
+        assert final["phase"] == "blocked" and not lease.released
+        assert binding.session.cleanup_report().errors == (str(error),)
+        assert final["cleanup"]["errors"] == [str(error)]
+        events = {event["kind"]: event["data"] for event in runtime.read_events(job["job_id"])["events"]}
+        assert events["blocked"]["cleanup"]["errors"] == events["cleanup"]["errors"] == [str(error)]
+        assert runtime.resources.records()[0]["cleanup"]["errors"] == [str(error)]
+    finally:
+        runtime.resources.finish(lease, CleanupReport())
+
+
+@pytest.mark.parametrize("stage", ["build", "run"])
+def test_failed_resource_write_retry_preserves_one_rollback_error(runtime, monkeypatch, stage):
+    runtime, binding = runtime
+    error = HardwareCleanupError("hardware rollback")
+    if stage == "build":
+        monkeypatch.setattr(binding, "build_session", Mock(side_effect=error))
+    else:
+        monkeypatch.setattr(worker, "run_robot_task", Mock(side_effect=error))
+    write = runtime.resources._write
+    failed = False
+
+    def fail_first_blocked_write(resource, record):
+        nonlocal failed
+        if record["state"] == "blocked" and not failed:
+            failed = True
+            raise OSError("resource write failed")
+        write(resource, record)
+
+    monkeypatch.setattr(runtime.resources, "_write", fail_first_blocked_write)
+    job = runtime.submit_task(binding.binding_id, stage, "hello")
+    lease = runtime._operations[job["job_id"]][2]
+    try:
+        assert wait_job(runtime, job)["phase"] == "blocked"
+        assert "resource write failed" in runtime.get_runtime_state()["storage_error"]
+        (record,) = runtime.resources.records()
+        assert record["state"] == "blocked" and not lease.released
+        assert record["cleanup"]["errors"] == [str(error)]
+    finally:
+        runtime.resources.finish(lease, CleanupReport())
 
 
 def test_next_job_cannot_enter_until_finalization_and_logs_are_detached(runtime, monkeypatch):

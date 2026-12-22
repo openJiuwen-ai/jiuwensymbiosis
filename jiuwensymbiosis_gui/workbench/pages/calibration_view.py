@@ -33,6 +33,7 @@ from jiuwensymbiosis_gui.workbench import board_print, registry
 from jiuwensymbiosis_gui.workbench.app_state import AppState, ConfigLoadError
 from jiuwensymbiosis_gui.workbench.board_print import BoardParams, BoardParamsError
 from jiuwensymbiosis_gui.workbench.calibration_engine import CalibrationEngine, CalibrationSetup
+from jiuwensymbiosis_gui.workbench.config_model import camera_settings, hardware_settings
 from jiuwensymbiosis_gui.workbench.maintenance import MaintenanceOwner, failure_reason
 
 logger = get_logger(__name__)
@@ -730,7 +731,7 @@ class CalibrationView:
     def _render_hardware(self, body_key: str) -> None:
         """列出这次标定要用的硬件,并按相机安装方式说明标定板该装在哪。"""
         mount = self._resolve_mount(body_key)
-        serial = self._low_level(body_key).get("camera_serial")
+        serial, _ = camera_settings(self._low_level(body_key), registry.get_body(body_key).adapter)
 
         self._board_setup_label.set_text(_BOARD_SETUP_TEXT.get(mount, "把打印件贴在平整硬板上并固定好。"))
         self._ck_board.set_text(_BOARD_CHECK_TEXT.get(mount, "标定板已固定，板面平整"))
@@ -749,11 +750,7 @@ class CalibrationView:
                 _hardware_row("相机序列号", str(serial), muted=True)
 
     def _low_level(self, body_key: str) -> dict[str, Any]:
-        config = self._config_data(body_key)
-        env = config.get("env")
-        cfg = env.get("cfg") if isinstance(env, dict) else None
-        low_level = cfg.get("low_level") if isinstance(cfg, dict) else None
-        return low_level if isinstance(low_level, dict) else {}
+        return hardware_settings(self._config_data(body_key))
 
     def _config_data(self, body_key: str) -> dict[str, Any]:
         """取该本体当前生效的配置 dict(标定与任务无关,任务未选时也要能拿到)。"""

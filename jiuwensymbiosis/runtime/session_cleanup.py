@@ -34,14 +34,17 @@ __all__ = ["redacted_report", "settle_deferred", "settle_session", "with_cleanup
 def with_cleanup_errors(report: CleanupReport, errors: tuple[str, ...] | list[str]) -> CleanupReport:
     """Return ``report`` with extra uncertainty evidence (for example an unconfirmed rollback).
 
-    With nothing to add, ``report`` itself is returned.
+    The session and its host can both report the same rollback failure. Append
+    only new messages in first-seen order and return the original report if
+    nothing changed.
     """
-    if not errors:
+    extra = tuple(error for error in dict.fromkeys(errors) if error not in report.errors)
+    if not extra:
         return report
     return CleanupReport(
         pending_work=report.pending_work,
         connected=report.connected,
-        errors=(*report.errors, *errors),
+        errors=(*report.errors, *extra),
     )
 
 
@@ -71,18 +74,18 @@ def settle_session(
     no pending work, which no host would ever retry.
     """
     idle = token.wait_for_idle(timeout)
-    report = CleanupReport(errors=tuple(errors))
+    report = CleanupReport()
     if session is not None:
         session.disconnect()
-        report = with_cleanup_errors(session.cleanup_report(), errors)
+        report = session.cleanup_report()
     if not idle:
         pending = token.pending_work
         if pending:
             report = CleanupReport(pending_work=pending, connected=report.connected, errors=report.errors)
         elif session is not None:
             session.disconnect()
-            report = with_cleanup_errors(session.cleanup_report(), errors)
-    return report
+            report = session.cleanup_report()
+    return with_cleanup_errors(report, errors)
 
 
 def settle_deferred(session: Any, token: CancelToken, *, errors: tuple[str, ...] = ()) -> CleanupReport:

@@ -128,7 +128,8 @@ def test_load_tasks_merges_user_tasks(tmp_path, monkeypatch):
     user_dir = tmp_path / "gui"
     user_dir.mkdir()
     (user_dir / "tasks.yaml").write_text(
-        "tasks:\n  - key: my_task\n    display_name: 我的任务\n    default_query: 做点什么\n",
+        "tasks:\n  - key: my_task\n    display_name: 我的任务\n    default_query: 做点什么\n"
+        "  - key: no_query\n    default_query: null\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(registry, "user_data_dir", lambda: user_dir)
@@ -136,6 +137,7 @@ def test_load_tasks_merges_user_tasks(tmp_path, monkeypatch):
     assert "pick_box" in tasks  # 内置仍在
     assert tasks["my_task"].display_name == "我的任务"  # 用户任务合并进来
     assert tasks["my_task"].bodies == ()  # 本体无关
+    assert tasks["no_query"].default_query == ""  # Never submit the literal string "None".
 
 
 def test_load_tasks_falls_back_when_all_sources_missing(tmp_path, monkeypatch):

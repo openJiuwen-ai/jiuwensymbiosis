@@ -23,7 +23,7 @@ jiuwensymbiosis-run --config configs/piper/piper.yaml   --query "把瓶子放到
 | `--server-url` / `--model` / `--api-key` | 覆盖 LLM 端点/模型/key |
 | `--max-iter` / `--workspace` / `--debug` | 迭代上限、工作区、日志级别 |
 
-`--mock` 使用离线模型和 Mock 环境；`--control-hz`/`--servo-step-mm` 调 fastagent 实时伺服。
+`--mock` 仅支持 Piper。按 `--robot` 优先于配置文件的规则选定本体，其他本体在绑定设备前以退出码 2 拒绝执行。`--control-hz` 和 `--servo-step-mm` 调整 fastagent 实时伺服。
 
 Agent 字段与默认值见 [全量配置参考](agent-config.md)。fastagent 默认开启技能规划；`--no-skill` 改为直接组合动作，动作分派器始终保留。
 CLI 从顶层 `model:` 和显式 LLM 参数构造 `ModelSpec`；Python 调用者需自行提供 `model_spec`。

@@ -120,7 +120,7 @@ python examples/run_task.py \
   --api-key "$OPENJIUWEN_API_KEY"
 ```
 
-`examples/run_task.py` is the generic task entry point: `--config` picks the robot (the YAML's top-level `adapter:` field selects it from the registry) and `--query` (or `--voice`) supplies the task, which is not stored in the config. `--mock` provides a hardware-free dry run for Piper only; other robots go through their real session. Full prerequisites for each run are in [Examples](examples/README.en.md).
+`examples/run_task.py` is the generic task entry point: `--config` picks the robot (the YAML's top-level `adapter:` field selects it from the registry) and `--query` (or `--voice`) supplies the task, which is not stored in the config. `--mock` provides a dry run with a simulated Piper arm. For other adapters it exits with code 2 before device binding. Full prerequisites for each run are in [Examples](examples/README.en.md).
 
 When writing a Python entry point, call `clear_proxy_env()` before importing `openjiuwen` or modules that import it. The bundled CLI and examples already do this.
 

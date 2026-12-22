@@ -47,6 +47,29 @@ def engine(tmp_path):
 
 
 class TestSessionConfig:
+    def test_profile_overrides_preserve_flat_piper_device_selection(self, tmp_path, monkeypatch):
+        from jiuwensymbiosis.adapters.piper.config import PiperConfig
+        from jiuwensymbiosis_gui.workbench import registry
+
+        monkeypatch.setenv("CAMERA_SERIAL", "override")
+        profile = registry.calibration_profile("piper")
+        assert profile is not None
+        setup = CalibrationSetup(
+            adapter_module="jiuwensymbiosis.adapters.piper",
+            config_data={"can_port": "chosen", "camera_serial": None, "calib_path": "previous.json"},
+            board=BoardParams(),
+            out_path=tmp_path / "c.json",
+            waypoint_path=tmp_path / "w.npz",
+            calibration_profile=profile,
+        )
+        made = CalibrationEngine(setup)
+        try:
+            effective = PiperConfig.from_dict(made._session_config())
+            assert effective.can_port == "chosen" and effective.camera_serial is None
+            assert effective.calib_path is None and setup.config_data["calib_path"] == "previous.json"
+        finally:
+            made.close()
+
     def test_overrides_widen_limits_without_touching_the_caller_dict(self, engine):
         """标定需要放宽软限位,但界面在用的那份配置不能被改。"""
         original = engine._setup.config_data

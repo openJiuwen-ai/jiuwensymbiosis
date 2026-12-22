@@ -66,7 +66,9 @@ jiuwensymbiosis-calibrate-eye-in-hand --generate-board board.png \
       camera_serial: "你的相机序列号"
 ```
 
-或临时用环境变量：`export CAMERA_SERIAL=你的序列号`。
+Piper 也可以临时设置 `export CAMERA_SERIAL=你的序列号`，覆盖 YAML 中的字符串或为省略的字段提供序列号。显式设置 `camera_serial: null` 会禁用相机，环境变量也不会启用它。SO-101 请在配置中填写序列号。
+
+工作台标定向导显示当前生效的相机序列号。标定参数与适配器读取同一层硬件配置。优先使用非空的 `env.cfg.low_level`，平铺 YAML 则直接使用顶层字段。
 
 > 这份配置专为标定准备，**不要**用 `piper.yaml`——那会指向正在生成的标定文件。
 
@@ -157,7 +159,7 @@ jiuwensymbiosis-calibrate-eye-in-hand --config scripts/calibrate/calibrate.yaml 
 也可以直接跑抓取演示看整体效果：
 
 ```bash
-piper-pick-demo --config configs/piper/piper.yaml
+piper-pick-demo --config configs/piper/piper.yaml --query "抓取桌面上的黑色盒子"
 ```
 
 ---
@@ -220,10 +222,7 @@ archive 的 `--auto` 和 `--replay` 使用本体无关统一工作流。
 本节讲 **eye-to-hand**：相机固定在桌面/基座，求 `T_base_cam`（相机在 base
 系的**常量**位姿，不随法兰变；反投影 `p_base = T_base_cam @ p_cam`，**每步不读法兰**）。
 入口是本体无关的 [scripts/calibrate/eye_to_hand_calib.py](../../../scripts/calibrate/eye_to_hand_calib.py)，
-安装 wheel 后使用 `jiuwensymbiosis-calibrate-eye-to-hand`，
-piper 与 SO-101 都支持，新设备靠 calibration-owned adapter wrapper 实现
-`jiuwensymbiosis.calibration.ports` 协议族”接入，
-**零脚本改动**。
+安装 wheel 后使用 `jiuwensymbiosis-calibrate-eye-to-hand`。当前 SO-101 只支持 `eye_to_hand`。Piper 仅支持腕部相机 `eye_in_hand`，请使用前文的 [calibrate_hand_eye.py](../../../scripts/calibrate/calibrate_hand_eye.py)。新设备通过 `jiuwensymbiosis/calibration/adapters/` 中的适配器实现 `jiuwensymbiosis.calibration.domain.ports` 下的协议。
 
 calibration 是根项目内的独立边界：它拥有模型、求解、归档、工作流和硬件 Port，
 不依赖 Agent/SafetyRail，代码位于 `jiuwensymbiosis/calibration/`。
@@ -236,12 +235,10 @@ Agent Rail。标定模块测试位于 `tests/unit_tests/calibration/`，可用
 `execute_calibration(device, archive, ...)` 和 `replay_calibration(archive, ...)`。
 它们就是标定子系统的直接调用边界。
 
-### 7.1 两类设备、两种轨迹空间
+### 7.1 SO-101 的轨迹和相机挂载
 
 - **SO-101**（5-DoF）：默认 `trajectory.space: joint`（关节空间）。`--collect-poses`
   用 `ManualGuidance` 同 session 手动示教（松臂力矩→托臂移动→回车记录→退出恢复力矩）。
-- **Piper**（6-DoF）：可选 joint 或 cartesian。不支持 `ManualGuidance`，`--collect-poses`
-  回退到外部示教器移动后 snapshot，或用 `--import-poses` 导入自描述 waypoint archive。
 
 `camera_mount` 是相机挂载方式的**单一权威来源**：运行时权威是 adapter 配置的
 `cfg.camera_mount`，再由 calibration-owned adapter wrapper 以 `device.camera_mount`
@@ -252,7 +249,7 @@ Agent Rail。标定模块测试位于 `tests/unit_tests/calibration/`，可用
 env:
   cfg:
     low_level:
-      camera_mount: "eye_to_hand"   # eye_in_hand | eye_to_hand
+      camera_mount: "eye_to_hand"
       camera_serial: "<桌面相机序列号>"
 calibration:
   adapter_module: "jiuwensymbiosis.adapters.so101"
@@ -302,7 +299,7 @@ adapter `load_calibration` reload round-trip smoke test** 后才写出。REVIEW/
 
 ### 7.5 可观测性（固定阈值，可覆盖）
 
-`jiuwensymbiosis.calibration.quality.observability_report` 基于相对运动评估激励质量，第一版固定阈值
+`jiuwensymbiosis.calibration.domain.quality.observability_report` 基于相对运动评估激励质量，第一版固定阈值
 （`scripts/calibrate/<adapter>_calibrate.yaml` 的 `calibration.observability` 覆盖，
 同名 CLI 参数优先级更高）：相对旋转 ≥5°、≥2 根有效相对旋转轴、两轴夹角 ≥15°、
 最大相对旋转 ≥20°、最大平移基线 ≥30mm、重复姿态（旋转 <2° 且平移 <5mm）即 REVIEW。

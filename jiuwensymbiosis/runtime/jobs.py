@@ -99,6 +99,18 @@ class Runtime:
             self._bindings[binding.binding_id] = binding
         return binding
 
+    def check_new_task(self) -> None:
+        """Reject a new task before a host gives up another session.
+
+        This check reserves nothing. Submission checks again after resolving
+        request retries, which may still read an existing job.
+        """
+        with self._lock:
+            if self._closing:
+                raise RuntimeClosedError("runtime is closing")
+            if self._storage_error:
+                raise RuntimeError(f"runtime persistence failed: {self._storage_error}")
+
     def submit_task(
         self,
         binding_id: str,
@@ -126,10 +138,7 @@ class Runtime:
             existing = self.store.find_request(request_id, fingerprint)
             if existing is not None:
                 return existing
-            if self._closing:
-                raise RuntimeClosedError("runtime is closing")
-            if self._storage_error:
-                raise RuntimeError(f"runtime persistence failed: {self._storage_error}")
+            self.check_new_task()
             lease = self.resources.acquire(binding.resources)
             job_id = uuid.uuid4().hex
             token = CancelToken()
@@ -209,12 +218,12 @@ class Runtime:
 
     def cancel(self, job_id: str) -> dict[str, Any]:
         with self._lock:
-            job = self.store.get(job_id)
             operation = self._operations.get(job_id)
             if operation is None or not operation[0].is_alive():
-                return {"accepted": False, "phase": job["phase"]}
-            # Set the control signal first: storage trouble cannot suppress stop.
+                return {"accepted": False, "phase": self.store.get(job_id)["phase"]}
+            # Signal the owner before *any* storage access, including the snapshot read.
             operation[1].set()
+            job = self.store.get(job_id)
             if not job.get("cancel_requested"):
                 self.store.update(job_id, {"cancel_requested": True}, event_kind="cancel_requested", event_data={})
             return {"accepted": True, "phase": job["phase"]}
@@ -324,5 +333,10 @@ class Runtime:
             report = redacted_report(report, sanitize)
         released = self.resources.finish(lease, report)
         cleanup = {**asdict(report), "released": released}
-        self.store.update(job_id, {"cleanup": cleanup}, event_kind="cleanup", event_data=cleanup)
+        try:
+            self.store.update(job_id, {"cleanup": cleanup}, event_kind="cleanup", event_data=cleanup)
+        except Exception as exc:
+            # Resource ownership has already been settled for this pass. A pending
+            # operation still needs its worker to wait and disconnect on completion.
+            self.storage_failed(exc)
         return released

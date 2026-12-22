@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled
+from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled, bind_cancel_token, current_cancel_token
 from jiuwensymbiosis.errors import PreDispatchRefusal
 from jiuwensymbiosis.rails.recovery import RECOVERY_PERFORMED_KEY, RecoveryRail, recover_session
 from jiuwensymbiosis.tools.dispatch import ActionDispatch, begin_dispatch
@@ -51,6 +51,25 @@ def test_cancel_stops_recovery_before_any_further_attempt(stop_at):
     assert recover_session(session, release=True, home=True, log_prefix="test") == (stop_at == "env", False)
     attempts = ["before", "suction", "gripper", "release", "env"]
     assert calls == attempts[1 : attempts.index(stop_at) + 1]
+
+
+def test_recovery_shares_the_driver_cancel_context_and_restores_the_caller():
+    caller = CancelToken()
+    caller.set()
+    token = CancelToken()
+    seen = []
+
+    def record_token():
+        seen.append(current_cancel_token())
+
+    api = SimpleNamespace(open_gripper=record_token, home=record_token)
+    session = SimpleNamespace(api=api, cancel_token=token)
+    with bind_cancel_token(caller):
+        assert recover_session(session, release=True, home=True, log_prefix="test") == (True, True)
+        assert current_cancel_token() is caller
+        session.cancel_token = None
+        assert recover_session(session, release=True, home=True, log_prefix="test") == (False, False)
+    assert seen == [token, token]
 
 
 def test_release_cancellation_propagates_without_fallback(mock_session):

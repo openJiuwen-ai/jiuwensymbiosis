@@ -54,6 +54,14 @@ def test_config_for_task_is_cached():
     assert state.config_for("piper", "pick_box") is first  # 同一实例(带缓存)
 
 
+def test_non_text_prompt_survives_loading_for_run_preflight(tmp_path):
+    source = tmp_path / "task.yaml"
+    source.write_text("env:\n  cfg:\n    prompt: false\n", encoding="utf-8")
+    state = AppState()
+    state.current_config_file = str(source)
+    assert state.config_for("piper", "pick_box").get("env.cfg.prompt") is False
+
+
 @pytest.mark.parametrize("configured_module", ["tracing", "diagnosis"])
 def test_task_and_yaml_agent_dependencies_are_validated_after_merging(tmp_path, monkeypatch, configured_module):
     default_module = "diagnosis" if configured_module == "tracing" else "tracing"

@@ -48,6 +48,7 @@ from jiuwensymbiosis.runtime import with_cleanup_errors
 from jiuwensymbiosis.utils.logging import get_logger
 from jiuwensymbiosis_gui.workbench import imaging, operations
 from jiuwensymbiosis_gui.workbench.board_print import BoardParams
+from jiuwensymbiosis_gui.workbench.config_model import hardware_settings
 from jiuwensymbiosis_gui.workbench.maintenance import (
     BoundedEventQueue,
     MaintenanceOwner,
@@ -454,8 +455,7 @@ class CalibrationEngine:
         overrides = self._setup.calibration_profile.get("env_overrides") or {}
         if not overrides:
             return data
-        low_level = data.setdefault("env", {}).setdefault("cfg", {}).setdefault("low_level", {})
-        low_level.update(copy.deepcopy(overrides))
+        hardware_settings(data).update(copy.deepcopy(overrides))
         return data
 
     def _profile_yaml(self) -> Path:

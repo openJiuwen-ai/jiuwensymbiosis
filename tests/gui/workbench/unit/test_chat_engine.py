@@ -383,7 +383,10 @@ def test_a_prepared_conversation_takes_no_lease_and_its_worker_only_admits_that_
     assert admission.prepared == 1 and admission.acquired == 1
 
 
-def test_disabled_vision_is_stripped_and_perception_sidecars_are_requested(tmp_path):
+def test_disabled_vision_is_stripped_and_perception_sidecars_are_requested(tmp_path, monkeypatch):
+    from jiuwensymbiosis.runtime import prepare_binding
+
+    monkeypatch.setenv("CAMERA_SERIAL", "from-env")
     config = {**_CONFIG, "env": {"cfg": {"low_level": {"camera_serial": "123"}}}}
     engine, _session, _agent, admission = _engine(tmp_path, config=config)
     engine._disable_vision = True
@@ -394,7 +397,11 @@ def test_disabled_vision_is_stripped_and_perception_sidecars_are_requested(tmp_p
 
     assert admission.include_sidecars is True
     assert admission.config_snapshot["detector"] == {"mode": "disabled"}
-    assert "camera_serial" not in admission.config_snapshot["env"]["cfg"]["low_level"]
+    source = tmp_path / "chat.yaml"
+    source.write_text("adapter: piper\n")
+    binding = prepare_binding(source, config_snapshot=admission.config_snapshot, workspace=tmp_path)
+    assert not any(key.startswith("camera:") for key in binding.resources)
+    assert binding.build_session().env.cfg.camera_serial is None
 
 
 class _StopAwareConnectSession(_Session):

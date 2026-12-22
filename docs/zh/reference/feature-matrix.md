@@ -46,7 +46,7 @@
 
 视觉条件有一处实现差异：
 
-- Piper Env 的类级能力包含视觉，`camera_serial` 未配置时不会创建相机；运行视觉任务仍必须提供相机、标定和检测服务。
+- Piper Env 类级能力包含视觉。省略 `camera_serial` 或填写字符串时，`CAMERA_SERIAL` 环境变量优先。显式 `null` 禁用相机。视觉任务仍需相机、标定和检测服务。
 - SO-101 根据 `camera_serial` 生成实例能力；未配置相机时不会声明视觉能力，已连接 Driver 若报告相机不可用还会进一步收窄能力。配置了相机但启动失败时，连接按 fail-closed 处理。
 - Cruzr 声明腰部 + 头部双路相机与深度；与其他正式适配器共用 `detector.mode` 和 HTTP 客户端。
 
