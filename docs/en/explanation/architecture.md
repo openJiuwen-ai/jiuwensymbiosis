@@ -41,11 +41,19 @@ See [section 5](#capability-gating) for action-tool capability gating and [secti
 
 The following diagram places the modules in the context of a task: the caller opens a session, prepares planning inputs, dispatches actions, uses results to determine subsequent steps, and finally exits the session. It follows the ordinary-action path of the default `fastagent` mode. Differences for `stepagent` appear at planning and feedback stages; see the [“Task execution sequence: two orchestration modes” diagram](#execution-modes) in section 7 for details.
 
+| Entry point | Execution and resource ownership |
+|---|---|
+| Direct CLI task | `examples/run_task.py` uses `prepare_binding` and `admitted_session` for hardware admission, then calls `run_robot_task` directly. Piper's `--mock` uses an in-memory session. |
+| Workbench Run | `RunEngine → Runtime.submit_task → Worker → run_robot_task`. The application owns the job. Each page reads events using its own cursor. |
+| Workbench Chat | `AppHost` owns `ChatEngine`. One maintenance lease, hardware connection and agent span the conversation. Each utterance calls `agent.stream`. |
+
+The first two paths dispatch by mode after connection. The task closes its agent, then the host disconnects the hardware session. Resources remain reserved until pending work ends and cleanup is confirmed. See [GUI integration](../how-to/add-gui.md).
+
 ![Complete task lifecycle: open a session, prepare a plan, execute actions, update memory, handle feedback, and exit the session](../../images/architecture-task-lifecycle.en.svg)
 
 “Orchestration” groups the task entry point, planner, and executor. “Tools & Rails” groups tool dispatch and its surrounding events; it does not imply a separate serial layer of Rails. “Env / Driver” groups hardware access. Session owns the resource lifecycle; orchestration and execution logic determine action order.
 
-**Execution feedback affects subsequent behavior in two ways**: action tools record successful results in `ExecutionMemory` according to the contract, and `fastagent` reads current state and checks for conflicts before later steps; `stepagent` uses tool results in subsequent model calls. State checks do not re-perceive the entire environment at every step. Replanning and exception recovery also have distinct triggers.
+Action tools invalidate affected state and locations before dispatch and record successful effects in `ExecutionMemory`. `fastagent` checks for conflicts before later steps. In `stepagent`, the model uses tool results to decide what to do next. Replanning and failure recovery have different triggers.
 
 | Main-diagram stage | Key relationship | Further detail |
 |---|---|---|
@@ -69,9 +77,12 @@ capabilities = frozenset(
         "grasp.parallel",
         "vision.camera",
         "vision.detection",
+        "manipulation.access",
     }
 )
 ```
+
+A mock instance with a scene that supplies `objects` also exposes `simulation.truth`.
 
 `BaseRobotEnv` exposes motion, end-effector control, and image acquisition interfaces. Some have default implementations that delegate to the driver; adapters implement interfaces such as `home()`. Drivers implement the protocols in `env/protocol.py` that match their hardware capabilities, such as `CartesianDriver`, `JointDriver`, `BaseDriver`, and `CameraDriver`. A mobile base does not need to implement an arm's Cartesian motion interface.
 
@@ -160,7 +171,7 @@ Contracts state preconditions and effects, from which the planner organizes acti
 
 ### Execution memory: record results and invalidate locations
 
-`BaseRobotApi.memory` holds `ExecutionMemory`. Calls dispatched through action tools are recorded by `record_action`. Successful results update state according to the contract, produced locations receive per-target timestamps, and locations declared invalid are cleared. When an action invalidates locations without producing a new one, `invalidate_sensing_cache()` also clears the API's sensing cache.
+`BaseRobotApi.memory` holds `ExecutionMemory`. Before tool dispatch, `action_scope` invalidates state and locations as specified by the action. Failure, exceptions and cancellation leave those facts invalidated. `record_action` records successful effects and per-target timestamps. A held payload requires confirmation. When an action invalidates locations without producing a new one, `invalidate_sensing_cache()` also clears the API sensing cache.
 
 A recording failure is logged without turning a successful hardware action into a failure. Code that directly calls API/Env must not assume it passes through this recording path. Location validity depends on action declarations and cannot automatically detect objects moving independently; tasks that need fresh perception must still schedule sensing actions.
 
@@ -230,6 +241,8 @@ The caller first connects with `with session:`, then calls `run_robot_task(sessi
 
 Both paths obtain Rails through the same Agent assembly. `fastagent` explicitly initializes the relevant lifecycle hooks; compound tracking steps use the servo path described later in this section.
 
+Fastagent builds the planner-visible action index, calls `parse_task` to extract targets and attempts scene perception as needed before passing a `WorldState.snapshot` to the planner. If parsing or sensing is unavailable, planning can proceed without scene data. Once the sequence passes validation, the runner initializes its agent, starts a Core task session and fires `BEFORE_INVOKE`. Ordinary actions use `AbilityManager.execute` and tool callbacks. The invocation, Core task session and agent finish in that order.
+
 <a id="two-tier-planning"></a>
 
 ### Two-tier planning: try skills, then compose actions
@@ -250,15 +263,21 @@ Task parsing, planning retries, and runtime replanning may add model calls, so o
 
 ### State checks and replanning
 
-Before each step, the executor checks whether observable state contradicts action requirements and whether implicitly consumed location caches are invalid. It reads lightweight `current_tokens` and execution memory, rather than re-perceiving the entire scene at every step.
+The ordinary action executor calls `loop.detect`. Use a single-target perception action that can report no detection. Authorized `track_detect` and `track_grasp` operations can run at the top level or inside the loop body.
 
-A new `WorldState.snapshot` is created when replanning is triggered, subject to `max_replans`. The model query includes the interruption note. Recall scores only the original task, so appending that note does not by itself change the shortlist. Unreported states are unknown and do not establish a conflict. In the current implementation, a replanning error or empty sequence leaves the original plan in place. This is a plan-correction mechanism, not a replacement for action safety checks.
+Loop detection and body validation inherit the incoming state, location freshness and spatial qualifiers. A loop can run zero times. Only facts guaranteed across possible paths survive the loop. The skill canary applies the same rule to `provides`. A repeatable body must also satisfy the next iteration's requirements. A detection that finds no target skips the body but can still invalidate state and locations. Reaching the iteration cap ends the loop without another detection.
+
+Before a top-level action, each detection and each loop-body action, the runner uses `current_tokens` and execution memory to check for contradictions and stale implicit locations. Unreported facts stay unknown. On replanning, the runner refreshes world state and attempts to observe the scene again. Planning and final validation use the same barrier evidence. The model sees an interruption note while recall scores the original query.
+
+`max_replans` limits attempts across the entire run. Failed and empty replies consume budget. On failure or exhaustion the original plan continues. A successful replacement abandons the current loop and the entire remaining plan, clearing old bindings, pre-scan results and tracking retry targets. The runner uses `payload.held` or `payload.clear` from that same planning snapshot to update its wrist-camera occlusion estimate. If the payload state is unknown, the previous estimate stands. Action checks still apply.
 
 <a id="realtime-servo"></a>
 
 ### Real-time tracking servo: perceive while acting
 
 `fastagent` supports compound `TRACK_DETECT` / `TRACK_GRASP` steps, running detection and control separately. This is a dedicated execution branch in [stage C of the complete task lifecycle](#task-lifecycle): detection produces targets, and the controller issues servo commands after pose checks. The diagram shows data transfers without expanding each thread's internal loop.
+
+**Motion can precede the first listed step.** If the initial sequence contains a top-level `track_detect` with a named target anywhere, the runner first attempts `api.home()` once and calls `api.get_grasp_info_simple` for each distinct name. The cached positions help when the wrist camera is occluded or live tracking initially misses. The pre-scan calls the API directly and updates execution memory without creating individual tool trace entries. Using only `track_grasp` does not trigger it.
 
 ![Tracking servo: background detection updates targets; the control loop reads targets and issues checked commands](../../images/architecture-realtime.en.svg)
 
@@ -277,7 +296,7 @@ Configuration and applicable capabilities determine which Rails are enabled. Eac
 | Rail | Main trigger | Role |
 |---|---|---|
 | `SafetyRail` | `before_tool_call`, plus `after_tool_call` / `on_tool_exception` to drop an unused resolved target | Check parameters and declared safety limits for watched actions |
-| `RecoveryRail` | `on_tool_exception`, `after_tool_call` | Attempt recovery for watched motion or grasp exceptions/failures |
+| `RecoveryRail` | `on_tool_exception`, `after_tool_call` | Attempt recovery for watched motion, grasp or manipulation exceptions/failures |
 | `StepReachRail` | `before_invoke` / `before_tool_call` | Attached only by the workbench Chat page: caps the tip displacement of one `goto_xyzr` / `goto_pose` / `move_direction` call (`gui.chat_max_step_mm`, 350 mm by default) and does not judge when the current pose is unreadable; joint-space motion has no distance cap. After one refusal it refuses every later action that moves the robot or what it holds in the same invocation (one sentence in a chat), and resets on `before_invoke` |
 | `VisualFeedbackRail` | `after_tool_call`, `before_model_call` | Stage post-action images and inject them before a later model call |
 | `DiagnosisRail` | Exception or tool-result events, `before_model_call` | Collect failure evidence and inject a diagnosis before a later model call |
@@ -294,7 +313,7 @@ Fastagent records motion across all phases of a tracking attempt. A refusal befo
 
 `VisualFeedbackRail` requires camera capability and injects images before the next model call. `fastagent` rejects this module because it has no per-step model call. `DiagnosisRail` requires Trace to be enabled; see [Trace Feedback Loop](../how-to/use-trace-feedback.md).
 
-`parallel_tool_calls` is disabled by default. The builder rejects it when Env declares any `motion.*` or `grasp.*` capability, including base, lift, waist, servo, goal, dual-arm, and tool-pose motion, and suction, parallel, and paddle grippers. `planning.reachability`, vision, speech, `simulation.truth`, and sorting commands stay eligible. Combining parallel calls with Trace is also rejected. Software boundary checks do not replace device emergency stops or hardware protection.
+`parallel_tool_calls` is disabled by default. The builder rejects it when Env declares any `motion.*`, `grasp.*` or `manipulation.*` capability, including base, lift, waist, servo, goal, dual-arm, and tool-pose motion, and suction, parallel, and paddle grippers. `planning.reachability`, vision, speech, `simulation.truth`, and sorting commands stay eligible. Combining parallel calls with Trace is also rejected. Software boundary checks do not replace device emergency stops or hardware protection.
 
 <a id="execution-trace"></a>
 
@@ -358,7 +377,7 @@ flowchart LR
 `perception/config.py` normalizes `detector.mode` for every adapter: `remote` connects to an externally managed HTTP service, `local` explicitly starts a managed local subprocess (sidecar), and `disabled` is the default.
 A manually started localhost service also uses `remote`; a `127.0.0.1` URL does not transfer its process ownership to the Session.
 A local port conflict fails explicitly; select `remote` even for an existing localhost service. Startup uses application health rather than treating an open TCP port as model readiness.
-Legacy `api_servers` and Python `DetectorServerConfig` are supported for one migration version; explicit `spawn: false` maps to the remote legacy protocol.
+Legacy `api_servers` and Python `DetectorServerConfig` are supported for one migration version. Explicit `spawn: false` maps to `remote`. Migrated requests also use `/v1/segment`.
 
 A successful empty observation differs from service failure. Network, protocol, and deadline failures retain `inference_*` codes and cannot mean a cleared scene or tolerated occlusion.
 Expired results do not update location caches. Tracking errors abort control, and an active base approach stops its drive. Frame-age limits do not replace action-driven location invalidation.

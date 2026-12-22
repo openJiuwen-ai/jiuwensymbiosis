@@ -71,15 +71,14 @@ def test_parse_track_grasp_requires_explicit_special_op_and_validates_approach()
         parse_sequence(raw, allowed_ops=frozenset(), special_ops=frozenset())
     steps = parse_sequence(raw, allowed_ops=frozenset(), special_ops={"track_grasp"})
     assert steps[0].op == "track_grasp"
+
+
+@pytest.mark.parametrize("approach", [10, 101, 10**400, float("nan"), float("inf")])
+def test_track_grasp_rejects_out_of_range_approach_as_a_sequence_error(approach):
+    params = {"object_name": "banana", "approach_mm": approach}
     with pytest.raises(SequenceError, match=r"\[30, 100\]"):
         parse_sequence(
-            [{"op": "track_grasp", "params": {"object_name": "banana", "approach_mm": 10}, "bind": "banana"}],
-            allowed_ops=frozenset(),
-            special_ops={"track_grasp"},
-        )
-    with pytest.raises(SequenceError, match=r"\[30, 100\]"):
-        parse_sequence(
-            [{"op": "track_grasp", "params": {"object_name": "banana", "approach_mm": 101}, "bind": "banana"}],
+            [{"op": "track_grasp", "params": params, "bind": "banana"}],
             allowed_ops=frozenset(),
             special_ops={"track_grasp"},
         )

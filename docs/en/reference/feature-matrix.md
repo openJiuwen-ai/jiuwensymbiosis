@@ -131,9 +131,9 @@ tests-only `MockSceneTruthApi` noted above; Piper, SO-101, and Cruzr do not prov
 
 | Feature | Status | Default | Activation or constraint |
 |---|---|---|---|
-| fastagent compile-once | ✅ | `execution.mode="fastagent"` | One model plan (tiered skill + action composition) then execute sequentially, no per-step LLM; `--stepagent` forces per-step |
-| Runtime re-planning | ✅ | Before each step | Re-plan when the world contradicts the next step's pre-conditions, capped by `execution.fastagent.max_replans` |
-| Individual tool mode | ✅ | Optional | Set `execution.stepagent.mode="tool"` in stepagent; each `@implements` method becomes one tool |
+| fastagent compile-once | ✅ | `execution.mode="fastagent"` | Compile a sequence and execute ordinary steps without per-step LLM calls. Parsing, corrections and replanning can call the model. |
+| Runtime re-planning | ✅ | Before each step | On conflict or stale locations, attempt replanning. Loop detection and bodies share `execution.fastagent.max_replans` with top-level actions. |
+| Individual tool mode | ✅ | Optional | Set `execution.stepagent.mode="tool"` in stepagent; each capability-gated, planner-visible action becomes a tool |
 | Code mode | ✅ | Optional | Set `execution.stepagent.mode="code"` in stepagent; provides `InProcessCodeTool` |
 | Hybrid mode | ✅ | `execution.stepagent.mode="hybrid"` | Stepagent provides individual and code tools together |
 | Fastagent skill planning | ◐ | `modules.skills.enabled=True` | The planner reads the skill library directly without `SkillUseRail`. After the capability gate, a library larger than `execution.fastagent.recall.k` (default 8) is cut to a length-independent lexical shortlist before Tier 1. A smaller library is passed through whole. `recall.enabled: false` disables the cut. Disabling skills selects action composition |
@@ -150,7 +150,7 @@ Built-in skills include `visual_pick`, `visual_place`, and `transport`. See the 
 | Capability | Status | Default | Automatic condition or dependency |
 |---|---|---|---|
 | SafetyRail | ✅ | On | Env has any motion capability (cartesian/joint/base/lift/waist); checks derived from declared capability |
-| RecoveryRail | ✅ | On | Motion, suction, or gripper; attempts Home and release after failure |
+| RecoveryRail | ✅ | On | Any of `motion.cartesian`, `motion.joint`, `motion.base`, `motion.dual_arm`, `grasp.suction`, `grasp.parallel`, `manipulation.access`. Eligible failures trigger recovery based on action tags and payload evidence. |
 | StepReachRail | ◐ | Workbench chat only | Attached by the Chat page; rejects a `goto_xyzr`/`goto_pose`/`move_direction` call that moves the tip further than the cap (`gui.chat_max_step_mm`, 350 mm by default; each call judged on its own; after a refusal every later moving call in the same turn is refused too, until the operator's next sentence) (not judged when the current pose is unreadable); joint-space motion such as `move_joint` has no distance cap here (only the refusal latch covers it); SafetyRail checks it against joint soft limits only when the body declares `joint_limits` |
 | VisualFeedbackRail | ◐ | On in stepagent; unsupported in fastagent | Requires `modules.visual_feedback.enabled=True` and `vision.camera`; stages a post-action frame |
 | SkillUseRail | ◐ | Off | Single-robot stepagent with `modules.skills.enabled=True`; never attached by fastagent |

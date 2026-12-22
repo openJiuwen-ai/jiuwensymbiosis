@@ -35,16 +35,16 @@ numeric expression (e.g. ``"红杯子"``) is left as the literal string.
 from __future__ import annotations
 
 import ast
-import math
 import operator
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from jiuwensymbiosis.api.decorators import ToolMeta
 from jiuwensymbiosis.api.state import (
     CONTAINMENT_RELATIONS,
     PAYLOAD_TOKENS,
+    apply_dispatch_invalidations,
     apply_effects,
     missing_requirements,
 )
@@ -149,8 +149,9 @@ def _step_focus(params: Mapping[str, Any]) -> tuple[str | None, str | None]:
     if not isinstance(obj, str) or not obj.strip():
         return None, None
     ref, rel = params.get("reference"), params.get("relation")
-    enclosed_by = ref if (isinstance(ref, str) and ref.strip() and rel in CONTAINMENT_RELATIONS) else None
-    return obj, enclosed_by
+    if isinstance(ref, str) and ref.strip() and isinstance(rel, str) and rel in CONTAINMENT_RELATIONS:
+        return obj, ref
+    return obj, None
 
 
 def _focus_scan(raw: list[Any]) -> list[tuple[str | None, str | None]]:
@@ -218,7 +219,10 @@ def _clearing_steps(
     for i, item in enumerate(raw):
         if not isinstance(item, dict) or "loop" in item:
             continue
-        meta = metas.get(item.get("op") or "")
+        op = item.get("op")
+        if not isinstance(op, str):
+            continue  # The step validator reports malformed names after this pre-scan.
+        meta = metas.get(op)
         subject = focus[i][0]
         if subject and _clears_access(meta):
             out.setdefault(_referent_key(subject), i)
@@ -478,7 +482,7 @@ def _validate_track_grasp(params: Mapping[str, Any], bind: str | None, *, index:
     approach = params.get("approach_mm")
     if isinstance(approach, bool) or not isinstance(approach, (int, float)):
         raise SequenceError(f"step {index}: track_grasp requires numeric approach_mm")
-    if not math.isfinite(float(approach)) or not 30.0 <= float(approach) <= 100.0:
+    if not 30 <= approach <= 100:
         raise SequenceError(f"step {index}: track_grasp approach_mm must be finite and in [30, 100]")
 
 
@@ -488,26 +492,65 @@ _SPECIAL_OP_VALIDATORS = {
 }
 
 
+@dataclass
+class _PlanState:
+    """Facts carried from one validated step to the next. None means self-state is unknown."""
+
+    tokens: frozenset[str] | None
+    producer: dict[str, str] = field(default_factory=dict)
+    fresh: set[str] = field(default_factory=set)
+    cleared: set[str] = field(default_factory=set)
+    shut_again: set[str] = field(default_factory=set)
+
+    def common_with(self, other: _PlanState) -> _PlanState:
+        """Keep only guarantees shared by both paths, including the zero-iteration path."""
+        producer = {k: op for k, op in self.producer.items() if other.producer.get(k) == op}
+        return _PlanState(
+            tokens=self.tokens & other.tokens if self.tokens is not None and other.tokens is not None else None,
+            producer=producer,
+            fresh=self.fresh & other.fresh & (producer.keys() | {_CACHE_SLOT}),
+            cleared=self.cleared & other.cleared,
+            shut_again=self.shut_again | other.shut_again,
+        )
+
+
+def _step_params(item: Mapping[str, Any], label: str) -> dict[str, Any]:
+    params = item.get("params")
+    if params is None:
+        return {}
+    if not isinstance(params, dict):
+        raise SequenceError(f"{label} must be an object")
+    return params
+
+
+def loop_exit_tokens(common: frozenset[str], detector: ToolMeta | None, params: Mapping[str, Any]) -> frozenset[str]:
+    """Keep guarantees that also survive a last scan with no target and no body."""
+    if detector is None:
+        return common
+    return common & apply_dispatch_invalidations(
+        common,
+        provides=detector.provides,
+        invalidates=detector.invalidates,
+        effector=params.get("effector"),
+    )
+
+
 def _parse_loop(
     loop: Any,
     step_i: int,
     *,
     allowed_ops: Mapping[str, Any] | frozenset | set,
-    special_ops: frozenset[str] | set[str] = frozenset(),
-    bound: set[str] | None = None,
-    fresh: set[str] | None = None,
-    producer: Mapping[str, str] | None = None,
-    grounding: Mapping[str, Mapping[str, str]] | None = None,
-    blocked_access: Mapping[str, str] | None = None,
-    cleared: set[str] | None = None,
-    not_yet_clear: set[str] | None = None,
-) -> LoopStep:
+    special_ops: frozenset[str],
+    metas: Mapping[str, ToolMeta],
+    grounding: Mapping[str, Mapping[str, str]],
+    blocked: Mapping[str, str],
+    entry: _PlanState,
+    not_yet_clear: set[str],
+) -> tuple[LoopStep, _PlanState]:
     """Validate a ``{"detect":{op,params}, "bind", "body":[...], "max_iters"?}`` loop.
 
-    ``detect_op`` may be a normal action (``allowed_ops``) or an authorized
-    special op (``special_ops``); the body is parsed recursively with the loop
-    ``bind`` seeded as bound **and fresh** — it is re-sensed at the top of every
-    iteration, so a body step reading it is always reading a current position.
+    The detector runs through the ordinary executor. Runner-owned tracking
+    operations are available as actions in the body when authorized.
 
     Access state crosses the boundary in both directions: what the enclosing plan has
     already cleared, and what it only clears later. Without that, wrapping a reach in a
@@ -521,45 +564,54 @@ def _parse_loop(
         kind = type(detect).__name__
         raise SequenceError(f"step {step_i}: loop.detect must be an object, got {kind}")
     detect_op = detect.get("op")
-    if not isinstance(detect_op, str) or (detect_op not in special_ops and detect_op not in allowed_ops):
+    if isinstance(detect_op, str) and detect_op in KNOWN_SPECIAL_OPS:
+        raise SequenceError(f"step {step_i}: loop.detect requires an ordinary action, got {detect_op!r}")
+    if not isinstance(detect_op, str) or detect_op not in allowed_ops:
         raise SequenceError(f"step {step_i}: loop.detect.op invalid/unknown: {detect_op!r}")
-    detect_params = detect.get("params") or {}
-    if not isinstance(detect_params, dict):
-        raise SequenceError(f"step {step_i}: loop.detect.params must be an object")
-    detect_meta = _op_metas(allowed_ops).get(detect_op)
-    _check_param_names(step_i, f"loop.detect.{detect_op}", detect_params, detect_meta)
-    _check_qualifier(step_i, f"loop.detect.{detect_op}", detect_params, detect_meta, grounding or {})
+    detect_params = _step_params(detect, f"step {step_i}: loop.detect.params")
     bind = loop.get("bind", "target")
     if not isinstance(bind, str) or not bind.isidentifier():
         raise SequenceError(f"step {step_i}: loop.bind must be a valid identifier, got {bind!r}")
     body_raw = loop.get("body")
     if not isinstance(body_raw, list) or not body_raw:
         raise SequenceError(f"step {step_i}: loop.body must be a non-empty list")
-    # Body may reference the loop's <bind>.field (bound fresh each iteration), plus
-    # anything already bound before the loop.
-    body = parse_sequence(
-        body_raw,
-        allowed_ops=allowed_ops,
-        special_ops=special_ops,
-        blocked_access=blocked_access,
-        _precleared=set(cleared or ()),
-        _not_yet_clear=set(not_yet_clear or ()),
-        _prebound=set(bound or ()) | {bind},
-        _prefresh=set(fresh or ()) | {bind},
-        _preproducer={**dict(producer or {}), bind: detect_op},
-    )
-    if any(isinstance(s, LoopStep) for s in body):
+    if any(isinstance(item, dict) and "loop" in item for item in body_raw):
         raise SequenceError(f"step {step_i}: nested loops are not supported")
     max_iters = loop.get("max_iters")
-    if max_iters is not None and not (isinstance(max_iters, int) and max_iters > 0):
+    if max_iters is not None and (type(max_iters) is not int or max_iters <= 0):
         raise SequenceError(f"step {step_i}: loop.max_iters must be a positive int or null")
-    return LoopStep(
-        detect_op=detect_op,
-        detect_params=dict(detect_params),
-        bind=bind,
-        body=body,
-        max_iters=max_iters,  # type: ignore[arg-type]
-    )
+
+    # A successful detection is the first action of every pass. This also carries
+    # its focus into a parameterless grasp and refreshes the loop's own binding.
+    one_pass = [{"op": detect_op, "params": detect_params, "bind": bind}, *body_raw]
+    iterations = 0
+    while True:
+        steps, after = _parse_steps(
+            one_pass,
+            allowed_ops=allowed_ops,
+            special_ops=special_ops,
+            metas=metas,
+            grounding=grounding,
+            blocked=blocked,
+            entry=entry,
+            pending_clear=not_yet_clear,
+        )
+        # Each pass can only remove guarantees or add closed barriers at the
+        # next loop head. Once unchanged we have checked every possible pass.
+        iterations += 1
+        common = entry.common_with(after)
+        if common == entry or iterations == max_iters:
+            break
+        entry = common
+    # Hitting the cap exits after the body. An earlier miss (even on the
+    # first scan) dispatches the detector without earning its success effects.
+    detector = metas.get(detect_op)
+    if detector is not None and detector.invalidates_locations:
+        common.fresh.clear()
+    if common.tokens is not None:
+        common.tokens = loop_exit_tokens(common.tokens, detector, detect_params)
+    body = cast(list[ActionStep], steps[1:])  # nested loops rejected above
+    return LoopStep(detect_op, dict(detect_params), bind, body, max_iters), common
 
 
 def parse_sequence(
@@ -570,11 +622,6 @@ def parse_sequence(
     initial_state: Iterable[str] | None = None,
     grounding: Mapping[str, Mapping[str, str]] | None = None,
     blocked_access: Mapping[str, str] | None = None,
-    _prebound: set[str] | None = None,
-    _prefresh: set[str] | None = None,
-    _preproducer: dict[str, str] | None = None,
-    _precleared: set[str] | None = None,
-    _not_yet_clear: set[str] | None = None,
 ) -> list[ActionStep | LoopStep]:
     """Validate a raw action sequence (the LLM output) into ``list[ActionStep]``.
 
@@ -631,39 +678,58 @@ def parse_sequence(
     unknown_special = active_special_ops - KNOWN_SPECIAL_OPS
     if unknown_special:
         raise SequenceError(f"unknown special ops: {sorted(unknown_special)}")
-    metas = _op_metas(allowed_ops)
+    steps, _ = _parse_steps(
+        raw,
+        allowed_ops=allowed_ops,
+        special_ops=active_special_ops,
+        metas=_op_metas(allowed_ops),
+        grounding=grounding or {},
+        blocked=blocked_access or {},
+        entry=_PlanState(None if initial_state is None else frozenset(initial_state)),
+        pending_clear=set(),
+    )
+    return steps
+
+
+def _parse_steps(
+    raw: list[Any],
+    *,
+    allowed_ops: Mapping[str, Any] | frozenset | set,
+    special_ops: frozenset[str],
+    metas: Mapping[str, ToolMeta],
+    grounding: Mapping[str, Mapping[str, str]],
+    blocked: Mapping[str, str],
+    entry: _PlanState,
+    pending_clear: set[str],
+) -> tuple[list[ActionStep | LoopStep], _PlanState]:
+    """Validate one straight-line block, returning the facts at its exit."""
     steps: list[ActionStep | LoopStep] = []
-    bound: set[str] = set(_prebound or ())  # binding names available (seeded for loop bodies)
-    fresh: set[str] = set(_prefresh if _prefresh is not None else bound)  # bindings still valid
-    producer: dict[str, str] = dict(_preproducer or {})  # bind -> op that produced it
-    track_state = initial_state is not None
-    state: frozenset[str] = frozenset(initial_state or ())
+    producer = entry.producer.copy()
+    bound = set(producer)
+    fresh = entry.fresh.copy()
+    state = entry.tokens
     focus = _focus_scan(raw)
     clears_at = _clearing_steps(raw, focus, metas)
-    blocked = dict(blocked_access or {})
-    cleared: set[str] = set(_precleared or ())
-    shut_again: set[str] = set()
-    # Barriers the ENCLOSING plan does not clear until after this point. A loop body is
-    # validated on its own, so without this a plan could put the reach inside a loop and
-    # the barrier's opening outside it, and neither half would see the contradiction.
-    pending_clear: set[str] = set(_not_yet_clear or ())
+    cleared = entry.cleared.copy()
+    shut_again = entry.shut_again.copy()
     for i, item in enumerate(raw):
         if not isinstance(item, dict):
             raise SequenceError(f"step {i}: must be an object, got {type(item).__name__}")
         if "loop" in item:
-            loop = _parse_loop(
+            loop, exit_state = _parse_loop(
                 item["loop"],
                 i,
                 allowed_ops=allowed_ops,
-                special_ops=active_special_ops,
-                bound=bound,
-                fresh=fresh,
-                producer=producer,
+                special_ops=special_ops,
+                metas=metas,
                 grounding=grounding,
-                blocked_access=blocked,
-                cleared=cleared,
-                not_yet_clear=shut_again | {k for k, at in clears_at.items() if at > i},
+                blocked=blocked,
+                entry=_PlanState(state, producer, fresh, cleared, shut_again),
+                not_yet_clear={k for k, at in clears_at.items() if at > i},
             )
+            state, producer, fresh = exit_state.tokens, exit_state.producer, exit_state.fresh
+            bound = set(producer)
+            cleared, shut_again = exit_state.cleared, exit_state.shut_again
             steps.append(loop)
             continue
         op = item.get("op")
@@ -672,30 +738,34 @@ def parse_sequence(
         if op in KNOWN_SPECIAL_OPS:
             # Known special ops need explicit special_ops authorization — they
             # must not sneak in via allowed_ops (would skip their schema check).
-            if op not in active_special_ops:
+            if op not in special_ops:
                 raise SequenceError(
                     f"step {i}: special op {op!r} not authorized in special_ops"
                     f" (known special ops require explicit authorization)"
                 )
         elif op not in allowed_ops:
             raise SequenceError(f"step {i}: unknown op {op!r} (not a known action)")
-        params = item.get("params") or {}
-        if not isinstance(params, dict):
-            raise SequenceError(f"step {i}: 'params' must be an object")
+        params = _step_params(item, f"step {i}: 'params'")
         bind = item.get("bind")
         if bind is not None and (not isinstance(bind, str) or not bind.isidentifier()):
             raise SequenceError(f"step {i}: 'bind' must be a valid identifier, got {bind!r}")
-        validator = _SPECIAL_OP_VALIDATORS.get(op) if op in active_special_ops else None
+        validator = _SPECIAL_OP_VALIDATORS.get(op) if op in special_ops else None
         if validator is not None:
             validator(params, bind, index=i)
 
         meta = metas.get(op)
         _check_param_names(i, op, params, meta)
-        _check_qualifier(i, op, params, meta, grounding or {})
+        relation = params.get("relation")
+        if relation is not None and not isinstance(relation, str):
+            raise SequenceError(f"step {i}: {op} relation must be a string")
+        effector = params.get("effector")
+        if effector is not None and (not isinstance(effector, str) or not effector):
+            raise SequenceError(f"step {i}: {op} effector must be a nonempty name")
+        _check_qualifier(i, op, params, meta, grounding)
         _check_bindings(i, params, bound=bound, fresh=fresh, producer=producer, metas=metas)
         _check_location_need(i, op, params, meta, fresh=fresh, bound=bound, producer=producer, metas=metas)
-        if track_state and meta is not None:
-            unmet = missing_requirements(state, meta.requires, effector=params.get("effector"))
+        if state is not None and meta is not None:
+            unmet = missing_requirements(state, meta.requires, effector=effector)
             if unmet:
                 raise SequenceError(
                     f"step {i}: {op} requires {list(unmet)} but the state here is "
@@ -731,10 +801,8 @@ def parse_sequence(
                 fresh.add(bind)
         elif meta is not None and meta.produces_location:
             fresh.add(_CACHE_SLOT)  # sensed, but left in the api cache rather than a bind
-        if track_state and meta is not None:
-            state = apply_effects(
-                state, provides=meta.provides, invalidates=meta.invalidates, effector=params.get("effector")
-            )
+        if state is not None and meta is not None:
+            state = apply_effects(state, provides=meta.provides, invalidates=meta.invalidates, effector=effector)
         if subject:
             key = _referent_key(subject)
             if _clears_access(meta):
@@ -744,7 +812,7 @@ def parse_sequence(
             elif meta is not None and meta.closes_access:
                 cleared = {c for c in cleared if not _same_referent(key, c)}
                 shut_again.add(key)
-    return steps
+    return steps, _PlanState(state, producer, fresh, cleared, shut_again)
 
 
 def _check_param_names(index: int, op: str, params: Mapping[str, Any], meta: ToolMeta | None) -> None:

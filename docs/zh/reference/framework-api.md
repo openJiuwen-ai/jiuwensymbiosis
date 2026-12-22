@@ -137,7 +137,7 @@ run_fast_task(
 - `build_robot_agent` 返回封装 Core `ReActAgent` 的 `RobotReActAgent`。直接调用时，请在 `finally` 中执行 `await agent.close()`，注销本实例的工具和 Rails。调用方或 Runtime 负责管理 `RobotSession` 的连接。
 - `build_robot_agent_config` 返回本仓的 `SubAgentConfig`，仅描述子 Agent 配置。多机器人任务委派待实现。
 - `run_robot_task` 根据 `config.execution.mode` 选择普通 Agent 或 fast path。
-- `run_fast_task` 要求显式传入配置；无法构建 fast path 时返回带 `ok=False` 的结果字典。
+- `run_fast_task` 需要显式配置。缺少 `model_spec` 或规划阶段捕获到 `RuntimeError` 时返回 `ok=False`。模式错误、Agent 构建或初始化失败可抛出异常。
 - 两个入口仅在本次任务内使用显式传入的 `cancel_token`，退出时恢复宿主原有绑定。省略参数或传 `None` 会沿用 `session.cancel_token`。同一 Session 仍有活动任务或未结束的后台工作时，新任务会抛出 `RuntimeError`，`disconnect()` 会推迟清理。请勿在任务中途改写 Session 令牌。
 
 两个运行函数在任务结束时自动关闭 Agent。`stepagent` 由 Core 按会话 ID 管理任务上下文，`fastagent` 为每次任务创建独立的 Core Session。

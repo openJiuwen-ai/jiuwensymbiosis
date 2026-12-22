@@ -399,6 +399,21 @@ def test_loop_detect_must_be_an_object(detect) -> None:
         parse_sequence(sequence, allowed_ops={"close_gripper"})
 
 
+@pytest.mark.parametrize("op", ["track_detect", "track_grasp"])
+def test_tracking_ops_can_run_in_the_body_but_not_as_the_loop_detector(op: str) -> None:
+    params: dict[str, str | int] = {"object_name": "box"}
+    if op == "track_grasp":
+        params["approach_mm"] = 40
+    tracking = {"op": op, "params": params}
+    locate = {"op": "locate_for_grasp", "params": {"object_name": "box"}}
+    actions = {"locate_for_grasp"}
+    bad = [{"loop": {"detect": tracking, "body": [locate]}}]
+    with pytest.raises(SequenceError, match="loop.detect requires an ordinary action"):
+        parse_sequence(bad, allowed_ops=actions | {op}, special_ops={op})
+    good = [{"loop": {"detect": locate, "body": [{**tracking, "bind": "point"}]}}]
+    parse_sequence(good, allowed_ops=actions, special_ops={op})
+
+
 def test_loop_detect_cli_does_not_traceback(tmp_path, capsys) -> None:
     sequence = [{"loop": {"detect": "x", "body": [{"op": "close_gripper"}]}}]
     skill_dir = _write_skill(tmp_path, "grasp_block", _markdown(sequence=sequence))
@@ -410,17 +425,16 @@ def test_loop_detect_cli_does_not_traceback(tmp_path, capsys) -> None:
     assert "error:" not in captured.err
 
 
+def _grasp_loop(*body: str) -> dict:
+    detect = {"op": "locate_for_grasp", "params": {"object_name": "box"}}
+    return {"loop": {"detect": detect, "body": [{"op": op} for op in body]}}
+
+
 def test_mixed_workflow_capability_is_all_of() -> None:
     """locate_for_grasp plus close_gripper needs both capabilities, not either."""
-    sequence = [
-        {
-            "loop": {
-                "detect": {"op": "locate_for_grasp", "params": {"object_name": "box"}},
-                "body": [{"op": "close_gripper"}],
-            }
-        }
-    ]
-    markdown = _markdown(capabilities=[], sequence=sequence)
+    step = _grasp_loop("close_gripper")
+    step["loop"]["max_iters"] = 1  # No release in the body to allow a second close.
+    markdown = _markdown(capabilities=[], provides=[], sequence=[step])
     only_detection = run_canary(markdown=markdown, capabilities=["vision.detection"])
     detection_gate = _checks(only_detection)["capability_gate"]
     assert not only_detection.ok
@@ -814,24 +828,46 @@ def test_invalidates_locations_mismatch_fails_contract() -> None:
     assert declared.ok
 
 
-def test_loop_contract_must_match_the_body() -> None:
-    sequence = [
-        {
-            "loop": {
-                "detect": {"op": "locate_for_grasp", "params": {"object_name": "box"}},
-                "body": [{"op": "close_gripper"}],
-            }
-        }
-    ]
-    wrong = run_canary(markdown=_markdown(provides=["body.home"], sequence=sequence))
+def test_loop_contract_cannot_promise_a_grasp_when_the_first_scan_misses() -> None:
+    sequence = [_grasp_loop("close_gripper")]
+    sequence[0]["loop"]["max_iters"] = 1
+    wrong = run_canary(markdown=_markdown(sequence=sequence))
     assert not _checks(wrong)["contract_consistency"]["ok"]
     assert "provides" in _checks(wrong)["contract_consistency"]["detail"]
 
     matched = run_canary(
-        markdown=_markdown(sequence=sequence),
+        markdown=_markdown(provides=[], sequence=sequence),
         capabilities=["vision.detection", "grasp.parallel"],
     )
     assert matched.ok
+
+    del sequence[0]["loop"]["max_iters"]
+    repeat = run_canary(
+        markdown=_markdown(provides=[], sequence=sequence),
+        capabilities=["vision.detection", "grasp.parallel"],
+    )
+    assert not repeat.ok
+    assert "payload.clear" in _checks(repeat)["reparse"]["detail"]
+
+
+@pytest.mark.parametrize("release_in_body", [True, False])
+def test_loop_contract_keeps_entry_requirements_and_guaranteed_tail_effects(release_in_body: bool) -> None:
+    if release_in_body:
+        sequence = [_grasp_loop("close_gripper", "open_gripper"), {"op": "home"}]
+    else:
+        step = _grasp_loop("close_gripper")
+        step["loop"]["max_iters"] = 1
+        sequence = [step, {"op": "open_gripper"}, {"op": "home"}]
+    result = run_canary(
+        markdown=_markdown(
+            requires=["payload.clear"],
+            provides=["body.home"],
+            invalidates=["payload.held"],
+            invalidates_locations=True,
+            sequence=sequence,
+        )
+    )
+    assert result.ok
 
 
 def test_object_sequence_fence_is_a_workflow() -> None:

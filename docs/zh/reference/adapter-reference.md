@@ -151,7 +151,7 @@ Env 属性：
 | `lift_limits` | `None` | SafetyRail，`set_lifter` 的软限位 |
 | `waist_step_limit_rad` | `None` | SafetyRail，`turn_waist` 单命令上限 |
 | `cameras` | `(None,)` | 可感知相机列表（最佳优先）；`grab_calibrated_frame(camera)` |
-| `holding_payload` | 无 | 运动/抓取失败时，持物只抑制释放，归位仍执行（优先 `recovery_home`） |
+| `holding_payload` | 无 | 世界状态及恢复逻辑。RecoveryRail 对已确认持物的 `motion` 动作失败保留夹持，仍尝试归位（优先 `recovery_home`） |
 | `urdf_path`/`arm_chains`/`arm_joints` | `None` | 派生 `planning.reachability`；双臂各自驱动的关节 |
 
 上表中由 SafetyRail 消费的包线属性：`None` 才表示不检查；非 `None` 但畸形或非有限会直接拒绝（fail-closed），不会降级为跳过。
@@ -198,7 +198,7 @@ Piper 的 `close_gripper` 属于第 1 类。固件没有速度设置，因此合
 
 `env.holding_payload` 将驱动依据实测反馈得出的持物状态提供给世界状态和恢复逻辑。原有的 `gripper_state` 字段记录最近的开合命令。
 
-末端没有实测通道的本体，在 Api 类上声明 `trust_command_grasp = True`：指令成功即被接受为证据（运行时打 warning 日志，可审计）。这是**显式降级声明**——默认 fail closed 不变；驱动获得反馈通道后删除该声明并改为提供实测证据。`env.holding_payload` 不参与该判定，它仍是 RecoveryRail 专用的粗粒度标志。
+末端没有实测通道的本体，在 Api 类上声明 `trust_command_grasp = True`：指令成功即被接受为证据（运行时打 warning 日志，可审计）。这是**显式降级声明**——默认 fail closed 不变；驱动获得反馈通道后删除该声明并改为提供实测证据。`env.holding_payload` 可能滞后，不能替代本次抓取的反馈。明确的否定证据优先于命令信任，结果中 `holding_payload: null` 表示未知。
 
 ## 6. Config 与 Session Builder
 

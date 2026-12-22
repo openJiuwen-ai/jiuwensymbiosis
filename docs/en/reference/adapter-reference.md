@@ -149,7 +149,7 @@ Env properties:
 | `base_step_limits` | `None` | SafetyRail, `(max|translation|m, max|turn|rad)` per base command |
 | `lift_limits` | `None` | SafetyRail, `set_lifter` soft limits |
 | `waist_step_limit_rad` | `None` | SafetyRail, `turn_waist` per-command cap |
-| `holding_payload` | Not provided | On a motion/grasp failure, a held payload suppresses only the release; homing still runs (preferring `recovery_home`) |
+| `holding_payload` | Not provided | World state and recovery. On failure of a `motion` action with confirmed payload, RecoveryRail retains the grip and attempts home (preferring `recovery_home`). |
 | `cameras` | `(None,)` | Perceivable cameras (best-first); `grab_calibrated_frame(camera)` |
 | `urdf_path`/`arm_chains`/`arm_joints` | `None` | Derive `planning.reachability`; joints each arm actuates |
 
@@ -197,7 +197,7 @@ Piper's `close_gripper` reports the first kind. The firmware has no speed settin
 
 `env.holding_payload` exposes the driver's measured verdict to the world state and recovery. The legacy `gripper_state` field records the last commanded open/closed state.
 
-A body whose end effector has no measured channel declares `trust_command_grasp = True` on its Api class: a successful command is then accepted as evidence (logged as a warning at runtime, so the acceptance is auditable). This is an **explicit downgrade declaration** — the fail-closed default is unchanged; remove it and provide measured evidence once the driver gains a feedback channel. `env.holding_payload` takes no part in this decision; it remains the coarse RecoveryRail-only flag.
+A body whose end effector has no measured channel declares `trust_command_grasp = True` on its Api class: a successful command is then accepted as evidence (logged as a warning at runtime, so the acceptance is auditable). This is an **explicit downgrade declaration** — the fail-closed default is unchanged; remove it and provide measured evidence once the driver gains a feedback channel. `env.holding_payload` can be stale. Use feedback from this grasp. Explicit negative evidence overrides command trust, and `holding_payload: null` in the result means unknown.
 
 ## 6. Config and Session builder
 

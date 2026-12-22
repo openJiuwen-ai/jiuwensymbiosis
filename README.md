@@ -8,7 +8,7 @@ JiuwenSymbiosis is an embodied-agent framework built on openjiuwen for adapting 
 
 - **Body agnostic**: A shared action contract (`ActionSpec`) plus capability gating, with an adapter as a bridge, separate robot geometry and vendor SDKs from Agent workflows.
 - **Task composition**: A task is not a hard-coded call sequence — it is dynamically composed from action contracts (`ActionSpec`) and skills. The planner is what organizes a goal into an action sequence.
-- **Environment- and body-aware dynamic orchestration**: The planner takes the current body state and ambient sensing as input and dynamically composes the matching action contracts and skills. During execution, if the real state conflicts with the next step's pre-conditions, it re-plans automatically rather than blindly running the established flow.
+- **Environment- and body-aware planning**. The planner uses current state, observations and capabilities to select actions and skills. On a conflict or stale location, the runner can attempt to replan within budget. Failed attempts or an exhausted budget leave the current plan in place, subject to execution checks.
 - **Execution memory**: The planner always knows what is currently known (target locations, body state), maintained automatically by action contracts — sensing books it in, a move invalidates it, no hand-written cache; state established by executed actions settles and is inherited by later steps.
 - **Real-time tracking servo**: Perceive and act together — keep tracking a target and stream high-frequency servo commands to the body; used for the critical grasp/place steps and can follow a moving object for real-time grasping.
 - **Active search**: When the target is not in view, the body searches in place, reports a bearing, and converges step by step; when unreachable from here it first plans a reachable pose.
@@ -23,7 +23,7 @@ JiuwenSymbiosis is an embodied-agent framework built on openjiuwen for adapting 
 
 ![JiuwenSymbiosis architecture](docs/images/architecture-layers.en.svg)
 
-The runtime forms a **Perceive → Plan → Execute → Observe → Feedback** loop. Commands flow through Agent, Rails, Tools, API, Env, and Hardware; observations, failures, and trace evidence flow back to the Agent. See the [Architecture explanation](docs/en/explanation/architecture.md) for the full dependency and task sequence diagrams.
+The runtime forms a **Perceive → Plan → Execute → Observe → Feedback** loop. The six layers group responsibilities. Skills and state inform planning. Rails react to tool calls, model calls and exceptions. Ordinary tools dispatch through the API, Env and driver. Tracking uses a separate servo path. See the [architecture guide](docs/en/explanation/architecture.md).
 
 ## Related Documentation
 

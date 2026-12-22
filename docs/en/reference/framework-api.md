@@ -76,7 +76,7 @@ See [Complete Agent Configuration Reference](agent-config.md) for every field, d
 
 `RobotAgentConfig.from_dict(data, overrides=...)` parses the YAML `agent:` mapping with recursive explicit overrides and type validation.
 Only grouped fields are accepted; `to_dict()` emits the same structure. Old fields raise errors.
-`parallel_tool_calls=True` is rejected for motion/grasp hardware and cannot be combined with tracing.
+`parallel_tool_calls=True` is rejected for `motion.*`, `grasp.*` or `manipulation.*` hardware and cannot be combined with tracing.
 
 Fastagent defaults enable skills/safety/recovery and disable visual_feedback/diagnosis/tracing.
 The fast path needs an explicit `model_spec`; the action dispatcher is registered regardless of the skills switch.
@@ -176,8 +176,7 @@ run_fast_task(
 Both task runners close the agent on exit. Core manages each `stepagent` task context by conversation ID. `fastagent` creates and closes a separate Core Session for each task. The caller or Runtime owns the hardware connection through `RobotSession`.
 
 - `run_robot_task` picks the ordinary Agent or the fast path according to `config.execution.mode`.
-- `run_fast_task` requires the configuration to be passed explicitly; when the fast path cannot be built it returns a
-  result dictionary carrying `ok=False`.
+- `run_fast_task` requires explicit configuration. It returns `ok=False` for a missing `model_spec` or a `RuntimeError` caught during planning. Invalid modes, agent construction failures and initialization errors can raise exceptions.
 - Both entry points use an explicit `cancel_token` for one task and restore the host binding on exit. Omitting the argument or passing `None` inherits `session.cancel_token`. While the session has an active task or pending work, starting another task raises `RuntimeError` and `disconnect()` defers cleanup. Leave the session token unchanged during the run.
 
 The caller owns Session connection; use `with session:` to guarantee cleanup.

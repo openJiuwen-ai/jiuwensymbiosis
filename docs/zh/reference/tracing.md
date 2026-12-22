@@ -16,7 +16,7 @@
 | `modules.tracing.max_entries` | `200` | 最多记录步数（超则丢最旧） |
 | `modules.tracing.max_frames` | `50` | 每次 invoke 最多保存帧数 |
 | `modules.tracing.save_frames` | `False` | 是否保存 JPEG 帧到 `frames/{run_token}/` |
-| `modules.tracing.console` | `False` | 是否打印逐轮 dashboard 到 stdout |
+| `modules.tracing.console` | `False` | 通过框架日志输出逐步摘要（默认终端为 stderr），参数和结果详情在 DEBUG |
 | `modules.tracing.dir` | `None` | 覆盖 trace 目录（默认 `<workspace>/traces`） |
 | `modules.tracing.capture_loggers` | `["jiuwensymbiosis"]` | `TraceLogHandler` 挂哪些 logger 前缀 |
 | `modules.diagnosis.enabled` | `False` | 在线诊断开关；失败步后向下一轮 LLM 注入诊断消息（依赖 `modules.tracing.enabled`，关 tracing 时配置报错） |
@@ -32,8 +32,10 @@
 
 ### 数据流总览
 
-```
-agent.invoke()
+stepagent 的 `agent.invoke()` 和工作台对话的 `agent.stream()` 通过 Core 回调驱动轨迹。fastagent 在规划成功后显式触发调用前后的事件，规划阶段失败可能没有工具轨迹。普通动作经工具分派记录，追踪预扫描和伺服控制周期不逐条建立工具记录。
+
+```text
+一次执行
    │
    ├─ before_invoke ──→ 新建 ExecutionTrace（抓 conversation_id/query）
    │      └─ set_sink(trace_rail)  ← 恢复 TraceLogHandler 绑定
@@ -42,16 +44,19 @@ agent.invoke()
    ├─ 每轮工具调用:
    │    ├─ before_tool_call ──→ new_entry(tool_name, params, started_at)
    │    │      └─ 挂到 ctx.extra["trace_current_step"]
-   │    │      └─ [console] 打印 "第 N 轮: tool(params) …"
-   │    ├─ [其它 rail 可能触发 SafetyRail 拒绝 / RecoveryRail 恢复 / VisualFeedback 注入帧]
+   │    │      └─ [console] 记录步骤和工具名
+   │    ├─ [其它 rail 可能触发 SafetyRail 拒绝 / RecoveryRail 恢复 / VisualFeedback 暂存帧]
    │    │      └─ 通过 TraceEventSink 推事件 → 归入当前 entry.rail_events
    │    └─ after_tool_call ──→ 填 duration/output/observation/可选帧
-   │      └─ [console] 打印 "✅/❌ 耗时"
+   │      └─ [console] 记录成败和耗时
    │
    └─ after_invoke ──→ finalize()：写盘 1 次 JSON，sink 置 None（handler 仍挂着，供下次 invoke）
 
-session.disconnect() ──→ close()：finalize + detach_log_handler（彻底清理，无悬挂）
+agent.close() ──→ 关闭 TraceRail，解除日志处理器绑定
+宿主断开 RobotSession ──→ 对仍待保存的轨迹做最后一次写盘尝试
 ```
+
+视觉反馈在下一次 `before_model_call` 注入暂存帧。若同时开启轨迹存帧，两个回调复用同一步的后帧路径，合计占用一张额度。
 
 ### 三层数据结构
 

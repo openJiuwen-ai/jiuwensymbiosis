@@ -22,7 +22,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from jiuwensymbiosis.agent import ModelSpec, RobotAgentConfig
-from jiuwensymbiosis.agent.fast import PlanResult
+from jiuwensymbiosis.agent.fast import PlanResult, SequenceError
 from jiuwensymbiosis.agent.mock_model import build_mock_model
 from jiuwensymbiosis.agent.run import run_fast_task
 from tests.helpers import make_mock_session
@@ -65,6 +65,37 @@ def test_skills_disabled_changes_planning_without_disabling_execution(monkeypatc
         result = run_fast_task(session, "home", cfg)
     assert result["ok"] is True
     assert plan.call_args.kwargs["skills_md"] == []
+
+
+@pytest.mark.parametrize("second_look", ["cleared", "blocked", "failed"])
+def test_replan_and_final_validation_use_the_same_obstruction_evidence(monkeypatch, tmp_path, second_look):
+    session = _make_session()
+    cfg = RobotAgentConfig(model_spec=ModelSpec(), workspace=str(tmp_path), model=build_mock_model())
+    plan = stub_fast_plan(monkeypatch)
+    # Model replies are deliberately identical across the three re-plans. The
+    # final parser must accept the grasp only once the cabinet is no longer blocking.
+    grasp = [{"op": "get_grasp_info_simple", "params": {"object_name": "box"}}, {"op": "close_gripper"}]
+    plan.side_effect = [PlanResult(sequence=[{"op": "home"}], tier="action"), PlanResult(sequence=grasp, tier="action")]
+    intent = {"targets": ["box"], "grounding": {"box": {"reference": "cabinet", "relation": "in"}}}
+    monkeypatch.setattr("jiuwensymbiosis.agent.fast.planner.parse_task", lambda *a, **kw: intent)
+    blocked = {"missing": ["box"], "references": [{"object": "cabinet"}]}
+    clear = {"objects": [{"object": "box"}]}
+    scenes = {"cleared": [blocked, clear], "blocked": [clear, blocked], "failed": [blocked, OSError("offline")]}
+    monkeypatch.setattr("jiuwensymbiosis.agent.run._perceive_scene", mock.Mock(side_effect=scenes[second_look]))
+
+    def execute(*args, replan, **kwargs):
+        world = SimpleNamespace(tokens={"payload.clear"}, as_prompt_block=lambda: "")
+        if second_look == "cleared":
+            assert [s.op for s in replan(world, "drift")] == [s["op"] for s in grasp]
+        else:
+            with pytest.raises(SequenceError, match="cabinet.*in the way"):
+                replan(world, "drift")
+        return {"ok": True}
+
+    monkeypatch.setattr("jiuwensymbiosis.agent.fast.run_sequence", execute)
+    with session:
+        run_fast_task(session, "pick", cfg)
+    assert plan.call_args.kwargs["blocked_access"] == ({} if second_look == "cleared" else {"box": "cabinet"})
 
 
 def test_tracking_uses_effective_env_even_with_an_env_only_servo(monkeypatch, tmp_path):

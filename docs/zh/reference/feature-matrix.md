@@ -121,9 +121,9 @@ Piper、SO-101、Cruzr 不提供该能力。
 
 | 特性 | 状态 | 默认 | 启用或约束 |
 |---|---|---|---|
-| fastagent 编译一次执行 | ✅ | `execution.mode="fastagent"` | 一次模型规划（技能组合 + 动作组合两级）后顺序执行，无逐 step LLM；`--stepagent` 强制逐步 |
-| 运行时重规划 | ✅ | 每步前 | 世界反驳下一步前置条件时重新规划，上限 `execution.fastagent.max_replans` |
-| 独立工具模式 | ✅ | 可选 | stepagent 下设置 `execution.stepagent.mode="tool"`，每个 `@implements` 方法成为一个工具 |
+| fastagent 编译一次执行 | ✅ | `execution.mode="fastagent"` | 先编译序列，普通动作无逐步模型调用。解析、修正及重规划可能调用模型。 |
+| 运行时重规划 | ✅ | 每步前 | 状态冲突或位置过期时尝试重规划，循环检测、循环体和顶层动作共享 `execution.fastagent.max_replans` 次尝试 |
+| 独立工具模式 | ✅ | 可选 | stepagent 下设置 `execution.stepagent.mode="tool"`，每个通过能力过滤且允许规划的动作成为一个工具 |
 | 代码模式 | ✅ | 可选 | stepagent 下设置 `execution.stepagent.mode="code"`，提供 `InProcessCodeTool` |
 | Hybrid 模式 | ✅ | `execution.stepagent.mode="hybrid"` | stepagent 同时提供独立工具和代码工具 |
 | fastagent 技能规划 | ◐ | `modules.skills.enabled=True` | 规划器直接读取技能库，不挂载 `SkillUseRail`。能力门之后，技能数大于 `execution.fastagent.recall.k`（默认 8）时先按长度无关的词面分召回再交给 Tier 1；不超过 `k` 时整库进入。`recall.enabled: false` 关闭截断。关闭技能后直接组合动作 |
@@ -140,7 +140,7 @@ Piper、SO-101、Cruzr 不提供该能力。
 | 能力 | 状态 | 默认 | 自动启用条件或依赖 |
 |---|---|---|---|
 | SafetyRail | ✅ | 开 | Env 具有任一运动能力（cartesian/joint/base/lift/waist）；按声明能力派生检查 |
-| RecoveryRail | ✅ | 开 | Env 具有运动、吸盘或夹爪；失败后尝试 Home 与释放 |
+| RecoveryRail | ✅ | 开 | 满足 `motion.cartesian`、`motion.joint`、`motion.base`、`motion.dual_arm`、`grasp.suction`、`grasp.parallel`、`manipulation.access` 之一，按失败类型、动作标签和持物证据恢复 |
 | StepReachRail | ◐ | 仅工作台对话 | 「对话」页挂载；`goto_xyzr`/`goto_pose`/`move_direction` 单次调用的末端位移超过上限（`gui.chat_max_step_mm`，默认 350 mm；每次调用单独判断；拒绝一次后同一轮里之后的运动调用一律拒绝，直到操作员的下一句话）即拒绝（读不到当前位姿时不判断）；`move_joint` 等关节运动没有距离上限（只受拒绝后的锁定约束）；仅当本体声明了 `joint_limits` 时才受 SafetyRail 关节软限位检查 |
 | VisualFeedbackRail | ◐ | stepagent 开；fastagent 不支持 | `modules.visual_feedback.enabled=True` 且具有 `vision.camera`；动作后帧进入下一轮上下文 |
 | SkillUseRail | ◐ | 关 | 单机器人 stepagent 下 `modules.skills.enabled=True`；fastagent 不挂载 |

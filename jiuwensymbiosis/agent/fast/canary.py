@@ -29,6 +29,7 @@ from jiuwensymbiosis.agent.fast.sequence import (
     ActionStep,
     LoopStep,
     SequenceError,
+    loop_exit_tokens,
     parse_sequence,
 )
 from jiuwensymbiosis.api.actions import ACTIONS
@@ -726,8 +727,8 @@ class _Derived:
 def _derive_contract(raw: Sequence[Any], ops: Mapping[str, Any], special_ops: frozenset[str]) -> _Derived:
     """Simulate the sequence with the same effects ``parse_sequence`` applies.
 
-    When the workflow parses, the steps are the ones ``parse_sequence`` returned
-    (one pass of each loop, effector kept on the step). A sequence that fails
+    When the workflow parses, keep the loop boundaries and effector names
+    that ``parse_sequence`` returned. A sequence that fails
     that parse is still simulated from the raw ops so an illegal parameter can
     fail reparse without hiding a contract mismatch. Known special ops are
     recorded and are not treated as an empty contract. Their capability rule is
@@ -736,12 +737,14 @@ def _derive_contract(raw: Sequence[Any], ops: Mapping[str, Any], special_ops: fr
     not contribute the four contract fields.
 
     Pre-conditions are tokens no earlier step established. Provides are tokens the
-    end state gained. Invalidates are tokens that were true at some point and are
-    not true at the end. ``invalidates_locations`` is true if any step moves the body.
+    end state gained on every path. Invalidates are facts a step can remove
+    without a guaranteed restoration. ``invalidates_locations`` is true if any
+    step moves the body.
     """
     parsed = _parsed_steps(raw, ops, special_ops)
-    pairs = _steps_as_pairs(parsed) if parsed is not None else _iter_ops(raw)
-    return _accumulate(pairs, ops)
+    if parsed is None:
+        return _accumulate((ActionStep(op, params) for op, params in _iter_ops(raw)), ops)
+    return _accumulate(parsed, ops)
 
 
 def _parsed_steps(
@@ -754,21 +757,14 @@ def _parsed_steps(
         return None
 
 
-def _steps_as_pairs(steps: Sequence[Any]) -> Iterable[tuple[str, dict[str, Any]]]:
-    for step in steps:
-        if isinstance(step, LoopStep):
-            yield step.detect_op, dict(step.detect_params)
-            yield from _steps_as_pairs(step.body)
-            continue
-        if isinstance(step, ActionStep):
-            yield step.op, dict(step.params)
-
-
-def _accumulate(pairs: Iterable[tuple[str, dict[str, Any]]], ops: Mapping[str, Any]) -> _Derived:
+def _accumulate(steps: Iterable[ActionStep | LoopStep], ops: Mapping[str, Any]) -> _Derived:
     state: frozenset[str] = frozenset()
+    # Only guaranteed facts satisfy preconditions. A later action can also
+    # invalidate facts established on just one branch, such as an optional grasp.
+    possible = state
     requires: list[str] = []
     seen_requires: set[str] = set()
-    ever: set[str] = set()
+    removed: set[str] = set()
     invalidates_locations = False
     capabilities: list[str] = []
     seen_caps: set[str] = set()
@@ -779,7 +775,8 @@ def _accumulate(pairs: Iterable[tuple[str, dict[str, Any]]], ops: Mapping[str, A
     seen_specials: set[str] = set()
     has_ordinary = False
 
-    for op, params in pairs:
+    def advance(op: str, params: dict[str, Any]) -> tuple[str, ...]:
+        nonlocal state, possible, has_ordinary, invalidates_locations
         meta = _meta_for(op, ops)
         if meta is None:
             if op in KNOWN_SPECIAL_OPS and op not in seen_specials:
@@ -795,7 +792,7 @@ def _accumulate(pairs: Iterable[tuple[str, dict[str, Any]]], ops: Mapping[str, A
                     any_groups.append(rule.any_of)
                 if rule.none_of:
                     excluded.append((op, tuple(sorted(rule.none_of))))
-            continue
+            return ()
         has_ordinary = True
         cap = meta.capability
         if cap and cap not in seen_caps:
@@ -810,16 +807,41 @@ def _accumulate(pairs: Iterable[tuple[str, dict[str, Any]]], ops: Mapping[str, A
             if root not in seen_requires:
                 seen_requires.add(root)
                 requires.append(root)
-            state = frozenset(set(state) | {token})
-            ever.add(root)
-        ever.update(_root_token(token) for token in state)
-        state = apply_effects(state, provides=meta.provides, invalidates=meta.invalidates, effector=effector)
-        ever.update(_root_token(token) for token in state)
+        before = state.union(unmet)
+        state = apply_effects(before, provides=meta.provides, invalidates=meta.invalidates, effector=effector)
+        prior = possible | before
+        possible = state
+        if prior != before:
+            possible = apply_effects(prior, provides=meta.provides, invalidates=meta.invalidates, effector=effector)
+        removed.update(_root_token(token) for token in prior - possible)
+        return unmet
+
+    for step in steps:
+        if isinstance(step, ActionStep):
+            advance(step.op, step.params)
+            continue
+        # A first pass determines capabilities and external requirements.
+        # Those requirements also hold on entry when the first scan misses.
+        # Reparse checks whether another pass is legal.
+        entry, possible_entry = state, possible
+        entry = entry.union(advance(step.detect_op, step.detect_params))
+        for action in step.body:
+            entry = entry.union(advance(action.op, action.params))
+        detector = _meta_for(step.detect_op, ops)
+        state = loop_exit_tokens(entry & state, detector, step.detect_params)
+        # A miss can occur before any body or on a later scan. Hitting the
+        # iteration cap instead retains the last successful body's effects.
+        scanning = possible_entry | entry
+        if step.max_iters != 1:
+            scanning |= possible
+        missed = loop_exit_tokens(scanning, detector, step.detect_params)
+        removed.update(_root_token(token) for token in scanning - missed)
+        possible |= missed
 
     initial = frozenset(requires)
     final_roots = frozenset(_root_token(token) for token in state)
     provides = tuple(sorted(final_roots - initial))
-    invalidates = tuple(sorted(ever - final_roots))
+    invalidates = tuple(sorted(removed - final_roots))
     return _Derived(
         requires=validate_tokens(requires, field="requires", owner="canary"),
         provides=validate_tokens(provides, field="provides", owner="canary"),
