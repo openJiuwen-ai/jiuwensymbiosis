@@ -84,6 +84,8 @@ jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--speci
 #   cannot be inferred from capabilities.
 #   loop.detect must use an ordinary action. Capabilities and preconditions cover both
 #   the detector and the body. Only effects guaranteed on every exit count as provides.
+#   Payload preconditions apply to the effectors that need them. Canary rejects
+#   payload.clear together with payload.held or payload.stowed on the same effector.
 #   --special-ops authorizes track_detect / track_grasp at the top level and in loop bodies.
 #   A workflow using only those ops skips the four-field contract comparison.
 #   Reparse checks its schema only. Ordinary steps in a mixed workflow
@@ -247,7 +249,7 @@ Full fields and mode restrictions: [Agent configuration](docs/zh/reference/agent
 - **Tier 2 — action composition** (`compose_actions`): no SKILL.md at all — derive a sequence from the action contracts (`requires`/`provides`/location freshness) alone. It takes over on decidable conditions, never on the model's say-so: (1) nothing is offered to Tier 1 — the library is empty, the capability gate removed every skill, or recall kept nothing (those three reasons stay distinct), (2) Tier 1 returns an explicit empty array (it is instructed to when nothing fits), (3) Tier 1 exhausts its correction retries — which subsumes "the chosen skills' pre-conditions cannot hold from the current state", since `parse_sequence` rejects that expansion and feeds the reason back.
 - **Sequence checks** (`agent/fast/sequence.py`) apply to ordinary actions and loop bodies. They check state, binding fields, location freshness and spatial qualifiers at entry and across iterations. A possibly empty loop cannot guarantee effects of its body.
 - **Before the first step**, a named top-level `track_detect` can trigger one home attempt and a scan per distinct target to cache fallback positions. A standalone `track_grasp` does not trigger this scan. Ordinary dispatch invalidates stale locations before the call and records effects on success.
-- **Runtime re-planning** checks for observations contradicting preconditions, including within loops. Unknown state alone does not trigger it. Each callback attempt consumes one unit of `max_replans`, including failures and empty results. Those retain the existing plan. Success replaces the remaining plan and clears old bindings, scan results and tracking retry targets. The planner and access checks use the refreshed scene. Recall still scores the original request.
+- **Runtime re-planning** checks for observations contradicting preconditions, including within loops. Unknown state alone does not trigger it. Each callback attempt consumes one unit of `max_replans`, including failures and empty results. Those retain the existing plan. Success replaces the remaining plan and clears old bindings, scan results and tracking retry targets. The planner and access checks use the refreshed scene. Replacement plans must still satisfy the original task's spatial `grounding` (`reference` and `relation`). Recall still scores the original request.
 
 Distilling a successful Tier 2 sequence back into a SKILL.md is **not implemented**; today a new skill is authored by hand (see the architecture guide's two-tier planning section).
 

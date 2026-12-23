@@ -105,7 +105,9 @@ Protocol 定义在 `jiuwensymbiosis/env/protocol.py`，**按能力切片**——
 - 底盘动词用**米**（检测用毫米），返回 `{ok, reason, ...}`；
 - `grab_frames()` 返回对齐的 `(rgb_uint8, depth_m_float32)` 或 `None`；
 - `close()` 必须幂等。
-- 失败分类：预检拒绝抛 `SafetyViolationError`（默认 `skip_recovery=True`，RecoveryRail 不释放/归位）。Api 层 shared defaults 的预检拒绝使用同等标记的 ValueError 子类 `PreDispatchRefusal`（`code = SAFETY_REJECTED`，字面量 `"safety_rejected"`，`skip_recovery=True`）。命令已下发后才检测到的越界（如观测 tracking）必须抛显式声明 `skip_recovery = False` 的异常，让 RecoveryRail 仍释放/归位。
+- 安全护栏拒绝越界目标时抛出 `SafetyViolationError`。API 层的参数预检使用 `ValueError` 子类 `PreDispatchRefusal`，默认错误码同为 `"safety_rejected"`。
+- 如果下发前所需的关节反馈缺失或无效，抛出 `PreDispatchRefusal(message, code=JOINT_FEEDBACK_UNAVAILABLE)`。工作台根据 `"joint_feedback_unavailable"` 提示检查驱动连接和关节读数。当前指令未下发，RecoveryRail 不会因此释放或归位。
+- 已下发指令后才发现反馈丢失或未到位时，按运行期故障处理。若异常继承了跳过恢复的标记，必须显式设置 `skip_recovery=False`，保留恢复流程。
 - fastagent 跟踪动作中的预检拒绝只针对当前指令。`SafetyViolationError` 和 `PreDispatchRefusal` 都设置了 `skip_recovery=True` 和 `pre_dispatch_only=True`。自定义预检异常应使用相同标记。若适配器要求本次跟踪保持原位，可单独设置 `skip_recovery=True`。继承预检异常时还应显式设置 `pre_dispatch_only=False`。
 
 当前具名的 `VisionDriver` Protocol 只覆盖 eye-in-hand 标定。SO-101 等 eye-to-hand 适配器以机型专属的结构化接口暴露 `tf_base_cam` 和 `calibration`，并声明 `vision.eye_to_hand` 标记能力；目前还没有独立命名的 eye-to-hand Protocol。

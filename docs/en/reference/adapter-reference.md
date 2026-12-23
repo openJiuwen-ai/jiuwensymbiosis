@@ -105,7 +105,9 @@ Key semantics:
 - base verbs use **metres** (detections are millimetres) and return `{ok, reason, ...}`;
 - `grab_frames()` returns aligned `(rgb_uint8, depth_m_float32)` or `None`;
 - `close()` must be idempotent.
-- Failure classification: a pre-dispatch rejection raises `SafetyViolationError` (default `skip_recovery=True`, so RecoveryRail neither releases nor homes). Api-layer shared defaults use the equally marked `ValueError` subclass `PreDispatchRefusal` (`code = SAFETY_REJECTED`, the literal `"safety_rejected"`, `skip_recovery=True`) for the same class of pre-dispatch refusals. A violation observed only after commands were sent (such as tracking) must raise an error that explicitly declares `skip_recovery = False` so RecoveryRail still releases/homes.
+- The safety rail raises `SafetyViolationError` for out-of-bounds targets. API parameter checks use the `ValueError` subclass `PreDispatchRefusal`, which defaults to the same error code, `"safety_rejected"`.
+- If required joint feedback is missing or invalid before dispatch, raise `PreDispatchRefusal(message, code=JOINT_FEEDBACK_UNAVAILABLE)`. The workbench uses `"joint_feedback_unavailable"` to suggest checking the driver connection and joint readings. RecoveryRail skips release and homing for this unsent command.
+- Treat lost feedback or failure to reach a target after dispatch as a runtime failure. If the exception inherits a recovery opt-out, explicitly set `skip_recovery=False` to keep recovery enabled.
 - For fastagent tracking, `SafetyViolationError` and `PreDispatchRefusal` set both `skip_recovery=True` and `pre_dispatch_only=True`. Use the same flags for a custom refusal of the current command. To hold position for the entire attempt, set `skip_recovery=True` alone. If the exception inherits a pre-dispatch marker, explicitly set `pre_dispatch_only=False` to override it.
 
 The named `VisionDriver` Protocol currently covers only eye-in-hand calibration. Eye-to-hand adapters such as SO-101 expose `tf_base_cam` and `calibration` through body-specific structured interfaces and declare the `vision.eye_to_hand` marker; there is no standalone named eye-to-hand Protocol yet.

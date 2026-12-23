@@ -34,6 +34,7 @@ Star imports from `jiuwensymbiosis.agent` now expose `RobotSession`, `RobotAgent
 - Each agent has its own tool registrations. Create a separate tool instance per agent when mutable business state must be isolated.
 - Tool arguments must be complete JSON objects. The guard rejects truncated arguments and implicit retries. The model may submit a corrected call in a later turn.
 - Synchronous actions without a cancellation token stay on the calling thread. The event loop cannot interrupt a blocking call. Runtime and the workbench supply cancellation tokens and retain hardware leases until outstanding work ends, including after a timeout.
+- `jiuwensymbiosis.agent.cancel` exports the read-only `CancellationSignal` protocol. `current_cancel_token()` returns the bound signal or `None`. Cooperative operations can call `is_set()` or `raise_if_set()`. Hosts that request cancellation should keep the original `CancelToken` and call its `set()` method.
 - Backend selection trims whitespace and ignores case at import time. An unset variable selects Python. Empty and unknown values raise an error. Rust Core is currently disabled. Selecting `rust` raises an error even with locally installed Rust bindings. There is no fallback to Python.
 
 The `{{conversation_id}}` field in a custom system prompt uses the caller's business ID. The agent assigns a private storage key to sessions it creates. Fastagent runs callbacks and tool calls on one event loop per task. Keep loop-bound objects within that task.
@@ -76,7 +77,9 @@ See [Complete Agent Configuration Reference](agent-config.md) for every field, d
 
 `RobotAgentConfig.from_dict(data, overrides=...)` parses the YAML `agent:` mapping with recursive explicit overrides and type validation.
 Only grouped fields are accepted; `to_dict()` emits the same structure. Old fields raise errors.
-`parallel_tool_calls=True` is rejected for `motion.*`, `grasp.*` or `manipulation.*` hardware and cannot be combined with tracing.
+
+Both stepagent builders reject `execution.stepagent.parallel_tool_calls=True` if the environment
+declares any `motion.*`, `grasp.*` or `manipulation.*` capability or if `modules.tracing.enabled` is true.
 
 Fastagent defaults enable skills/safety/recovery and disable visual_feedback/diagnosis/tracing.
 The fast path needs an explicit `model_spec`; the action dispatcher is registered regardless of the skills switch.

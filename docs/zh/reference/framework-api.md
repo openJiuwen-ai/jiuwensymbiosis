@@ -31,6 +31,7 @@ from jiuwensymbiosis.agent import RobotAgentConfig
 - 每个 Agent 独立注册工具。需要隔离可变业务状态时，请为每个 Agent 创建不同的工具实例。
 - 工具参数必须是完整的 JSON 对象。拒绝截断参数和隐式工具重试。模型可以在下一轮提交修正后的新调用。
 - 未提供取消令牌时，同步动作在调用线程执行，阻塞期间事件循环无法抢占它。Runtime 和工作台使用取消令牌跟踪在途动作，超时后等待实际执行结束才释放硬件。
+- `jiuwensymbiosis.agent.cancel` 导出只读协议 `CancellationSignal`。`current_cancel_token()` 返回当前信号，未绑定时返回 `None`。协作式操作可调用 `is_set()` 或 `raise_if_set()`。需要发起取消的宿主应保留原始 `CancelToken` 并调用其 `set()`。
 - 后端变量在导入时去除两侧空白并转小写。未设置时使用 Python，显式空值和未知值会报错。Rust Core 目前未启用。即使本机已安装 Rust 绑定，选择 `rust` 也会报错，不会回退到 Python。
 
 自定义系统提示词中的 `{{conversation_id}}` 使用调用方的业务 ID。Agent 为自建会话分配独立的 Core 存储键。fastagent 在同一个事件循环上执行任务回调和工具调用，跨回调保存的异步对象只能在本次任务内使用。
@@ -72,6 +73,9 @@ ModelSpec(
 
 `RobotAgentConfig.from_dict(data, overrides=...)` 从 YAML 的 `agent:` 映射构造配置，递归合并显式覆盖并校验类型。
 仅接受分组字段，序列化使用 `to_dict()` 输出同一结构；旧字段会报错。
+
+当环境声明任一 `motion.*`、`grasp.*` 或 `manipulation.*` 能力，或开启 `modules.tracing.enabled` 时，
+两个 stepagent 构建函数都会拒绝 `execution.stepagent.parallel_tool_calls=True`。
 
 默认 fastagent 启用 skills/safety/recovery，关闭 visual_feedback/diagnosis/tracing。
 Fast path 需要提供 `model_spec`；无论 skills 是否开启，均注册动作分派工具。

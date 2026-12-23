@@ -118,7 +118,7 @@ scripts/scene/                        # 场景检查与缓存命令
 examples/chat.py                      # 无 GUI 的公共入口
 ```
 
-Genesis 已有实现位于独立 checkout，仍需选择性接入主仓库。
+初稿以独立的 Genesis 工作区为基线。当前仓库的[仿真公共模块](../jiuwensymbiosis/simulators/common/)已包含聊天、相机和预览等实现。下图中公共 Chat 与可选 SceneContext 的接入仍属设计目标。
 
 ![公共 Chat、可选 SceneContext 与机器人/仿真执行架构](../docs/images/architecture-scene.zh.svg)
 

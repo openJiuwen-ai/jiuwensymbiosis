@@ -155,6 +155,11 @@ even if `CAMERA_SERIAL` is set. With the switch off, Piper accepts the environme
 a string value. An explicit YAML `null` still disables the camera. Cruzr's ROS cameras operate independently of
 this switch. At connection time Cruzr still tries to capture waist and head frames for warm-up.
 
+When the YAML omits `adapter`, the form uses the selected robot to identify SO-101 camera settings.
+Use `camera.serial` and `camera.calibration` or the flat keys `camera_serial` and `calib_path`.
+If both spellings of a field have the same value, the form updates both. If the values conflict,
+keep only one spelling in the raw YAML.
+
 ### Chat and device access
 
 Select "💬 开始对话" on Home or "▶ 开始对话" on Chat. Each sentence starts a stepagent turn in the same connected
@@ -190,18 +195,34 @@ Actual motion depends on the tools and their checks.
 
 ### Shared model settings
 
-On **Models**, select a provider or add an OpenAI-compatible endpoint. Enter the API base URL, including
-any version prefix such as `/v1`. Omit `/chat/completions`. Enter the API key and select or type a model ID.
-Selecting a preset or fetching the model list only updates the form.
+On **Models**, select a preset or choose **添加自定义供应商** to save an OpenAI-compatible provider.
+Enter a name, API base URL and key. Keep any version prefix such as `/v1` and omit `/chat/completions`.
+The optional website link is for browsing only. Select **获取模型列表** or enter a model ID manually.
+Choosing a provider, fetching models and using **读取任务模型到表单** only update the draft.
 
-- **仅本次应用** applies the connection to future runs, reruns and chats on this page until the page reloads.
-  **应用并保存模型** saves it in the system credential store so the workbench can restore it next time.
-  If the store is unavailable, use the page-only option. The workbench does not fall back to plain-text storage.
+You can edit or delete a saved provider. Changing only its name or website preserves the model selection,
+list and TLS settings. Switching providers or changing the endpoint or key clears the old list.
+The form ignores results from an earlier configuration. Changing the scheme, host or port also clears
+the old key and re-enables TLS verification. Deleting a preset leaves the active model unchanged.
+
+- **仅本次应用** applies the connection on this page until reload without accessing the credential store.
+- **应用并保存模型** applies it only after saving succeeds. A failed save leaves the active model unchanged.
 - **使用任务自身模型** switches this page back to each task's YAML model without deleting saved settings.
-  **忘记已保存设置** removes the saved model and custom provider records. Already running tasks and open
-  conversations keep their original settings.
-- Temperature, token limits and additional request parameters stay in **Configuration**. Changing the scheme,
-  host or port clears the previous key in the form and re-enables TLS verification.
+- **忘记已保存设置** deletes the saved model and all custom providers, and clears the API key in the draft and
+  the active shared model. Re-enter the key before using the shared connection again.
+
+Changes apply to future runs, reruns and chats on this page. Running tasks, open conversations and other
+pages keep their settings. Temperature, token limits and additional request parameters stay in
+**Configuration**. The CLI still uses its own configuration.
+
+The workbench saves the endpoint and key together in the system credential store. It never falls back to
+plain-text storage. On opening or reloading the page, automatic restore waits up to three seconds and
+ignores late results. On Linux it skips locked Secret Service collections and avoids opening KWallet.
+If restore fails or times out, use the task model or **仅本次应用**.
+
+To unlock the store, choose **从钥匙串恢复（可能解锁）**. Manual restore, saving and forgetting settings can
+prompt for authorization. Wait for manual restore to finish before starting a task or switching models.
+If you cancel the prompt, you can still enter the connection details manually.
 
 ### Inspect each step
 
