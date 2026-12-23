@@ -26,7 +26,7 @@ from jiuwensymbiosis.adapters.so101.config import So101Config
 from jiuwensymbiosis.adapters.so101.env import So101Env
 from jiuwensymbiosis.adapters.so101.geometry import So101Pose
 from jiuwensymbiosis.adapters.so101.lowlevel import ARM_JOINT_ORDER, So101PreDispatchError
-from jiuwensymbiosis.errors import error_code
+from jiuwensymbiosis.errors import PreDispatchRefusal, error_code
 
 _ARM_LIMITS = {
     "shoulder_pan": (-90.0, 90.0),
@@ -485,6 +485,17 @@ class TestSo101ApiDelegates:
         assert pose.rx == 135.0
         assert pose.ry == -8.0
 
+    @pytest.mark.parametrize("sample", [OSError("read failed"), None, So101Pose(1, 2, 3, 4, 5, float("nan"))])
+    def test_goto_xyzr_refuses_unavailable_orientation_before_motion(self, sample):
+        api, _env, driver = _build_api()
+        driver.get_pose = MagicMock(side_effect=[sample])
+        with pytest.raises(PreDispatchRefusal) as refused:
+            api.goto_xyzr(10.0, 20.0, 30.0)
+        assert refused.value.code == "pose_feedback_unavailable"
+        assert refused.value.skip_recovery and refused.value.pre_dispatch_only
+        driver.get_pose.assert_called_once_with()
+        assert not driver.log
+
     def test_goto_xyzr_explicit_top_down_policy_keeps_legacy_pose(self):
         api, _env, driver = _build_api()
         api.goto_xyzr(10.0, 20.0, 30.0, orientation_policy="top_down")
@@ -493,6 +504,7 @@ class TestSo101ApiDelegates:
 
     def test_goto_xyzr_grasp_policy_uses_calibrated_orientation(self):
         api, env, driver = _build_api()
+        driver.get_pose = MagicMock(side_effect=AssertionError("calibrated orientation needs no pose read"))
         env.cfg.grasp_orientation = {"rx": 150.0, "ry": -12.0, "rz": 80.0}
         api.goto_xyzr(10.0, 20.0, 30.0, orientation_policy="grasp")
         pose = [c for c in driver.log if c[0] == "move"][0][1]
@@ -500,6 +512,7 @@ class TestSo101ApiDelegates:
 
     def test_goto_xyzr_rejects_nonnumeric_orientation_before_motion(self):
         api, _env, driver = _build_api()
+        driver.get_pose = MagicMock(side_effect=AssertionError("invalid overrides must be rejected first"))
         with pytest.raises(So101PreDispatchError, match="orientation overrides must be numeric") as exc_info:
             api.goto_xyzr(10.0, 20.0, 30.0, r="bad")
         assert error_code(exc_info.value) == ""
@@ -528,6 +541,7 @@ class TestSo101ApiDelegates:
 
     def test_servo_to_tip_honours_explicit_orientation(self):
         api, _env, driver = _build_api()
+        driver.get_pose = MagicMock(side_effect=AssertionError("explicit orientation needs no pose read"))
         api.servo_to_tip({"x": 10.0, "y": 20.0, "z": 30.0, "rx": 140.0, "ry": -5.0, "rz": 45.0})
         pose = [c for c in driver.log if c[0] == "servo"][0][1]
         assert pose == {"x": 10.0, "y": 20.0, "z": 30.0, "rx": 140.0, "ry": -5.0, "rz": 45.0}

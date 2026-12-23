@@ -32,7 +32,9 @@ from collections.abc import Callable, Mapping
 from types import SimpleNamespace
 from typing import Any
 
-from jiuwensymbiosis.errors import PreDispatchRefusal
+import numpy as np
+
+from jiuwensymbiosis.errors import POSE_FEEDBACK_UNAVAILABLE, PreDispatchRefusal, pre_dispatch_feedback
 
 logger = logging.getLogger(__name__)
 
@@ -54,17 +56,52 @@ def pose_to_dict(pose: Any) -> dict:
 
 def pose_coord(pose: Any, name: str, default: Any = ...) -> Any:
     """Read one pose field from an attribute object or a Mapping."""
-    if isinstance(pose, Mapping):
-        if name in pose:
-            return pose[name]
-        if default is not ...:
-            return default
-        raise PreDispatchRefusal(f"current pose unreadable (missing {name})")
-    if hasattr(pose, name) or default is not ...:
-        val = getattr(pose, name, default if default is not ... else None)
-        if val is not ...:
-            return val
-    raise PreDispatchRefusal(f"current pose unreadable (missing {name})")
+    value = pose.get(name, default) if isinstance(pose, Mapping) else getattr(pose, name, default)
+    if value is ...:
+        raise PreDispatchRefusal(f"current pose unreadable (missing {name})", code=POSE_FEEDBACK_UNAVAILABLE)
+    return value
+
+
+def pose_value(pose: Any, name: str, default: Any = ...) -> float:
+    """Decode a finite component of the starting pose before dispatch."""
+    with pre_dispatch_feedback(f"current pose unreadable ({name})", code=POSE_FEEDBACK_UNAVAILABLE):
+        return _finite_reading(pose_coord(pose, name, default))
+
+
+def _reported_yaw(pose: Any, default: Any) -> Any:
+    """Only a body without a yaw field can use a default. A null reading cannot."""
+    missing = object()
+    yaw = pose_coord(pose, "rz", missing)
+    if yaw is missing or yaw is None:
+        return pose_coord(pose, "r", default if yaw is missing else ...)
+    return yaw
+
+
+def pose_yaw(pose: Any, default: Any = ...) -> float:
+    """Read yaw using the body's rz or r convention, preferring rz."""
+    with pre_dispatch_feedback("current pose unreadable (yaw)", code=POSE_FEEDBACK_UNAVAILABLE):
+        return _finite_reading(_reported_yaw(pose, default))
+
+
+def _finite_reading(raw: Any) -> float:
+    if isinstance(raw, (bool, np.bool_)):
+        raise ValueError(f"expected a finite number, got {raw!r}")
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError(f"expected a finite number, got {raw!r}")
+    return value
+
+
+def read_flange_pose(env: Any) -> Any:
+    """Take one required pre-motion sample, including when a rail resolves the target."""
+    with pre_dispatch_feedback("current pose unreadable", code=POSE_FEEDBACK_UNAVAILABLE):
+        getter = getattr(env, "get_flange_pose", None)
+        if not callable(getter):
+            raise ValueError("no get_flange_pose")
+        pose = getter()
+        if pose is None:
+            raise ValueError("no flange pose")
+        return pose
 
 
 # Base-frame unit offsets per direction word (arm faces +x; +y is left; +z up).
@@ -165,11 +202,13 @@ def direction_target(
     *,
     flange_to_tip: Callable[[Any], dict[str, float]] | None = None,
     pose: Any = None,
+    env: Any = None,
 ) -> SimpleNamespace:
     """Resolve direction and distance against one flange sample.
 
     Returns ``direction``, ``distance_mm``, ``flange`` (the command pose) and
     ``tip`` (xyz in the frame ``flange_to_tip`` produces, or the flange itself).
+    A rail may supply the session's env to read after argument validation.
     A failed live read raises :class:`PreDispatchRefusal`: nothing has been sent.
     """
     key, dist = parse_direction_distance(direction, distance_mm)
@@ -178,41 +217,19 @@ def direction_target(
         if callable(maybe):
             flange_to_tip = maybe
     if pose is None:
-        env = getattr(api, "env", None)
-        getter = getattr(env, "get_flange_pose", None)
-        if not callable(getter):
-            raise PreDispatchRefusal("current pose unreadable (no get_flange_pose)")
-        try:
-            pose = getter()
-        except PreDispatchRefusal:
-            raise
-        except Exception as exc:
-            raise PreDispatchRefusal(f"current pose unreadable ({exc})") from exc
+        pose = read_flange_pose(env if env is not None else getattr(api, "env", None))
     ux, uy, uz = DIRECTION_OFFSETS[key]
-    try:
-        tx = float(pose_coord(pose, "x")) + ux * dist
-        ty = float(pose_coord(pose, "y")) + uy * dist
-        tz = float(pose_coord(pose, "z")) + uz * dist
-
-        def _orient(name: str, fallback: float) -> float:
-            val = pose_coord(pose, name, default=fallback)
-            return fallback if val is None else float(val)
-
-        rz_default = _orient("r", 0.0)
-        target = SimpleNamespace(
-            x=tx,
-            y=ty,
-            z=tz,
-            rx=_orient("rx", 180.0),
-            ry=_orient("ry", 0.0),
-            rz=_orient("rz", rz_default),
-        )
+    target = SimpleNamespace(
+        x=pose_value(pose, "x") + ux * dist,
+        y=pose_value(pose, "y") + uy * dist,
+        z=pose_value(pose, "z") + uz * dist,
+        rx=pose_value(pose, "rx", 180.0),
+        ry=pose_value(pose, "ry", 0.0),
+        rz=pose_yaw(pose, 0.0),
+    )
+    with pre_dispatch_feedback("current tip pose unreadable", code=POSE_FEEDBACK_UNAVAILABLE):
         reported = flange_to_tip(target) if flange_to_tip is not None else pose_to_dict(target)
-        tip_xyz = {axis: float(reported[axis]) for axis in ("x", "y", "z")}
-    except PreDispatchRefusal:
-        raise
-    except Exception as exc:
-        raise PreDispatchRefusal(f"current pose unreadable ({exc})") from exc
+        tip_xyz = {axis: _finite_reading(reported[axis]) for axis in ("x", "y", "z")}
     return SimpleNamespace(direction=key, distance_mm=dist, flange=target, tip=tip_xyz)
 
 
@@ -220,7 +237,7 @@ def _coerce_envelope_number(name: str, raw: Any) -> float:
     """Parse one envelope value as a finite float; malformed config is a refusal."""
     try:
         value = float(raw)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise PreDispatchRefusal(f"move blocked: {name} is not a number: {raw!r}") from exc
     if not math.isfinite(value):
         raise PreDispatchRefusal(f"move blocked: {name} is not a number: {raw!r}")
@@ -276,6 +293,29 @@ def get_home_pose(api: Any) -> dict:
     return pose_to_dict(api.env.home_pose)
 
 
+def _goto_orientation(pose: Any, yaw: float | None, policy: str) -> tuple[float, float, float]:
+    """SCARA and XYZ bodies omit both tilt axes. Never infer that from an empty sample."""
+    with pre_dispatch_feedback("current orientation unreadable", code=POSE_FEEDBACK_UNAVAILABLE):
+        missing = object()
+        if yaw is None:
+            reading = _reported_yaw(pose, missing)
+            if reading is not missing:
+                yaw = _finite_reading(reading)
+        if policy == "top_down" and yaw is not None:
+            return 180.0, 0.0, yaw
+        rx = pose_coord(pose, "rx", missing)
+        ry = pose_coord(pose, "ry", missing)
+        if rx is missing and ry is missing:
+            for axis in ("x", "y", "z"):
+                pose_value(pose, axis)
+            return 180.0, 0.0, 0.0 if yaw is None else yaw
+        if yaw is None:
+            raise ValueError("missing yaw on a pose with tilt")
+        if rx is missing or ry is missing:
+            raise ValueError("preserve requires both rx and ry when tilt is reported")
+        return _finite_reading(rx), _finite_reading(ry), yaw
+
+
 def goto_xyzr(
     api: Any,
     x: float,
@@ -295,27 +335,21 @@ def goto_xyzr(
     A body with a tool offset or a tilted tool writes its own instead of calling this: the
     flange conversion then depends on the resolved tilt, which this tip==flange form has not got.
     """
-    # Read the live pose only when something actually needs it — an explicit r with top_down
-    # needs no hardware round-trip, which is the common path.
-    try:
-        cur = api.env.get_flange_pose() if (r is None or orientation_policy == "preserve") else None
-        if r is None:
-            r = getattr(cur, "rz", getattr(cur, "r", 0.0))
-        if orientation_policy == "top_down":
-            rx, ry = 180.0, 0.0
-        elif orientation_policy == "preserve":
-            rx = float(getattr(cur, "rx", 180.0))
-            ry = float(getattr(cur, "ry", 0.0))
-        else:
-            raise PreDispatchRefusal(
-                f"goto_xyzr: orientation_policy must be 'top_down' or 'preserve', got "
-                f"{orientation_policy!r}. A calibrated 'grasp' tilt is a per-body policy."
-            )
-        target = SimpleNamespace(x=float(x), y=float(y), z=float(z), rx=rx, ry=ry, rz=float(r))
-    except PreDispatchRefusal:
-        raise
-    except Exception as exc:
-        raise PreDispatchRefusal(f"goto_xyzr: current pose unreadable ({exc})") from exc
+    if orientation_policy not in ("top_down", "preserve"):
+        raise PreDispatchRefusal(
+            f"goto_xyzr: orientation_policy must be 'top_down' or 'preserve', got "
+            f"{orientation_policy!r}. A calibrated 'grasp' tilt is a per-body policy."
+        )
+    x = _coerce_envelope_number("x", x)
+    y = _coerce_envelope_number("y", y)
+    z = _coerce_envelope_number("z", z)
+    if r is not None:
+        r = _coerce_envelope_number("r", r)
+    if r is None or orientation_policy == "preserve":
+        rx, ry, r = _goto_orientation(read_flange_pose(api.env), r, orientation_policy)
+    else:
+        rx, ry = 180.0, 0.0
+    target = SimpleNamespace(x=x, y=y, z=z, rx=rx, ry=ry, rz=r)
     api.env.move_to_flange(target)
 
 

@@ -10,7 +10,9 @@ has to be assembled to exercise the generic behaviour, which is the point of the
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from jiuwensymbiosis.api import defaults
@@ -129,9 +131,10 @@ class TestMoveDirection:
         env.workspace_bounds = None
         env._pose.x = float("nan")
 
-        with pytest.raises(ValueError, match="target coordinates must be finite"):
+        with pytest.raises(ValueError, match="finite") as info:
             defaults.move_direction(SimpleNamespace(env=env), "up", 10)
 
+        assert info.value.code == "pose_feedback_unavailable"
         assert env.moved_to is None
 
     def test_malformed_z_min_safe_is_refused_not_skipped(self):
@@ -191,6 +194,7 @@ class TestMoveDirection:
         env = _FakeMotionEnv()
         result = await RobotControlTool(_Api(env)).invoke({"action": "move_direction", "params": params})
         assert result.success is False
+        assert result.data["error_code"] == "safety_rejected"
         assert result.data["dispatched"] is False
         assert result.data["skip_recovery"] is True
         assert env.moved_to is None
@@ -225,6 +229,7 @@ class TestMoveDirection:
         env = _DeadEnv()
         with pytest.raises(PreDispatchRefusal, match="unreadable") as info:
             defaults.move_direction(SimpleNamespace(env=env), "up", 10)
+        assert info.value.code == "pose_feedback_unavailable"
         assert env.moved_to is None
         assert find_skip_recovery_exception(info.value) is info.value
         assert info.value.skip_recovery is True
@@ -253,12 +258,30 @@ class TestMoveDirection:
             {"action": "move_direction", "params": {"direction": "up", "distance_mm": 10}}
         )
         assert result.success is False
+        assert result.data["error_code"] == "pose_feedback_unavailable"
         assert result.data["dispatched"] is False
         assert result.data["skip_recovery"] is True
         assert env.moved_to is None
 
 
 class TestPoseHelpers:
+    @pytest.mark.parametrize(
+        ("pose", "policy", "r", "expected_yaw"),
+        [
+            (SimpleNamespace(x=1, y=2, z=3, rz=40), "preserve", None, 40),
+            ({"x": 1, "y": 2, "z": 3, "r": 25}, "preserve", None, 25),
+            (SimpleNamespace(x=1, y=2, z=3, r=25), "preserve", 8, 8),
+            ({"x": 1, "y": 2, "z": 3}, "top_down", None, 0),
+            ({"x": 1, "y": 2, "z": 3}, "preserve", None, 0),
+        ],
+    )
+    def test_goto_accepts_scara_and_xyz_feedback(self, pose, policy, r, expected_yaw):
+        env = _FakeMotionEnv()
+        env.get_flange_pose = Mock(return_value=pose)
+        defaults.goto_xyzr(SimpleNamespace(env=env), 150, 0, 100, r=r, orientation_policy=policy)
+        env.get_flange_pose.assert_called_once_with()
+        assert (env.moved_to.rx, env.moved_to.ry, env.moved_to.rz) == (180, 0, expected_yaw)
+
     def test_pose_to_dict_emits_only_the_fields_the_pose_has(self):
         assert defaults.pose_to_dict(SimpleNamespace(x=1, y=2, z=3, r=4)) == {"x": 1.0, "y": 2.0, "z": 3.0, "r": 4.0}
 
@@ -307,8 +330,48 @@ class TestPoseHelpers:
         env = _DeadEnv()
         with pytest.raises(PreDispatchRefusal, match="unreadable") as info:
             defaults.goto_xyzr(SimpleNamespace(env=env), 150.0, 0.0, 100.0)
+        assert info.value.code == "pose_feedback_unavailable"
         assert env.moved_to is None
         assert find_skip_recovery_exception(info.value) is info.value
+
+    @pytest.mark.parametrize(
+        ("pose", "yaw"),
+        [
+            (None, None),
+            ({}, 15),
+            ({"x": 1, "z": 3, "r": 25}, None),
+            ({"x": 1, "y": 2, "z": float("nan")}, None),
+            ({"x": 1, "y": 2, "z": 3, "rz": None}, None),
+            ({"x": 1, "y": 2, "z": 3, "rz": float("inf")}, None),
+            ({"x": 1, "y": 2, "z": 3, "r": True}, None),
+            ({"x": 1, "y": 2, "z": 3, "r": np.bool_(True)}, None),
+            ({"x": 1, "y": 2, "z": 3, "rx": 10, "rz": 0}, None),
+            ({"x": 1, "y": 2, "z": 3, "rx": 10, "ry": 0}, None),
+            ({"rz": 0, "rx": "bad"}, None),
+        ],
+    )
+    def test_invalid_starting_orientation_prevents_dispatch(self, pose, yaw):
+        from jiuwensymbiosis.errors import PreDispatchRefusal
+
+        env = _FakeMotionEnv()
+        env._pose = pose
+        with pytest.raises(PreDispatchRefusal) as info:
+            defaults.goto_xyzr(SimpleNamespace(env=env), 150, 0, 100, r=yaw, orientation_policy="preserve")
+        assert info.value.code == "pose_feedback_unavailable"
+        assert info.value.skip_recovery and info.value.pre_dispatch_only
+        assert env.moved_to is None
+
+    def test_goto_validates_explicit_target_before_reading_and_skips_unneeded_read(self):
+        from jiuwensymbiosis.errors import PreDispatchRefusal
+
+        env = _FakeMotionEnv()
+        env.get_flange_pose = lambda: pytest.fail("unexpected pose read")
+        api = SimpleNamespace(env=env)
+        with pytest.raises(PreDispatchRefusal) as info:
+            defaults.goto_xyzr(api, "bad", 0, 100)
+        assert info.value.code == "safety_rejected" and env.moved_to is None
+        defaults.goto_xyzr(api, 150, 0, 100, r=15)
+        assert env.moved_to.rz == 15
 
 
 class TestApprovedDirectionTarget:

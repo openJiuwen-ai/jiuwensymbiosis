@@ -19,18 +19,15 @@ in this framework do *not* take over physical safety.
 from __future__ import annotations
 
 import logging
-import math
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
 from dataclasses import dataclass, field
-from numbers import Real
 from typing import Any, cast
 
 import numpy as np
 
-from jiuwensymbiosis.env.joints import normalize_joint_targets
+from jiuwensymbiosis.env.joints import normalize_joint_targets, starting_joint_positions
 from jiuwensymbiosis.env.protocol import CartesianDriver, RobotDriver
-from jiuwensymbiosis.errors import JOINT_FEEDBACK_UNAVAILABLE, PreDispatchRefusal, find_skip_recovery_exception
+from jiuwensymbiosis.errors import JOINT_FEEDBACK_UNAVAILABLE, PreDispatchRefusal, pre_dispatch_feedback
 
 logger = logging.getLogger(__name__)
 
@@ -502,15 +499,8 @@ class BaseRobotEnv(ABC):
         if not inferred and len(targets) == len(names):
             q = [targets[name] for name in names]
         else:
-            try:
+            with pre_dispatch_feedback(f"{self.name}: cannot hold uncommanded joints", code=JOINT_FEEDBACK_UNAVAILABLE):
                 q = self._require_driver_angles(names)
-            except Exception as exc:
-                if find_skip_recovery_exception(exc) is not None:
-                    raise
-                # No motion was dispatched. A recovery home would itself move the arm.
-                raise PreDispatchRefusal(
-                    f"{self.name}: cannot hold uncommanded joints: {exc}", code=JOINT_FEEDBACK_UNAVAILABLE
-                ) from exc
             for i, name in enumerate(names):
                 if name in targets:
                     q[i] = targets[name]
@@ -523,16 +513,7 @@ class BaseRobotEnv(ABC):
             raise RuntimeError(f"{self.name}: partial or inferred-order move_joint requires driver.get_angles()")
         angles = read()
         values = angles.as_tuple() if hasattr(angles, "as_tuple") else angles
-        if not isinstance(values, (Sequence, np.ndarray)) or isinstance(values, (str, bytes, bytearray)):
-            raise RuntimeError(f"{self.name}: get_angles() must return a joint vector")
-        if (isinstance(values, np.ndarray) and values.ndim != 1) or len(values) != len(names):
-            raise RuntimeError(f"{self.name}: get_angles() must return {len(names)} joint values")
-        result: list[float] = []
-        for name, value in zip(names, values, strict=True):
-            if isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value):
-                raise RuntimeError(f"{self.name}: invalid get_angles() reading for {name}")
-            result.append(float(value))
-        return result
+        return starting_joint_positions(names, values)
 
     def move_named_joints(self, targets: dict[str, float], **kwargs: Any) -> Any:
         """Move the NAMED joints in ``targets``, holding the rest (blocking).

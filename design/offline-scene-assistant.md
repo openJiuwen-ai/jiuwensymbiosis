@@ -171,7 +171,8 @@ M0 重新验证正常结束、首 token 前取消、流中取消、异常和工�
 | scene.context / tools | SceneContext 与可选只读工具；场景提示规则、指代、事实和图片选择 |
 | runtime.chat | ChatService；会话、历史、句柄、事件、幂等和恢复 |
 | runtime.task_executor / scene_binding | 执行委托及历史对象到实时目标的可选转换；复用现有绑定与资源准入 |
-| simulators.common.chat / agent / integration | 现有相机工具、观测 Rail 和执行配置；补公共 Chat 及 Runtime 的受控接入 |
+| simulators.common | 提供仿真聊天、相机工具、预览、观测 Rail 和执行配置 |
+| simulators.genesis.integration（拟新增） | 复用仿真公共模块，将 Genesis 接入公共 Chat 和 Runtime |
 | 现有 Runtime / Agent / API / Env | 资源准入、Session、动作规划、能力交集、Rails、执行、结果和清理 |
 | GUI / CLI 主机 | 调用公共配置 loader，注入可选 SceneContext，按需接入既有执行；GUI 额外负责 HTTP/SSE、三维展示和交互 |
 
@@ -193,10 +194,12 @@ jiuwensymbiosis/
 ├── runtime/
 │   ├── chat.py, task_executor.py, scene_binding.py
 │   └── jobs.py, worker.py, store.py    # 现有任务及受控组装扩展
-└── simulators/genesis/
-    ├── chat.py                        # 窗口适配，迁移历史/轮次到 ChatService
-    ├── integration.py                 # 拟新增受控接入；不新增上下文体系
-    └── agent.py, agent_camera.py, preview.py  # 分支已有能力，选择性接入
+└── simulators/
+    ├── common/                        # 现有仿真公共模块
+    │   ├── chat.py                    # 拟将历史和轮次管理迁移到 ChatService
+    │   ├── agent.py, agent_camera.py
+    │   └── camera.py, preview.py, visual_policy.py
+    └── genesis/integration.py         # 拟新增 Genesis 接入，沿用公共上下文
 
 plugins/scene_gui/                     # 独立 wheel；React/R3F 与 HTTP 薄适配
 scripts/scene/                        # check / cache build / cache check

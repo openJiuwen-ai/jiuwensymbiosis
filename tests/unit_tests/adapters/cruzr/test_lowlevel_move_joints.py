@@ -81,6 +81,20 @@ def test_known_open_loop_move_is_explicit(monkeypatch):
     assert out["ok"] and out["open_loop"] and not out["ramp_from_state"]
 
 
+def test_failed_initial_read_does_not_start_a_ramp(monkeypatch):
+    ll = _driver(monkeypatch)
+
+    def fail_read():
+        raise OSError("feedback offline")
+
+    ll.get_joint_positions = fail_read
+    ll.publish_joint_positions = lambda *_: pytest.fail("command sent after failed read")
+    with pytest.raises(PreDispatchRefusal) as refused:
+        ll.move_joints_blocking({"head_yaw_joint": 0.2})
+    assert refused.value.code == "joint_feedback_unavailable"
+    assert isinstance(refused.value.__cause__, OSError)
+
+
 @pytest.mark.parametrize(
     ("names", "positions"),
     [([], []), (["head_yaw_joint", "other"], [0.0]), (["head_yaw_joint"] * 2, [0.0, 1.0])],

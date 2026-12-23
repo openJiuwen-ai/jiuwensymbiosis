@@ -133,6 +133,22 @@ _JOINT_FEEDBACK_UNAVAILABLE = Diagnosis(
         "核对反馈中的关节名称、数量和角度读数，恢复正常后再重试。",
     ),
 )
+_JOINT_FEEDBACK_LOST_AFTER_DISPATCH = Diagnosis(
+    title="运动指令下发后关节反馈丢失",
+    cause="原运动指令已下发，但在位置补偿前无法确认关节的当前位置。",
+    steps=(
+        "先确认机械臂的实际位置和运行状态，避免重复下发运动指令。",
+        "检查驱动连接和关节读数，确认反馈稳定后再重试。",
+    ),
+)
+_POSE_FEEDBACK_UNAVAILABLE = Diagnosis(
+    title="位姿反馈不可用",
+    cause="无法确认机械臂当前的位置或朝向，本次运动指令未下发。",
+    steps=(
+        "检查机器人与驱动的连接，确认能读到当前位姿。",
+        "核对位置和姿态读数，以及法兰到工具末端的坐标转换，恢复正常后再重试。",
+    ),
+)
 _GRASP_NOT_CONFIRMED = Diagnosis(
     title="夹爪合拢后没夹到东西",
     cause="夹爪已合拢到全闭位置,中间没有物体,动作序列因此中止。",
@@ -296,6 +312,8 @@ _CODE_TABLE: dict[str, Diagnosis] = {
     "detector_start_timeout": _DETECTOR_TIMEOUT,
     "safety_rejected": _SAFETY_REJECTED,
     "joint_feedback_unavailable": _JOINT_FEEDBACK_UNAVAILABLE,
+    "joint_feedback_lost_after_dispatch": _JOINT_FEEDBACK_LOST_AFTER_DISPATCH,
+    "pose_feedback_unavailable": _POSE_FEEDBACK_UNAVAILABLE,
     "grasp_not_confirmed": _GRASP_NOT_CONFIRMED,
     "grasp_unconfirmed": _GRASP_UNCONFIRMED,
     # 适配器自带的码(见 adapters/_common/kinematic_driver.py):servo 下发前的笛卡尔

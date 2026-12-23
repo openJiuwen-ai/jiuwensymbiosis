@@ -139,8 +139,57 @@ class TestMoveDirectionPolicy:
             ),
         )
         rail = SafetyRail(session, z_floor_mm=0.0)
-        with pytest.raises(SafetyViolationError, match="unreadable"):
+        with pytest.raises(SafetyViolationError, match="unreadable") as info:
             rail.validate_motion("move_direction", {"direction": "up", "distance_mm": 10})
+        assert info.value.code == "pose_feedback_unavailable"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "pose", [None, {"z": 100}, {"x": 0, "y": 0, "z": float("nan")}, {"x": 0, "y": 0, "z": 100, "rz": None}]
+    )
+    async def test_bad_pose_reaches_executor_as_feedback_failure(self, mock_session, monkeypatch, pose):
+        monkeypatch.setattr(mock_session.env, "get_flange_pose", lambda: pose)
+        rail = SafetyRail(mock_session)
+        ctx = FakeCtx(
+            tool_name="robot_control",
+            tool_args={"action": "move_direction", "params": {"direction": "up", "distance_mm": 10}},
+        )
+        with pytest.raises(AbortError) as info:
+            await rail.before_tool_call(ctx)
+        assert isinstance(info.value.cause, SafetyViolationError)
+        assert info.value.cause.code == ctx.extra[SAFETY_ERROR_CODE_KEY] == "pose_feedback_unavailable"
+        assert not hasattr(mock_session.api, "_jw_approved_direction_target")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("missing", [True, False], ids=["missing", "read-error"])
+    async def test_unavailable_session_env_cannot_borrow_another_pose(self, missing):
+        class BrokenSession:
+            @property
+            def env(self):
+                raise OSError("disconnected")
+
+        session = SimpleNamespace() if missing else BrokenSession()
+        session.api = SimpleNamespace(env=SimpleNamespace(get_flange_pose=lambda: pytest.fail("wrong environment")))
+        rail = SafetyRail(session, watch_tools={"move_direction"})
+        ctx = FakeCtx(tool_name="move_direction", tool_args={"direction": "up", "distance_mm": 10})
+        with pytest.raises(AbortError) as info:
+            await rail.before_tool_call(ctx)
+        assert info.value.cause.code == ctx.extra[SAFETY_ERROR_CODE_KEY] == "pose_feedback_unavailable"
+        assert not hasattr(session.api, "_jw_approved_direction_target")
+
+    @pytest.mark.asyncio
+    async def test_cancelled_pose_read_aborts_without_publishing_a_feedback_error(self, mock_session, monkeypatch):
+        from jiuwensymbiosis.agent.cancel import RunCancelled
+
+        def cancelled():
+            raise RunCancelled("stopped")
+
+        monkeypatch.setattr(mock_session.env, "get_flange_pose", cancelled)
+        ctx = FakeCtx(tool_name="move_direction", tool_args={"direction": "up", "distance_mm": 10})
+        with pytest.raises(AbortError) as info:
+            await SafetyRail(mock_session).before_tool_call(ctx)
+        assert isinstance(info.value.cause, RunCancelled)
+        assert SAFETY_ERROR_CODE_KEY not in ctx.extra
 
     def test_get_pose_failure_is_ignored_when_the_flange_is_readable(self):
         def _boom():
@@ -189,11 +238,13 @@ class TestMoveDirectionPolicy:
         with pytest.raises(SafetyViolationError, match="tool_offset_mm"):
             rail.validate_motion("move_direction", {"direction": "up", "distance_mm": 5})
 
-    def test_non_string_direction_is_a_marked_refusal(self, mock_session):
+    def test_non_string_direction_is_a_marked_refusal(self, mock_session, monkeypatch):
+        monkeypatch.setattr(mock_session.env, "get_flange_pose", lambda: pytest.fail("unexpected pose read"))
         rail = SafetyRail(mock_session, z_floor_mm=0.0)
         with pytest.raises(SafetyViolationError, match="unknown direction") as info:
             rail.validate_motion("move_direction", {"direction": 5, "distance_mm": 10})
         assert info.value.skip_recovery is True
+        assert info.value.code == "safety_rejected"
 
     @pytest.mark.asyncio
     async def test_a_second_pose_sample_cannot_cross_the_rail_floor(self):
@@ -350,6 +401,7 @@ class TestMoveDirectionPolicy:
         with pytest.raises(SafetyViolationError, match="unreadable") as info:
             rail.validate_motion("move_direction", {"direction": "up", "distance_mm": 5})
         assert info.value.skip_recovery is True
+        assert info.value.code == "pose_feedback_unavailable"
 
     def test_converter_bad_shape_fails_closed(self):
         session = SimpleNamespace(

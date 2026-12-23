@@ -28,7 +28,7 @@ from jiuwensymbiosis.adapters.cruzr.config import CruzrConfig
 from jiuwensymbiosis.adapters.cruzr.geometry import ARM_JOINTS, LIFTER_JOINTS
 from jiuwensymbiosis.agent.lifecycle import HardwareCleanupError
 from jiuwensymbiosis.env.joints import joint_position, normalize_joint_targets
-from jiuwensymbiosis.errors import JOINT_FEEDBACK_UNAVAILABLE, PreDispatchRefusal
+from jiuwensymbiosis.errors import JOINT_FEEDBACK_UNAVAILABLE, PreDispatchRefusal, pre_dispatch_feedback
 from jiuwensymbiosis.perception.frame import CameraFrame
 from jiuwensymbiosis.ros2 import worker as ros2_worker
 from jiuwensymbiosis.ros2.image_decode import decode_image_msg as decode_image_msg  # re-export
@@ -497,8 +497,9 @@ class CruzrLowLevel:
         period = 1.0 / rate
         dur = self.cfg.ramp_duration_s if ramp_duration_s is None else ramp_duration_s
         steps = max(2, int(float(dur) * rate))
-        measured = self.get_joint_positions()
-        missing = targets.keys() - measured.keys()
+        with pre_dispatch_feedback("[Cruzr] cannot read joint feedback", code=JOINT_FEEDBACK_UNAVAILABLE):
+            measured = self.get_joint_positions()
+            missing = targets.keys() - measured.keys()
         if missing:
             declared = {
                 *ARM_JOINTS["left"],

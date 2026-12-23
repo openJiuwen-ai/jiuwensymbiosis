@@ -99,6 +99,7 @@ Key semantics:
 - `stop_base_drive(handle)` is idempotent and returns boolean `ok` and `dispatched` on success and failure. The flag covers the entire drive for that handle and excludes hold and stop commands. Approach logs a warning and uses `None` for a missing or non-boolean flag. Across steps, one confirmed dispatch yields `True`. Only confirmed negatives throughout yield `False`. All other combinations yield `None`.
 - An empty stop result fails with `drive_failed`. Cruzr's `--forward` and `--spin` return `ok=False` on timeout. Continuous forward approach treats `drive_timeout` and `sigterm` as failures and preserves the reason.
 - `get_pose()`/`home_pose` return the vendor Pose — `(x,y,z,r)` for SCARA or `(x,y,z,rx,ry,rz)` for six-axis;
+- For bodies that omit both `rx` and `ry`, `defaults.goto_xyzr` accepts a complete, finite XYZ sample and uses a fixed tilt of `(180°, 0°)` for `preserve`. If the caller omits yaw, the action keeps `rz` or `r` and uses `0°` for XYZ-only bodies. Empty samples, invalid readings and a single tilt axis under `preserve` cause a refusal before dispatch.
 - `move_to_pose_blocking()` takes a FLANGE target and must block until completion or failure; TIP↔FLANGE conversion belongs to the Api layer (`goto_xyzr`);
 - `move_joint_blocking()` units are the adapter's convention but must match `joint_limits`;
 - `servo_to_pose()` is non-blocking; explicit `False` means the controller did not advance this tick, `True` or legacy `None` means accepted;
@@ -106,7 +107,8 @@ Key semantics:
 - `grab_frames()` returns aligned `(rgb_uint8, depth_m_float32)` or `None`;
 - `close()` must be idempotent.
 - The safety rail raises `SafetyViolationError` for out-of-bounds targets. API parameter checks use the `ValueError` subclass `PreDispatchRefusal`, which defaults to the same error code, `"safety_rejected"`.
-- If required joint feedback is missing or invalid before dispatch, raise `PreDispatchRefusal(message, code=JOINT_FEEDBACK_UNAVAILABLE)`. The workbench uses `"joint_feedback_unavailable"` to suggest checking the driver connection and joint readings. RecoveryRail skips release and homing for this unsent command.
+- If a required starting sample is missing or invalid before dispatch, import `PreDispatchRefusal` and the relevant constant from `jiuwensymbiosis.errors`. Use `JOINT_FEEDBACK_UNAVAILABLE` (`joint_feedback_unavailable`) for joint readings and `POSE_FEEDBACK_UNAVAILABLE` (`pose_feedback_unavailable`) for Cartesian position or orientation. The workbench suggests checking the corresponding readings. RecoveryRail skips release and homing for this unsent command.
+- Raise `PreDispatchRefusal(message, code=JOINT_FEEDBACK_UNAVAILABLE)` directly or use the same module's `pre_dispatch_feedback(message, code=...)` context manager around the initial read and decoding only. Keep target validation, dispatch and settling checks outside that scope.
 - Treat lost feedback or failure to reach a target after dispatch as a runtime failure. If the exception inherits a recovery opt-out, explicitly set `skip_recovery=False` to keep recovery enabled.
 - For fastagent tracking, `SafetyViolationError` and `PreDispatchRefusal` set both `skip_recovery=True` and `pre_dispatch_only=True`. Use the same flags for a custom refusal of the current command. To hold position for the entire attempt, set `skip_recovery=True` alone. If the exception inherits a pre-dispatch marker, explicitly set `pre_dispatch_only=False` to override it.
 

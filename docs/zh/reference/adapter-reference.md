@@ -99,6 +99,7 @@ Protocol 定义在 `jiuwensymbiosis/env/protocol.py`，**按能力切片**——
 - `stop_base_drive(handle)` 应幂等，成功和失败都返回布尔值 `ok`、`dispatched`。后者覆盖该句柄的整个驱动过程，保持和停车命令不计入。接近流程对缺失或非布尔的派发标记记录告警，按 `None` 处理。合并多步派发状态时，只要有一次确认下发就返回 `True`，全部确认未下发才返回 `False`，其余情况返回 `None`。
 - 空停车结果按 `drive_failed` 处理。Cruzr 的 `--forward` 和 `--spin` 超时均返回 `ok=False`。连续前进接近流程将 `drive_timeout` 和 `sigterm` 视为失败，并保留原始原因。
 - `get_pose()`/`home_pose` 返回厂商 Pose，可为 SCARA 的 `(x,y,z,r)` 或六轴的 `(x,y,z,rx,ry,rz)`；
+- `defaults.goto_xyzr` 接受完整且有限的 XYZ 读数。对不提供 `rx` 和 `ry` 的本体，`preserve` 使用固定倾角 `(180°, 0°)`。未指定偏航时保留 `rz` 或 `r`，仅提供 XYZ 的本体使用 `0°`。空样本、无效读数或只提供一个倾角的 `preserve` 请求会在下发前被拒绝。
 - `move_to_pose_blocking()` 接收 FLANGE 目标，必须阻塞至完成或失败；TIP↔FLANGE 转换属于 Api 层（`goto_xyzr`）；
 - `move_joint_blocking()` 的单位由适配器约定，但必须与 `joint_limits` 一致；
 - `servo_to_pose()` 非阻塞，显式 `False` 表示本周期未推进，`True` 或兼容的 `None` 表示已接受；
@@ -106,7 +107,8 @@ Protocol 定义在 `jiuwensymbiosis/env/protocol.py`，**按能力切片**——
 - `grab_frames()` 返回对齐的 `(rgb_uint8, depth_m_float32)` 或 `None`；
 - `close()` 必须幂等。
 - 安全护栏拒绝越界目标时抛出 `SafetyViolationError`。API 层的参数预检使用 `ValueError` 子类 `PreDispatchRefusal`，默认错误码同为 `"safety_rejected"`。
-- 如果下发前所需的关节反馈缺失或无效，抛出 `PreDispatchRefusal(message, code=JOINT_FEEDBACK_UNAVAILABLE)`。工作台根据 `"joint_feedback_unavailable"` 提示检查驱动连接和关节读数。当前指令未下发，RecoveryRail 不会因此释放或归位。
+- 下发前如果无法读取或解析必需的起始状态，从 `jiuwensymbiosis.errors` 导入 `PreDispatchRefusal` 和相应的错误码常量。关节反馈用 `JOINT_FEEDBACK_UNAVAILABLE`（`joint_feedback_unavailable`），笛卡尔位置或朝向用 `POSE_FEEDBACK_UNAVAILABLE`（`pose_feedback_unavailable`）。工作台分别提示检查关节读数或当前位姿。RecoveryRail 不会因这条未下发的指令释放或归位。
+- 可以直接抛出 `PreDispatchRefusal(message, code=JOINT_FEEDBACK_UNAVAILABLE)`，也可以用同模块的 `pre_dispatch_feedback(message, code=...)` 上下文管理器仅包裹下发前的读取和解析。目标校验、指令下发和到位检查须放在该范围外。
 - 已下发指令后才发现反馈丢失或未到位时，按运行期故障处理。若异常继承了跳过恢复的标记，必须显式设置 `skip_recovery=False`，保留恢复流程。
 - fastagent 跟踪动作中的预检拒绝只针对当前指令。`SafetyViolationError` 和 `PreDispatchRefusal` 都设置了 `skip_recovery=True` 和 `pre_dispatch_only=True`。自定义预检异常应使用相同标记。若适配器要求本次跟踪保持原位，可单独设置 `skip_recovery=True`。继承预检异常时还应显式设置 `pre_dispatch_only=False`。
 

@@ -16,6 +16,8 @@ to keep those imports acyclic.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from jiuwensymbiosis.contracts import DETECTION_REASONS, DetectionReason
@@ -26,12 +28,14 @@ __all__ = [
     "ERROR_CODES",
     "SAFETY_REJECTED",
     "JOINT_FEEDBACK_UNAVAILABLE",
+    "POSE_FEEDBACK_UNAVAILABLE",
     "GRASP_NOT_CONFIRMED",
     "GRASP_UNCONFIRMED",
     "DETECTOR_START_TIMEOUT",
     "JiuwenSymbiosisError",
     "SafetyViolationError",
     "PreDispatchRefusal",
+    "pre_dispatch_feedback",
     "DetectionError",
     "GraspNotConfirmedError",
     "DetectorStartError",
@@ -45,6 +49,7 @@ __all__ = [
 
 SAFETY_REJECTED = "safety_rejected"
 JOINT_FEEDBACK_UNAVAILABLE = "joint_feedback_unavailable"
+POSE_FEEDBACK_UNAVAILABLE = "pose_feedback_unavailable"
 # Set on the callback context when SafetyRail rejects a call, so the fast
 # executor can still report the machine code for an aborted call (the framework
 # discards the ToolOutput, and with it ``data["error_code"]``).
@@ -70,7 +75,14 @@ INFERENCE_ERROR_CODES = frozenset(
 )
 ERROR_CODES = (
     DETECTION_REASONS
-    | {SAFETY_REJECTED, JOINT_FEEDBACK_UNAVAILABLE, GRASP_NOT_CONFIRMED, GRASP_UNCONFIRMED, DETECTOR_START_TIMEOUT}
+    | {
+        SAFETY_REJECTED,
+        JOINT_FEEDBACK_UNAVAILABLE,
+        POSE_FEEDBACK_UNAVAILABLE,
+        GRASP_NOT_CONFIRMED,
+        GRASP_UNCONFIRMED,
+        DETECTOR_START_TIMEOUT,
+    }
     | INFERENCE_ERROR_CODES
 )
 
@@ -109,14 +121,25 @@ class SafetyViolationError(JiuwenSymbiosisError, ValueError):
 class PreDispatchRefusal(JiuwenSymbiosisError, ValueError):
     """A precheck refused the current command before anything was sent.
 
-    Invalid commands default to ``SAFETY_REJECTED``. A driver unable to establish
-    the starting pose supplies ``code=JOINT_FEEDBACK_UNAVAILABLE``. Both opt out
-    of recovery so a refusal alone cannot trigger homing or release.
+    Invalid commands default to ``SAFETY_REJECTED``. Missing starting feedback
+    carries a joint or pose code. A refusal alone cannot trigger homing or release.
     """
 
     code = SAFETY_REJECTED
     skip_recovery = True
     pre_dispatch_only = True  # A refused command does not undo earlier tracking motion.
+
+
+@contextmanager
+def pre_dispatch_feedback(message: str, *, code: str) -> Iterator[None]:
+    """Wrap only the read and decoding of a required starting sample, before any send."""
+    try:
+        yield
+    except Exception as exc:
+        # Preserve cancellation, adapter refusals and explicit post-dispatch failures.
+        if _recovery_marker(exc) is not None:
+            raise
+        raise PreDispatchRefusal(f"{message}: {exc}", code=code) from exc
 
 
 class DetectionError(JiuwenSymbiosisError, RuntimeError):
@@ -196,6 +219,12 @@ def find_skip_recovery_exception(exception: Any) -> BaseException | None:
     Inspection is fail-safe: a wrapper property that raises is treated like a
     missing attribute.
     """
+    marker = _recovery_marker(exception)
+    return marker[0] if marker is not None and marker[1] else None
+
+
+def _recovery_marker(exception: Any) -> tuple[BaseException, bool] | None:
+    """Return the decisive exception and its explicit skip_recovery value, if any."""
     if not isinstance(exception, BaseException):
         return None
     pending: list[BaseException] = [exception]
@@ -224,7 +253,7 @@ def find_skip_recovery_exception(exception: Any) -> BaseException | None:
             if not marker:
                 # Post-dispatch failures declare False; recovery must win even
                 # when an outer wrapper declares True.
-                return None
+                return current, False
             if marked_candidate is None:
                 marked_candidate = current
         for attr in wrapper_attrs:
@@ -234,4 +263,4 @@ def find_skip_recovery_exception(exception: Any) -> BaseException | None:
                 continue
             if isinstance(nested, BaseException) and id(nested) not in visited:
                 pending.append(nested)
-    return marked_candidate
+    return (marked_candidate, True) if marked_candidate is not None else None

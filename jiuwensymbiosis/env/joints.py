@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from numbers import Real
 
-from jiuwensymbiosis.errors import SAFETY_REJECTED, PreDispatchRefusal
+import numpy as np
+
+from jiuwensymbiosis.errors import JOINT_FEEDBACK_UNAVAILABLE, SAFETY_REJECTED, PreDispatchRefusal
 
 
 def joint_position(label: str, raw: object, *, code: str = SAFETY_REJECTED) -> float:
@@ -23,6 +25,18 @@ def joint_position(label: str, raw: object, *, code: str = SAFETY_REJECTED) -> f
     if not math.isfinite(value):
         raise PreDispatchRefusal(f"{label} is non-finite: {value!r}", code=code)
     return value
+
+
+def starting_joint_positions(names: Sequence[str], values: object) -> list[float]:
+    """Validate one ordered pre-dispatch sample before any coercion can hide invalid data."""
+    if not isinstance(values, (Sequence, np.ndarray)) or isinstance(values, (str, bytes, bytearray)):
+        raise PreDispatchRefusal(f"expected {len(names)} joint readings", code=JOINT_FEEDBACK_UNAVAILABLE)
+    if (isinstance(values, np.ndarray) and values.ndim != 1) or len(values) != len(names):
+        raise PreDispatchRefusal(f"expected {len(names)} joint readings", code=JOINT_FEEDBACK_UNAVAILABLE)
+    return [
+        joint_position(f"joint feedback for {name}", value, code=JOINT_FEEDBACK_UNAVAILABLE)
+        for name, value in zip(names, values, strict=True)
+    ]
 
 
 def normalize_joint_targets(targets: object) -> dict[str, float]:
