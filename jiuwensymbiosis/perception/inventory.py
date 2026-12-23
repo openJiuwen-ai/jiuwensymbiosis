@@ -70,14 +70,16 @@ class RegionHint(TypedDict):
     box: Box
     position: str
     alternate_box: NotRequired[Box]
+    clipped_pixel_box: NotRequired[Box]  # an out-of-frame pixel interpretation needs detector evidence
 
 
 def parse_inventory(text: str, width: int, height: int) -> list[RegionHint]:
     """Parse a VLM inventory reply into region hints with pixel boxes.
 
     The prompt requests 0–1000 boxes. Where the reported numbers can also be pixels,
-    keep both interpretations for association with the same-frame detector. Entries
-    without a usable name or box are dropped and logged.
+    keep both interpretations for association with the same-frame detector. A clipped
+    pixel alternative can be matched but does not make an unmatched hint ambiguous.
+    Entries without a usable name or box are dropped and logged.
     """
     if width <= 0 or height <= 0:
         raise ValueError("frame size must be positive")
@@ -114,9 +116,14 @@ def parse_inventory(text: str, width: int, height: int) -> list[RegionHint]:
             "box": box,
             "position": coarse_position(box, width, height),
         }
-        # A valid pixel box may cross the edge of the frame.
         if pixels is not None and pixels != box:
-            hint["alternate_box"] = pixels
+            left, top, right, bottom = raw_box
+            fits_width = 0 <= min(left, right) and max(left, right) <= width
+            fits_height = 0 <= min(top, bottom) and max(top, bottom) <= height
+            if fits_width and fits_height:
+                hint["alternate_box"] = pixels
+            else:
+                hint["clipped_pixel_box"] = pixels
         hints.append(hint)
     return hints
 
@@ -172,11 +179,10 @@ def box_iou(a: Sequence[float], b: Sequence[float]) -> float:
 
 
 class RegionMatch(NamedTuple):
-    """A detection and the resolved hint box, with bounds of plausible interpretations."""
+    """A detection and the resolved hint box."""
 
     detection_index: int
     box: Box
-    bounds: Box
 
 
 def associate(
@@ -205,29 +211,23 @@ def associate_regions(
     pairs: list[tuple[float, str, RegionMatch]] = []
     for hint in hints:
         box = hint["box"]
-        bounds = box
-        primary = [(box_iou(box, det), index) for index, det in detector_boxes]
-        scores = primary
-        alternate_box = hint.get("alternate_box")
+        scores = [(box_iou(box, det), index) for index, det in detector_boxes]
+        alternate_box = hint.get("alternate_box") or hint.get("clipped_pixel_box")
         if alternate_box is not None:
             alternate = [(box_iou(alternate_box, det), index) for index, det in detector_boxes]
-            best_primary = max(primary, default=(0.0, -1))
+            best_primary = max(scores, default=(0.0, -1))
             best_alternate = max(alternate, default=(0.0, -1))
             if best_alternate[0] > best_primary[0]:
                 box = alternate_box
-                bounds = box
                 scores = alternate
-            if primary and min(best_primary[0], best_alternate[0]) >= min_iou:
+            if detector_boxes and min(best_primary[0], best_alternate[0]) >= min_iou:
                 if best_primary[1] != best_alternate[1]:
                     logger.debug("[inventory] ambiguous box units for %s", hint["id"])
                     continue
-                # Both interpretations agree on only this assignment. Keep the outer
-                # bounds so neither interpretation's possible crop is lost at an edge.
+                # Both interpretations support this detection. Restrict the assignment
+                # to it and keep the coordinate interpretation with stronger overlap.
                 scores = [max(best_primary, best_alternate)]
-                bounds = box_bounds(hint["box"], alternate_box)
-        pairs.extend(
-            (overlap, hint["id"], RegionMatch(index, box, bounds)) for overlap, index in scores if overlap >= min_iou
-        )
+        pairs.extend((overlap, hint["id"], RegionMatch(index, box)) for overlap, index in scores if overlap >= min_iou)
     matched: dict[str, RegionMatch] = {}
     used: set[int] = set()
     for _, hint_id, match in sorted(pairs, key=lambda pair: -pair[0]):

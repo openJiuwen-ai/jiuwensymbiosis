@@ -54,28 +54,59 @@ def test_inventory_projects_only_depth_backed_masks_from_the_described_frame(pip
     assert not box["ok"] and box["reason"] == "no_detection" and "place_position" not in box
 
 
-@pytest.mark.parametrize("detected", [True, False])
-def test_cropped_pixel_hint_keeps_its_edge_when_the_detector_is_inset_or_missing(piper_factory, monkeypatch, detected):
+@pytest.mark.parametrize(
+    ("raw_box", "detector_box", "expected_box", "cut_edges"),
+    [
+        ([110, 250, 480, 490], (120, 255, 470, 470), (110, 250, 480, 480), ["bottom"]),
+        ([100, 100, 900, 900], (64, 48, 576, 432), (64, 48, 576, 432), []),
+    ],
+)
+def test_inventory_crop_follows_the_matched_coordinate_interpretation(
+    piper_factory, monkeypatch, raw_box, detector_box, expected_box, cut_edges
+):
     robot = piper_factory(calibration="basic", home_use_init_pose=True)
     rgb = np.zeros((480, 640, 3), dtype=np.uint8)
     depth = np.full(rgb.shape[:2], 0.4)
     mask = np.zeros(depth.shape, dtype=bool)
-    mask[255:470, 120:470] = True
-    detection = {"box": [120, 255, 470, 470], "mask": mask, "score": 0.9}
+    left, top, right, bottom = detector_box
+    mask[top:bottom, left:right] = True
+    detection = {"box": detector_box, "mask": mask, "score": 0.9}
     monkeypatch.setattr(robot.env.low_level, "grab_frames", lambda: (rgb, depth))
-    monkeypatch.setattr(robot.api, "_seg_fn", lambda *_args, **_kwargs: [detection] if detected else [])
+    monkeypatch.setattr(robot.api, "_seg_fn", lambda *_args, **_kwargs: [detection])
 
-    def describe(_frame):
-        return parse_inventory('[{"name":"box","bbox_2d":[110,250,480,490]}]', 640, 480)
+    (record,) = robot.api.locate_inventory(
+        lambda _frame: parse_inventory(f'[{{"name":"box","box":{raw_box}}}]', 640, 480)
+    )
 
-    (record,) = robot.api.locate_inventory(describe)
-    assert record["ok"] is detected
-    assert record["cut_edges"] == ["bottom"]
-    if detected:
-        assert record["box"] == (110, 250, 480, 480)
-    else:
-        assert record["box"] is None and record["image_position"] == "unknown"
-        assert scene_from_located([record])[0].box is None
+    assert record["ok"]
+    assert record["box"] == expected_box
+    assert record["cut_edges"] == cut_edges
+
+
+@pytest.mark.parametrize(
+    ("raw_box", "expected_box", "position"),
+    [
+        ([100, 100, 900, 900], (64, 48, 576, 432), "middle center"),
+        ([110, 250, 480, 490], (70.4, 120, 307.2, 235.2), "middle left"),
+        ([400, 300, 450, 350], None, "unknown"),
+    ],
+)
+def test_unmatched_inventory_only_hides_box_when_both_units_fit_the_frame(
+    piper_factory, monkeypatch, raw_box, expected_box, position
+):
+    robot = piper_factory(calibration="basic", home_use_init_pose=True)
+    rgb = np.zeros((480, 640, 3), dtype=np.uint8)
+    depth = np.full(rgb.shape[:2], 0.4)
+    monkeypatch.setattr(robot.env.low_level, "grab_frames", lambda: (rgb, depth))
+    monkeypatch.setattr(robot.api, "_seg_fn", lambda *_args, **_kwargs: [])
+
+    (record,) = robot.api.locate_inventory(
+        lambda _frame: parse_inventory(f'[{{"name":"box","box":{raw_box}}}]', 640, 480)
+    )
+
+    assert not record["ok"] and record["reason"] == "no_detection"
+    assert record["cut_edges"] == []
+    assert record["box"] == expected_box and record["image_position"] == position
 
 
 def test_inventory_extent_rejects_the_small_container(piper_factory, monkeypatch):

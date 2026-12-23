@@ -639,7 +639,7 @@ class PiperApi(BaseRobotApi):
                             record.update(result)
                             if extent is not None:
                                 record["extent_mm"] = extent
-                box = box_bounds(match.bounds, det["box"])
+                box = box_bounds(box, det["box"])
             else:
                 alternative = hint.get("alternate_box")
                 if alternative is not None:
