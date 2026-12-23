@@ -249,8 +249,10 @@ class TestPiperApiDelegatesThroughEnv:
             driver.get_angles = (
                 Mock(side_effect=reading) if isinstance(reading, Exception) else Mock(return_value=reading)
             )
-        with pytest.raises(PreDispatchRefusal):
+        with pytest.raises(PreDispatchRefusal) as refused:
             api.move_joint({"j2": 1.5})
+        assert refused.value.code == "joint_feedback_unavailable"
+        assert refused.value.skip_recovery and refused.value.pre_dispatch_only
         assert driver.log == []
 
     def test_readback_cancellation_stays_a_cancellation(self):

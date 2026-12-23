@@ -55,6 +55,7 @@ def test_invalid_joint_target_never_reaches_publisher(monkeypatch, method, bad):
     ll.publish_joint_positions = lambda *_: pytest.fail("invalid position reached publisher")
     with pytest.raises(PreDispatchRefusal, match="head_yaw_joint") as refused:
         getattr(ll, method)({"head_yaw_joint": bad})
+    assert refused.value.code == "safety_rejected"
     assert refused.value.skip_recovery
 
 
@@ -65,8 +66,10 @@ def test_unusable_feedback_cannot_fall_back_to_open_loop(monkeypatch, feedback):
     ll = _driver(monkeypatch)
     ll.get_joint_positions = lambda: feedback
     ll.publish_joint_positions = lambda *_: pytest.fail("invalid starting pose")
-    with pytest.raises(PreDispatchRefusal, match="feedback"):
+    with pytest.raises(PreDispatchRefusal, match="feedback") as refused:
         ll.move_joints_blocking({"head_yaw_joint": 0.2})
+    assert refused.value.code == "joint_feedback_unavailable"
+    assert refused.value.skip_recovery and refused.value.pre_dispatch_only
 
 
 def test_known_open_loop_move_is_explicit(monkeypatch):
@@ -87,8 +90,9 @@ def test_bad_frame_cannot_reenable_open_loop(monkeypatch, names, positions):
     _receive(ll, ["head_yaw_joint"], [0.1])
     _receive(ll, names, positions)
     ll.publish_joint_positions = lambda *_: pytest.fail("invalid feedback must prevent dispatch")
-    with pytest.raises(PreDispatchRefusal, match="feedback"):
+    with pytest.raises(PreDispatchRefusal, match="feedback") as refused:
         ll.move_joints_blocking({"head_yaw_joint": 0.2})
+    assert refused.value.code == "joint_feedback_unavailable"
 
 
 def test_cached_pose_within_tolerance_cannot_confirm_a_move(monkeypatch):

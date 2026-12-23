@@ -22,7 +22,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from jiuwensymbiosis.agent import ModelSpec, RobotAgentConfig
-from jiuwensymbiosis.agent.fast import PlanResult, SequenceError
+from jiuwensymbiosis.agent.fast import PlanResult
 from jiuwensymbiosis.agent.mock_model import build_mock_model
 from jiuwensymbiosis.agent.run import run_fast_task
 from tests.helpers import make_mock_session
@@ -68,7 +68,7 @@ def test_skills_disabled_changes_planning_without_disabling_execution(monkeypatc
 
 
 @pytest.mark.parametrize("second_look", ["cleared", "blocked", "failed"])
-def test_replan_and_final_validation_use_the_same_obstruction_evidence(monkeypatch, tmp_path, second_look):
+def test_replan_and_final_validation_use_the_same_obstruction_evidence(monkeypatch, tmp_path, caplog, second_look):
     session = _make_session()
     cfg = RobotAgentConfig(model_spec=ModelSpec(), workspace=str(tmp_path), model=build_mock_model())
     plan = stub_fast_plan(monkeypatch)
@@ -83,19 +83,22 @@ def test_replan_and_final_validation_use_the_same_obstruction_evidence(monkeypat
     scenes = {"cleared": [blocked, clear], "blocked": [clear, blocked], "failed": [blocked, OSError("offline")]}
     monkeypatch.setattr("jiuwensymbiosis.agent.run._perceive_scene", mock.Mock(side_effect=scenes[second_look]))
 
-    def execute(*args, replan, **kwargs):
-        world = SimpleNamespace(tokens={"payload.clear"}, as_prompt_block=lambda: "")
-        if second_look == "cleared":
-            assert [s.op for s in replan(world, "drift")] == [s["op"] for s in grasp]
-        else:
-            with pytest.raises(SequenceError, match="cabinet.*in the way"):
-                replan(world, "drift")
-        return {"ok": True}
-
-    monkeypatch.setattr("jiuwensymbiosis.agent.fast.run_sequence", execute)
+    # Trigger one replan. The actual runner must reject a blocked replacement
+    # without discarding the original home step, which needs no cabinet access.
+    monkeypatch.setattr(
+        "jiuwensymbiosis.agent.fast.runner._drift", lambda step, *_: "drift" if step.op == "home" else None
+    )
     with session:
-        run_fast_task(session, "pick", cfg)
+        result = run_fast_task(session, "pick", cfg)
+    assert plan.call_count == 2
     assert plan.call_args.kwargs["blocked_access"] == ({} if second_look == "cleared" else {"box": "cabinet"})
+    assert result["ok"], result
+    executed = [step["op"] for step in result["steps"]]
+    if second_look == "cleared":
+        assert executed == ["<replan>", "get_grasp_info_simple", "close_gripper"]
+    else:
+        assert executed == ["home"]
+        assert any("cabinet" in message and "in the way" in message for message in caplog.messages)
 
 
 def test_tracking_uses_effective_env_even_with_an_env_only_servo(monkeypatch, tmp_path):

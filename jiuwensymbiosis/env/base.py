@@ -30,7 +30,7 @@ import numpy as np
 
 from jiuwensymbiosis.env.joints import normalize_joint_targets
 from jiuwensymbiosis.env.protocol import CartesianDriver, RobotDriver
-from jiuwensymbiosis.errors import PreDispatchRefusal, find_skip_recovery_exception
+from jiuwensymbiosis.errors import JOINT_FEEDBACK_UNAVAILABLE, PreDispatchRefusal, find_skip_recovery_exception
 
 logger = logging.getLogger(__name__)
 
@@ -508,7 +508,9 @@ class BaseRobotEnv(ABC):
                 if find_skip_recovery_exception(exc) is not None:
                     raise
                 # No motion was dispatched. A recovery home would itself move the arm.
-                raise PreDispatchRefusal(f"{self.name}: cannot hold uncommanded joints: {exc}") from exc
+                raise PreDispatchRefusal(
+                    f"{self.name}: cannot hold uncommanded joints: {exc}", code=JOINT_FEEDBACK_UNAVAILABLE
+                ) from exc
             for i, name in enumerate(names):
                 if name in targets:
                     q[i] = targets[name]

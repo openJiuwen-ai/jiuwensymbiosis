@@ -9,19 +9,19 @@ import math
 from collections.abc import Mapping
 from numbers import Real
 
-from jiuwensymbiosis.errors import PreDispatchRefusal
+from jiuwensymbiosis.errors import SAFETY_REJECTED, PreDispatchRefusal
 
 
-def joint_position(label: str, raw: object) -> float:
-    """Accept real, finite positions without coercing booleans or numeric strings."""
+def joint_position(label: str, raw: object, *, code: str = SAFETY_REJECTED) -> float:
+    """Validate a finite position, letting the caller distinguish feedback from commands."""
     if isinstance(raw, bool) or not isinstance(raw, Real):
-        raise PreDispatchRefusal(f"{label} is not a number: {raw!r}")
+        raise PreDispatchRefusal(f"{label} is not a number: {raw!r}", code=code)
     try:
         value = float(raw)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise PreDispatchRefusal(f"{label} cannot be represented as a finite position") from exc
+        raise PreDispatchRefusal(f"{label} cannot be represented as a finite position", code=code) from exc
     if not math.isfinite(value):
-        raise PreDispatchRefusal(f"{label} is non-finite: {value!r}")
+        raise PreDispatchRefusal(f"{label} is non-finite: {value!r}", code=code)
     return value
 
 

@@ -28,7 +28,7 @@ from jiuwensymbiosis.adapters.cruzr.config import CruzrConfig
 from jiuwensymbiosis.adapters.cruzr.geometry import ARM_JOINTS, LIFTER_JOINTS
 from jiuwensymbiosis.agent.lifecycle import HardwareCleanupError
 from jiuwensymbiosis.env.joints import joint_position, normalize_joint_targets
-from jiuwensymbiosis.errors import PreDispatchRefusal
+from jiuwensymbiosis.errors import JOINT_FEEDBACK_UNAVAILABLE, PreDispatchRefusal
 from jiuwensymbiosis.perception.frame import CameraFrame
 from jiuwensymbiosis.ros2 import worker as ros2_worker
 from jiuwensymbiosis.ros2.image_decode import decode_image_msg as decode_image_msg  # re-export
@@ -514,11 +514,16 @@ class CruzrLowLevel:
             if unknown:
                 raise PreDispatchRefusal(f"[Cruzr] unknown joint(s): {sorted(unknown)}")
             if measured or self._joint_frame:
-                raise PreDispatchRefusal(f"[Cruzr] missing joint feedback for {sorted(missing)}")
+                raise PreDispatchRefusal(
+                    f"[Cruzr] missing joint feedback for {sorted(missing)}", code=JOINT_FEEDBACK_UNAVAILABLE
+                )
             logger.warning("[Cruzr] native move: no live state for %s; holding at target (no ramp)", sorted(missing))
         start = targets
         if measured:
-            start = {k: joint_position(f"[Cruzr] joint feedback for {k}", measured[k]) for k in targets}
+            start = {
+                k: joint_position(f"[Cruzr] joint feedback for {k}", measured[k], code=JOINT_FEEDBACK_UNAVAILABLE)
+                for k in targets
+            }
         for i in range(1, steps + 1):
             t = i / steps
             a = t * t * (3.0 - 2.0 * t)

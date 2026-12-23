@@ -8,7 +8,8 @@ The execution context is shared with recovery and device polling through
 can bind a ``CancelToken`` to the session. Framework enforcement points
 poll it with ``raise_if_set``, wrap blocking calls with ``cancellable_call``, or
 use ``cancellable_await`` to cancel an asyncio task on its owning loop.
-Cooperative operations can read their own run's token with ``current_cancel_token``.
+Cooperative operations use ``current_cancel_token()`` to read a ``CancellationSignal``
+or ``None``. Only the owner needs the full ``CancelToken`` to request cancellation.
 
 Without a token, the helpers call, await or sleep directly.
 """
@@ -23,7 +24,7 @@ from collections.abc import Awaitable, Callable
 from contextvars import copy_context
 from typing import Any, TypeVar
 
-from jiuwensymbiosis._cancel_context import bind_cancel_token, current_cancel_token
+from jiuwensymbiosis._cancel_context import CancellationSignal, bind_cancel_token, current_cancel_token
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -31,6 +32,7 @@ _T = TypeVar("_T")
 __all__ = [
     "RunCancelled",
     "CancelToken",
+    "CancellationSignal",
     "bind_cancel_token",
     "current_cancel_token",
     "cancellable_call",

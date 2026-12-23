@@ -25,6 +25,7 @@ __all__ = [
     "DetectionReason",
     "ERROR_CODES",
     "SAFETY_REJECTED",
+    "JOINT_FEEDBACK_UNAVAILABLE",
     "GRASP_NOT_CONFIRMED",
     "GRASP_UNCONFIRMED",
     "DETECTOR_START_TIMEOUT",
@@ -43,6 +44,7 @@ __all__ = [
 ]
 
 SAFETY_REJECTED = "safety_rejected"
+JOINT_FEEDBACK_UNAVAILABLE = "joint_feedback_unavailable"
 # Set on the callback context when SafetyRail rejects a call, so the fast
 # executor can still report the machine code for an aborted call (the framework
 # discards the ToolOutput, and with it ``data["error_code"]``).
@@ -68,7 +70,7 @@ INFERENCE_ERROR_CODES = frozenset(
 )
 ERROR_CODES = (
     DETECTION_REASONS
-    | {SAFETY_REJECTED, GRASP_NOT_CONFIRMED, GRASP_UNCONFIRMED, DETECTOR_START_TIMEOUT}
+    | {SAFETY_REJECTED, JOINT_FEEDBACK_UNAVAILABLE, GRASP_NOT_CONFIRMED, GRASP_UNCONFIRMED, DETECTOR_START_TIMEOUT}
     | INFERENCE_ERROR_CODES
 )
 
@@ -105,13 +107,11 @@ class SafetyViolationError(JiuwenSymbiosisError, ValueError):
 
 
 class PreDispatchRefusal(JiuwenSymbiosisError, ValueError):
-    """A shared-default precheck refused a command before anything was sent.
+    """A precheck refused the current command before anything was sent.
 
-    Api-layer defaults (``move_direction``, ``goto_xyzr``) raise this instead of
-    a private ``ValueError``. It carries the same machine code and recovery
-    opt-out as :class:`SafetyViolationError`: nothing was dispatched, so
-    RecoveryRail must not home or release. Still a ``ValueError``, so existing
-    ``except ValueError`` callers keep matching.
+    Invalid commands default to ``SAFETY_REJECTED``. A driver unable to establish
+    the starting pose supplies ``code=JOINT_FEEDBACK_UNAVAILABLE``. Both opt out
+    of recovery so a refusal alone cannot trigger homing or release.
     """
 
     code = SAFETY_REJECTED

@@ -208,8 +208,9 @@ class TestOptionalHardwareContract:
         env.joint_limits = {"j2": (-1.0, 1.0)}
         driver = env.low_level = Mock(spec=["move_joint_blocking", "get_angles"])
         driver.get_angles.return_value = [0.1, 0.2]
-        with pytest.raises(PreDispatchRefusal):
+        with pytest.raises(PreDispatchRefusal) as refused:
             env.move_joint({"j2": 0.5})
+        assert refused.value.code == "joint_feedback_unavailable"
         driver.move_joint_blocking.assert_not_called()
 
         env.joint_limits = {"j1": (-1.0, 1.0), "j2": (-1.0, 1.0)}
@@ -237,6 +238,7 @@ class TestOptionalHardwareContract:
         targets = {"j2": bad} if partial else {"j1": 0, "j2": bad}
         with pytest.raises(PreDispatchRefusal, match="j2") as refused:
             env.move_joint(targets)
+        assert refused.value.code == "safety_rejected"
         assert refused.value.skip_recovery
         assert driver.mock_calls == []
 

@@ -12,6 +12,7 @@ import pytest
 
 from jiuwensymbiosis.agent.fast.canary import canary_main, run_canary
 from jiuwensymbiosis.agent.fast.sequence import SequenceError, parse_sequence
+from jiuwensymbiosis.api.actions import ActionSpec, implements
 from jiuwensymbiosis.skills import SKILLS_DIR
 
 _CLOSE = [{"op": "close_gripper"}]
@@ -356,6 +357,42 @@ def test_effector_skill_reparses_from_scoped_requires() -> None:
     denied = run_canary(markdown=_markdown(sequence=sequence), initial_tokens=["payload.clear"])
     assert not _checks(denied)["reparse"]["ok"]
     assert "payload.clear:left" in _checks(denied)["reparse"]["detail"]
+
+
+def test_explicit_contradictory_initial_state_fails_reparse_only() -> None:
+    result = run_canary(markdown=_markdown(sequence=_CLOSE), initial_tokens=["payload.clear", "payload.held"])
+    checks = _checks(result)
+    assert checks["contract_consistency"]["ok"]
+    assert not checks["reparse"]["ok"]
+    assert "mutually exclusive" in checks["reparse"]["detail"]
+
+
+@pytest.mark.parametrize("occupied", ["payload.held", "payload.stowed"])
+def test_canary_checks_mutually_exclusive_requirements_per_effector(occupied) -> None:
+    @implements(ActionSpec(name="empty", description="Check free hand", requires=("payload.clear",)))
+    def empty(effector: str) -> str:
+        return effector
+
+    @implements(ActionSpec(name="loaded", description="Check occupied hand", requires=(occupied,)))
+    def loaded(effector: str) -> str:
+        return effector
+
+    ops = {"empty": empty, "loaded": loaded}
+    markdown = _markdown(requires=["payload.clear", occupied], provides=[], invalidates=[])
+    sequence: list[dict] = [
+        {"op": "empty", "params": {"effector": "left"}},
+        {"op": "loaded", "params": {"effector": "right"}},
+    ]
+    result = run_canary(markdown=markdown, sequence=sequence, allowed_ops=ops)
+    assert result.ok
+    detail = _checks(result)["reparse"]["detail"]
+    assert "payload.clear:left" in detail and f"{occupied}:right" in detail
+    assert "payload.clear:right" not in detail and f"{occupied}:left" not in detail
+
+    sequence[1]["params"]["effector"] = "left"
+    denied = run_canary(markdown=markdown, sequence=sequence, allowed_ops=ops)
+    assert not denied.ok
+    assert f"{occupied}:left" in _checks(denied)["reparse"]["detail"]
 
 
 def test_special_op_is_not_a_silent_pass() -> None:
@@ -848,6 +885,20 @@ def test_loop_contract_cannot_promise_a_grasp_when_the_first_scan_misses() -> No
     )
     assert not repeat.ok
     assert "payload.clear" in _checks(repeat)["reparse"]["detail"]
+
+
+def test_optional_grasp_cannot_assume_both_empty_and_holding_at_entry() -> None:
+    step = _grasp_loop("close_gripper")
+    step["loop"]["max_iters"] = 1
+    markdown = _markdown(
+        requires=["payload.clear", "payload.held"],
+        provides=["payload.stowed"],
+        sequence=[step, {"op": "lift_to_clearance"}],
+    )
+    checks = _checks(run_canary(markdown=markdown))
+    assert not checks["contract_consistency"]["ok"]
+    assert not checks["reparse"]["ok"]
+    assert "payload.clear" in checks["reparse"]["detail"] and "payload.held" in checks["reparse"]["detail"]
 
 
 @pytest.mark.parametrize("release_in_body", [True, False])

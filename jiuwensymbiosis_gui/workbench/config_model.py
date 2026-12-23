@@ -55,20 +55,29 @@ def hardware_settings(data: dict[str, Any]) -> dict[str, Any]:
     return nested if isinstance(nested, dict) and nested else data
 
 
+def _hardware_fields(hardware: dict[str, Any], adapter: str | None, key: str) -> tuple[tuple[dict[str, Any], str], ...]:
+    """Resolve the same hardware keys for form edits and tool preflight."""
+    camera = hardware.get("camera")
+    if adapter == "so101" and isinstance(camera, dict):
+        from jiuwensymbiosis.adapters.so101.config import CAMERA_FIELD_ALIASES
+
+        alias = CAMERA_FIELD_ALIASES.get(key)
+        if alias and alias in camera:
+            grouped = (camera, alias)
+            return ((hardware, key), grouped) if key in hardware else (grouped,)
+    return ((hardware, key),)
+
+
 def camera_settings(hardware: dict[str, Any], adapter: str) -> tuple[str | None, str | None]:
     """Serial and calibration path for the tool pages, before a session is built."""
-    serial = hardware.get("camera_serial")
-    calibration = hardware.get("calib_path")
+    serial_node, serial_key = _hardware_fields(hardware, adapter, "camera_serial")[0]
+    calib_node, calib_key = _hardware_fields(hardware, adapter, "calib_path")[0]
+    serial = serial_node.get(serial_key)
     if adapter == "piper":
         from jiuwensymbiosis.adapters.piper.config import PiperConfig
 
         serial = PiperConfig.resolve_camera_serial(hardware)
-    elif adapter == "so101":
-        camera = hardware.get("camera")
-        if isinstance(camera, dict):
-            serial = hardware.get("camera_serial", camera.get("serial"))
-            calibration = hardware.get("calib_path", camera.get("calibration"))
-    return serial, calibration
+    return serial, calib_node.get(calib_key)
 
 
 @dataclass(frozen=True)
@@ -469,6 +478,7 @@ class ConfigModel:
 
     def __init__(self, data: dict[str, Any] | None = None, *, agent_defaults: dict[str, Any] | None = None) -> None:
         """初始化配置;提供任务默认值时,先合并再校验 Agent 设置。"""
+        self.fallback_adapter: str | None = None
         self.data: dict[str, Any] = dict(data) if isinstance(data, dict) else {}
         if agent_defaults is not None:
             self.apply_agent_defaults(agent_defaults)
@@ -500,18 +510,13 @@ class ConfigModel:
             raise ValueError(f"Agent 配置无效：{exc}") from exc
 
     # ------------------------------------------------------------- 点分路径读写
-    def _field_target(self, path: str) -> tuple[dict[str, Any], str]:
+    def _field_targets(self, path: str) -> tuple[tuple[dict[str, Any], str], ...]:
         """Keep form IDs stable while editing the layer the adapter actually reads."""
         if not path.startswith(_HARDWARE_PREFIX) or not self.data:
-            return self.data, path
+            return ((self.data, path),)
         hardware = hardware_settings(self.data)
         key = path.removeprefix(_HARDWARE_PREFIX)
-        if self.data.get("adapter") == "so101" and key not in hardware:
-            camera = hardware.get("camera")
-            alias = {"camera_serial": "serial", "calib_path": "calibration"}.get(key)
-            if alias and isinstance(camera, dict) and alias in camera:
-                return camera, alias
-        return hardware, key
+        return _hardware_fields(hardware, self.data.get("adapter", self.fallback_adapter), key)
 
     def get(self, path: str, default: Any = None) -> Any:
         """按点分路径读取;任一层缺失则返回 ``default``。
@@ -529,7 +534,7 @@ class ConfigModel:
                 return entry.get("url") or f"http://{entry.get('host', '127.0.0.1')}:{entry.get('port', 8114)}"
             return entry.get(path.removeprefix(_DETECTOR_PREFIX), default)
         node: Any
-        node, path = self._field_target(path)
+        node, path = self._field_targets(path)[0]
         for key in path.split("."):
             if not isinstance(node, dict) or key not in node:
                 return default
@@ -550,7 +555,14 @@ class ConfigModel:
         if path.startswith(_DETECTOR_PREFIX) and "detector" not in self.data:
             self.patch_detector(**{path.removeprefix(_DETECTOR_PREFIX): value})
             return
-        node, path = self._field_target(path)
+        targets = self._field_targets(path)
+        node, path = targets[0]
+        if len(targets) == 2:
+            # So101Config accepts duplicate spellings only while their values agree.
+            camera, alias = targets[1]
+            if node[path] != camera[alias]:
+                raise ValueError(f"{path} 与 camera.{alias} 取值冲突，请在原始 YAML 中保留一项。")
+            camera[alias] = value
         keys = path.split(".")
         for key in keys[:-1]:
             child = node.get(key)

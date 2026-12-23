@@ -129,6 +129,62 @@ def test_reveal_field_reports_paths_the_form_does_not_expose(page):
     assert not page.view.reveal_field("env.cfg.low_level.not_a_form_field")
 
 
+@pytest.mark.parametrize("nested", [True, False])
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_so101_form_uses_selected_body_after_applying_yaml_without_adapter(page, nested, duplicate):
+    import yaml
+
+    from jiuwensymbiosis.adapters.so101.config import ARM_JOINT_ORDER, So101Config
+    from jiuwensymbiosis_gui.workbench.config_model import camera_settings, hardware_settings
+    from jiuwensymbiosis_gui.workbench.run_engine import execution_config
+
+    view = page.view
+    model = ConfigModel.from_dict({"adapter": "so101"})
+    view.load("SO-101", model, body_key="so101")
+    hardware = {
+        "port": "/dev/no-device",
+        "home_use_init_pose": True,
+        "joint_limits": dict.fromkeys(ARM_JOINT_ORDER, (-90.0, 90.0)),
+        "camera": {"serial": "old", "calibration": "old.json"},
+    }
+    if duplicate:
+        hardware.update(camera_serial="old", calib_path="old.json")
+    view._yaml.value = yaml.safe_dump({"env": {"cfg": {"low_level": hardware}}} if nested else hardware)
+    view._apply_yaml()
+
+    serial = view._controls["env.cfg.low_level.camera_serial"]
+    calibration = view._controls["env.cfg.low_level.calib_path"]
+    assert (serial.value, calibration.value) == ("old", "old.json")
+    serial.set_value("desk")
+    calibration.set_value("desk.json")
+    assert "adapter" not in model.data
+    edited = hardware_settings(model.data)
+    assert edited["camera"] == {"serial": "desk", "calibration": "desk.json"}
+    assert ("camera_serial" in edited) == ("calib_path" in edited) == duplicate
+    snapshot = execution_config(model.data, body_key="so101", model_spec=None, disable_vision=False)
+    cfg = So101Config.from_dict(snapshot)
+    assert camera_settings(edited, "so101") == (cfg.camera_serial, cfg.calib_path) == ("desk", "desk.json")
+
+
+def test_piper_form_does_not_edit_so101_camera_aliases(page):
+    model = ConfigModel.from_yaml_text("camera: {serial: original}")
+    page.view.load("Piper", model, body_key="piper")
+    serial = page.view._controls["env.cfg.low_level.camera_serial"]
+    assert serial.value == ""
+    serial.set_value("wrist")
+    assert model.data == {"camera_serial": "wrist", "camera": {"serial": "original"}}
+
+
+def test_so101_form_keeps_conflicting_aliases_for_yaml_correction(page, monkeypatch):
+    model = ConfigModel.from_yaml_text("camera_serial: first\ncamera: {serial: second}")
+    page.view.load("SO-101", model, body_key="so101")
+    warnings = []
+    monkeypatch.setattr(config_view_module.ui, "notify", lambda message, **kwargs: warnings.append(message))
+    page.view._controls["env.cfg.low_level.camera_serial"].set_value("desk")
+    assert model.data == {"camera_serial": "first", "camera": {"serial": "second"}}
+    assert "camera_serial" in warnings[0] and "camera.serial" in warnings[0]
+
+
 def test_switching_detector_mode_rebuilds_only_relevant_fields(page):
     page.view._set("detector.mode", "remote")
     assert {path for path in page.view._controls if path.startswith("detector.endpoint.")} == {
