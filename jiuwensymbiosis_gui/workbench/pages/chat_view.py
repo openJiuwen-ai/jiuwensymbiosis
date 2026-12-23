@@ -148,7 +148,7 @@ class ChatView:
             "user_said": self._on_user_said,
             "live_status": self._on_live_status,
             "live_error": self._on_live_error,
-            "live_done": lambda _: self._on_narration("已完成，等待指令"),
+            "live_done": lambda _: self._on_live_status({"text": "已完成，等待指令"}),
             "thinking_delta": self._on_thinking_delta,
             "thinking": self._on_thinking,
             "answer_delta": self._on_answer_delta,
@@ -461,6 +461,7 @@ class ChatView:
         self._autoscroll()
 
     def _on_live_status(self, info: dict) -> None:
+        self._settle_pending()
         text = str(info.get("text", ""))
         self._on_narration(text)
         if info.get("note"):
@@ -605,8 +606,11 @@ class ChatView:
         # 动作后的画面紧随其后才到;先用此刻的画面占位,到了再换(见 _on_frame)。
         self._step_frames.setdefault(idx, self._latest_uri)
         self._frame_owed_to = idx
-        # 这一步的结果要回模型手里,所以下一次调用马上就来。
-        self._arm_pending()
+        if info.get("live"):
+            self._settle_pending()
+        else:
+            # 普通对话会把动作结果交回模型，由模型决定下一步。
+            self._arm_pending()
 
     def _on_frame(self, uri: str) -> None:
         self._latest_uri = uri

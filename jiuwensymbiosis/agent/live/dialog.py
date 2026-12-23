@@ -43,6 +43,7 @@ logger = get_logger(__name__)
 __all__ = ["LiveDialog"]
 
 Emit = Callable[[str, Any], None]
+_OBSERVATION_WAIT_MARGIN_S = 15.0
 
 
 class LiveDialog:
@@ -72,7 +73,8 @@ class LiveDialog:
                 api_base=model_spec.api_base,
                 api_key=model_spec.api_key,
                 model_name=model_spec.model_name,
-                timeout_s=max(config.reviewer_timeout_s, config.vlm_timeout_s),
+                timeout_s=config.reviewer_timeout_s,
+                image_timeout_s=config.vlm_timeout_s,
                 verify_ssl=model_spec.verify_ssl,
                 request_extra=config.cloud_request_extra,
                 cancel_token=self._token,
@@ -83,8 +85,8 @@ class LiveDialog:
         self.belief = TaskBelief()
         self._decider = Decider(self._jev)
         self._reviewer = Reviewer(self._cloud)
-        # (arrival time, text, already re-looked for this message)
-        self._inbox: queue.Queue[tuple[float, str, bool]] = queue.Queue()
+        # Arrival time, text, and the original task sequence if this is an automatic retry.
+        self._inbox: queue.Queue[tuple[float, str, int | None]] = queue.Queue()
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="live-cloud")
         self._stop = threading.Event()
         self._pending: tuple[int, str] | None = None
@@ -95,7 +97,7 @@ class LiveDialog:
     # ------------------------------------------------------------------ public
     def submit(self, text: str) -> None:
         """Queue one user message (any thread, any time)."""
-        self._inbox.put((time.perf_counter(), text, False))
+        self._inbox.put((time.perf_counter(), text, None))
 
     @property
     def busy(self) -> bool:
@@ -141,10 +143,11 @@ class LiveDialog:
                 request = None
             if request is None:
                 continue
-            t_in, text, retried = request
+            t_in, text, retry_of = request
             try:
                 self._token.raise_if_set()
-                self._handle(t_in, text, retried=retried)
+                if retry_of is None or retry_of == self.belief.view.message_seq:
+                    self._handle(t_in, text, retried=retry_of is not None)
             except RunCancelled:
                 logger.debug("[live] decision cancelled as the conversation ended")
                 return
@@ -165,9 +168,14 @@ class LiveDialog:
             self.belief.update(paused=False)
             self._decided(t_in, text, op, "继续")
         elif op == "cancel":
-            self.belief.next_message()
             self.belief.apply(
-                lambda s: {"targets": (), "paused": False, "awaiting_review": False, "given_up": s.given_up | s.failed}
+                lambda s: {
+                    "message_seq": s.message_seq + 1,
+                    "targets": (),
+                    "paused": False,
+                    "awaiting_review": False,
+                    "given_up": s.given_up | s.failed,
+                }
             )
             self._decided(t_in, text, op, "取消任务")
         elif op in TASK_OPS:
@@ -269,20 +277,28 @@ class LiveDialog:
         look when there is no scene (the start-up look failed, or the message beat it).
         """
         state = self.belief.view
-        if state.scene and not state.looking:
+        if state.scene_ready:
             return state, 0.0
         t0 = time.perf_counter()
-        # Atomic: a look that completed since the read above must not be asked for again
-        # (an extra look would renumber the scene under the plan about to be decided).
-        if self.belief.apply(lambda s: None if s.scene or s.looking else {"perception_needed": True}) is not None:
-            self._emit("live_status", {"text": "先看一下桌面…"})
+        if not state.looking and not state.perception_needed:
+            requested = self.belief.apply(
+                lambda current: (
+                    {"perception_needed": True}
+                    if current.observation_id == state.observation_id
+                    and not current.scene
+                    and not current.perception_needed
+                    else None
+                )
+            )
+            if requested is not None:
+                self._emit("live_status", {"text": "先看一下桌面…"})
         self.belief.wait_for(
-            lambda s: self._stop.is_set() or (not s.looking and (bool(s.scene) or not s.perception_needed)),
-            timeout=self._cfg.vlm_timeout_s + 15,
+            lambda current: self._stop.is_set() or not (current.looking or current.perception_needed),
+            timeout=self._cfg.vlm_timeout_s + _OBSERVATION_WAIT_MARGIN_S,
         )
         self._token.raise_if_set()
         state = self.belief.view
-        return (state if state.scene and not state.looking else None), time.perf_counter() - t0
+        return (state if state.scene_ready else None), time.perf_counter() - t0
 
     def _commit(self, decided_on: BeliefState, *, new_task: bool = False, **changes: Any) -> bool:
         """Apply a plan decided on ``decided_on``'s scene and hand, unless a look or a grasp changed them since.
@@ -296,8 +312,8 @@ class LiveDialog:
         hand = TaskBelief.in_hand(decided_on)
 
         def unless_changed(s: BeliefState) -> dict[str, Any] | None:
-            stale = s.looking or s.scene != decided_on.scene or TaskBelief.in_hand(s) != hand
-            if stale:
+            same_scene = s.observation_id == decided_on.observation_id and s.scene == decided_on.scene
+            if not s.scene_ready or not same_scene or TaskBelief.in_hand(s) != hand:
                 return None
             return {**changes, "given_up": s.given_up | s.failed} if new_task else changes
 
@@ -330,6 +346,10 @@ class LiveDialog:
     ) -> None:
         """Merge the cloud's full target set; with ``relook``, look again if it finds nothing new either."""
 
+        def current_review(state: BeliefState) -> bool:
+            same_scene = state.observation_id == decided_on.observation_id and state.scene == decided_on.scene
+            return state.scene_ready and same_scene and state.message_seq == seq
+
         def look_again() -> dict[str, Any]:
             self._pending = (seq, text)  # decided anew on the new inventory, once (``retried``)
             return {"perception_needed": True}
@@ -343,17 +363,13 @@ class LiveDialog:
         except Exception as exc:  # review is an improvement; the first decision stands
             logger.warning("[live] review failed: %s: %s", type(exc).__name__, exc)
             self.belief.apply(
-                lambda s: (
-                    {"awaiting_review": False, **(look_again() if relook else {})}
-                    if s.message_seq == seq and s.scene == decided_on.scene
-                    else None
-                )
+                lambda s: {"awaiting_review": False, **(look_again() if relook else {})} if current_review(s) else None
             )
             self._emit("live_status", {"text": "复核没有结果，按初步判断执行", "note": True})
             return
 
         def merge(state: BeliefState) -> dict[str, Any] | None:
-            if state.message_seq != seq or state.scene != decided_on.scene:
+            if not current_review(state):
                 return None  # a newer message owns the plan now
             if found.ordered:  # the user's order ("先把笔…": both pens, then the rest)
                 targets = tuple(ids)
@@ -398,7 +414,7 @@ class LiveDialog:
                     "done": (s.done - {dest.id}) | inside,
                     "targets": tuple(t for t in s.targets if t != dest.id),
                 }
-                if s.scene == state.scene and not s.looking
+                if s.scene_ready and s.observation_id == state.observation_id and s.scene == state.scene
                 else None
             )
         )
@@ -449,7 +465,7 @@ class LiveDialog:
         containers = (self._decider.containers(scene) & confirmed) if scene else set()
         # Objects the task still wants that failed on the last look: tried once more if this
         # look shows them again, into the container the task named.
-        retry = TaskBelief.to_retry(earlier)
+        retry = TaskBelief.to_retry(earlier) if self.belief.view.message_seq == earlier.message_seq else []
         destination = self._same_destination(earlier, scene, containers) if retry else None
         if retry and destination is None:
             lost = "、".join(item.description for item in retry)
@@ -467,23 +483,31 @@ class LiveDialog:
         table = [item for item in scene if item.id != destination and item.id not in inside]
         found = [(item, self._decider.same_object(table, item)) for item in retry]
         targets = tuple(dict.fromkeys(i for _, i in found if i is not None))
-        self.belief.update(
-            scene=tuple(scene),
-            destination=destination,
-            containers=frozenset(containers),
-            done=inside,
-            failed=frozenset(),
-            given_up=frozenset(),
-            retried=frozenset(targets),
-            targets=targets,
-            current=None,
-            next_up=None,
-            before_held=False,
-            ordered=False,
-            perception_needed=False,
-            awaiting_review=False,
-            destination_confirmed=carried,
-        )
+        retry_targets: tuple[str, ...] = ()
+
+        def install(state: BeliefState) -> dict[str, Any]:
+            nonlocal retry_targets
+            if state.message_seq == earlier.message_seq:
+                retry_targets = targets
+            return {
+                "scene": tuple(scene),
+                "destination": destination,
+                "containers": frozenset(containers),
+                "done": inside,
+                "failed": frozenset(),
+                "given_up": frozenset(),
+                "retried": frozenset(retry_targets),
+                "targets": retry_targets,
+                "current": None,
+                "next_up": None,
+                "before_held": False,
+                "ordered": False,
+                "perception_needed": False,
+                "awaiting_review": False,
+                "destination_confirmed": carried,
+            }
+
+        self.belief.apply(install)
         self._emit(
             "live_scene",
             {
@@ -503,16 +527,17 @@ class LiveDialog:
             },
         )
         names = {item.id: item.description for item in scene}
-        if targets:
-            again = "、".join(names[i] for i in targets)
+        if retry_targets:
+            retry_names = [names[item_id] for item_id in retry_targets]
+            again = "、".join(retry_names)
             self._emit("live_status", {"text": f"重新观察后再试一次：{again}", "note": True})
-            self._emit("live_plan", {"targets": [names[i] for i in targets], "done": [], "pending_review": False})
+            self._emit("live_plan", {"targets": retry_names, "done": [], "pending_review": False})
         missing = "、".join(item.description for item, i in found if i is None)
         if missing:
             self._emit("live_status", {"text": f"重新观察后没在桌上认出 {missing}，不再尝试", "note": True})
         pending, self._pending = self._pending, None
         if pending and self.belief.view.message_seq == pending[0] and not self._inbox.unfinished_tasks:
-            self._inbox.put((time.perf_counter(), pending[1], True))
+            self._inbox.put((time.perf_counter(), pending[1], pending[0]))
 
     def _same_destination(self, earlier: BeliefState, scene: list[SceneObject], containers: set[str]) -> str | None:
         """The container the earlier task named, in a new look (the only one there, or recognised)."""

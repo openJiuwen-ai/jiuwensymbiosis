@@ -9,6 +9,8 @@ import numpy as np
 import pytest
 
 from jiuwensymbiosis.adapters.piper.geometry import FlangePose
+from jiuwensymbiosis.agent.live.belief import scene_from_located
+from jiuwensymbiosis.agent.live.decide import can_hold
 from jiuwensymbiosis.perception.inventory import parse_inventory
 
 
@@ -36,20 +38,46 @@ def test_inventory_projects_only_depth_backed_masks_from_the_described_frame(pip
         assert frame is rgb and text_prompt == "pen . box"
         return [{"box": [10, 10, 20, 20], "mask": mask, "score": 0.8}]
 
-    def project(_driver, flange, _u, _v, depth_m):
-        assert depth_m == 0.5
+    def project(_driver, flange, _mask, _depth, sample):
+        assert sample[2] == 0.5
         projected_from.append(flange.as_tuple())
-        return np.array([210.0, 30.0, 110.0])
+        return np.array([210.0, 30.0, 110.0]), None
 
     monkeypatch.setattr(robot.env.low_level, "grab_frames", grab)
     monkeypatch.setattr(robot.api, "_seg_fn", segment)
-    monkeypatch.setattr(robot.api, "_project_inventory_point", project)
+    monkeypatch.setattr(robot.api, "_inventory_geometry", project)
     pen, box = robot.api.locate_inventory(describe)
 
     assert len(grabbed) == 1
     assert projected_from == [pose.as_tuple()]
     assert pen["source"] == "detector" and pen["ok"] and pen["grasp_position"] == pytest.approx([210, 30, 85])
     assert not box["ok"] and box["reason"] == "no_detection" and "place_position" not in box
+
+
+def test_inventory_extent_rejects_the_small_container(piper_factory, monkeypatch):
+    robot = piper_factory(calibration="basic", home_use_init_pose=True, initial_pose=(200, 20, 500, 180, 0, 0))
+    driver = robot.env.low_level
+    driver.calibration["intrinsics"] = np.array([[300.0, 0.0, 100.0], [0.0, 300.0, 80.0], [0.0, 0.0, 1.0]])
+    rgb = np.zeros((160, 200, 3), dtype=np.uint8)
+    depth = np.full(rgb.shape[:2], 0.3)
+    rectangles = [(10, 15, 120, 40), (145, 18, 173, 41), (45, 85, 178, 146)]
+    detections = []
+    for xmin, ymin, xmax, ymax in rectangles:
+        mask = np.zeros(depth.shape, dtype=bool)
+        mask[ymin:ymax, xmin:xmax] = True
+        detections.append({"box": [xmin, ymin, xmax, ymax], "mask": mask, "score": 0.9})
+    monkeypatch.setattr(driver, "grab_frames", lambda: (rgb, depth))
+    monkeypatch.setattr(robot.api, "_seg_fn", lambda *_args, **_kwargs: detections)
+    hints = [
+        {"id": f"o{idx}", "name": name, "color": "", "box": box, "position": "center"}
+        for idx, (name, box) in enumerate(zip(("banana", "charger", "box"), rectangles, strict=True), 1)
+    ]
+
+    scene = scene_from_located(robot.api.locate_inventory(lambda _: hints))
+    assert len(scene) == 3 and all(item.extent_mm is not None for item in scene)
+    containers = {scene[1].id, scene[2].id}
+    assert not can_hold(scene[1], scene, containers)
+    assert can_hold(scene[2], scene, containers)
 
 
 def test_exact_servo_pose_and_reach_judge_share_orientation_and_driver_bounds(piper_factory, monkeypatch):

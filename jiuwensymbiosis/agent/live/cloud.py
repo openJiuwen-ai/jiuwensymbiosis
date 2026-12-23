@@ -53,6 +53,7 @@ class CloudModel:
         api_key: str,
         model_name: str,
         timeout_s: float,
+        image_timeout_s: float | None = None,
         verify_ssl: bool = True,
         request_extra: dict[str, Any] | None = None,
         cancel_token: CancelToken | None = None,
@@ -69,6 +70,7 @@ class CloudModel:
         self._model = model_name
         self._extra = dict(request_extra or {})
         self._client = httpx.Client(timeout=timeout_s, verify=verify_ssl)
+        self._image_timeout_s = image_timeout_s
         self._token = cancel_token
 
     def complete(self, prompt: str, *, image_uri: str | None = None, max_tokens: int = 600) -> str:
@@ -86,7 +88,8 @@ class CloudModel:
             **self._extra,
         }
         try:
-            response = self._post(body)
+            timeout = self._image_timeout_s if image_uri is not None else None
+            response = self._post(body, timeout_s=timeout)
         except httpx.HTTPError as exc:
             raise InferenceServiceError(f"cloud model unreachable: {type(exc).__name__}", service="cloud") from exc
         if response.status_code != 200:
@@ -114,15 +117,17 @@ class CloudModel:
     def close(self) -> None:
         self._client.close()
 
-    def _post(self, body: dict[str, Any]) -> httpx.Response:
+    def _post(self, body: dict[str, Any], *, timeout_s: float | None = None) -> httpx.Response:
         """POST ``body``; with a token, its cancel closes the client and ends the wait at once."""
+        post = partial(self._client.post, self._url, headers=self._headers, json=body)
+        if timeout_s is not None:
+            post = partial(post, timeout=timeout_s)
         token = self._token
         if token is None:
-            return self._client.post(self._url, headers=self._headers, json=body)
+            return post()
         token.raise_if_set()
         unregister = token.on_cancel(self._client.close)
         try:
-            post = partial(self._client.post, self._url, headers=self._headers, json=body)
             return cast("httpx.Response", cancellable_call(post, token))
         except RunCancelled:
             raise

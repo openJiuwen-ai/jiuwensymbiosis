@@ -68,7 +68,14 @@ from jiuwensymbiosis.perception.detector_client import (
     init_detector,
     segment_image,
 )
-from jiuwensymbiosis.perception.inventory import RegionHint, associate, detector_caption
+from jiuwensymbiosis.perception.inventory import (
+    RegionHint,
+    associate,
+    coarse_position,
+    detector_caption,
+    matched_hint_box,
+)
+from jiuwensymbiosis.perception.object_geometry import object_geometry_from_mask
 from jiuwensymbiosis.perception.vision import (
     apply_xy_correction,
     detect_and_centroid,
@@ -597,7 +604,13 @@ class PiperApi(BaseRobotApi):
             index = matched.get(hint["id"])
             if index is not None:
                 det = detections[index]
-                record.update(source="detector", reason="no_valid_depth")
+                box = matched_hint_box(hint, det["box"])
+                record.update(
+                    source="detector",
+                    reason="no_valid_depth",
+                    box=box,
+                    image_position=coarse_position(box, width, height),
+                )
                 mask = np.asarray(det["mask"], dtype=bool)
                 if mask.shape != depth.shape:
                     logger.warning("[PiperApi] inventory mask and depth have different frame dimensions")
@@ -607,7 +620,7 @@ class PiperApi(BaseRobotApi):
                         u, v = float(np.median(xs)), float(np.median(ys))
                         depth_m = nearest_object_depth(mask, depth, u, v)
                         if depth_m is not None:
-                            point = self._project_inventory_point(ll, flange, u, v, depth_m)
+                            point, extent = self._inventory_geometry(ll, flange, mask, depth, (u, v, depth_m))
                             result = self._grasp_result(
                                 hint["name"],
                                 u,
@@ -619,6 +632,8 @@ class PiperApi(BaseRobotApi):
                             )
                             record.pop("reason")
                             record.update(result)
+                            if extent is not None:
+                                record["extent_mm"] = extent
                 box = (
                     min(box[0], det["box"][0]),
                     min(box[1], det["box"][1]),
@@ -636,10 +651,11 @@ class PiperApi(BaseRobotApi):
         check_detection_completion(self._seg_fn, captured, invalidate=self.invalidate_sensing_cache)
         return records
 
-    def _project_inventory_point(
-        self, ll: PiperFullDriver, flange: Any, u: float, v: float, depth_m: float
-    ) -> np.ndarray:
-        if ll.tf_flange_cam is None:
+    def _inventory_geometry(
+        self, ll: PiperFullDriver, flange: Any, mask: np.ndarray, depth: np.ndarray, sample: tuple[float, float, float]
+    ) -> tuple[np.ndarray, list[float] | None]:
+        tf_flange_cam = ll.tf_flange_cam
+        if tf_flange_cam is None:
             raise RuntimeError("locate_inventory needs a loaded calibration (set calib_path in YAML).")
         calib = ll.calibration or {}
         intrinsics = calib.get("intrinsics")
@@ -649,17 +665,21 @@ class PiperApi(BaseRobotApi):
             raise RuntimeError("camera intrinsics unavailable (no calibration, no live camera)")
         xy_transform = calib.get("xy_transform")
         xy_corr = calib.get("xy_correction_mm") if xy_transform is None else None
+        flange_pose = FlangePose(*flange.as_tuple())
         _, xyz, _ = self._project_grasp_point(
-            u,
-            v,
-            depth_m,
-            FlangePose(*flange.as_tuple()),
-            ll.tf_flange_cam,
+            *sample,
+            flange_pose,
+            tf_flange_cam,
             intrinsics,
             xy_transform,
             xy_corr,
         )
-        return xyz
+        tf_base_cam = flange_pose.to_tf_base_flange() @ tf_flange_cam
+        geometry = object_geometry_from_mask(mask, depth, np.asarray(intrinsics), tf_base_cam)
+        extent = [geometry.long_mm, geometry.short_mm, geometry.height_mm]
+        if geometry.ok and min(extent[:2]) > 0 and all(math.isfinite(size) for size in extent):
+            return xyz, extent
+        return xyz, None
 
     def _project_grasp_point(
         self,

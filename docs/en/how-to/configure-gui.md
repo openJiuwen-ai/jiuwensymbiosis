@@ -42,7 +42,7 @@ The main pages (switched by the top tabs):
 | **Home** | Pick the body (e.g. *Piper 6-axis arm*) and a task card, then act on the current task with "▶ Run / ⚙ Configure". |
 | **Configuration** | Common fields grouped by category as forms + a "raw YAML" fallback (two-way synchronized). |
 | **Run** | Live monitoring: camera view + a one-line current action + a step-by-step timeline on the right (click a step for the raw tool call/arguments); a bottom drawer holds raw logs, safety events, and error diagnosis. |
-| **Chat** | Send one instruction per turn in a shared hardware session, with live steps and frames. See [Chat and device access](#chat-and-device-access). |
+| **Chat** | Send one instruction per turn in a shared hardware session, with live steps and frames. See [Chat and device access](#chat-and-device-access) and [Piper live instructions](#piper-live-instructions). |
 | **Simulation** | Load a scene and robot in Genesis or MuJoCo, watch the video, move the robot by hand and drive it with the Agent; see the [Simulation Guide](simulaiton-guide.md). |
 | **Tools** | Task-independent operations: perception testing (click-to-reproject), a four-step hand-eye wizard (requires `pip install -e ".[calib]"`), and hardware control for releasing torque, hand-posing the arm, and restoring it (only for drivers implementing `HandGuidingDriver`). Who holds the hardware is checked when a tool starts: an idle conversation yields, any other holder in this application is named in the refusal; when another program holds the same device, the message names the device (a conversation that yielded has already ended by then). |
 | **History** | List recorded traces and **replay** them as self-contained HTML in the browser. The replay embeds saved camera frames when available. |
@@ -51,6 +51,14 @@ The main pages (switched by the top tabs):
 
 > The workbench uses [NiceGUI](https://nicegui.io) in **browser mode**. It listens on `127.0.0.1:8770` by default
 > and requires no native window components.
+
+### Piper live instructions
+
+In the workbench Chat page, select 「实时指令」 and start a conversation. This mode requires a Piper arm, calibrated wrist RGB-D, an enabled detector, an image-capable chat model, and a separately deployed Jev-compatible decision service.
+
+The operator can send instructions during pick-and-place. Pause holds at the predicted stopping point, resume continues, and cancelling the task clears remaining targets and attempts to return a held object when needed. Ending the conversation stops sending targets and releases the session lease once in-flight hardware calls finish.
+
+`ServoBinding` runs `SafetyRail.validate_pose` for every target. Piper also checks the TIP floor and workspace in its driver, and the executor uses shared recovery. Standard chat's per-tool `StepReachRail` cap, tracing and diagnosis apply to the stepagent chat path. See [Live instruction configuration](../reference/agent-config.md#live-instruction-configuration).
 
 ---
 
@@ -162,7 +170,7 @@ keep only one spelling in the raw YAML.
 
 ### Chat and device access
 
-Select "💬 开始对话" on Home or "▶ 开始对话" on Chat. Each sentence starts a stepagent turn in the same connected
+For standard chat, select "💬 开始对话" on Home or "▶ 开始对话" on Chat. Each sentence starts a stepagent turn in the same connected
 session. Chat uses tool mode, disables skills and the in-process code tool, and enables visual feedback only when
 configured explicitly. Configuration shows the task settings. See the [chat overrides](../reference/agent-config.md#workbench-chat-page).
 The prompt asks the model to answer questions without moving and to start movements from the current position.

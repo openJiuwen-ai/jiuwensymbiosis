@@ -18,7 +18,7 @@ import json
 import math
 import re
 from collections.abc import Sequence
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from jiuwensymbiosis.utils.logging import get_logger
 
@@ -29,6 +29,7 @@ __all__ = [
     "ROBOT_FINGER",
     "RegionHint",
     "associate",
+    "matched_hint_box",
     "box_iou",
     "coarse_position",
     "detector_caption",
@@ -67,14 +68,15 @@ class RegionHint(TypedDict):
     color: str
     box: Box
     position: str
+    alternate_box: NotRequired[Box]
 
 
 def parse_inventory(text: str, width: int, height: int) -> list[RegionHint]:
     """Parse a VLM inventory reply into region hints with pixel boxes.
 
-    Coordinates are judged per object: all values within 0-1000 means the normalised
-    convention, anything larger means pixels (models occasionally mix the two within
-    one reply). Entries without a usable name or box are dropped and logged.
+    The prompt requests 0–1000 boxes. Where the reported numbers can also be pixels,
+    keep both interpretations for association with the same-frame detector. Entries
+    without a usable name or box are dropped and logged.
     """
     if width <= 0 or height <= 0:
         raise ValueError("frame size must be positive")
@@ -89,23 +91,38 @@ def parse_inventory(text: str, width: int, height: int) -> list[RegionHint]:
         if not isinstance(item, dict):
             continue
         name = str(item.get("name") or "").strip()
-        box = _pixel_box(item.get("bbox_2d") or item.get("bbox") or item.get("box"), width, height)
-        if not name or box is None:
+        raw_box = _coordinates(item.get("bbox_2d") or item.get("bbox") or item.get("box"))
+        if not name or raw_box is None:
             logger.debug("[inventory] dropped unusable entry: %r", item)
             continue
-        hints.append(
-            {
-                "id": f"o{len(hints) + 1}",
-                "name": name,
-                "color": str(item.get("color") or "").strip(),
-                "box": box,
-                "position": coarse_position(box, width, height),
-            }
-        )
+        pixels = _clipped_box(raw_box, width, height)
+        scaled = None
+        if max(raw_box) <= 1000:
+            left, top, right, bottom = raw_box
+            scaled = _clipped_box(
+                (left * width / 1000, top * height / 1000, right * width / 1000, bottom * height / 1000), width, height
+            )
+        box = scaled if scaled is not None else pixels
+        if box is None:
+            logger.debug("[inventory] dropped degenerate box for %s", name)
+            continue
+        hint: RegionHint = {
+            "id": f"o{len(hints) + 1}",
+            "name": name,
+            "color": str(item.get("color") or "").strip(),
+            "box": box,
+            "position": coarse_position(box, width, height),
+        }
+        left, top, right, bottom = raw_box
+        fits_pixels = 0 <= left <= width and 0 <= right <= width
+        fits_pixels = fits_pixels and 0 <= top <= height and 0 <= bottom <= height
+        if fits_pixels and pixels is not None and pixels != box:
+            hint["alternate_box"] = pixels
+        hints.append(hint)
     return hints
 
 
-def _pixel_box(value: Any, width: int, height: int) -> Box | None:
+def _coordinates(value: Any) -> Box | None:
     if not isinstance(value, (list, tuple)) or len(value) != 4:
         return None
     try:
@@ -114,14 +131,16 @@ def _pixel_box(value: Any, width: int, height: int) -> Box | None:
         return None
     if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
         return None
-    if max(x1, y1, x2, y2) <= 1000.0:
-        x1, x2 = x1 * width / 1000.0, x2 * width / 1000.0
-        y1, y2 = y1 * height / 1000.0, y2 * height / 1000.0
+    return x1, y1, x2, y2
+
+
+def _clipped_box(box: Box, width: int, height: int) -> Box | None:
+    x1, y1, x2, y2 = box
     x1, x2 = sorted((min(max(x1, 0.0), width), min(max(x2, 0.0), width)))
     y1, y2 = sorted((min(max(y1, 0.0), height), min(max(y2, 0.0), height)))
     if x2 - x1 < 2.0 or y2 - y1 < 2.0:
         return None
-    return (x1, y1, x2, y2)
+    return x1, y1, x2, y2
 
 
 def coarse_position(box: Box, width: int, height: int) -> str:
@@ -148,6 +167,15 @@ def box_iou(a: Sequence[float], b: Sequence[float]) -> float:
     return inter / union if union > 0 else 0.0
 
 
+def matched_hint_box(hint: RegionHint, detection_box: Sequence[float]) -> Box:
+    """The interpretation that best overlaps the detection selected by :func:`associate`."""
+    primary = hint["box"]
+    alternate = hint.get("alternate_box")
+    if alternate is not None and box_iou(alternate, detection_box) > box_iou(primary, detection_box):
+        return alternate
+    return primary
+
+
 def associate(
     hints: Sequence[RegionHint],
     detections: Sequence[dict[str, Any]],
@@ -159,15 +187,21 @@ def associate(
     ``detections`` are detector results in the same pixel frame (``box`` = xyxy).
     Returns ``{hint id: detection index}``; unmatched hints are simply absent.
     """
-    pairs = []
+    detector_boxes = [
+        (index, box) for index, det in enumerate(detections) if (box := _coordinates(det.get("box"))) is not None
+    ]
+    pairs: list[tuple[float, int, int]] = []
     for hi, hint in enumerate(hints):
-        for di, det in enumerate(detections):
-            box = det.get("box")
-            if not isinstance(box, (list, tuple)) or len(box) < 4:
-                continue
-            overlap = box_iou(hint["box"], [float(v) for v in box[:4]])
-            if overlap >= min_iou:
-                pairs.append((overlap, hi, di))
+        primary = [(box_iou(hint["box"], box), index) for index, box in detector_boxes]
+        alternate_box = hint.get("alternate_box")
+        alternate = [(box_iou(alternate_box, box), index) for index, box in detector_boxes] if alternate_box else []
+        best_primary = max(primary, default=(0.0, -1))
+        best_alternate = max(alternate, default=(0.0, -1))
+        if min(best_primary[0], best_alternate[0]) >= min_iou and best_primary[1] != best_alternate[1]:
+            logger.debug("[inventory] ambiguous box units for %s", hint["id"])
+            continue  # the two coordinate conventions select different physical objects
+        scores = alternate if best_alternate[0] > best_primary[0] else primary
+        pairs.extend((overlap, hi, index) for overlap, index in scores if overlap >= min_iou)
     matched: dict[str, int] = {}
     used: set[int] = set()
     for _overlap, hi, di in sorted(pairs, key=lambda p: -p[0]):

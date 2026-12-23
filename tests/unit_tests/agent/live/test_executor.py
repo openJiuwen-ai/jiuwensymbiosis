@@ -463,6 +463,35 @@ def test_a_failed_move_to_the_observation_pose_is_not_retried_on_its_own(live_co
     assert h.perceived == 0 and not h.belief.view.perception_needed
 
 
+def test_post_task_home_failure_leaves_the_executor_idle(live_config):
+    h = Harness(live_config, targets=("o1",))
+    attempts = []
+    recovery_attempts = []
+    move = h.executor._move
+
+    def fail_home(goal, **kwargs):
+        if kwargs.get("tool") == "servo_home":
+            attempts.append(goal)
+            time.sleep(0.005)
+            raise RuntimeError("observation pose refused")
+        return move(goal, **kwargs)
+
+    def fail_recovery_home():
+        recovery_attempts.append("home")
+        raise RuntimeError("recovery home refused")
+
+    h.executor._move = fail_home
+    h.api.home = fail_recovery_home
+    h.start()
+    try:
+        assert wait_until(lambda: h.tagged("live_error") and not h.executor.busy)
+        assert len(h.grip_events("close")) == 1
+        assert not h.belief.view.scene and not h.tagged("live_done")
+        assert len(attempts) == 1 and recovery_attempts == ["home"]
+    finally:
+        h.stop()
+
+
 def test_no_pick_when_the_destination_is_not_seen_whole(live_config):
     # Placed at the edge of what was seen, a pen hit the near wall and fell outside (86 mm off).
     cut = tuple(replace(o, cut_edges=frozenset({"right"})) if o.id == "o4" else o for o in SCENE)

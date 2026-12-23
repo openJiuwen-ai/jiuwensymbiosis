@@ -141,7 +141,8 @@ Piper、SO-101、Cruzr 不提供该能力。
 |---|---|---|---|
 | SafetyRail | ✅ | 开 | Env 具有任一运动能力（cartesian/joint/base/lift/waist）；按声明能力派生检查 |
 | RecoveryRail | ✅ | 开 | 满足 `motion.cartesian`、`motion.joint`、`motion.base`、`motion.dual_arm`、`grasp.suction`、`grasp.parallel`、`manipulation.access` 之一，按失败类型、动作标签和持物证据恢复 |
-| StepReachRail | ◐ | 仅工作台对话 | 「对话」页挂载；`goto_xyzr`/`goto_pose`/`move_direction` 单次调用的末端位移超过上限（`gui.chat_max_step_mm`，默认 350 mm；每次调用单独判断；拒绝一次后同一轮里之后的运动调用一律拒绝，直到操作员的下一句话）即拒绝（读不到当前位姿时不判断）；`move_joint` 等关节运动没有距离上限（只受拒绝后的锁定约束）；仅当本体声明了 `joint_limits` 时才受 SafetyRail 关节软限位检查 |
+| StepReachRail | ◐ | 仅普通对话 | 工作台普通对话挂载；`goto_xyzr`/`goto_pose`/`move_direction` 单次调用的末端位移超过上限（`gui.chat_max_step_mm`，默认 350 mm；每次调用单独判断；拒绝一次后同一轮里之后的运动调用一律拒绝，直到操作员的下一句话）即拒绝（读不到当前位姿时不判断）；`move_joint` 等关节运动没有距离上限（只受拒绝后的锁定约束）；仅当本体声明了 `joint_limits` 时才受 SafetyRail 关节软限位检查 |
+| 实时指令 | ◐ | Piper 工作台选用 | 支持运动中修改抓放任务，流式目标逐点校验并复用共享恢复。需要腕部 RGB-D 标定、检测器、图像模型和外部 Jev 服务。见[实时指令配置](agent-config.md#实时指令配置) |
 | VisualFeedbackRail | ◐ | stepagent 开；fastagent 不支持 | `modules.visual_feedback.enabled=True` 且具有 `vision.camera`；动作后帧进入下一轮上下文 |
 | SkillUseRail | ◐ | 关 | 单机器人 stepagent 下 `modules.skills.enabled=True`；fastagent 不挂载 |
 | TraceRail | ◐ | 关 | `modules.tracing.enabled=True`；记录工具、观测、Rail 事件、日志和可选帧 |

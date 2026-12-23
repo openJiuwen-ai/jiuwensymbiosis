@@ -413,7 +413,7 @@ class LiveExecutor:
         """
         self._emit("live_status", {"text": "完成，回到观察位"})
         if not self._observe(move=True, unless=_has_work):
-            return  # still ``_worked``: this runs again once that task is done
+            return  # a newer plan preempted the look, or the observation failed
         if _located_remaining(self._belief.view):
             return  # the look found objects that failed before: they are tried once more first
         self._worked = False
@@ -421,20 +421,30 @@ class LiveExecutor:
         self._emit("live_done", {})
 
     def _observe(self, *, move: bool, unless: Callable[[BeliefState], bool] | None = None) -> bool:
-        """Look at the table (from the observation pose when ``move``); False if ``unless`` held first.
+        """Look at the table (from the observation pose when ``move``); False if abandoned or unsuccessful.
 
         ``looking`` is raised in the same atomic step as the last ``unless`` check, so a plan
         is either committed before the look (and ``unless`` sees it) or decided after it.
         """
-        if move and not self._at_home():
-            if self._move(dict(self._home), precise=True, leave=unless, tool="servo_home") == "left":
-                return False
-        if self._belief.view.holding is None:
-            # Closed fingers (Piper's driver closes them on connect) sit mid-frame on the
-            # wrist camera: they hide what is behind them and leave a stereo shadow without
-            # depth beside them, where a pen's sample point fell (the earlier live-dialog bench runs).
-            self._ensure_open()
-        if self._belief.apply(lambda s: None if unless is not None and unless(s) else {"looking": True}) is None:
+        try:
+            if move and not self._at_home():
+                if self._move(dict(self._home), precise=True, leave=unless, tool="servo_home") == "left":
+                    return False
+            if self._belief.view.holding is None:
+                # Open fingers reduce occlusion and stereo shadows in the wrist camera.
+                self._ensure_open()
+        except RunCancelled:
+            raise
+        except Exception:
+            self._invalidate_observation()
+            raise  # the caller still applies shared motion recovery
+
+        def start(state: BeliefState) -> dict[str, Any] | None:
+            if unless is not None and unless(state):
+                return None
+            return {"looking": True, "observation_id": state.observation_id + 1}
+
+        if self._belief.apply(start) is None:
             return False
         self._emit("live_status", {"text": "正在看桌面…"})
         try:
@@ -447,11 +457,17 @@ class LiveExecutor:
             raise
         except Exception as exc:  # a failed look is reported; the next request retries it
             logger.warning("[live] scene inventory failed: %s: %s", type(exc).__name__, exc)
-            self._belief.update(perception_needed=False)
+            self._invalidate_observation()
             self._emit("live_error", {"error": f"看桌面失败：{type(exc).__name__}: {exc}"})
+            return False
         finally:
             self._belief.update(looking=False)
         return True
+
+    def _invalidate_observation(self) -> None:
+        self._belief.invalidate_scene()
+        self._worked = False
+        self.busy = False
 
     def _no_place(self) -> None:
         """Before a pick, with no destination located and seen whole: say why and clear the plan.
@@ -822,6 +838,7 @@ class LiveExecutor:
         # A look that failed on the way to the observation pose is not retried on its own
         # (that would repeat the failing move); the next task message asks again.
         if again:
+            self._worked = False
             self._belief.apply(
                 lambda s: {
                     "targets": (),

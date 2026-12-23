@@ -107,8 +107,14 @@ class BeliefState:
     perception_needed: bool = False
     # True while the inventory is being replaced; plans are never decided on that old scene.
     looking: bool = False
+    observation_id: int = 0
     message_seq: int = 0
     version: int = 0
+
+    @property
+    def scene_ready(self) -> bool:
+        """A nonempty inventory that can be used to decide a task."""
+        return bool(self.scene) and not self.looking and not self.perception_needed
 
 
 class TaskBelief:
@@ -146,6 +152,26 @@ class TaskBelief:
             self._state.version += 1
             self._cond.notify_all()
             return self._state.version
+
+    def invalidate_scene(self) -> None:
+        """Forget coordinates and plans tied to a failed observation."""
+        self.update(
+            scene=(),
+            destination=None,
+            containers=frozenset(),
+            destination_confirmed=False,
+            done=frozenset(),
+            failed=frozenset(),
+            given_up=frozenset(),
+            retried=frozenset(),
+            targets=(),
+            current=None,
+            next_up=None,
+            ordered=False,
+            before_held=False,
+            perception_needed=False,
+            awaiting_review=False,
+        )
 
     def next_message(self) -> int:
         """Number a new user message; reviews of older messages become stale."""

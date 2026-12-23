@@ -98,6 +98,32 @@ def test_request_preserves_the_endpoint_path_and_uses_only_configured_credential
         assert cloud.complete("hi") == "ok"
 
 
+def test_inventory_and_review_requests_use_separate_timeouts(monkeypatch):
+    read_timeouts = []
+
+    def handler(request):
+        read_timeouts.append(request.extensions["timeout"]["read"])
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    client_factory = httpx.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **options: client_factory(transport=httpx.MockTransport(handler), **options)
+    )
+    cloud = CloudModel(
+        api_base="https://cloud.test",
+        api_key="",
+        model_name="m",
+        timeout_s=8.0,
+        image_timeout_s=3.0,
+    )
+    try:
+        assert cloud.complete("review") == "ok"
+        assert cloud.complete("inventory", image_uri="data:image/jpeg;base64,abc") == "ok"
+    finally:
+        cloud.close()
+    assert read_timeouts == [8.0, 3.0]
+
+
 class _SocketLike(httpx.BaseTransport):
     """Holds a request until the client is closed, then fails it as a closed connection does."""
 

@@ -266,7 +266,7 @@ Workspace precedence remains explicit value, `JIUWENSYMBIOSIS_WORKSPACE`, user s
 
 ### Workbench Chat page
 
-The Chat page reads the same YAML as the selected body and task and, like Run, prefers the unified model settings from the Models page. It overrides only the fields below for how a conversation runs; safety, recovery, tracing, logging and the other settings come from the YAML:
+The Chat page reads the same YAML as the selected body and task and, like Run, prefers the unified model settings from the Models page. Standard chat applies the following overrides. Safety, recovery, tracing, logging and the other settings come from the YAML.
 
 - `execution.mode` is `stepagent` with `execution.stepagent.mode` set to `tool` and a chat-specific system prompt; bodies with `motion.base` also get their base-motion constraints. The in-process code tool is not offered because it would bypass rails that judge by action name.
 - `execution.stepagent.parallel_tool_calls` is false: the builder rejects parallel calls for a body that moves (and together with tracing) only after the hardware is connected, and the page shows one step at a time. The engine checks the agent it builds and starts no conversation if that agent runs the calls of one reply concurrently.
@@ -275,6 +275,33 @@ The Chat page reads the same YAML as the selected body and task and, like Run, p
 - The tip displacement cap for one `goto_xyzr` / `goto_pose` / `move_direction` call is `gui.chat_max_step_mm` (millimetres, default 350, a finite number of at least 1, as in the configuration form), enforced by `StepReachRail`. Each call's distance is judged on its own. After a refusal `StepReachRail` also refuses every later call in the same turn to an action that moves the robot or what it holds (`motion` / `grasp` / `manipulation` in its `ActionSpec` tags, joint-space motion included) and tells the model to ask the operator to confirm the target; the operator's next sentence starts a new turn without the refusal.
 
 The `agent` block is checked as for a Runtime task: it must be a mapping without host-owned keys such as `workspace` or `model`. The overridden configuration is validated before any hardware connects, including the module combinations the builder checks again later (diagnosis requires tracing; parallel calls are already off). A task YAML in fastagent mode with visual feedback explicitly enabled can therefore start a conversation, and an invalid `gui.chat_max_step_mm` is reported up front.
+
+### Live instruction configuration
+
+The Piper workbench reads the task YAML's top-level `live` mapping when 「实时指令」 is selected. Omitted fields and a missing or null `live` block use the defaults below. Unknown keys produce a validation error. `decision_url` and `decision_model` must be nonempty strings. `cloud_request_extra` must be a mapping. Numeric values must be positive and finite, and `control_hz` must also fall within `[1, 200]`.
+
+```yaml
+live:
+  decision_url: http://127.0.0.1:8364
+  decision_model: openjev-flash-9b
+  decision_timeout_s: 2.0
+  heartbeat_s: 1.0
+  reviewer_timeout_s: 8.0
+  vlm_timeout_s: 25.0
+  cloud_request_extra: {}
+  control_hz: 50.0
+  lookahead_mm: 30.0
+  pause_lead_s: 0.22
+  blend_tol_mm: 12.0
+  precise_tol_mm: 3.0
+  observe_tol_mm: 15.0
+  stall_timeout_s: 2.0
+```
+
+- `decision_timeout_s` is the Jev request budget and `heartbeat_s` is the idle heartbeat interval. The operator deploys the decision service. The client sends `decision_model` to `/v1/systemone`.
+- `reviewer_timeout_s` applies to text review and answers. `vlm_timeout_s` applies to image inventory requests. A command waiting for a new observation waits up to `vlm_timeout_s + 15` seconds, which allows time for return motion and detection. A failed observation invalidates the old coordinates for planning.
+- `cloud_request_extra` supplies provider-specific fields to the selected chat model. Wrist images go to the image-capable chat model. Object descriptions and operator instructions go to the decision service and, when used for review, to the chat model.
+- `control_hz` sets the streaming rate, `lookahead_mm` the look-ahead distance, and `pause_lead_s` the stopping-point prediction horizon. `blend_tol_mm` and `precise_tol_mm` control transit and precise arrival, `observe_tol_mm` controls arrival at the observation pose, and `stall_timeout_s` bounds the time without motion progress. See [Piper live instructions](../how-to/configure-gui.md#piper-live-instructions) for requirements and target checks.
 
 ### Body-specific servo settings in shipped configurations
 

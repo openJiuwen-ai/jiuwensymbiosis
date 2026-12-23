@@ -73,5 +73,9 @@ class LiveChatEngine(ChatEngine):
                 self.events.put((tag, uri))
             return
         if tag in ("step_started", "step_finished"):
-            payload = {**payload, "label": friendly_label(payload.get("tool", ""), payload.get("params", {}))}
+            payload = {
+                **payload,
+                "live": True,
+                "label": friendly_label(payload.get("tool", ""), payload.get("params", {})),
+            }
         self.events.put((tag, self._sanitize(payload)))
