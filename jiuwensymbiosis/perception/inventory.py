@@ -187,9 +187,11 @@ def associate(
     ``detections`` are detector results in the same pixel frame (``box`` = xyxy).
     Returns ``{hint id: detection index}``; unmatched hints are simply absent.
     """
-    detector_boxes = [
-        (index, box) for index, det in enumerate(detections) if (box := _coordinates(det.get("box"))) is not None
-    ]
+    detector_boxes = []
+    for index, detection in enumerate(detections):
+        box = _coordinates(detection.get("box"))
+        if box is not None:
+            detector_boxes.append((index, box))
     pairs: list[tuple[float, int, int]] = []
     for hi, hint in enumerate(hints):
         primary = [(box_iou(hint["box"], box), index) for index, box in detector_boxes]
