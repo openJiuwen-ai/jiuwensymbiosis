@@ -85,9 +85,9 @@ def test_common_modules_import_while_engine_sdks_are_unavailable(tmp_path):
     reported as ``unavailable`` instead of ``imported``; its sources are still covered by
     the source-level checks below. Reaching a blocked SDK is always a failure.
     """
-    root = Path(__file__).resolve().parents[4]
+    root = Path(__file__).resolve().parents[3]
     probe = """
-import importlib, json, pkgutil, sys
+import importlib, json, pkgutil, pathlib, sys
 
 blocked = ("torch", "genesis", "mujoco", "gs_nyx", "quadrants", "onnxruntime", "bam")
 
@@ -118,7 +118,14 @@ sys.meta_path.insert(0, Blocker())
 sys.path.insert(0, sys.argv[1])
 import jiuwensymbiosis.simulators.common as common
 
-report = {"names": [], "imported": [], "unavailable": {}, "failures": {}, "loaded": []}
+report = {
+    "package": str(pathlib.Path(common.__file__).resolve()),
+    "names": [],
+    "imported": [],
+    "unavailable": {},
+    "failures": {},
+    "loaded": [],
+}
 for info in pkgutil.walk_packages(common.__path__, common.__name__ + "."):
     report["names"].append(info.name)
     try:
@@ -143,6 +150,8 @@ print(json.dumps(report))
     )
     assert result.returncode == 0, result.stdout + result.stderr
     report = json.loads(result.stdout)
+    # The probe exercises this checkout, never an installed copy of the package.
+    assert Path(report["package"]).parent == root / "jiuwensymbiosis" / "simulators" / "common"
     assert report["failures"] == {}
     assert report["loaded"] == []
     # An unavailable module may miss any package but an engine SDK.
