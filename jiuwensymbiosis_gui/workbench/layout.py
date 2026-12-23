@@ -120,7 +120,10 @@ class Layout:
                 )
             with ui.tab_panel(self._chat_tab):
                 self._chat = ChatView(
-                    on_start=self._start_chat, on_stop=self._stop_chat, host_chat=lambda: self._state.chat
+                    on_start=self._start_chat,
+                    on_start_live=lambda: self._start_chat(live=True),
+                    on_stop=self._stop_chat,
+                    host_chat=lambda: self._state.chat,
                 )
                 owned = self._state.chat
                 if owned is not None:  # a reload re-attaches to the conversation the host still owns
@@ -503,7 +506,7 @@ class Layout:
         self._goto(self._chat_tab)
         self._start_chat()
 
-    def _start_chat(self) -> None:
+    def _start_chat(self, *, live: bool = False) -> None:
         """开始一段对话:先建好引擎,再要回硬件、过门、交给对话页开跑。"""
         if self._state.chat_holding():
             ui.notify("已经在对话中了。", type="warning")
@@ -517,8 +520,13 @@ class Layout:
             ui.notify("请先在主页选择一个本体与任务(对话用它那份配置)。", type="warning")
             self._goto(self._home_tab)
             return
+        body = registry.get_body(body_key)
         try:
             model = self._state.config_for(body_key, task_key)
+            if live and (
+                body.adapter != "piper" or model.detector_mode() == "disabled" or model.get("gui.disable_vision")
+            ):
+                raise ValueError("实时指令需要 Piper 本体、腕部相机和已配置的检测服务。")
             selected_model = self._models.selected(ModelSpec(**(model.data.get("model") or {})))
             # Check what the conversation will run with, not the task's own mode and defaults.
             chat_agent_config(model.data, body_key=body_key, workspace=self._state.workspace, model_spec=selected_model)
@@ -536,10 +544,14 @@ class Layout:
                 self._goto(self._run_tab)
                 self._run.show_model_help(missing)
             return
-        body = registry.get_body(body_key)
         config_source = Path(self._state.current_config_file) if self._state.current_config_file else body.config_path()
         try:
-            engine = ChatEngine(
+            engine_type = ChatEngine
+            if live:
+                from jiuwensymbiosis_gui.workbench.live_chat_engine import LiveChatEngine
+
+                engine_type = LiveChatEngine
+            engine = engine_type(
                 body_key,
                 model.data,
                 workspace=self._state.workspace,
@@ -552,7 +564,7 @@ class Layout:
                 ),
                 disable_vision=bool(model.get("gui.disable_vision")),
             )
-        except RuntimeError as exc:  # the application is closing: its host refuses a new Runtime
+        except (RuntimeError, ValueError) as exc:
             ui.notify(f"无法开始对话：{exc}", type="negative")
             return
         try:

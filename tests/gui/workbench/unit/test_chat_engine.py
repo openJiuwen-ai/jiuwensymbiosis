@@ -2354,3 +2354,49 @@ def test_a_step_output_cut_to_its_bound_keeps_no_beginning_of_a_credential(tmp_p
 
     finished = [data for kind, data in engine.drain() if kind == "step_finished"]
     assert len(finished) == 1 and _SECRET[:5] not in finished[0]["output"]
+
+
+def test_live_chat_accepts_text_during_motion_under_the_existing_lease(tmp_path, monkeypatch):
+    from jiuwensymbiosis_gui.workbench import live_chat_engine
+
+    submitted = []
+    credential = "unit-secret-live"
+    config = {**_CONFIG, "model": {**_CONFIG["model"], "api_key": credential}}
+    session = _Session()
+    admission = _Admission(_Binding(session, config))
+
+    class Dialog:
+        busy = True
+
+        def __init__(self, connected, _config, model, *, emit, token):
+            assert connected is session and connected.connected
+            assert model.api_key == credential and token is session.cancel_token
+            self.emit = emit
+            self.token = token
+
+        def run(self, *, on_ready):
+            on_ready()
+            while not self.token.is_set():
+                time.sleep(0.005)
+            self.token.raise_if_set()
+
+        def submit(self, text):
+            submitted.append(text)
+            self.emit("live_status", {"text": credential})
+
+    monkeypatch.setattr(live_chat_engine, "LiveDialog", Dialog)
+    engine = live_chat_engine.LiveChatEngine("piper", config, workspace=str(tmp_path), admission=admission)
+    engine.start()
+    try:
+        assert _wait(engine, engine.is_ready)
+        assert engine.is_turn_active() and engine.accepts_text()
+        assert engine.ask("暂停") and engine.ask("继续")
+        assert submitted == ["暂停", "继续"]
+        live_events = [data for tag, data in engine.drain() if tag == "live_status"]
+        assert len(live_events) == 2 and credential not in str(live_events)
+    finally:
+        engine.request_stop()
+        engine.join(2)
+    assert not engine.is_running() and session.disconnected
+    assert admission.acquired == 1 and admission.finished[-1].released
+    assert not engine.ask("继续")

@@ -1,0 +1,535 @@
+# coding: utf-8
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+"""``LiveDialog`` — orchestration of the live mode on one connected session.
+
+Threads and who owns what (``design/live-dialog.md``):
+
+* the caller's thread runs :class:`LiveExecutor` — the only thread touching hardware;
+* the arbiter thread turns each message into a ``TaskBelief`` change on the critical
+  path (local decision server, tens of ms);
+* a small pool runs cloud work off the critical path (full target set, short replies) and
+  merges a review only if no newer message has arrived;
+* a heartbeat keeps the decision GPU out of its idle clocks.
+
+The session's connection and cleanup stay with the caller (``ChatEngine``).
+"""
+
+from __future__ import annotations
+
+import queue
+import threading
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled
+from jiuwensymbiosis.agent.config import ModelSpec
+from jiuwensymbiosis.agent.live.belief import BeliefState, SceneObject, TaskBelief, scene_from_located
+from jiuwensymbiosis.agent.live.body import require_live_support
+from jiuwensymbiosis.agent.live.cloud import CloudModel
+from jiuwensymbiosis.agent.live.config import LiveConfig
+from jiuwensymbiosis.agent.live.decide import TASK_OPS, Decider
+from jiuwensymbiosis.agent.live.executor import LiveExecutor
+from jiuwensymbiosis.agent.live.jev import JevClient
+from jiuwensymbiosis.agent.live.review import Reviewer
+from jiuwensymbiosis.errors import InferenceServiceError
+from jiuwensymbiosis.perception.inventory import ROBOT_FINGER
+from jiuwensymbiosis.utils.logging import get_logger
+
+logger = get_logger(__name__)
+
+__all__ = ["LiveDialog"]
+
+Emit = Callable[[str, Any], None]
+
+
+class LiveDialog:
+    """Accepts messages at any time and keeps the arm doing what the latest messages mean."""
+
+    def __init__(
+        self,
+        session: Any,
+        config: LiveConfig,
+        model_spec: ModelSpec,
+        *,
+        emit: Emit,
+        token: CancelToken | None = None,
+        jev: JevClient | None = None,
+        cloud: CloudModel | None = None,
+    ) -> None:
+        body = require_live_support(session)
+        self._locator = body.locator
+        self._token = token or CancelToken()
+        self._cfg = config
+        self._emit = emit
+        self._jev = jev or JevClient(
+            config.decision_url, config.decision_model, timeout_s=config.decision_timeout_s, cancel_token=self._token
+        )
+        try:
+            self._cloud = cloud or CloudModel(
+                api_base=model_spec.api_base,
+                api_key=model_spec.api_key,
+                model_name=model_spec.model_name,
+                timeout_s=max(config.reviewer_timeout_s, config.vlm_timeout_s),
+                verify_ssl=model_spec.verify_ssl,
+                request_extra=config.cloud_request_extra,
+                cancel_token=self._token,
+            )
+        except BaseException:
+            self._jev.close()
+            raise
+        self.belief = TaskBelief()
+        self._decider = Decider(self._jev)
+        self._reviewer = Reviewer(self._cloud)
+        # (arrival time, text, already re-looked for this message)
+        self._inbox: queue.Queue[tuple[float, str, bool]] = queue.Queue()
+        self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="live-cloud")
+        self._stop = threading.Event()
+        self._pending: tuple[int, str] | None = None
+        self._executor = LiveExecutor(
+            session, self.belief, config, body=body, emit=emit, perceive=self._perceive, token=self._token
+        )
+
+    # ------------------------------------------------------------------ public
+    def submit(self, text: str) -> None:
+        """Queue one user message (any thread, any time)."""
+        self._inbox.put((time.perf_counter(), text, False))
+
+    @property
+    def busy(self) -> bool:
+        """Whether the arm is working on a plan (or messages are still being decided)."""
+        state = self.belief.view
+        return (
+            self._executor.busy
+            or bool(self._inbox.unfinished_tasks)
+            or state.awaiting_review
+            or state.looking
+            or state.perception_needed
+        )
+
+    def run(self, *, on_ready: Callable[[], None]) -> None:
+        """Check the decision service, then serve until the conversation stops."""
+        workers = []
+        try:
+            self._check_decision_server()
+            self._token.raise_if_set()
+            for target in (self._arbiter, self._heartbeat):
+                worker = threading.Thread(target=target, name=f"live{target.__name__}", daemon=True)
+                worker.start()
+                workers.append(worker)
+            on_ready()
+            self._executor.run()
+        finally:
+            self._stop.set()
+            self._token.set()
+            self.belief.wake()
+            for worker in workers:
+                worker.join(timeout=0.2)
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            try:
+                self._jev.close()
+            finally:
+                self._cloud.close()
+
+    def _arbiter(self) -> None:
+        while not self._stop.is_set():
+            try:
+                t_in, text, retried = self._inbox.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            try:
+                self._token.raise_if_set()
+                self._handle(t_in, text, retried=retried)
+            except RunCancelled:
+                return
+            except Exception as exc:
+                logger.warning("[live] message not handled: %s: %s", type(exc).__name__, exc)
+                self._emit("live_error", {"error": f"没能理解这句话：{type(exc).__name__}: {exc}"})
+            finally:
+                self._inbox.task_done()
+
+    def _handle(self, t_in: float, text: str, *, retried: bool = False) -> None:
+        if not retried:
+            self._emit("user_said", {"text": text})
+        op = self._decider.classify(text)
+        if op == "pause":
+            self.belief.update(paused=True)
+            self._decided(t_in, text, op, "暂停")
+        elif op == "resume":
+            self.belief.update(paused=False)
+            self._decided(t_in, text, op, "继续")
+        elif op == "cancel":
+            self.belief.next_message()
+            self.belief.apply(
+                lambda s: {"targets": (), "paused": False, "awaiting_review": False, "given_up": s.given_up | s.failed}
+            )
+            self._decided(t_in, text, op, "取消任务")
+        elif op in TASK_OPS:
+            try:
+                self._task(self.belief.next_message(), t_in, text, op, retried=retried)
+            except Exception:
+                self.belief.update(awaiting_review=False)
+                raise
+        else:
+            self._decided(t_in, text, op, "任务不变")
+            self._pool.submit(self._answer, text)
+
+    def _task(self, seq: int, t_in: float, text: str, op: str, *, retried: bool = False, waited_s: float = 0.0) -> None:
+        state, waited = self._await_scene()
+        waited_s += waited
+        if state is None:
+            self.belief.update(awaiting_review=False)
+            self._emit("live_error", {"error": "没能看清桌面，无法执行这条指令"})
+            return
+        if op != "remove":
+            if not state.destination_confirmed or len(state.containers) > 1:
+                # First task in this scene: the container comes from the user's words, before
+                # it is excluded from the candidates (~30 ms, once).
+                try:
+                    named = self._decider.destination_for(list(state.scene), set(state.containers), text)
+                except InferenceServiceError as exc:  # keep the perception-time guess; ask again next time
+                    logger.warning("[live] destination check failed, keeping %s: %s", state.destination, exc)
+                else:
+                    self._set_destination(named, state)
+                    state = self.belief.view
+        candidates = TaskBelief.table_objects(state)
+        ids = {o.id for o in candidates}
+        current = state.holding or state.current
+        current = current if current in ids else None
+        before = tuple(TaskBelief.remaining(state))
+        plan: dict[str, Any]
+        relook = False
+        if op == "remove":
+            drop = current is not None and current in before and self._decider.drops_current(candidates, current, text)
+            plan = {"targets": tuple(t for t in before if not (drop and t == current))}
+            action = f"不再拿 {_desc(candidates, current)}" if drop else "当前物体不变"
+            # A failed object is no candidate any more, but the task still wants it (to look for
+            # it again after the next look): the remove may name it. Rare, so asked here (~25 ms each).
+            failed = TaskBelief.to_retry(state)
+            if failed:
+                table = [o for o in state.scene if o.id != state.destination and o.id not in state.done]
+                let_go = frozenset(o.id for o in failed if self._decider.drops(table, o.id, text, handling=current))
+                plan["given_up"] = state.given_up | let_go
+        else:
+            first = self._decider.first_target(candidates, current, text, op)
+            hand = TaskBelief.in_hand(state)
+            held = hand if hand in ids else None
+            # An add keeps the object in hand; ask whether the new one goes before it (~25 ms,
+            # only then). A replace drops it, so it is put back anyway.
+            switching = first.kind == "go" and held is not None and first.target not in (None, held)
+            before_held = (
+                switching and op == "add" and self._decider.before_held(candidates, str(held), str(first.target), text)
+            )
+            chosen: list[str | None]
+            if first.kind == "keep":
+                chosen = [current] if op == "replace" else list(before)
+                action = f"继续拿 {_desc(candidates, current)}"
+            elif first.kind == "go":
+                chosen = [first.target] if op == "replace" else [first.target, *before]
+                action = f"去拿 {_desc(candidates, first.target)}"
+                if switching:
+                    in_hand = _desc(candidates, held)
+                    if op == "add" and not before_held:
+                        action = f"放好 {in_hand} 再{action}"
+                    else:
+                        action = f"把 {in_hand} 放回原处，{action}"
+            else:
+                # "Nothing on the table matches" is often a misheard word the cloud review can
+                # still read; the table is looked at again only if the review finds nothing either.
+                relook = self._decider.none_is_confident(first) and not retried
+                chosen = [] if op == "replace" else list(before)
+                action = "桌上没找到符合描述的物体，等待复核" if self._decider.none_is_confident(first) else "等待复核"
+            # "go" means what the decision says, also for an add: that object is fetched next.
+            plan = {
+                "targets": tuple(dict.fromkeys(t for t in chosen if t)),
+                "next_up": first.target if first.kind == "go" else None,
+                "before_held": before_held,
+                "ordered": False,  # until the review says the message gave an order
+            }
+        if not self._commit(state, new_task=op == "replace", **plan, paused=False, awaiting_review=True):
+            # A look started (or replaced the scene), or a grasp began or ended, while this was
+            # decided: decide again on the new state.
+            self._task(seq, t_in, text, op, retried=retried, waited_s=waited_s)
+            return
+        self._decided(t_in, text, op, action, waited_s)
+        self._pool.submit(self._review, seq, t_in, state, candidates, current, before, text, relook)
+
+    def _await_scene(self) -> tuple[BeliefState | None, float]:
+        """The state to decide on and the seconds spent waiting for it (None: no scene to decide on).
+
+        Waits out a look in progress — its ids replace the current ones — and asks for a
+        look when there is no scene (the start-up look failed, or the message beat it).
+        """
+        state = self.belief.view
+        if state.scene and not state.looking:
+            return state, 0.0
+        t0 = time.perf_counter()
+        # Atomic: a look that completed since the read above must not be asked for again
+        # (an extra look would renumber the scene under the plan about to be decided).
+        if self.belief.apply(lambda s: None if s.scene or s.looking else {"perception_needed": True}) is not None:
+            self._emit("live_status", {"text": "先看一下桌面…"})
+        self.belief.wait_for(
+            lambda s: self._stop.is_set() or (not s.looking and (bool(s.scene) or not s.perception_needed)),
+            timeout=self._cfg.vlm_timeout_s + 15,
+        )
+        self._token.raise_if_set()
+        state = self.belief.view
+        return (state if state.scene and not state.looking else None), time.perf_counter() - t0
+
+    def _commit(self, decided_on: BeliefState, *, new_task: bool = False, **changes: Any) -> bool:
+        """Apply a plan decided on ``decided_on``'s scene and hand, unless a look or a grasp changed them since.
+
+        The hand matters because the executor stops giving up an object for another one at
+        the moment it starts closing on it (``closing_on``, set atomically with its last such
+        check): a plan committed before that turns the arm away, one decided with the hand
+        empty but committed after would let the object it now holds wait for nothing.
+        ``new_task`` lets go of every object failed so far, also one that failed meanwhile.
+        """
+        hand = TaskBelief.in_hand(decided_on)
+
+        def unless_changed(s: BeliefState) -> dict[str, Any] | None:
+            stale = s.looking or s.scene != decided_on.scene or TaskBelief.in_hand(s) != hand
+            if stale:
+                return None
+            return {**changes, "given_up": s.given_up | s.failed} if new_task else changes
+
+        return self.belief.apply(unless_changed) is not None
+
+    def _decided(self, t_in: float, text: str, op: str, action: str, waited_s: float = 0.0) -> None:
+        self._emit(
+            "live_decision",
+            {
+                "text": text,
+                "op": op,
+                "action": action,
+                "ms": round((time.perf_counter() - t_in) * 1000.0, 1),
+                # Part of ``ms`` spent waiting for a look at the table, not deciding.
+                "wait_ms": round(waited_s * 1000.0, 1),
+            },
+        )
+
+    # ------------------------------------------------------------------ cloud work
+    def _review(
+        self,
+        seq: int,
+        t_in: float,
+        decided_on: BeliefState,
+        candidates: list[SceneObject],
+        current: str | None,
+        before: tuple[str, ...],
+        text: str,
+        relook: bool = False,
+    ) -> None:
+        """Merge the cloud's full target set; with ``relook``, look again if it finds nothing new either."""
+
+        def look_again() -> dict[str, Any]:
+            self._pending = (seq, text)  # decided anew on the new inventory, once (``retried``)
+            return {"perception_needed": True}
+
+        try:
+            found = self._reviewer.full_set(candidates, current, before, text)
+            ids = found.ids
+        except RunCancelled:
+            return
+        except Exception as exc:  # review is an improvement; the first decision stands
+            logger.warning("[live] review failed: %s: %s", type(exc).__name__, exc)
+            self.belief.apply(
+                lambda s: (
+                    {"awaiting_review": False, **(look_again() if relook else {})}
+                    if s.message_seq == seq and s.scene == decided_on.scene
+                    else None
+                )
+            )
+            self._emit("live_status", {"text": "复核没有结果，按初步判断执行", "note": True})
+            return
+
+        def merge(state: BeliefState) -> dict[str, Any] | None:
+            if state.message_seq != seq or state.scene != decided_on.scene:
+                return None  # a newer message owns the plan now
+            if found.ordered:  # the user's order ("先把笔…": both pens, then the rest)
+                targets = tuple(ids)
+            else:
+                targets = tuple(sorted(ids, key=lambda i: (i != state.current, i != state.next_up)))
+            changes: dict[str, Any] = {"targets": targets, "awaiting_review": False, "ordered": found.ordered}
+            hand = TaskBelief.in_hand(state)
+            if found.ordered and hand in targets and targets[0] != hand:
+                # The user's order puts another object before the one in hand, which the
+                # decision model can read as "also" ("先把笔…" while holding the banana).
+                changes.update(next_up=targets[0], before_held=True)
+            if relook and not set(ids) - set(before):
+                changes.update(look_again())
+            return changes
+
+        if self.belief.apply(merge) is None:
+            return
+        names = {o.id: o.description for o in candidates}
+        self._emit(
+            "live_plan",
+            {
+                "targets": [names.get(i, i) for i in ids],
+                "done": [],
+                "pending_review": False,
+                "review_ms": round((time.perf_counter() - t_in) * 1000.0),
+            },
+        )
+
+    def _set_destination(self, dest_id: str | None, state: BeliefState) -> bool:
+        """Adopt the destination the user named (``None`` keeps the current guess); True if it changed."""
+        dest = next((o for o in state.scene if o.id == dest_id and o.id in state.containers), None)
+        if dest is None:
+            self.belief.update(destination_confirmed=True)
+            return False
+        inside = frozenset(o.id for o in state.scene if o.id != dest.id and _inside(o.box, dest.box))
+        changed = dest.id != state.destination
+        applied = self.belief.apply(
+            lambda s: (
+                {
+                    "destination": dest.id,
+                    "destination_confirmed": True,
+                    "done": (s.done - {dest.id}) | inside,
+                    "targets": tuple(t for t in s.targets if t != dest.id),
+                }
+                if s.scene == state.scene and not s.looking
+                else None
+            )
+        )
+        if applied is None:
+            return False
+        self._decider.destination_text = self._reviewer.destination_text = dest.name
+        if changed:
+            self._emit("live_status", {"text": f"目的地：{dest.description}"})
+        return changed
+
+    def _answer(self, text: str) -> None:
+        state = self.belief.view
+        names = {o.id: o.description for o in state.scene}
+        status = (
+            "paused"
+            if state.paused
+            else f"holding {names.get(state.holding, state.holding)}"
+            if state.holding
+            else f"heading for {names.get(state.current, state.current)}"
+            if state.current
+            else "idle"
+        )
+        try:
+            self._emit("assistant", self._reviewer.answer(list(state.scene), status, text))
+        except RunCancelled:
+            return
+        except Exception as exc:  # a missed chat reply is not a task failure
+            logger.info("[live] reply failed: %s", exc)
+
+    # ------------------------------------------------------------------ perception (executor thread)
+    def _perceive(self) -> None:
+        t0 = time.perf_counter()
+        earlier = self.belief.view
+
+        def describe(rgb: Any) -> Any:
+            self._emit("frame", rgb)
+            # The inventory names the robot's own fingers (see INVENTORY_PROMPT): never located, never objects.
+            return [h for h in self._reviewer.inventory(rgb) if ROBOT_FINGER not in h["name"].lower()]
+
+        located = self._locator.locate_inventory(describe)
+        scene = scene_from_located(located)
+        own = self._decider.robot_parts(scene) if scene else set()
+        scene = [o for o in scene if o.id not in own]
+        # Only an object the detector confirmed can be the destination: the VLM once listed the
+        # shadowed inside of the one box on the table as a second "black box", which became the
+        # destination, was looked at, and took the real box's measurement.
+        confirmed = {o.id for o in scene if o.source == "detector" and o.place is not None}
+        containers = (self._decider.containers(scene) & confirmed) if scene else set()
+        # Objects the task still wants that failed on the last look: tried once more if this
+        # look shows them again, into the container the task named.
+        retry = TaskBelief.to_retry(earlier)
+        destination = self._same_destination(earlier, scene, containers) if retry else None
+        if retry and destination is None:
+            lost = "、".join(o.description for o in retry)
+            self._emit("live_status", {"text": f"重新观察后没认出原来的目的地，不再尝试：{lost}", "note": True})
+            retry = []
+        carried = destination is not None
+        if not carried:
+            destination = self._decider.destination(scene, containers)
+        dest = next((o for o in scene if o.id == destination), None)
+        inside = frozenset(o.id for o in scene if dest is not None and o.id != dest.id and _inside(o.box, dest.box))
+        if dest is not None:
+            self._decider.destination_text = self._reviewer.destination_text = dest.name
+        table = [o for o in scene if o.id != destination and o.id not in inside]
+        found = [(o, self._decider.same_object(table, o)) for o in retry]
+        targets = tuple(dict.fromkeys(i for _, i in found if i is not None))
+        self.belief.update(
+            scene=tuple(scene),
+            destination=destination,
+            containers=frozenset(containers),
+            done=inside,
+            failed=frozenset(),
+            given_up=frozenset(),
+            retried=frozenset(targets),
+            targets=targets,
+            current=None,
+            next_up=None,
+            before_held=False,
+            ordered=False,
+            perception_needed=False,
+            awaiting_review=False,
+            destination_confirmed=carried,
+        )
+        self._emit(
+            "live_scene",
+            {
+                "objects": [
+                    {"id": o.id, "name": o.description, "position": o.position, "located": o.grasp is not None}
+                    for o in scene
+                ],
+                "destination": dest.description if dest else None,
+                "in_destination": sorted(inside),
+                "ignored_robot_parts": sorted(own),
+                "ms": round((time.perf_counter() - t0) * 1000.0),
+            },
+        )
+        names = {o.id: o.description for o in scene}
+        if targets:
+            again = "、".join(names[i] for i in targets)
+            self._emit("live_status", {"text": f"重新观察后再试一次：{again}", "note": True})
+            self._emit("live_plan", {"targets": [names[i] for i in targets], "done": [], "pending_review": False})
+        missing = "、".join(o.description for o, i in found if i is None)
+        if missing:
+            self._emit("live_status", {"text": f"重新观察后没在桌上认出 {missing}，不再尝试", "note": True})
+        pending, self._pending = self._pending, None
+        if pending and self.belief.view.message_seq == pending[0] and not self._inbox.unfinished_tasks:
+            self._inbox.put((time.perf_counter(), pending[1], True))
+
+    def _same_destination(self, earlier: BeliefState, scene: list[SceneObject], containers: set[str]) -> str | None:
+        """The container the earlier task named, in a new look (the only one there, or recognised)."""
+        old = next((o for o in earlier.scene if o.id == earlier.destination), None)
+        eligible = [o for o in scene if o.id in containers]
+        if old is None or not eligible:
+            return None
+        if len(eligible) == 1:
+            return eligible[0].id
+        return self._decider.same_object(eligible, old)
+
+    # ------------------------------------------------------------------ decision server
+    def _check_decision_server(self) -> None:
+        try:
+            for _ in range(3):  # also warms the GPU out of its idle clocks
+                self._jev.noul("ping", "Is this a ping?")
+        except InferenceServiceError as exc:
+            raise InferenceServiceError(f"决策服务不可用：{exc}", service="decision", code=exc.code) from exc
+
+    def _heartbeat(self) -> None:
+        while not self._stop.wait(self._cfg.heartbeat_s):
+            self._jev.ping(self._cfg.heartbeat_s)
+
+
+def _desc(scene: list[SceneObject], obj_id: str | None) -> str:
+    return next((o.description for o in scene if o.id == obj_id), obj_id or "")
+
+
+def _inside(box: tuple[float, ...] | None, outer: tuple[float, ...] | None) -> bool:
+    """Whether a box's centre lies within ``outer`` (image space): already in the container."""
+    if not box or not outer or len(box) < 4 or len(outer) < 4:
+        return False
+    cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
+    return outer[0] <= cx <= outer[2] and outer[1] <= cy <= outer[3]

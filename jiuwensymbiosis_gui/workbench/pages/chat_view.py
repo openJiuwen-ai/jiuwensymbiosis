@@ -94,10 +94,12 @@ class ChatView:
         *,
         on_start: Callable[[], None],
         on_stop: Callable[[], None] = lambda: None,
+        on_start_live: Callable[[], None] | None = None,
         host_chat: Callable[[], ChatEngine | None] = lambda: None,
     ) -> None:
         """搭建状态条、画面、对话流与输入框,并挂上拉取事件的定时器。"""
         self._on_start = on_start
+        self._on_start_live = on_start_live
         self._on_stop = on_stop
         self._host_chat = host_chat
         self._engine: ChatEngine | None = None
@@ -143,6 +145,10 @@ class ChatView:
             "check": self._on_check,
             "chat_ready": self._on_chat_ready,
             "turn_started": self._on_turn_started,
+            "user_said": self._on_user_said,
+            "live_status": self._on_live_status,
+            "live_error": self._on_live_error,
+            "live_done": lambda _: self._on_narration("已完成，等待指令"),
             "thinking_delta": self._on_thinking_delta,
             "thinking": self._on_thinking,
             "answer_delta": self._on_answer_delta,
@@ -176,6 +182,7 @@ class ChatView:
             self._badge = ui.label()
             self._set_badge("准备中")
             self._timer_label = ui.label("00:00").classes("font-mono")
+            self._live_mode = ui.checkbox("实时指令") if self._on_start_live is not None else None
             self._start_btn = ui.button("▶ 开始对话", on_click=self._on_start_clicked).props("color=primary")
             self._stop_btn = ui.button("■ 结束对话", on_click=self._on_stop_clicked).props("color=negative")
             self._stop_btn.disable()
@@ -443,13 +450,26 @@ class ChatView:
         self._set_input_enabled(False)
         self._last_assistant = ""
         self._live_answer = None  # a failed turn's partial reply stays visible; this turn streams anew
-        with self._stream:
-            # 操作员的话靠右,一个灰胶囊;机械臂的一切靠左,占满整幅。
-            with ui.row().classes("w-full justify-end"):
-                ui.label(str(info.get("text", ""))).classes(
-                    "max-w-[85%] rounded-2xl bg-gray-100 px-4 py-2 text-sm whitespace-pre-wrap"
-                )
+        self._on_user_said(info)
         self._arm_pending()
+
+    def _on_user_said(self, info: dict) -> None:
+        with self._stream, ui.row().classes("w-full justify-end"):
+            ui.label(str(info.get("text", ""))).classes(
+                "max-w-[85%] rounded-2xl bg-gray-100 px-4 py-2 text-sm whitespace-pre-wrap"
+            )
+        self._autoscroll()
+
+    def _on_live_status(self, info: dict) -> None:
+        text = str(info.get("text", ""))
+        self._on_narration(text)
+        if info.get("note"):
+            with self._stream:
+                ui.label(text).classes(_MUTED)
+            self._autoscroll()
+
+    def _on_live_error(self, info: dict) -> None:
+        self._on_live_status({"text": info.get("error", ""), "note": True})
 
     def _arm_pending(self) -> None:
         """在流末尾挂一条走秒的「思考中」,等这一次模型调用出结果。
@@ -695,7 +715,10 @@ class ChatView:
     # ------------------------------------------------------------------ 交互
     def _on_start_clicked(self) -> None:
         self._start_btn.disable()
-        self._on_start()
+        if self._live_mode is not None and self._live_mode.value and self._on_start_live is not None:
+            self._on_start_live()
+        else:
+            self._on_start()
         # 上层可能拒绝(硬件被占、没选本体),那时没有 attach,按钮要还回去。
         if self._engine is None or not self._engine.is_running():
             self._start_btn.enable()
