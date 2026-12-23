@@ -7,6 +7,8 @@ import threading
 from contextlib import contextmanager
 from types import SimpleNamespace
 
+import pytest
+
 from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled
 from jiuwensymbiosis.agent.config import ModelSpec
 from jiuwensymbiosis.agent.live import LiveDialog, SceneObject
@@ -110,8 +112,12 @@ def test_instruction_waiting_on_a_failed_observation_cannot_use_the_old_coordina
         assert not session.arm.commands
 
 
-def test_cancel_during_reidentification_does_not_restore_failed_targets(live_config):
+@pytest.mark.parametrize(
+    "case", ["cancel", "cancel_while_task_waits", "cancel_still_classifying", "cancel_then_failed_look"]
+)
+def test_cancel_during_reidentification_does_not_restore_failed_targets(live_config, case):
     comparing, release = threading.Event(), threading.Event()
+    classifying, decided, publishing = threading.Event(), threading.Event(), threading.Event()
     session = make_session()
     token = CancelToken()
     message = "取消"
@@ -126,15 +132,23 @@ def test_cancel_during_reidentification_does_not_restore_failed_targets(live_con
                 comparing.set()
                 if not release.wait(2):
                     raise RuntimeError("test did not release reidentification")
-                return "o1", {"o1": 0.99}
+                if case == "cancel_then_failed_look":
+                    raise RuntimeError("reidentification failed")
+                return "o2", {"o2": 0.99}
+            if case == "cancel_still_classifying" and instructions == "What does the user's message do?":
+                classifying.set()
+                if not decided.wait(2):
+                    raise RuntimeError("test did not release classification")
             return super().choice(state, instructions, criteria)
 
         def close(self):
             pass
 
     class Cloud:
-        def complete(self, _prompt, **_options):
-            return '[{"name":"banana","box":[300,300,450,450]},{"name":"box","box":[650,200,950,600]}]'
+        def complete(self, _prompt, *, image_uri=None, **_options):
+            if image_uri is None:
+                return '{"ids":["o2"],"ordered":false}'
+            return '[{"name":"box","box":[650,200,950,600]},{"name":"banana","box":[300,300,450,450]}]'
 
         def close(self):
             pass
@@ -145,27 +159,57 @@ def test_cancel_during_reidentification_does_not_restore_failed_targets(live_con
         ModelSpec(),
         emit=lambda tag, data: events.append((tag, data)),
         token=token,
-        jev=Decision(ops={message: "cancel"}),
+        jev=Decision(
+            ops={message: "cancel", "把香蕉放进盒子": "replace"},
+            firsts={"把香蕉放进盒子": ("o2", {"o2": 0.99})},
+        ),
         cloud=Cloud(),
     )
     dialog.belief.update(
         scene=_OLD_SCENE,
         destination="o2",
         containers=frozenset({"o2"}),
+        destination_confirmed=True,
         failed=frozenset({"o1"}),
         targets=("o1",),
         perception_needed=True,
     )
+    wait_for_classification = dialog._inbox_changed.wait
+
+    def wait_to_publish(timeout):
+        publishing.set()
+        return wait_for_classification(timeout)
+
+    dialog._inbox_changed.wait = wait_to_publish
     with _running_dialog(dialog, token, release):
-        assert comparing.wait(2)
-        dialog.submit(message)
-        assert wait_until(lambda: any(tag == "live_decision" and data["op"] == "cancel" for tag, data in events))
-        release.set()
-        assert wait_until(lambda: any(tag == "live_scene" for tag, _ in events))
-        assert dialog.belief.view.scene
-        assert not dialog.belief.view.targets
-        assert not any(tag == "live_plan" for tag, _ in events)
+        try:
+            assert comparing.wait(2)
+            if case == "cancel_while_task_waits":
+                dialog.submit("把香蕉放进盒子")
+                assert wait_until(lambda: dialog.belief.view.message_seq == 1)
+            dialog.submit(message)
+            if case == "cancel_still_classifying":
+                assert classifying.wait(2)
+                release.set()
+                assert publishing.wait(2)
+                assert not any(tag == "live_scene" for tag, _ in events)
+                decided.set()
+            assert wait_until(lambda: any(tag == "live_decision" and data["op"] == "cancel" for tag, data in events))
+            release.set()
+        finally:
+            decided.set()
+        assert wait_until(lambda: not dialog.busy)
+        cancelled = dialog.belief.view
+        assert cancelled.scene == _OLD_SCENE
+        assert not cancelled.scene_ready and not cancelled.targets
+        assert cancelled.given_up == {"o1"}
+        assert cancelled.destination == "o2" and cancelled.destination_confirmed
+        assert not any(tag in {"live_scene", "live_plan"} for tag, _ in events)
         assert not session.arm.commands
+        if case == "cancel_while_task_waits":
+            dialog.submit("把香蕉放进盒子")
+            assert wait_until(lambda: dialog.belief.view.scene_ready and dialog.belief.view.destination == "o1")
+            assert not dialog.belief.view.given_up
 
 
 _OLD_SCENE = (

@@ -7,10 +7,10 @@ import pytest
 
 from jiuwensymbiosis.perception.inventory import (
     associate,
+    associate_regions,
     box_iou,
     coarse_position,
     detector_caption,
-    matched_hint_box,
     parse_inventory,
 )
 
@@ -91,11 +91,19 @@ def test_box_iou_and_caption():
 def test_small_pixel_box_is_disambiguated_against_the_detector(width, height):
     box = [330, 210, 400, 260]
     hints = parse_inventory('[{"name": "pen", "bbox_2d": [330,210,400,260]}]', width, height)
-    assert associate(hints, [{"box": box}]) == {"o1": 0}
-    assert matched_hint_box(hints[0], box) == tuple(box)
+    match = associate_regions(hints, [{"box": box}])["o1"]
+    assert match.detection_index == 0
+    assert match.box == tuple(box)
 
 
 def test_ambiguous_units_do_not_select_either_physical_object():
     hints = parse_inventory('[{"name": "pen", "bbox_2d": [400, 300, 450, 350]}]', 640, 480)
     detections = [{"box": [400, 300, 450, 350]}, {"box": [256, 144, 288, 168]}]
     assert associate(hints, detections) == {}
+
+
+def test_ambiguous_units_do_not_fall_back_to_another_object():
+    hints = parse_inventory('[{"name":"pen","box":[0,0,500,500]},{"name":"box","box":[0,0,600,600]}]', 800, 800)
+    detections = [{"box": [0, 0, 400, 400]}, {"box": [20, 20, 310, 310]}]
+
+    assert associate(hints, detections) == {"o1": 0}

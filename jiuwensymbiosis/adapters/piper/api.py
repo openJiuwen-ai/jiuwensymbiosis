@@ -70,10 +70,10 @@ from jiuwensymbiosis.perception.detector_client import (
 )
 from jiuwensymbiosis.perception.inventory import (
     RegionHint,
-    associate,
+    associate_regions,
+    box_bounds,
     coarse_position,
     detector_caption,
-    matched_hint_box,
 )
 from jiuwensymbiosis.perception.object_geometry import object_geometry_from_mask
 from jiuwensymbiosis.perception.vision import (
@@ -569,6 +569,11 @@ class PiperApi(BaseRobotApi):
             result["place_z_clamped_from_mm"] = place_z_below_floor
         return result
 
+    def read_startup_holding_payload(self) -> bool | None:
+        """Read the startup payload state without moving the jaws."""
+        read = getattr(self.env.low_level, "read_startup_holding_payload", None)
+        return read() if callable(read) else None
+
     def locate_inventory(self, describe: Callable[[np.ndarray], Sequence[RegionHint]]) -> list[dict[str, Any]]:
         """Locate the describer's objects with segmentation and depth from one calibrated wrist frame."""
         ll = self._ll()
@@ -586,7 +591,7 @@ class PiperApi(BaseRobotApi):
         if not hints:
             return []
         detections = segment_image(self._seg_fn, rgb, detector_caption(hints), captured_monotonic_s=captured)
-        matched = associate(hints, detections)
+        matched = associate_regions(hints, detections)
         height, width = rgb.shape[:2]
         records = []
         for hint in hints:
@@ -601,10 +606,10 @@ class PiperApi(BaseRobotApi):
                 "ok": False,
                 "reason": "no_detection",
             }
-            index = matched.get(hint["id"])
-            if index is not None:
-                det = detections[index]
-                box = matched_hint_box(hint, det["box"])
+            match = matched.get(hint["id"])
+            if match is not None:
+                det = detections[match.detection_index]
+                box = match.box
                 record.update(
                     source="detector",
                     reason="no_valid_depth",
@@ -634,12 +639,15 @@ class PiperApi(BaseRobotApi):
                             record.update(result)
                             if extent is not None:
                                 record["extent_mm"] = extent
-                box = (
-                    min(box[0], det["box"][0]),
-                    min(box[1], det["box"][1]),
-                    max(box[2], det["box"][2]),
-                    max(box[3], det["box"][3]),
-                )
+                box = box_bounds(match.bounds, det["box"])
+            else:
+                alternative = hint.get("alternate_box")
+                if alternative is not None:
+                    # The detector supplied no evidence for either coordinate convention.
+                    record["box"] = None
+                    if coarse_position(alternative, width, height) != record["image_position"]:
+                        record["image_position"] = "unknown"
+                    box = box_bounds(box, alternative)
             edge_distances = {
                 "left": box[0],
                 "top": box[1],

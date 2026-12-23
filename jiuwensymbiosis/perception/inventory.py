@@ -18,7 +18,7 @@ import json
 import math
 import re
 from collections.abc import Sequence
-from typing import Any, NotRequired, TypedDict
+from typing import Any, NamedTuple, NotRequired, TypedDict
 
 from jiuwensymbiosis.utils.logging import get_logger
 
@@ -29,7 +29,8 @@ __all__ = [
     "ROBOT_FINGER",
     "RegionHint",
     "associate",
-    "matched_hint_box",
+    "associate_regions",
+    "box_bounds",
     "box_iou",
     "coarse_position",
     "detector_caption",
@@ -113,10 +114,8 @@ def parse_inventory(text: str, width: int, height: int) -> list[RegionHint]:
             "box": box,
             "position": coarse_position(box, width, height),
         }
-        left, top, right, bottom = raw_box
-        fits_pixels = 0 <= left <= width and 0 <= right <= width
-        fits_pixels = fits_pixels and 0 <= top <= height and 0 <= bottom <= height
-        if fits_pixels and pixels is not None and pixels != box:
+        # A valid pixel box may cross the edge of the frame.
+        if pixels is not None and pixels != box:
             hint["alternate_box"] = pixels
         hints.append(hint)
     return hints
@@ -158,6 +157,11 @@ def detector_caption(hints: Sequence[RegionHint]) -> str:
     return " . ".join(names)
 
 
+def box_bounds(a: Box, b: Sequence[float]) -> Box:
+    """The outer bounds of both boxes, in the same pixel frame."""
+    return min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])
+
+
 def box_iou(a: Sequence[float], b: Sequence[float]) -> float:
     """Intersection over union of two xyxy boxes (0 when either is degenerate)."""
     ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
@@ -167,13 +171,12 @@ def box_iou(a: Sequence[float], b: Sequence[float]) -> float:
     return inter / union if union > 0 else 0.0
 
 
-def matched_hint_box(hint: RegionHint, detection_box: Sequence[float]) -> Box:
-    """The interpretation that best overlaps the detection selected by :func:`associate`."""
-    primary = hint["box"]
-    alternate = hint.get("alternate_box")
-    if alternate is not None and box_iou(alternate, detection_box) > box_iou(primary, detection_box):
-        return alternate
-    return primary
+class RegionMatch(NamedTuple):
+    """A detection and the resolved hint box, with bounds of plausible interpretations."""
+
+    detection_index: int
+    box: Box
+    bounds: Box
 
 
 def associate(
@@ -182,34 +185,54 @@ def associate(
     *,
     min_iou: float = 0.3,
 ) -> dict[str, int]:
-    """Match each hint to at most one detection by box overlap (greedy, highest IoU first).
+    """Match each hint to at most one detection in the same pixel frame."""
+    matches = associate_regions(hints, detections, min_iou=min_iou)
+    return {hint_id: match.detection_index for hint_id, match in matches.items()}
 
-    ``detections`` are detector results in the same pixel frame (``box`` = xyxy).
-    Returns ``{hint id: detection index}``; unmatched hints are simply absent.
-    """
+
+def associate_regions(
+    hints: Sequence[RegionHint],
+    detections: Sequence[dict[str, Any]],
+    *,
+    min_iou: float = 0.3,
+) -> dict[str, RegionMatch]:
+    """Match by IoU, keeping the coordinate interpretation used by the assignment."""
     detector_boxes = []
     for index, detection in enumerate(detections):
         box = _coordinates(detection.get("box"))
         if box is not None:
             detector_boxes.append((index, box))
-    pairs: list[tuple[float, int, int]] = []
-    for hi, hint in enumerate(hints):
-        primary = [(box_iou(hint["box"], box), index) for index, box in detector_boxes]
+    pairs: list[tuple[float, str, RegionMatch]] = []
+    for hint in hints:
+        box = hint["box"]
+        bounds = box
+        primary = [(box_iou(box, det), index) for index, det in detector_boxes]
+        scores = primary
         alternate_box = hint.get("alternate_box")
-        alternate = [(box_iou(alternate_box, box), index) for index, box in detector_boxes] if alternate_box else []
-        best_primary = max(primary, default=(0.0, -1))
-        best_alternate = max(alternate, default=(0.0, -1))
-        if min(best_primary[0], best_alternate[0]) >= min_iou and best_primary[1] != best_alternate[1]:
-            logger.debug("[inventory] ambiguous box units for %s", hint["id"])
-            continue  # the two coordinate conventions select different physical objects
-        scores = alternate if best_alternate[0] > best_primary[0] else primary
-        pairs.extend((overlap, hi, index) for overlap, index in scores if overlap >= min_iou)
-    matched: dict[str, int] = {}
+        if alternate_box is not None:
+            alternate = [(box_iou(alternate_box, det), index) for index, det in detector_boxes]
+            best_primary = max(primary, default=(0.0, -1))
+            best_alternate = max(alternate, default=(0.0, -1))
+            if best_alternate[0] > best_primary[0]:
+                box = alternate_box
+                bounds = box
+                scores = alternate
+            if primary and min(best_primary[0], best_alternate[0]) >= min_iou:
+                if best_primary[1] != best_alternate[1]:
+                    logger.debug("[inventory] ambiguous box units for %s", hint["id"])
+                    continue
+                # Both interpretations agree on only this assignment. Keep the outer
+                # bounds so neither interpretation's possible crop is lost at an edge.
+                scores = [max(best_primary, best_alternate)]
+                bounds = box_bounds(hint["box"], alternate_box)
+        pairs.extend(
+            (overlap, hint["id"], RegionMatch(index, box, bounds)) for overlap, index in scores if overlap >= min_iou
+        )
+    matched: dict[str, RegionMatch] = {}
     used: set[int] = set()
-    for _overlap, hi, di in sorted(pairs, key=lambda p: -p[0]):
-        hint_id = hints[hi]["id"]
-        if hint_id in matched or di in used:
+    for _, hint_id, match in sorted(pairs, key=lambda pair: -pair[0]):
+        if hint_id in matched or match.detection_index in used:
             continue
-        matched[hint_id] = di
-        used.add(di)
+        matched[hint_id] = match
+        used.add(match.detection_index)
     return matched

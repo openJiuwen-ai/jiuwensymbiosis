@@ -201,16 +201,26 @@ class LiveExecutor:
     # ------------------------------------------------------------------ main loop
     def run(self) -> None:
         """Serve the plan until the cancel token trips (raises ``RunCancelled``)."""
+        self.busy = True
         try:
             with bind_cancel_token(self._token):
                 self._serve()
         finally:
-            self._end_preview()
+            try:
+                self._end_preview()
+            finally:
+                self.busy = False
 
     def _serve(self) -> None:
         self._check_token()
-        if read_holding_payload(self._session) is True:
-            raise LiveMotionError("夹爪仍夹持物体，请处理后再开始实时对话")
+        holding = read_holding_payload(self._session)
+        if holding is None:
+            read_startup = getattr(self._api, "read_startup_holding_payload", None)
+            if callable(read_startup):
+                holding = read_startup()
+                self._check_token()
+        if holding is not False:
+            raise LiveMotionError("无法确认夹爪空载，请处理夹爪并确认反馈正常后再开始实时对话")
         home = self._api.get_home_pose()
         self._home = {**{axis: float(home[axis]) for axis in ("x", "y", "z")}, **_orientation(home)}
         if not self._belief.view.scene:
@@ -234,6 +244,8 @@ class LiveExecutor:
             self._observe(move=True)
             return
         if state.paused:
+            if not self._worked and not _has_work(state):
+                self.busy = False
             self._wait(lambda s: not s.paused or s.perception_needed)
             return
         target = self._next_target(state)
@@ -426,6 +438,7 @@ class LiveExecutor:
         ``looking`` is raised in the same atomic step as the last ``unless`` check, so a plan
         is either committed before the look (and ``unless`` sees it) or decided after it.
         """
+        self.busy = True
         try:
             if move and not self._at_home():
                 if self._move(dict(self._home), precise=True, leave=unless, tool="servo_home") == "left":
@@ -442,7 +455,7 @@ class LiveExecutor:
         def start(state: BeliefState) -> dict[str, Any] | None:
             if unless is not None and unless(state):
                 return None
-            return {"looking": True, "observation_id": state.observation_id + 1}
+            return {"looking": True, "scene_stale": False, "observation_id": state.observation_id + 1}
 
         if self._belief.apply(start) is None:
             return False
@@ -462,12 +475,14 @@ class LiveExecutor:
             return False
         finally:
             self._belief.update(looking=False)
+        if self._belief.view.scene_stale:
+            self._worked = False  # cancellation discarded the look, so an old task cannot trigger another
+            return False
         return True
 
     def _invalidate_observation(self) -> None:
         self._belief.invalidate_scene()
         self._worked = False
-        self.busy = False
 
     def _no_place(self) -> None:
         """Before a pick, with no destination located and seen whole: say why and clear the plan.
@@ -825,13 +840,13 @@ class LiveExecutor:
         a pen not yet touched). A second failure of the same task with nothing done between gives
         the plan up like a cancel's: what fails again for no object's reason would only fail again.
         """
+        self.busy = True
         self._check_token()
         logger.warning("[live] pick-place failed: %s: %s", type(exc).__name__, exc)
         state = self._belief.view
-        # The body's own payload flag decides, as it does for RecoveryRail; this executor's belief
-        # (a grasp it confirmed) only when the body cannot tell.
-        reported = read_holding_payload(self._session)
-        holding = TaskBelief.in_hand(state) is not None if reported is None else reported
+        # A failed hardware call can leave the fingers holding something before belief is updated.
+        # Only a confirmed empty hand may be opened or homed during recovery.
+        possibly_holding = read_holding_payload(self._session) is not False
         self._emit("live_status", {"text": f"执行出错：{exc}"})
         mark = (state.message_seq, state.done)
         again, self._failed_at = self._failed_at == mark, mark
@@ -859,13 +874,13 @@ class LiveExecutor:
                 }
             )
         released, homed = recover_session(
-            self._session, release=not holding, home=not holding, log_prefix="[live] recover"
+            self._session, release=not possibly_holding, home=not possibly_holding, log_prefix="[live] recover"
         )
         self._gripper_open = None  # recovery is best-effort and does not prove that the jaws settled
         if released:
             self._belief.update(holding=None)
         self._emit("live_error", {"error": f"{type(exc).__name__}: {exc}", "homed": homed, "released": released})
-        if holding or read_holding_payload(self._session) is True:
+        if possibly_holding or read_holding_payload(self._session) is True:
             raise LiveMotionError("恢复后夹爪仍可能夹持物体，请处理后再开始实时对话") from exc
 
 

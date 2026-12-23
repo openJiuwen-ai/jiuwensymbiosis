@@ -1017,6 +1017,25 @@ class PiperLowLevel:
         """
         return self._holding
 
+    def read_startup_holding_payload(self) -> bool | None:
+        """Check stationary startup feedback without commanding the fingers.
+
+        The enable command targets zero width. Only fresh width and effort evidence can
+        prove the jaws are closed on nothing. A prior command's unknown result is left
+        unknown and cannot be replaced with a startup reading.
+        """
+        generation = 0  # the enable command is the only one in generation zero
+        began = time.monotonic()
+        still = self._still_reading(began, began + self._gripper_settle_s, generation)
+        if still is None or still.width_mm < 0.0 or self._superseded(generation):
+            return None
+        return self._measured_close(still).holds
+
+    def _measured_close(self, frame: _GripperFrame) -> GripperClose:
+        threshold = _GRIPPER_PRESS_SHARE * min(self._gripper_effort, _GRIPPER_EFFORT_CEILING)
+        pressing = None if frame.effort is None else frame.effort >= threshold
+        return GripperClose(frame.width_mm, pressing)
+
     def _claim_gripper(self) -> int | None:
         """Start a new gripper command unless its run was cancelled or teardown has begun."""
         with self._lock:
@@ -1092,6 +1111,8 @@ class PiperLowLevel:
             except Exception as exc:
                 logger.debug("[Piper] gripper feedback unreadable: %s", exc)
                 return None, False
+            if not all(math.isfinite(value) for value in (stamp, width, effort or 0.0)):
+                return None, False
             seen = time.monotonic()
             previous, self._feedback_read = self._feedback_read, started
             if stamp != self._feedback_stamp:
@@ -1135,8 +1156,6 @@ class PiperLowLevel:
                 deadline - began,
             )
             return _UNKNOWN_CLOSE
-        pressing_effort = _GRIPPER_PRESS_SHARE * min(self._gripper_effort, _GRIPPER_EFFORT_CEILING)
-        pressing = None if still.effort is None else still.effort >= pressing_effort
         logger.info(
             "[Piper] gripper closed from %.1f mm in %.2f s: %.1f mm, effort %s",
             start,
@@ -1144,7 +1163,7 @@ class PiperLowLevel:
             still.width_mm,
             still.effort,
         )
-        measured = GripperClose(still.width_mm, pressing)
+        measured = self._measured_close(still)
         self._establish_holding(generation, measured.holds)
         return measured
 

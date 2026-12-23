@@ -56,6 +56,8 @@ The main pages (switched by the top tabs):
 
 In the workbench Chat page, select 「实时指令」 and start a conversation. This mode requires a Piper arm, calibrated wrist RGB-D, an enabled detector, an image-capable chat model, and a separately deployed Jev-compatible decision service.
 
+The first observation moves to the observation pose and opens the gripper after feedback confirms that the jaws are empty. If the jaws may be holding an object, the conversation asks the operator to check the gripper and retry.
+
 The operator can send instructions during pick-and-place. Pause holds at the predicted stopping point, resume continues, and cancelling the task clears remaining targets and attempts to return a held object when needed. Ending the conversation stops sending targets and releases the session lease once in-flight hardware calls finish.
 
 `ServoBinding` runs `SafetyRail.validate_pose` for every target. Piper also checks the TIP floor and workspace in its driver, and the executor uses shared recovery. Standard chat's per-tool `StepReachRail` cap, tracing and diagnosis apply to the stepagent chat path. See [Live instruction configuration](../reference/agent-config.md#live-instruction-configuration).

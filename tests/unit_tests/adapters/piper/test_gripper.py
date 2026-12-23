@@ -378,6 +378,23 @@ def test_after_connect_the_command_in_force_is_the_enable_commands_zero(gripper_
     assert result["contact"] is True
 
 
+@pytest.mark.parametrize(
+    ("width", "object_mm", "effort_field", "expected"),
+    [(0.0, None, True, False), (30.0, 30.0, True, True), (30.0, None, True, None), (0.0, None, False, None)],
+)
+def test_live_startup_reads_empty_gripper_without_sending_a_command(
+    gripper_robot, width, object_mm, effort_field, expected
+):
+    robot, fingers = gripper_robot(opened=False)
+    fingers.width = fingers.target = width
+    fingers.object_mm, fingers.effort_field = object_mm, effort_field
+    if object_mm is not None:
+        fingers.target = 0.0  # still holding against the startup command
+    assert robot.env.holding_payload is None
+    assert robot.api.read_startup_holding_payload() is expected
+    assert not fingers.commands
+
+
 def test_a_close_taking_over_an_opening_starts_from_the_command_in_force(gripper_robot):
     clock = _PausingClock(at=math.inf)
     robot, fingers = gripper_robot(clock=clock, frame_s=1 / 30)

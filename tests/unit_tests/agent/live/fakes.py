@@ -144,7 +144,7 @@ def make_session(*, z_min_safe: float = 0.0, speed: float = 2500.0, reach_z: flo
         z_min_safe=z_min_safe,
         workspace_bounds=None,
         joint_limits=None,
-        holding_payload=None,
+        holding_payload=False,
     )
     api = SimApi(arm, env)
     return SimpleNamespace(env=env, api=api, arm=arm, cancel_token=None)

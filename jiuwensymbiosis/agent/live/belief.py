@@ -108,13 +108,15 @@ class BeliefState:
     # True while the inventory is being replaced; plans are never decided on that old scene.
     looking: bool = False
     observation_id: int = 0
+    scene_stale: bool = False  # retain prior task state when a cancelled look cannot replace it
     message_seq: int = 0
     version: int = 0
 
     @property
     def scene_ready(self) -> bool:
         """A nonempty inventory that can be used to decide a task."""
-        return bool(self.scene) and not self.looking and not self.perception_needed
+        observing = self.looking or self.perception_needed
+        return bool(self.scene) and not self.scene_stale and not observing
 
 
 class TaskBelief:
@@ -154,24 +156,30 @@ class TaskBelief:
             return self._state.version
 
     def invalidate_scene(self) -> None:
-        """Forget coordinates and plans tied to a failed observation."""
-        self.update(
-            scene=(),
-            destination=None,
-            containers=frozenset(),
-            destination_confirmed=False,
-            done=frozenset(),
-            failed=frozenset(),
-            given_up=frozenset(),
-            retried=frozenset(),
-            targets=(),
-            current=None,
-            next_up=None,
-            ordered=False,
-            before_held=False,
-            perception_needed=False,
-            awaiting_review=False,
-        )
+        """Forget coordinates and plans after a failed look, keeping cancelled task state."""
+
+        def invalidate(state: BeliefState) -> dict[str, Any]:
+            if state.scene_stale:
+                return {"perception_needed": False}
+            return {
+                "scene": (),
+                "destination": None,
+                "containers": frozenset(),
+                "destination_confirmed": False,
+                "done": frozenset(),
+                "failed": frozenset(),
+                "given_up": frozenset(),
+                "retried": frozenset(),
+                "targets": (),
+                "current": None,
+                "next_up": None,
+                "ordered": False,
+                "before_held": False,
+                "perception_needed": False,
+                "awaiting_review": False,
+            }
+
+        self.apply(invalidate)
 
     def next_message(self) -> int:
         """Number a new user message; reviews of older messages become stale."""

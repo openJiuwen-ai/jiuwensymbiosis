@@ -40,7 +40,7 @@ class InventoryLocator(Protocol):
         """Grab one frame, have ``describe`` name its objects, and locate each in the base frame.
 
         One record per hint, keyed by the hint's ``id``, ``name``, ``color`` and ``image_position``
-        (its ``position``), ``box`` and ``source``; with ``ok`` true, ``grasp_position`` and
+        (its ``position``), ``box`` (None if unresolved) and ``source``; with ``ok`` true, ``grasp_position`` and
         ``place_position`` are TIP positions (mm) to close the gripper at and to release over it,
         and ``cut_edges`` / ``extent_mm`` say what was measured (``scene_from_located``).
         """

@@ -438,8 +438,30 @@ def test_the_object_in_hand_is_put_back_when_another_must_go_before_it(live_conf
     assert sum(k == "close" and _near(p, GEOMETRY["tape"][0]) for k, p in kinds) == 2  # fetched again afterwards
 
 
+@pytest.mark.parametrize("holding", [True, None])
+def test_first_observation_requires_confirmed_empty_gripper(live_config, holding):
+    h = Harness(live_config, scene=())
+    h.session.env.holding_payload = holding
+    h.session.arm.pos = [300.0, 80.0, 200.0]
+
+    h.start()
+    h.thread.join(2)
+    try:
+        assert not h.thread.is_alive()
+        assert len(h.outcome) == 1 and "无法确认夹爪空载" in str(h.outcome[0])
+    finally:
+        h.token.set()
+        h.thread.join(2)
+
+    assert not h.api.events
+    assert not h.session.arm.commands
+    assert not h.perceived and not h.executor.busy
+
+
 def test_a_session_started_away_from_the_observation_pose_goes_there_and_looks(live_config):
     h = Harness(live_config, scene=())
+    h.session.env.holding_payload = None
+    h.api.read_startup_holding_payload = lambda: False
     h.session.arm.pos, h.session.arm.goal = [300.0, 80.0, 200.0], [300.0, 80.0, 200.0]
     h.start()
     assert wait_until(lambda: h.perceived == 1)
@@ -463,10 +485,10 @@ def test_a_failed_move_to_the_observation_pose_is_not_retried_on_its_own(live_co
     assert h.perceived == 0 and not h.belief.view.perception_needed
 
 
-def test_post_task_home_failure_leaves_the_executor_idle(live_config):
+def test_post_task_home_failure_stays_busy_until_recovery_ends(live_config):
     h = Harness(live_config, targets=("o1",))
     attempts = []
-    recovery_attempts = []
+    recovering, release = threading.Event(), threading.Event()
     move = h.executor._move
 
     def fail_home(goal, **kwargs):
@@ -477,18 +499,24 @@ def test_post_task_home_failure_leaves_the_executor_idle(live_config):
         return move(goal, **kwargs)
 
     def fail_recovery_home():
-        recovery_attempts.append("home")
+        recovering.set()
+        if not release.wait(5):
+            raise RuntimeError("test did not release recovery")
         raise RuntimeError("recovery home refused")
 
     h.executor._move = fail_home
     h.api.home = fail_recovery_home
     h.start()
     try:
+        assert recovering.wait(5)
+        assert h.executor.busy and not h.belief.view.perception_needed
+        release.set()
         assert wait_until(lambda: h.tagged("live_error") and not h.executor.busy)
         assert len(h.grip_events("close")) == 1
         assert not h.belief.view.scene and not h.tagged("live_done")
-        assert len(attempts) == 1 and recovery_attempts == ["home"]
+        assert len(attempts) == 1
     finally:
+        release.set()
         h.stop()
 
 
