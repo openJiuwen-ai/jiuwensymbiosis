@@ -205,7 +205,7 @@ examples/chat.py                      # 无 GUI 的同一入口
 
 目录表达职责，不要求每个类型独立成文件。Genesis 的已有代码来自另一 checkout，尚未合入本仓库；接入工作不能只添加 import 就宣称完成。
 
-![公共 Chat、可选 SceneContext 与既有机器人/仿真执行](../docs/images/architecture-scene.zh.png)
+![公共 Chat、可选 SceneContext 与既有机器人/仿真执行](../docs/images/architecture-scene.zh.svg)
 
 [可缩放 SVG 源图](../docs/images/architecture-scene.zh.svg)。scene 分支负责可选知识注入，robot / simulator 分支表示按现有配置接入的执行链。只读相机保留原机制；控制开启后通过同一 TaskExecutor 合同接入动作执行。所有事件返回同一 ChatRun；图中新增连接仍为目标设计。
 
