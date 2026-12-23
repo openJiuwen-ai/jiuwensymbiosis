@@ -15,7 +15,7 @@ Paths in the table are relative to `agent`: `modules.tracing.*`, `modules.diagno
 | `modules.tracing.max_entries` | `200` | Maximum retained tool steps |
 | `modules.tracing.max_frames` | `50` | Maximum JPEG frames per invoke, including the initial frame |
 | `modules.tracing.save_frames` | `False` | Save frames under `frames/<run-token>/` |
-| `modules.tracing.console` | `False` | Print the live per-step dashboard |
+| `modules.tracing.console` | `False` | Log step summaries (stderr by default), with parameters and results at DEBUG |
 | `modules.tracing.dir` | `None` | Override `<workspace>/traces` |
 | `modules.tracing.capture_loggers` | `["jiuwensymbiosis"]` | Logger namespaces captured by `TraceLogHandler` |
 | `modules.diagnosis.enabled` | `False` | Inject online failure evidence; requires tracing |
@@ -29,9 +29,13 @@ Paths in the table are relative to `agent`: `modules.tracing.*`, `modules.diagno
 
 ### Data-flow overview
 
-`before_invoke` creates an `ExecutionTrace`; `before_tool_call` creates the current entry; safety, recovery, visual
-feedback, and logging sinks attach evidence; `after_tool_call` completes the entry; and `after_invoke` persists one
-JSON file. Session teardown performs final cleanup if normal invoke finalization did not run.
+Core drives callbacks for stepagent's `agent.invoke()` and workbench chat's `agent.stream()`.
+Fastagent fires invocation callbacks explicitly after planning succeeds. Planning failures may leave no tool trace.
+Ordinary dispatches create tool entries. The tracking pre-scan and individual servo ticks have no separate entries.
+
+`before_invoke` creates an `ExecutionTrace`. Each `before_tool_call` creates an entry and `after_tool_call`
+completes it. The feedback rail stages a frame for the next `before_model_call`. With frame saving enabled,
+both rails share the same post-action JPEG and consume a single budget slot per step. `after_invoke` writes the JSON.
 
 ### Three-layer data structure
 
@@ -106,8 +110,7 @@ The high priority creates an active step before SafetyRail can reject a call. Li
 | `after_tool_call` | Fill result, duration, observation, and optional frame |
 | `after_invoke` | Save one JSON and unbind the sink |
 
-`finalize()` ends one invoke while keeping the handler installed for another invoke. `close()` finalizes and detaches
-the handler at Session teardown.
+`finalize()` ends one invoke while keeping the handler installed for another invoke. `agent.close()` closes the rail and detaches its handler. When the host disconnects the hardware session, it makes a final attempt to persist any pending trace.
 
 Event sink protocols:
 

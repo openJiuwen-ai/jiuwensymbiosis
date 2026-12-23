@@ -119,6 +119,27 @@ def test_yaml_runtime_and_smoke_share_source_relative_paths(
 
 
 class TestSmokeTestApi:
+    @pytest.mark.parametrize("has_arm_names", [True, False])
+    def test_joint_target_uses_declared_arm_names_without_a_urdf(self, smoke, has_arm_names):
+        from jiuwensymbiosis.adapters.cruzr.api import CruzrApi
+        from jiuwensymbiosis.adapters.cruzr.config import CruzrConfig
+        from jiuwensymbiosis.adapters.cruzr.env import CruzrEnv
+
+        env = CruzrEnv(CruzrConfig())
+        env.urdf_path = None
+        if not has_arm_names:
+            env.arm_joints = None
+        assert smoke._attach_stub_driver(env)
+        results = smoke.smoke_test_api(CruzrApi(env), env=env)
+        move = next(r for r in results if r["name"] == "move_joint")
+        if not has_arm_names:
+            assert move["status"] == "skip" and "targets" in move["reason"]
+            return
+        assert move["status"] == "pass"
+        (name,) = move["return"]["reached"]
+        assert any(name in arm for arm in env.arm_joints.values())
+        assert move["return"]["reached"][name] == 0.0
+
     def test_passes_on_mock_api(self, smoke):
         env = MockArmEnv()
         api = MockApi(env)
@@ -146,6 +167,29 @@ class TestSmokeTestApi:
         get_pose = next(r for r in results if r["name"] == "get_pose")
         assert get_pose["status"] == "pass"
         assert get_pose["return"] is not None or get_pose.get("returns_none") is True
+
+    def test_smoke_checks_the_action_payload_independently_of_business_success(self, smoke):
+        import numpy as np
+
+        from jiuwensymbiosis.api.actions import ActionSpec, implements
+        from jiuwensymbiosis.api.base import BaseRobotApi
+
+        class _Api(BaseRobotApi):
+            @implements(ActionSpec(name="bad", description="invalid payload"))
+            def bad(self) -> dict:
+                return {"ok": True, "nonjson": {1, 2}}
+
+            @implements(ActionSpec(name="miss", description="valid failure"))
+            def miss(self) -> dict:
+                return {"ok": False, "data": [np.array([1, 2]), np.int32(3)]}
+
+        env = MockArmEnv()
+        results = {r["name"]: r for r in smoke.smoke_test_api(_Api(env), env=env)}
+        assert results["bad"]["status"] == "fail"
+        assert "JSON serializable" in results["bad"]["error"]
+        assert results["miss"]["status"] == "pass"
+        assert results["miss"]["return"] == {"ok": False, "data": [[1, 2], 3]}
+        json.dumps(results, allow_nan=False)
 
     def test_unfillable_required_param_skipped(self, smoke):
         # A tool with a required param we have no heuristic for → skipped, not crashed.

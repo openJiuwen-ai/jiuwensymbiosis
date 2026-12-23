@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import math
 import time
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -41,7 +42,13 @@ from jiuwensymbiosis.adapters.so101.lowlevel import (
 )
 from jiuwensymbiosis.agent.lifecycle import HardwareCleanupError
 from jiuwensymbiosis.env.protocol import HandGuidingDriver, HandGuidingRecoveryError
-from jiuwensymbiosis.errors import SAFETY_REJECTED, SafetyViolationError, error_code, find_skip_recovery_exception
+from jiuwensymbiosis.errors import (
+    SAFETY_REJECTED,
+    PreDispatchRefusal,
+    SafetyViolationError,
+    error_code,
+    find_skip_recovery_exception,
+)
 
 from .lowlevel_helpers import FakeFollower, FakeKinematics, fake_lerobot_import, make_calib_file
 
@@ -437,7 +444,50 @@ class TestSetGripper:
         )
 
 
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("move_joint_blocking", ([1.0] * 5,)),
+        ("home", ()),
+        ("move_to_pose_blocking", (So101Pose(1, 2, 3, 0, 0, 0),)),
+        ("servo_to_pose", (So101Pose(1, 2, 3, 0, 0, 0),)),
+    ],
+)
+def test_invalid_starting_joints_refuse_motion_without_recovery(tmp_path, method, args):
+    driver, follower, _ = _make_driver(_make_cfg(), tmp_path)
+    driver.connect()
+    follower._arm[0] = float("nan")
+    with pytest.raises(PreDispatchRefusal) as refused:
+        getattr(driver, method)(*args)
+    assert refused.value.code == "joint_feedback_unavailable"
+    assert refused.value.skip_recovery and refused.value.pre_dispatch_only
+    assert not follower.sent_actions
+
+
 class TestMoveJointBlocking:
+    def test_boolean_motor_feedback_cannot_become_an_angle(self, tmp_path):
+        driver, follower, _ = _make_driver(_make_cfg(), tmp_path)
+        driver.connect()
+        follower._arm[0] = False
+        with pytest.raises(PreDispatchRefusal) as refused:
+            driver.move_joint_blocking([1.0] * 5)
+        assert refused.value.code == "joint_feedback_unavailable"
+        assert not follower.sent_actions
+
+    @pytest.mark.parametrize("after_send", [False, True])
+    def test_read_failure_at_first_dispatch(self, tmp_path, after_send):
+        driver, follower, _ = _make_driver(_make_cfg(), tmp_path)
+        driver.connect()
+        # One planning sample, then one slew-limit sample immediately before the first send.
+        samples = [[0.0] * 5] * (2 if after_send else 1)
+        driver.get_angles = Mock(side_effect=[*samples, OSError("encoder offline")])
+        with pytest.raises(OSError if after_send else PreDispatchRefusal, match="encoder offline") as info:
+            driver.move_joint_blocking([1.0] * 5)
+        assert bool(follower.sent_actions) is after_send
+        assert (find_skip_recovery_exception(info.value) is None) is after_send
+        if not after_send:
+            assert error_code(info.value) == "joint_feedback_unavailable"
+
     def test_fk_cartesian_floor_checked_before_joint_dispatch(self, tmp_path):
         cfg = _make_cfg(z_min_safe_mm=30.0, settle_overcompensate=False)
         driver, follower, _ = _make_driver(cfg, tmp_path)
@@ -2215,6 +2265,18 @@ class TestPoseConvergence:
             driver._converge_to_pose(target, np.zeros(5), timeout_s=None)
         assert not isinstance(exc_info.value, So101PoseConvergenceError)
         assert find_skip_recovery_exception(exc_info.value) is None
+
+    def test_missing_feedback_before_trim_keeps_recovery_for_the_original_motion(self, tmp_path):
+        driver, _, _ = _make_driver(_make_cfg(pose_convergence_max_iters=1), tmp_path)
+        driver.connect()
+        driver.get_pose = lambda: So101Pose(0, 0, 0, 0, 0, 0)
+        driver.get_angles = Mock(side_effect=[[0.0] * 5, OSError("encoder offline")])
+        with pytest.raises(RuntimeError, match="encoder offline") as info:
+            driver._converge_to_pose(So101Pose(0, 0, 300, 0, 0, 0), np.zeros(5), timeout_s=None)
+        assert error_code(info.value) == "joint_feedback_lost_after_dispatch"
+        assert isinstance(info.value.__cause__, PreDispatchRefusal)
+        assert error_code(info.value.__cause__) == "joint_feedback_unavailable"
+        assert find_skip_recovery_exception(info.value) is None
 
 
 class TestHome:

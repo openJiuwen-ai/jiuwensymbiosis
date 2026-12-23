@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="934" viewBox="0 0 1200 934" role="img" aria-labelledby="title desc">
   <title id="title">实时追踪伺服：感知与控制分开运行</title>
-  <desc id="desc">BackgroundTracker 检测目标并更新最近目标和时间信息，ServoController 读取目标与当前位姿并限制位姿步长。ServoBinding 检查每个位姿后调用 API 或 Env 的非阻塞伺服接口。</desc>
+  <desc id="desc">顶层 track_detect 指定目标时，执行器会在首步前尝试归位和预扫。BackgroundTracker 更新目标，ServoController 限制位姿增量，ServoBinding 在发送非阻塞伺服指令前检查位姿。</desc>
   <defs>
     <marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0 0 L9 4.5 L0 9 Z" fill="#334e68"/></marker>
     <marker id="input-arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0 0 L9 4.5 L0 9 Z" fill="#b45309"/></marker>
@@ -9,7 +9,8 @@
   </defs>
   <rect x="0" y="0" width="1200" height="934" rx="24" fill="#f4f7fc"/>
   <text id="text-1" x="40" y="52" font-size="32" font-weight="700" fill="#172033" text-anchor="start" data-max-width="1120">实时追踪伺服：感知与控制分开运行</text>
-  <text id="text-2" x="40" y="91" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="1120">感知线程和控制循环按各自速率运行；图中只画数据交接，不展开循环回路线。</text>
+  <text id="text-2" x="40" y="83" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="1120">若顶层出现带目标名的 track_detect，执行器会在首步前先尝试一次 home()，再逐个预扫去重后的目标。</text>
+  <text id="text-31" x="40" y="111" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="1120">预扫直接调用 API，不逐条生成工具轨迹。仅有 track_grasp 时跳过预扫。</text>
   <rect x="40" y="132" width="1120" height="184" rx="16" fill="#ecf9f4" stroke="#acd9c6" stroke-width="1.5"/>
   <rect x="40" y="132" width="168" height="184" rx="16" fill="#047857"/>
   <rect x="192" y="132" width="16" height="184" rx="0" fill="#047857"/>

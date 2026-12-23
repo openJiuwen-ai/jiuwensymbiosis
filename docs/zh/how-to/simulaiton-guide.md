@@ -267,7 +267,7 @@ if page.items:
 #### 资产准备边界
 
 Genesis 机器人物理加载需提供上述 export manifest 或匹配 URDF；MuJoCo 使用 MJCF。
-扫描不会下载资产或执行资产脚本。两款策略机器人的下载仅由显式 `register-robot --fetch` 触发；运行时只加载通过摘要校验的官方参考实现。当前不提供 USD→URDF 转换器。
+扫描不会下载资产或执行资产脚本。对 `jumper` 和 `microduck`，`register-robot --fetch` 会下载固定版本的机器人资产，`register-robot --complete` 会下载缺失的策略。运行时只加载通过摘要校验的官方参考实现。当前不提供 USD→URDF 转换器。
 
 ## 启动与关闭仿真
 

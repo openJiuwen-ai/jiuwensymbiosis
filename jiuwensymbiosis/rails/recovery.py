@@ -46,8 +46,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from jiuwensymbiosis._cancel_context import bind_cancel_token, current_cancel_token
 from jiuwensymbiosis.agent.abstractions import AgentRail
-from jiuwensymbiosis.agent.cancel import bind_cancel_token, current_cancel_token
 from jiuwensymbiosis.agent.observation import unwrap_tool_output
 from jiuwensymbiosis.agent.trace import TraceEventSink
 from jiuwensymbiosis.api.actions import MOVING_TAGS

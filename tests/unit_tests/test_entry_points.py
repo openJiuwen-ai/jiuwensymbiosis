@@ -11,13 +11,33 @@ workbench's corresponding list is covered by its own GUI suite.
 from __future__ import annotations
 
 import importlib.util
+import tomllib
 from pathlib import Path
 
 import pytest
 import yaml
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SHIPPED = ("piper", "so101", "cruzr")
+
+
+def test_pinned_install_covers_core_and_full_direct_dependencies():
+    """The quick start installs the project with --no-deps after this file."""
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    pins = {}
+    for line in (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines():
+        line = line.partition("#")[0].strip()
+        if not line or line.startswith("-"):
+            continue
+        requirement = Requirement(line)
+        (pin,) = requirement.specifier
+        assert pin.operator == "==" and "*" not in pin.version
+        pins[canonicalize_name(requirement.name)] = pin.version
+    for spec in project["dependencies"] + project["optional-dependencies"]["full"]:
+        dependency = Requirement(spec)
+        assert pins[canonicalize_name(dependency.name)] in dependency.specifier, spec
 
 
 @pytest.fixture(scope="module")

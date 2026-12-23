@@ -111,6 +111,34 @@ def test_refresh_does_not_retry_a_rejected_submission(tmp_path):
     assert refreshed.drain()[0][0] == "run_finished"
 
 
+@pytest.mark.parametrize("prompt", [None, ""])
+def test_prepare_freezes_the_default_query_for_an_unset_or_empty_prompt(tmp_path, prompt):
+    from unittest.mock import Mock
+
+    runtime = Mock()
+    runtime.submit_task.return_value = {"job_id": "job"}
+    task = registry.get_task("pick_box")
+    config = {} if prompt is None else {"env": {"cfg": {"prompt": prompt}}}
+    engine = RunEngine(task, config, workspace=str(tmp_path), body_key="piper", runtime=runtime)
+    assert engine.prepare()
+    engine._config.set("env.cfg.prompt", "later edit")
+    engine.start()
+    assert runtime.submit_task.call_args.args[2] == task.default_query
+
+
+def test_preparation_rejects_a_task_without_a_query_or_valid_default(tmp_path):
+    from unittest.mock import Mock
+
+    runtime = Mock()
+    engine = RunEngine(
+        SimpleNamespace(default_query=" "), {}, workspace=str(tmp_path), body_key="piper", runtime=runtime
+    )
+    assert not engine.prepare()
+    engine.start()
+    assert "任务指令" in engine.drain()[0][1]["error"]
+    runtime.submit_task.assert_not_called()
+
+
 def test_preview_is_encoded_only_in_workbench(running_engine):
     events = running_engine.drain()
     frames = [data for kind, data in events if kind == "frame"]
@@ -165,7 +193,7 @@ def test_strip_vision_services_removes_detector_and_camera():
     }
     out = strip_vision_services(cfg)
     assert "api_servers" not in out  # 检测器 sidecar 不再 spawn
-    assert "camera_serial" not in out["env"]["cfg"]["low_level"]  # 相机不打开
+    assert out["env"]["cfg"]["low_level"]["camera_serial"] is None
     assert out["env"]["cfg"]["low_level"]["port"] == "/dev/ttyUSB0"  # 非视觉字段保留
     assert "api_servers" in cfg  # 深拷贝:原配置不动
 
@@ -191,7 +219,49 @@ def test_disable_vision_strips_real_session_config(tmp_path):
     engine = RunEngine(task, config, workspace=str(tmp_path), body_key="so101")
     real = engine._real_session_config()
     assert "api_servers" not in real
-    assert "camera_serial" not in real.get("env", {}).get("cfg", {}).get("low_level", {})
+    assert real["env"]["cfg"]["low_level"]["camera_serial"] is None
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("disabled", [False, True])
+def test_vision_switch_controls_the_bound_camera_despite_an_environment_override(
+    tmp_path, monkeypatch, nested, disabled
+):
+    from jiuwensymbiosis.runtime import prepare_binding
+
+    monkeypatch.setenv("CAMERA_SERIAL", "from-env")
+    low_level = {"can_port": "isolated", "camera_serial": "from-file"}
+    config = {"env": {"cfg": {"low_level": low_level}}} if nested else dict(low_level)
+    config["gui"] = {"disable_vision": disabled}
+    engine = RunEngine(registry.get_task("pick_box"), config, workspace=str(tmp_path), body_key="piper")
+    binding = prepare_binding(engine.config_source, config_snapshot=engine._real_session_config(), workspace=tmp_path)
+    assert ("camera:from-env" in binding.resources) is not disabled
+    assert binding.build_session().env.cfg.camera_serial == (None if disabled else "from-env")
+    assert low_level["camera_serial"] == "from-file"
+
+
+def test_packaged_piper_config_allows_a_camera_environment_override(tmp_path, monkeypatch):
+    from jiuwensymbiosis.runtime import prepare_binding
+
+    monkeypatch.setenv("CAMERA_SERIAL", "from-env")
+    monkeypatch.setattr(registry, "_source_configs_dir", lambda: None)
+    monkeypatch.setattr(registry, "user_data_dir", lambda: tmp_path / "gui")
+    binding = prepare_binding(registry.get_body("piper").config_path(), workspace=tmp_path)
+    assert "camera:from-env" in binding.resources
+
+
+def test_disable_vision_removes_the_so101_grouped_serial_alias():
+    from jiuwensymbiosis.adapters.so101.config import ARM_JOINT_ORDER, So101Config
+
+    cfg = {
+        "port": "/dev/no-device",
+        "home_use_init_pose": True,
+        "joint_limits": dict.fromkeys(ARM_JOINT_ORDER, (-90.0, 90.0)),
+        "camera": {"serial": "grouped", "fps": 15},
+    }
+    assert So101Config.from_dict(cfg).camera_serial == "grouped"
+    hardware = So101Config.from_dict(strip_vision_services(cfg))
+    assert hardware.camera_serial is None and hardware.camera_fps == 15
 
 
 def test_default_workspace_under_home():

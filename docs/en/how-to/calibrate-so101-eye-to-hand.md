@@ -193,8 +193,9 @@ calibration:
     exposure_translation_mm: 0.5
 ```
 
-Do not put `camera_mount` in the top-level `calibration:` section. Its single source of truth is
-`env.cfg.low_level.camera_mount`.
+SO-101 supports only `camera_mount: eye_to_hand` and accepts `camera.mount` as an alias.
+The adapter reads hardware settings from a nonempty `env.cfg.low_level` mapping. If that mapping
+is empty or absent, it reads the top-level fields. The `calibration` section does not set the mount.
 
 The remaining commands use this variable:
 
@@ -377,7 +378,8 @@ mkdir -p configs/so101/calibration
 cp tmp/so101_eye_to_hand.json configs/so101/calibration/so101_eye_to_hand.json
 ```
 
-Then set these fields under `env.cfg.low_level` in the SO-101 runtime configuration:
+Add these fields alongside the other SO-101 hardware settings in the runtime configuration,
+under a nonempty `env.cfg.low_level` or at the top level for a flat configuration.
 
 ```yaml
 camera_mount: "eye_to_hand"

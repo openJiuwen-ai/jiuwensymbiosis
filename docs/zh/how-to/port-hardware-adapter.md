@@ -57,6 +57,9 @@ class MyEnv(BaseRobotEnv):
 Api 用 `@implements(SPEC)` 绑定共享词表里本体支持的动作，公开软件能力：
 
 ```python
+from typing import Literal
+
+
 class MyApi(BaseRobotApi):
     # 末端没有实测通道时必须声明：fastagent 下「指令成功」不建立 payload.held，
     # 证据未知即失败（见适配器参考的「抓取证据」小节）。有反馈通道的本体请改为
@@ -65,8 +68,8 @@ class MyApi(BaseRobotApi):
 
     @implements(GOTO_XYZR)
     def goto_xyzr(self, x: float, y: float, z: float, r: float | None = None,
-                  *, orientation_policy: str = "top_down") -> None:
-        return defaults.goto_xyzr(self, x, y, z, r)
+                  *, orientation_policy: Literal["top_down", "preserve"] = "top_down") -> None:
+        return defaults.goto_xyzr(self, x, y, z, r, orientation_policy=orientation_policy)
 
     @implements(CLOSE_GRIPPER)
     def close_gripper(self, force_n: float | None = None) -> dict:
@@ -108,6 +111,7 @@ LLM 工具 → Api @implements/覆写 → Env 公开动词 → Driver → 控制
 
 ```python
 class MyDriver:
+    def __init__(self, can_port: str) -> None: ...
     def connect(self) -> None: ...
     def close(self) -> None: ...
     def get_pose(self): ...
@@ -115,12 +119,13 @@ class MyDriver:
     def move_to_pose_blocking(self, pose) -> None: ...
 
     # 按声明能力提供
+    def get_angles(self) -> list[float]: ...
     def move_joint_blocking(self, q: list[float], *, timeout_s=30.0) -> None: ...
     def set_gripper(self, on: bool) -> None: ...
     def grab_frames(self): ...  # (rgb_uint8, depth_m_float32) 或 None
 ```
 
-当前 `templates/xxx_adapter` 和 `scripts/new_adapter` 的兼容脚手架仍把底层清理方法命名为 `disconnect()`；生成的
+`joint_ik` 生成器已使用 `close()`。`templates/xxx_adapter` 和 `scripts/new_adapter` 的常规 SDK 脚手架仍把底层清理方法命名为 `disconnect()`；生成的
 Env 会调用该方法，因此脚手架内部可以运行，但尚不满足正式 `RobotDriver.close()` 生命周期成员。将生成代码用于
 生产适配器前，应重命名该方法或补一个幂等的 `close()` 别名，并让 Env 委托给它。
 
@@ -156,6 +161,11 @@ class MyEnv(BaseRobotEnv):
             self.low_level = None
         self._connected = False
 
+    def home(self) -> None:
+        if not self._connected or self.low_level is None:
+            raise RuntimeError("robot is disconnected")
+        self.low_level.home()
+
     def get_observation(self) -> RobotObservation:
         if self.low_level is None:
             return RobotObservation()
@@ -174,11 +184,16 @@ class MyEnv(BaseRobotEnv):
 运动、关节、抓取和取图通常直接转发 `api.defaults`。只覆写公共语义与机型不一致的部分。例如垂直工具的 TIP→FLANGE 转换：
 
 ```python
+from typing import Literal
+
+
 @implements(GOTO_XYZR)   # 描述、能力门、参数都来自词表里的那条 spec
-def goto_xyzr(self, x: float, y: float, z: float, r: float | None = None) -> None:
-    current = self.env.get_flange_pose()
-    flange = MyPose(x, y, z + self.env.tool_offset_mm,
-                    current.rx, current.ry, current.rz if r is None else r)
+def goto_xyzr(self, x: float, y: float, z: float, r: float | None = None,
+              *, orientation_policy: Literal["top_down"] = "top_down") -> None:
+    if orientation_policy != "top_down":
+        raise ValueError("This tool supports only top_down")
+    yaw = self.env.get_flange_pose().rz if r is None else r
+    flange = MyPose(x, y, z + self.env.tool_offset_mm, 180.0, 0.0, yaw)
     self.env.move_to_flange(flange)
 ```
 
@@ -332,7 +347,8 @@ joint_limits:
 
 - `z_min_safe` 使用 TIP 坐标；Driver 的 FLANGE 下限应包含工具偏移；
 - `workspace_bounds` 顺序为 `(xmin, ymin, xmax, ymax)`；
-- `joint_limits` 的键顺序必须与 `move_joint(q)` 索引顺序一致，单位也必须一致；
+- 公共动作 `move_joint(targets)` 按关节名传非空映射，`joint_limits` 可只列有边界的关节，单位必须一致。索引式驱动应显式提供完整的 `joint_names`，按驱动向量顺序排列。
+- 索引式驱动实现 `get_angles()` 和 `move_joint_blocking(q)`。部分目标需要完整、有限的当前读数以保持其余关节，读回异常时必须零写入。命名式驱动实现 `get_joint_positions()` 和 `move_joints_blocking(targets)`，拒绝未知名称并保持未指定关节。
 - 对每个边界测试“略低、等于、略高”三个值；
 - SafetyRail 是软件预检，Driver/控制器仍需硬限位；
 - 软件 `emergency_stop()` 不能替代物理急停、安全围栏和操作规程。

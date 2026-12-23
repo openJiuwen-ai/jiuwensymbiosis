@@ -76,7 +76,7 @@ class AppState:
             raise ConfigLoadError(config_path, exc) from exc
         # 任务指令:本体配置不含 prompt(与任务无关),用任务默认指令预填「配置 → 任务指令」框
         # (用户可改;不改就用它)。
-        if not model.get("env.cfg.prompt"):
+        if model.get("env.cfg.prompt") in (None, ""):
             model.set("env.cfg.prompt", task.default_query)
         self._configs[cache_key] = model
         return model

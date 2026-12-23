@@ -16,7 +16,6 @@ Only one tool may hold the camera/bus at a time: switching tools stops the one b
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -25,6 +24,7 @@ from nicegui import ui
 
 from jiuwensymbiosis_gui.workbench import registry
 from jiuwensymbiosis_gui.workbench.app_state import AppState, ConfigLoadError
+from jiuwensymbiosis_gui.workbench.config_model import camera_settings, hardware_settings
 from jiuwensymbiosis_gui.workbench.maintenance import MaintenanceOwner, failure_reason
 from jiuwensymbiosis_gui.workbench.pages.calibration_view import CalibrationView
 from jiuwensymbiosis_gui.workbench.pages.hardware_view import HardwareView
@@ -38,16 +38,6 @@ _TOOLS: list[tuple[str, str]] = [
     ("calibration", "手眼标定"),
     ("hardware", "硬件控制"),
 ]
-
-
-def _dig(data: Any, *keys: str) -> Any:
-    """Read a value from a nested dict by keys; return None if any level is missing / not a dict."""
-    cur = data
-    for key in keys:
-        if not isinstance(cur, dict):
-            return None
-        cur = cur.get(key)
-    return cur
 
 
 class ToolsView:
@@ -231,11 +221,10 @@ class ToolsView:
             return str(exc)
         if config.get("gui.disable_vision"):
             return "已在「配置」页勾选「禁用视觉服务」;感知测试需要相机,请先取消该开关。"
-        low_level = _dig(config.data, "env", "cfg", "low_level") or {}
-        # camera_serial / calib_path are common adapter config keys (piper puts them under env.cfg.low_level).
-        if not low_level.get("camera_serial") and not os.environ.get("CAMERA_SERIAL"):
+        serial, calibration = camera_settings(hardware_settings(config.data), registry.get_body(body_key).adapter)
+        if not serial:
             return "请先在「配置」页填写相机序列号(camera_serial),否则没有实时画面。"
-        if not low_level.get("calib_path"):
+        if not calibration:
             return "需要手眼标定文件(calib_path)才能把像素换算成基座坐标。"
         return None
 
@@ -252,7 +241,7 @@ class ToolsView:
         body = registry.get_body(body_key)
         config_source = Path(self._state.current_config_file) if self._state.current_config_file else body.config_path()
         cfg_data = self._state.config_for(body_key, task_key).data
-        z_correction = float(_dig(cfg_data, "env", "cfg", "low_level", "z_correction_mm") or 0.0)
+        z_correction = float(hardware_settings(cfg_data).get("z_correction_mm") or 0.0)
         try:
             runtime = self._state.host.runtime(self._state.workspace)
         except RuntimeError as exc:  # the application is closing: its host refuses a new Runtime

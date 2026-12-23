@@ -29,7 +29,7 @@
 
 #### 方式一：配置文件（推荐）
 
-在任务 YAML 里加一个 `agent:` 块即可。它与 `env:`（硬件）、`model:`（模型）、`api_servers:`（检测服务）并列，是 agent 行为的声明式入口；所有字段都可选，tracing 缺省关闭：
+将下列设置合并到任务 YAML 的 `agent.modules.tracing` 中，保留已有的 `agent` 配置。轨迹记录默认关闭。
 
 ```yaml
 agent:
@@ -43,7 +43,7 @@ agent:
       capture_loggers: ["jiuwensymbiosis"]
 ```
 
-`build_robot_agent` 会读这个块、装配 `TraceRail`、向三个 rail 注入 sink、挂 `TraceLogHandler`，无需手写额外接线。`agent:` 块**全可选、纯增量**——不写它，未配置 tracing 时不记录轨迹；其他模块采用各自默认值。
+宿主解析配置后，Agent 构建器会装配 `TraceRail` 和 `TraceLogHandler`，并为已启用的相关 Rail 接入轨迹记录。fastagent 在规划和校验成功后才开始记录，规划失败时可能没有轨迹文件。
 
 > 字段名必须符合配置结构（如 `modules.tracing.enabled`）。拼错会在加载时抛 `TypeError`，而不是静默忽略——这是有意的，避免「配了不生效」的隐蔽坑。
 
@@ -76,7 +76,7 @@ async def run_turn(session, query, conversation_id):
 
 ### trace 文件在哪
 
-默认目录解析优先级（与 workspace 一致）：
+`agent.modules.tracing.dir` 可直接指定轨迹目录。未指定时，轨迹保存在工作区的 `traces/` 下。CLI 和直接构建的 Agent 按以下顺序选择工作区：
 
 ```
 显式 config.workspace
@@ -85,12 +85,12 @@ async def run_turn(session, query, conversation_id):
   > ~/.jiuwensymbiosis/{session.name}_workspace/      ← 最终默认
 ```
 
-最典型的落地路径：`~/.jiuwensymbiosis/<机器人名>_workspace/traces/`。目录里：
+默认情况下，Piper CLI 真机与 `--mock` 分别使用 `~/.jiuwensymbiosis/` 下的 `piper_workspace` 和 `piper_mock_workspace`。工作台任务使用 Runtime 指定的工作区，默认为 `~/.jiuwensymbiosis/gui_workspace/`。轨迹目录中包含以下文件。
 
 - **trace JSON**：`{run_token}.json`，每次 invoke 一个。
 - **帧图片**（仅 `modules.tracing.save_frames=True`）：`traces/frames/{run_token}/step_NNN.jpg`，**每次 invoke 独立子目录**，步号跨运行不互相覆盖。
 
-`run_token` = `{safe_cid}_{时间戳}_{微秒}_{pid}`，与该次 invoke 的 JSON 文件名完全一致——任意历史 trace 引用的帧都永久有效。
+`run_token` = `{safe_cid}_{时间戳}_{微秒}_{pid}`。首帧 `step_000.jpg` 也占用 `max_frames` 额度。视觉反馈和轨迹记录复用同一步的后帧文件。达到上限后仍可向模型注入图像，注入事件中的 `frame_path` 为空。事件的 `success` 表示下一次模型调用前是否成功注入图像。
 
 ### 回放
 

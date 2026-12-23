@@ -430,8 +430,8 @@ class TraceRail(AgentRail):
             subdir so ``step_NNN.jpg`` never collides across runs).
         max_entries: Cap on recorded steps (oldest dropped beyond this).
         max_frames: Cap on JPEG frames saved per invoke.
-        save_frames: When True, save a JPEG after each motion/grasp step.
-        console: When True, print a one-line per-step dashboard to stdout.
+        save_frames: Save the initial frame and one JPEG per observed step, up to max_frames.
+        console: Log a one-line summary per step.
         jpeg_quality: 1-95 for saved frames.
         capture_loggers: Logger-name prefixes whose ``WARNING``+ records are
             captured into the trace via :class:`TraceLogHandler`.
@@ -718,11 +718,8 @@ class TraceRail(AgentRail):
         if observation is None:
             return
         entry.observation = _observation_snapshot(None, observation=observation)
-        if self.save_frames and self._frames_saved < self.max_frames:
-            rgb = getattr(observation, "rgb", None)
-            frame_path = self._save_frame(rgb, entry.step) if rgb is not None else None
-            if frame_path is not None:
-                entry.frame_path = str(frame_path)
+        if self.save_frames:
+            self._save_entry_frame(entry, getattr(observation, "rgb", None))
 
     async def on_tool_exception(self, ctx: Any) -> None:
         if self.closed or self._trace is None:
@@ -787,13 +784,24 @@ class TraceRail(AgentRail):
         frame injected into the agent context. Caps at ``max_frames``. Returns
         ``None`` when ``save_frames`` is off (also a guard against a stale sink).
         """
-        if self.closed or not self.save_frames or self._frames_saved >= self.max_frames:
+        if self.closed or not self.save_frames:
             return None
-        # Align the frame filename with the active step number so it matches
-        # entry.step; falls back to the frame counter if no trace is active.
+        if self._trace is not None and self._trace.entries:
+            return self._save_entry_frame(self._trace.entries[-1], rgb)
+        if self._frames_saved >= self.max_frames:
+            return None
         step = self._trace.current_step if self._trace is not None else self._frames_saved
         result = self._save_frame(rgb, step)
         return str(result) if result is not None else None
+
+    def _save_entry_frame(self, entry: TraceEntry, rgb: Any) -> str | None:
+        # Trace and visual feedback can run in either order. Share the saved
+        # path even when the first callback consumed the final budget slot.
+        if entry.frame_path is None and rgb is not None and self._frames_saved < self.max_frames:
+            path = self._save_frame(rgb, entry.step)
+            if path is not None:
+                entry.frame_path = str(path)
+        return entry.frame_path
 
     def _save_frame(self, rgb: Any, step: int) -> Path | None:
         data = _encode_jpeg(rgb, quality=self.jpeg_quality)

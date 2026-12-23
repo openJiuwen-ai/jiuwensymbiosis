@@ -23,7 +23,9 @@ in the middle, and act on the current task with "▶ Run / ⚙ Configure" below 
   - [Install a desktop launcher (recommended)](#install-a-desktop-launcher-recommended)
 - [3. Run examples](#3-run-examples)
   - [Run a task](#run-a-task)
+  - [Chat and device access](#chat-and-device-access)
 - [4. Other features](#4-other-features)
+  - [Shared model settings](#shared-model-settings)
   - [Inspect each step](#inspect-each-step)
   - [Replay history](#replay-history)
   - [Automatic error diagnosis and one-click fixes](#automatic-error-diagnosis-and-one-click-fixes)
@@ -40,15 +42,15 @@ The main pages (switched by the top tabs):
 | **Home** | Pick the body (e.g. *Piper 6-axis arm*) and a task card, then act on the current task with "▶ Run / ⚙ Configure". |
 | **Configuration** | Common fields grouped by category as forms + a "raw YAML" fallback (two-way synchronized). |
 | **Run** | Live monitoring: camera view + a one-line current action + a step-by-step timeline on the right (click a step for the raw tool call/arguments); a bottom drawer holds raw logs, safety events, and error diagnosis. |
-| **Chat** | Hold a conversation with the selected body and configuration: the body stays connected for the whole session, each sentence is one agent turn, and steps and camera frames stream in. The chat-specific prompt guides the model to answer questions without moving and to start motion from where the arm stands; this is prompt guidance, not an enforced guarantee. A `goto_xyzr` / `goto_pose` / `move_direction` call that moves the tip further than the cap (`StepReachRail`, 350 mm by default, configurable as `gui.chat_max_step_mm` under "Configuration → 安全与反馈") is rejected, and so is every later call in the same turn that moves the robot or what it holds (arm, gripper or suction, base, lift, waist; joint-space motion included), so a refused target cannot be reached in shorter steps; reads and perception stay allowed. The rejection tells the model to state the target it wanted and ask the operator to confirm; the operator's next sentence starts a turn without the refusal. The distance cap applies to each call on its own and does not cover joint-space motion. A conversation always uses stepagent tool mode (no in-process code tool) with skills off; visual feedback is on only when the configuration enables it explicitly. See [Agent configuration](../reference/agent-config.md#workbench-chat-page) for the override rules; the Configuration page still shows switches such as visual feedback and skills for the task's own execution mode, and the chat overrides them by those rules. On "■ 结束对话" a turn waiting on the model is cancelled at once; an action already running is not interrupted, but the turn no longer waits for it: its step is shown as ended without its result, the turn ends without another model request or action, and the arm is released once that action has returned. A step is shown before its action starts. A turn that fails unexpectedly (anything but an error answer of the agent's own, which fails only that turn) ends the conversation the same way and releases the arm; the page shows why. Start it with "💬 开始对话" on Home or "▶ 开始对话" on this page. "■ 结束对话", leaving the page, or quitting the application ends it and releases the arm. Starting a run, rerun or return-to-start, or a perception test, hand-eye calibration or hardware control on the Tools page, while it is idle makes it yield the hardware first, once that action's own preparation has succeeded (an invalid configuration, a Tools-page tool that does not let go, or a start pose that no longer belongs to the run is refused with the conversation left as it is); while it runs a turn or is ending, or when something else in this application (a run, return-to-start or a Tools-page tool) holds the hardware, the action is refused with the holder named and the conversation is left as it is; when the command line or another workbench holds the same device, the per-device admission refuses it and the message names the device. That gate only counts this application: an idle conversation yields first, and if another program then holds another device the action needs, the admission still refuses it, with the conversation already ended. A dropped or reloaded browser page does not end it; reopening the page re-attaches (earlier messages are not shown again). Only the page that attached last shows it; an earlier page keeps what it already shows but no longer receives or shows new messages and no longer accepts input, while its "■ 结束对话" still ends it. The Chat tab of any open page, including one opened before the conversation started, offers "■ 结束对话" while the conversation runs. |
+| **Chat** | Send one instruction per turn in a shared hardware session, with live steps and frames. See [Chat and device access](#chat-and-device-access). |
 | **Simulation** | Load a scene and robot in Genesis or MuJoCo, watch the video, move the robot by hand and drive it with the Agent; see the [Simulation Guide](simulaiton-guide.md). |
 | **Tools** | Task-independent operations: perception testing (click-to-reproject), a four-step hand-eye wizard (requires `pip install -e ".[calib]"`), and hardware control for releasing torque, hand-posing the arm, and restoring it (only for drivers implementing `HandGuidingDriver`). Who holds the hardware is checked when a tool starts: an idle conversation yields, any other holder in this application is named in the refusal; when another program holds the same device, the message names the device (a conversation that yielded has already ended by then). |
-| **History** | Lists recorded execution traces and **replays** them in the browser with the built-in self-contained HTML (camera frames included). |
+| **History** | List recorded traces and **replay** them as self-contained HTML in the browser. The replay embeds saved camera frames when available. |
 | **Models** | Select and apply a shared model connection; saved credentials use the system credential store. |
 | **Settings** | Where run records are stored (the workspace directory), and the UI language. |
 
-> The interface uses [NiceGUI](https://nicegui.io) in **browser mode**, listening only on `127.0.0.1` and never using
-> `native=True` — so it needs no system-level display library and has almost no installation barrier.
+> The workbench uses [NiceGUI](https://nicegui.io) in **browser mode**. It listens on `127.0.0.1:8770` by default
+> and requires no native window components.
 
 ---
 
@@ -112,7 +114,7 @@ bash scripts/install_desktop_entry.sh --uninstall
 
 ## 3. Run examples
 
-Start it any of these ways (all open the default browser at `http://127.0.0.1:8770`):
+These commands open `http://127.0.0.1:8770` in your browser by default.
 
 ```bash
 # 1) Desktop icon: click "Jiuwen Symbiosis" in the application menu
@@ -128,22 +130,99 @@ bash scripts/launch_gui.sh
 
 1. On startup you land on **Home**, with the body defaulting to *Piper 6-axis arm* and the task to "pick up the box".
    Choose your body and task.
-2. Go to **Configuration** and fill in the real endpoints and hardware parameters: the model `api_base` / `api_key`,
-   the wrist camera serial, the CAN interface, and so on (or switch to "raw YAML" and edit it wholesale).
-3. Confirm the hardware prerequisites: CAN activated, the wrist RealSense connected, and the vision detection models
-   (GroundingDINO + SAM2) available locally. For hardware and calibration details see the repository root `README` and
-   `configs/piper/`.
+2. Use **Models** to configure and apply the model endpoint and API key. In **Configuration**, set the wrist camera
+   serial and use the raw YAML editor for the CAN interface. Form edits use the adapter's hardware settings
+   in a nonempty `env.cfg.low_level` mapping or at the top level for a flat configuration.
+3. For a Piper vision task, activate CAN, connect the wrist RealSense and prepare a
+   [local or remote detector](remote-inference.md). See the root `README` and `configs/piper/` for setup and calibration.
 4. Under "Configuration → task instruction", enter the action you want the agent to perform, e.g. "place the black box
-   on the white box". You do not need to spell out the pick/place steps or height math — the built-in SKILL.md files
-   decide those.
-5. Select **▶ Run**. On common problems such as a missing vision model, the interface gives you an **error diagnosis +
-   one-click fix** (see [4.3](#automatic-error-diagnosis-and-one-click-fixes)) rather than running blind until timeout.
+   on the white box". A missing field, an empty string or YAML `null` selects the task's default instruction.
+   The workbench rejects whitespace-only text, booleans, numbers and lists. Enter an instruction if the task
+   has no usable default.
+5. Select **▶ Run**. The workbench offers [diagnosis and one-click fixes](#automatic-error-diagnosis-and-one-click-fixes)
+   for common problems such as a missing vision model.
 
 ![GUI run page with camera view, step-by-step timeline, and success state](../../images/gui-run.png)
+
+Both Run and Rerun validate the instruction, configuration and device binding before asking a tool to release
+hardware or ending an idle conversation. If Runtime has stopped accepting new jobs after a storage error, the
+workbench keeps the current conversation and tools active. Set the workspace in **Settings**. Host-owned fields
+such as `workspace` are rejected inside the YAML `agent` block, even when set to `null`.
+
+For tasks without vision, select **禁用视觉服务** under **Configuration → 机器人参数**. Subsequent runs and conversations
+disable detection and set `camera_serial: null` on Piper and SO-101. This prevents Piper from opening the camera
+even if `CAMERA_SERIAL` is set. With the switch off, Piper accepts the environment override for a missing serial or
+a string value. An explicit YAML `null` still disables the camera. Cruzr's ROS cameras operate independently of
+this switch. At connection time Cruzr still tries to capture waist and head frames for warm-up.
+
+When the YAML omits `adapter`, the form uses the selected robot to identify SO-101 camera settings.
+Use `camera.serial` and `camera.calibration` or the flat keys `camera_serial` and `calib_path`.
+If both spellings of a field have the same value, the form updates both. If the values conflict,
+keep only one spelling in the raw YAML.
+
+### Chat and device access
+
+Select "💬 开始对话" on Home or "▶ 开始对话" on Chat. Each sentence starts a stepagent turn in the same connected
+session. Chat uses tool mode, disables skills and the in-process code tool, and enables visual feedback only when
+configured explicitly. Configuration shows the task settings. See the [chat overrides](../reference/agent-config.md#workbench-chat-page).
+The prompt asks the model to answer questions without moving and to start movements from the current position.
+Actual motion depends on the tools and their checks.
+
+- **Movement limits.** `StepReachRail` caps tip displacement at 350 mm by default. Set `gui.chat_max_step_mm` under
+  **Configuration → 安全与反馈**. The cap applies to each `goto_xyzr`, `goto_pose` and `move_direction` call. Joint-space
+  moves have no such distance cap. After a refusal, all later motion, grasp and manipulation calls in that turn are
+  rejected, including joint, base, lift, waist and end-effector operations. Reads and perception remain available.
+  The message asks the model to describe the target and seek confirmation. The next sentence starts a fresh turn.
+- **Stopping.** Steps appear before their actions start. "■ 结束对话" cancels the wait for the model and requests a
+  stop. The turn makes no further calls and marks pending steps as having no result. Actions that check cancellation,
+  including the Piper gripper, can end a wait early or stop issuing further commands. Already issued commands may
+  still take effect. The device is reusable only after in-flight work ends and cleanup is confirmed. Leaving the
+  active Chat tab, quitting the app or an unexpected turn failure also ends the conversation and triggers cleanup.
+  The page explains failures. An error reply from the model affects only that turn.
+- **Switching operations.** An idle conversation yields to Run, Rerun, Return to start and Tools operations once
+  their preparation succeeds. An invalid configuration, a tool that cannot release hardware or a stale start pose
+  leaves the conversation intact. If a turn is running, chat is closing or another local operation holds the hardware,
+  the page refuses the request and names the holder. Admission checks devices held by other programs after the
+  conversation yields. A refusal then names the busy device, and the conversation has already ended.
+- **Refreshing and using multiple pages.** Disconnecting or refreshing the browser keeps the session open.
+  Reopening attaches to it without replaying earlier messages. Only the most recently attached page accepts input
+  and shows new messages. Earlier pages retain the messages already displayed. Any open page can end the
+  conversation from its Chat tab.
 
 ---
 
 ## 4. Other features
+
+### Shared model settings
+
+On **Models**, select a preset or choose **添加自定义供应商** to save an OpenAI-compatible provider.
+Enter a name, API base URL and key. Keep any version prefix such as `/v1` and omit `/chat/completions`.
+The optional website link is for browsing only. Select **获取模型列表** or enter a model ID manually.
+Choosing a provider, fetching models and using **读取任务模型到表单** only update the draft.
+
+You can edit or delete a saved provider. Changing only its name or website preserves the model selection,
+list and TLS settings. Switching providers or changing the endpoint or key clears the old list.
+The form ignores results from an earlier configuration. Changing the scheme, host or port also clears
+the old key and re-enables TLS verification. Deleting a preset leaves the active model unchanged.
+
+- **仅本次应用** applies the connection on this page until reload without accessing the credential store.
+- **应用并保存模型** applies it only after saving succeeds. A failed save leaves the active model unchanged.
+- **使用任务自身模型** switches this page back to each task's YAML model without deleting saved settings.
+- **忘记已保存设置** deletes the saved model and all custom providers, and clears the API key in the draft and
+  the active shared model. Re-enter the key before using the shared connection again.
+
+Changes apply to future runs, reruns and chats on this page. Running tasks, open conversations and other
+pages keep their settings. Temperature, token limits and additional request parameters stay in
+**Configuration**. The CLI still uses its own configuration.
+
+The workbench saves the endpoint and key together in the system credential store. It never falls back to
+plain-text storage. On opening or reloading the page, automatic restore waits up to three seconds and
+ignores late results. On Linux it skips locked Secret Service collections and avoids opening KWallet.
+If restore fails or times out, use the task model or **仅本次应用**.
+
+To unlock the store, choose **从钥匙串恢复（可能解锁）**. Manual restore, saving and forgetting settings can
+prompt for authorization. Wait for manual restore to finish before starting a task or switching models.
+If you cancel the prompt, you can still enter the connection details manually.
 
 ### Inspect each step
 
@@ -153,12 +232,12 @@ AI explanation, duration, and return value / error**. Clicking a historical step
 
 ### Replay history
 
-The **History** page scans the workspace's `traces/` directory, lists a summary of each run, and "🌐 open replay in
-browser" reviews the whole execution trace using the self-contained HTML (with inlined camera frames).
+**History** scans `<workspace>/traces/*.json`. Select a trace and choose "🌐 open replay in browser" for a
+self-contained HTML replay. If `agent.modules.tracing.dir` points elsewhere, traces written there do not appear
+automatically in History.
 
-> Replay depends on execution traces: enable `modules.tracing.enabled: true` in the `agent` block under **Configuration**
-> (off by default, zero overhead). Once on, trace JSON lands in `<workspace>/traces/`. The workspace location can be
-> changed on the **Settings** page.
+Tracing is off by default. Set `enabled` to save the trace JSON. To include images, enable `save_frames` as well
+and make sure a camera is available.
 
 ```yaml
 agent:
@@ -187,10 +266,11 @@ trying again.
 
 ## 5. Notes
 
-- **Port**: `8770` by default, bound to the loopback interface only, never exposed externally.
+- Override the listening address and port with `--host` and `--port`. A non-loopback address may expose the
+  workbench to other hosts. Use `--no-browser` to suppress automatic browser launch.
 - **conda environment**: `launch_gui.sh` and the desktop icon default to `jiuwensymbiosis`; override with
   `JIUWEN_CONDA_ENV`.
 - **Language**: the interface is Simplified Chinese.
-- The workbench is an in-process wrapper over library functions (it does not shell out to the CLI); live feedback comes
-  back through a thread-safe event queue. Its Python modules live under `jiuwensymbiosis_gui.workbench`; hardware-free
-  workbench tests live in `tests/gui/workbench/`.
+- The workbench calls Runtime in-process. Each page uses its own cursor to read task events from the workspace's
+  `runtime/jobs.sqlite3`. Previews live in `runtime/frames/`. Startup errors, return-to-start and chat use local queues.
+- Workbench modules live in `jiuwensymbiosis_gui.workbench`. Hardware-free workbench tests live in `tests/gui/workbench/`.

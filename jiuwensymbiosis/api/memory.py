@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from jiuwensymbiosis.api.decorators import ToolMeta
-from jiuwensymbiosis.api.state import PAYLOAD_TOKENS, apply_effects
+from jiuwensymbiosis.api.state import apply_dispatch_invalidations, apply_effects
 
 logger = logging.getLogger(__name__)
 
@@ -111,11 +111,11 @@ class ExecutionMemory:
             return
         if meta.invalidates_locations:
             self.invalidate_locations(f"{meta.name} may move the body")
-        invalidates = set(meta.invalidates)
-        if "payload.held" in meta.provides:
-            invalidates |= PAYLOAD_TOKENS
-        self.self_state = apply_effects(
-            self.self_state, invalidates=invalidates, effector=(params or {}).get("effector")
+        self.self_state = apply_dispatch_invalidations(
+            self.self_state,
+            provides=meta.provides,
+            invalidates=meta.invalidates,
+            effector=(params or {}).get("effector"),
         )
 
     def observe(

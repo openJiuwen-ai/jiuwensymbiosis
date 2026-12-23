@@ -184,7 +184,8 @@ calibration:
     exposure_translation_mm: 0.5
 ```
 
-不要把 `camera_mount` 放到顶层 `calibration:` 中；它的唯一权威来源是 `env.cfg.low_level.camera_mount`。
+SO-101 只支持 `camera_mount: eye_to_hand`，也接受别名 `camera.mount`。适配器从非空的
+`env.cfg.low_level` 读取硬件参数，该映射为空或缺失时从 YAML 顶层读取。`calibration` 块不配置相机安装方式。
 
 后续命令统一使用：
 
@@ -348,7 +349,7 @@ mkdir -p configs/so101/calibration
 cp tmp/so101_eye_to_hand.json configs/so101/calibration/so101_eye_to_hand.json
 ```
 
-然后在 SO-101 运行配置的 `env.cfg.low_level` 中设置：
+把以下字段写入 SO-101 运行配置中已有的硬件参数层（非空的 `env.cfg.low_level` 或平铺配置的顶层）。
 
 ```yaml
 camera_mount: "eye_to_hand"

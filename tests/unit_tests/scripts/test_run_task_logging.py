@@ -67,6 +67,15 @@ def test_missing_query_reports_error_without_creating_log_files(monkeypatch, tmp
     build.assert_not_called()
 
 
+@pytest.mark.parametrize(("adapter", "flags"), [("so101", []), ("piper", ["--robot", "cruzr"])])
+def test_unsupported_mock_never_binds_a_device(monkeypatch, capsys, adapter, flags):
+    monkeypatch.setattr(run_task, "_load_yaml", lambda _: {"adapter": adapter})
+    monkeypatch.setattr("jiuwensymbiosis.runtime.bindings.prepare_binding", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(run_task, "_build_session", Mock(side_effect=AssertionError))
+    assert run_task.main(["--config", "unused.yaml", "--mock", "--query", "test", *flags]) == 2
+    assert "--mock 仅支持 Piper" in capsys.readouterr().err
+
+
 def test_adapter_import_failure_is_still_logged(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(run_task, "_load_yaml", lambda _: {"agent": {"logging": {"dir": str(tmp_path)}}})
     monkeypatch.setattr(run_task, "_build_session", Mock(side_effect=ImportError("adapter-unavailable")))

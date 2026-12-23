@@ -99,13 +99,17 @@ Protocol 定义在 `jiuwensymbiosis/env/protocol.py`，**按能力切片**——
 - `stop_base_drive(handle)` 应幂等，成功和失败都返回布尔值 `ok`、`dispatched`。后者覆盖该句柄的整个驱动过程，保持和停车命令不计入。接近流程对缺失或非布尔的派发标记记录告警，按 `None` 处理。合并多步派发状态时，只要有一次确认下发就返回 `True`，全部确认未下发才返回 `False`，其余情况返回 `None`。
 - 空停车结果按 `drive_failed` 处理。Cruzr 的 `--forward` 和 `--spin` 超时均返回 `ok=False`。连续前进接近流程将 `drive_timeout` 和 `sigterm` 视为失败，并保留原始原因。
 - `get_pose()`/`home_pose` 返回厂商 Pose，可为 SCARA 的 `(x,y,z,r)` 或六轴的 `(x,y,z,rx,ry,rz)`；
+- `defaults.goto_xyzr` 接受完整且有限的 XYZ 读数。对不提供 `rx` 和 `ry` 的本体，`preserve` 使用固定倾角 `(180°, 0°)`。未指定偏航时保留 `rz` 或 `r`，仅提供 XYZ 的本体使用 `0°`。空样本、无效读数或只提供一个倾角的 `preserve` 请求会在下发前被拒绝。
 - `move_to_pose_blocking()` 接收 FLANGE 目标，必须阻塞至完成或失败；TIP↔FLANGE 转换属于 Api 层（`goto_xyzr`）；
 - `move_joint_blocking()` 的单位由适配器约定，但必须与 `joint_limits` 一致；
 - `servo_to_pose()` 非阻塞，显式 `False` 表示本周期未推进，`True` 或兼容的 `None` 表示已接受；
 - 底盘动词用**米**（检测用毫米），返回 `{ok, reason, ...}`；
 - `grab_frames()` 返回对齐的 `(rgb_uint8, depth_m_float32)` 或 `None`；
 - `close()` 必须幂等。
-- 失败分类：预检拒绝抛 `SafetyViolationError`（默认 `skip_recovery=True`，RecoveryRail 不释放/归位）。Api 层 shared defaults 的预检拒绝使用同等标记的 ValueError 子类 `PreDispatchRefusal`（`code = SAFETY_REJECTED`，字面量 `"safety_rejected"`，`skip_recovery=True`）。命令已下发后才检测到的越界（如观测 tracking）必须抛显式声明 `skip_recovery = False` 的异常，让 RecoveryRail 仍释放/归位。
+- 安全护栏拒绝越界目标时抛出 `SafetyViolationError`。API 层的参数预检使用 `ValueError` 子类 `PreDispatchRefusal`，默认错误码同为 `"safety_rejected"`。
+- 下发前如果无法读取或解析必需的起始状态，从 `jiuwensymbiosis.errors` 导入 `PreDispatchRefusal` 和相应的错误码常量。关节反馈用 `JOINT_FEEDBACK_UNAVAILABLE`（`joint_feedback_unavailable`），笛卡尔位置或朝向用 `POSE_FEEDBACK_UNAVAILABLE`（`pose_feedback_unavailable`）。工作台分别提示检查关节读数或当前位姿。RecoveryRail 不会因这条未下发的指令释放或归位。
+- 可以直接抛出 `PreDispatchRefusal(message, code=JOINT_FEEDBACK_UNAVAILABLE)`，也可以用同模块的 `pre_dispatch_feedback(message, code=...)` 上下文管理器仅包裹下发前的读取和解析。目标校验、指令下发和到位检查须放在该范围外。
+- 已下发指令后才发现反馈丢失或未到位时，按运行期故障处理。若异常继承了跳过恢复的标记，必须显式设置 `skip_recovery=False`，保留恢复流程。
 - fastagent 跟踪动作中的预检拒绝只针对当前指令。`SafetyViolationError` 和 `PreDispatchRefusal` 都设置了 `skip_recovery=True` 和 `pre_dispatch_only=True`。自定义预检异常应使用相同标记。若适配器要求本次跟踪保持原位，可单独设置 `skip_recovery=True`。继承预检异常时还应显式设置 `pre_dispatch_only=False`。
 
 当前具名的 `VisionDriver` Protocol 只覆盖 eye-in-hand 标定。SO-101 等 eye-to-hand 适配器以机型专属的结构化接口暴露 `tf_base_cam` 和 `calibration`，并声明 `vision.eye_to_hand` 标记能力；目前还没有独立命名的 eye-to-hand Protocol。
@@ -128,10 +132,10 @@ Protocol 定义在 `jiuwensymbiosis/env/protocol.py`，**按能力切片**——
 
 | 字段 | 类型 | 约定 |
 |---|---|---|
-| `pose` | `dict | None` | SCARA 常用 `x,y,z,r`；六轴常用 `x,y,z,rx,ry,rz` |
-| `joints` | `list[float] | None` | 单位按机器人约定 |
-| `rgb` | `np.ndarray | None` | H×W×3 `uint8` |
-| `depth` | `np.ndarray | None` | H×W `float32` 米，与 RGB 对齐 |
+| `pose` | `Optional[dict]` | SCARA 常用 `x,y,z,r`；六轴常用 `x,y,z,rx,ry,rz` |
+| `joints` | `Optional[list[float]]` | 单位按机器人约定 |
+| `rgb` | `Optional[np.ndarray]` | H×W×3 `uint8` |
+| `depth` | `Optional[np.ndarray]` | H×W `float32` 米，与 RGB 对齐 |
 | `extra` | `dict` | 夹爪、力矩或状态标志等轻量信息 |
 
 Env 属性：
@@ -142,16 +146,16 @@ Env 属性：
 | `z_min_safe` | `None` | SafetyRail 的 TIP Z 下限 |
 | `workspace_bounds` | `None` | SafetyRail，顺序 `(xmin,ymin,xmax,ymax)` |
 | `joint_limits` | `None` | SafetyRail，按关节名匹配；不在映射中的关节不检查 |
-| `joint_names` | `joint_limits` 的键序 | 索引式驱动的关节顺序。SafetyRail 按名匹配 `joint_limits`；`move_joint` 在索引式驱动上仍用 `joint_names` 把名字换成向量下标。未显式声明时回退为 `joint_limits` 的键序。限位是部分映射时必须显式声明与观测、驱动同序的完整 `joint_names`，否则回退出的名字集不全，未知名字会在 `move_joint` 抛 `ValueError` |
+| `joint_names` | `joint_limits` 的键序 | 索引式驱动的完整关节顺序。名称必须非空且唯一，与驱动读写向量同序。只配置部分限位时必须显式声明完整的 `joint_names` |
 | `home_pose` | `None` | `Api` 的 `get_home_pose()` |
 | `tool_offset_mm` | `0.0` | TIP↔FLANGE 几何；非数值或非有限则拒绝 |
 | `joint_units` | `None` | `move_joint`/观测关节的单位（`"deg"`/`"rad"`；未声明视为未知） |
 | `default_orientation_policy` | `None` | `goto_xyzr` 省略时的默认倾角 |
-| `base_step_limits` | `None` | SafetyRail，底盘单命令 `(max|translation|m, max|turn|rad)` |
+| `base_step_limits` | `None` | SafetyRail，底盘单命令 `(max_abs_translation_m, max_abs_turn_rad)` |
 | `lift_limits` | `None` | SafetyRail，`set_lifter` 的软限位 |
 | `waist_step_limit_rad` | `None` | SafetyRail，`turn_waist` 单命令上限 |
 | `cameras` | `(None,)` | 可感知相机列表（最佳优先）；`grab_calibrated_frame(camera)` |
-| `holding_payload` | 无 | 运动/抓取失败时，持物只抑制释放，归位仍执行（优先 `recovery_home`） |
+| `holding_payload` | 无 | 世界状态及恢复逻辑。RecoveryRail 对已确认持物的 `motion` 动作失败保留夹持，仍尝试归位（优先 `recovery_home`） |
 | `urdf_path`/`arm_chains`/`arm_joints` | `None` | 派生 `planning.reachability`；双臂各自驱动的关节 |
 
 上表中由 SafetyRail 消费的包线属性：`None` 才表示不检查；非 `None` 但畸形或非有限会直接拒绝（fail-closed），不会降级为跳过。
@@ -162,9 +166,17 @@ Env 属性：
 |---|---|
 | `get_flange_pose()` | `driver.get_pose()` |
 | `move_to_flange(pose)` | `driver.move_to_pose_blocking(pose)` |
-| `move_joint(targets)` | 命名式直达 `move_joints_blocking`；索引式读当前配置后改写命名条目再 `move_joint_blocking(q)` |
+| `move_joint(targets)` | 命名式直达 `move_joints_blocking`。索引式按 `joint_names` 组装完整向量后调用 `move_joint_blocking(q)` |
 | `set_end_effector(True/False)` | 按能力调用 `set_gripper()` 或 `set_suction()` |
 | `grab_rgb()` | 默认返回 `get_observation().rgb` |
+
+`move_joint(targets)` 接收非空的关节名到绝对位置映射。每个位置以及 `move_named_joint` 的 `position_rad` 必须是可表示为有限浮点数的实数。布尔值、数字字符串、`null`、`NaN`、无穷大和转换溢出的数值均在下发前拒绝。旧调用方若使用 `"0.2"`，请改传 `0.2`。
+
+索引式驱动显式声明了完整的 `joint_names` 且目标覆盖全部关节时，Env 无需先读回。部分目标需要先用 `get_angles()` 读取完整的一维有限向量，保留其余关节的位置。沿用 `joint_limits` 键序的旧适配器即使目标覆盖全部限位键，也要读回并核对向量长度。读回失败、长度不符或名称未知时拒绝下发。
+
+Cruzr 的 `move_joints_blocking` 在当前连接从未收到状态帧时才允许已知关节开环，`open_loop=True` 不能证明已到位。收到过状态帧后，所有目标关节都必须有有效初始读数。空帧、名称重复或名称与位置数量不匹配时拒绝启动。到位判断需要在渐变运动结束后收到新的反馈帧。最终反馈缺失、无效或超出容差会报错。
+
+**Piper 配置迁移**　`joint_limits` 可以省略、设为 `null` 或空映射，也可以只列部分关节。旧键 `J1` 至 `J6` 会归一为 `j1` 至 `j6`。请删除重复的大小写别名并修正未知关节。上下界须为有限数值且下界不大于上界。旧版会跳过的错误条目现在会导致配置加载失败。
 
 `reset()` 和软件 `emergency_stop()` 默认无操作。物理急停始终属于硬件安全系统。
 
@@ -198,7 +210,7 @@ Piper 的 `close_gripper` 属于第 1 类。固件没有速度设置，因此合
 
 `env.holding_payload` 将驱动依据实测反馈得出的持物状态提供给世界状态和恢复逻辑。原有的 `gripper_state` 字段记录最近的开合命令。
 
-末端没有实测通道的本体，在 Api 类上声明 `trust_command_grasp = True`：指令成功即被接受为证据（运行时打 warning 日志，可审计）。这是**显式降级声明**——默认 fail closed 不变；驱动获得反馈通道后删除该声明并改为提供实测证据。`env.holding_payload` 不参与该判定，它仍是 RecoveryRail 专用的粗粒度标志。
+末端没有实测通道的本体，在 Api 类上声明 `trust_command_grasp = True`：指令成功即被接受为证据（运行时打 warning 日志，可审计）。这是**显式降级声明**——默认 fail closed 不变；驱动获得反馈通道后删除该声明并改为提供实测证据。`env.holding_payload` 可能滞后，不能替代本次抓取的反馈。明确的否定证据优先于命令信任，结果中 `holding_payload: null` 表示未知。
 
 ## 6. Config 与 Session Builder
 
@@ -360,7 +372,7 @@ xyz_final, description = apply_xy_correction(
 | 入口 | 作用 |
 |---|---|
 | `scripts/validate_adapter.py --module ...` | 静态检查目录、签名、能力对齐和 Driver 成员 |
-| `scripts/smoke_test_adapter.py --module ...` | 向 Env 注入桩驱动（不真实连接硬件），调用所有生成工具并检查可序列化结果 |
+| `scripts/smoke_test_adapter.py --module ...` | 使用桩驱动检查调用和 JSON 序列化，允许 NumPy 数组和标量转换。`ok=False` 也可能通过，缺少安全默认参数的动作标为 `skip` |
 | `tests/unit_tests/env/` | Env、能力和安全属性参考测试 |
 | `tests/unit_tests/api/` | 动作词表、`@implements` 和 capability 推导 |
 | `tests/unit_tests/agent/` | Session、Builder、Rails 和工具装配 |

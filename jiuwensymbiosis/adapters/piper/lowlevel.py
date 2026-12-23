@@ -1264,14 +1264,11 @@ class PiperLowLevel:
         try:
             with self._lock:
                 msg = self._arm.GetArmEndPoseMsgs().end_pose
-            return PiperPose(
-                x=msg.X_axis / _FACTOR,
-                y=msg.Y_axis / _FACTOR,
-                z=msg.Z_axis / _FACTOR,
-                rx=msg.RX_axis / _FACTOR,
-                ry=msg.RY_axis / _FACTOR,
-                rz=msg.RZ_axis / _FACTOR,
-            )
+            axes = (msg.X_axis, msg.Y_axis, msg.Z_axis, msg.RX_axis, msg.RY_axis, msg.RZ_axis)
+            # Scaling a boolean would turn invalid feedback into a valid-looking angle.
+            if any(isinstance(value, (bool, np.bool_)) for value in axes):
+                raise ValueError("boolean in end-pose feedback")
+            return PiperPose(*(value / _FACTOR for value in axes))
         except Exception as exc:  # noqa: BLE001 - CAN read may fail; return None
             logger.warning("[Piper] GetArmEndPoseMsgs failed: %s", exc)
             return None

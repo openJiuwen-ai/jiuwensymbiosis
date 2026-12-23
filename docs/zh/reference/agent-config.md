@@ -122,7 +122,7 @@ agent:
 | `stepagent.max_iterations` | `15` | 逐步 agent 最大循环轮数，整数 ≥1；不限制 fast 序列 |
 | `stepagent.system_prompt` | `null` | 覆盖逐步 agent 系统提示；null 使用内置提示；不传给 fast 编译器 |
 | `stepagent.parallel_tool_calls` | `false` | 逐步工具并行开关；当前与 tracing 不兼容，运动能力还受 builder 校验 |
-| `fastagent.max_replans` | `2` | 运行期间重规划次数上限，整数 ≥0；0 禁止重规划 |
+| `fastagent.max_replans` | `2` | 每次运行的重规划尝试次数上限，整数 ≥0。0 禁止重规划。 |
 
 ### 技能召回 `execution.fastagent.recall`
 
@@ -249,7 +249,7 @@ agent:
 - `execution.stepagent.parallel_tool_calls=true` 与 tracing 不兼容，builder 还会检查运动能力冲突。
 - `recovery.enabled=false` 关闭 RecoveryRail 和 fast runner 的自动失败退避，不影响取消、连接清理，也不关闭动作内部的控制约束。跟踪动作的内部重试由 `max_grasp_retries` 独立控制。
 - `tracking.enabled=false` 禁用跟踪特殊动作，普通动作仍能执行。`settle_grip_s` 仍作用于普通夹爪动作。
-- `max_replans` 当前只限制重规划次数；预算用完后 runner 仍会派发待执行步骤，由现有执行检查处理。它不是最大步骤数或总时长上限。
+- `max_replans` 由顶层动作、循环检测和循环体共享。每次尝试都计数，包括失败或返回空序列。一次尝试可能调用多次模型。失败或预算用尽后仍按原计划派发并应用已有执行检查。重规划成功时替换全部剩余步骤，包括正在执行的循环。
 - tracing 记录离散动作及其事件，不保证覆盖每个跟踪控制周期，也不覆盖 fast 规划之前尚未建立轨迹的阶段。
 - 离线证据 CLI 已提供，参见[空间观测证据](../how-to/spatial-memory.md)。Agent 配置中的空间记忆和上下文增强仍为预留模块；`modules.spatial_memory`、`modules.context` 当前均会作为未知字段被拒绝。基础执行记忆不受这些未来开关控制。
 

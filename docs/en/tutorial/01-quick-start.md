@@ -31,7 +31,7 @@ The command uses `MockArmEnv` and the offline `MockModelClient`. It initializes 
 registers tools for skill discovery and on-demand reading, performs one model turn, and never connects to CAN, a camera, a detector, or a
 model endpoint.
 
-`examples/run_task.py` is the generic task entry point: `--config` picks the robot (the YAML's top-level `adapter:` field selects it from the registry), and `--query` (or `--voice`) supplies the task. Here `--mock` provides an in-memory dry run for Piper only; other robots go through their real session.
+`examples/run_task.py` is the generic task entry point: `--config` picks the robot (the YAML's top-level `adapter:` field selects it from the registry), and `--query` (or `--voice`) supplies the task. `--mock` simulates Piper only. Selecting another adapter with this flag exits with code 2 before device binding.
 
 ## 3. Verify the result
 
@@ -108,6 +108,7 @@ are not all pinned there. To install that runtime set and then the package itsel
 ```bash
 python -m pip install -r requirements.txt
 python -m pip install -e . --no-deps
+python -m pip check
 ```
 
 Before a first real-hardware run, validate the adapter connection, limits, E-stop, calibration, and workspace. Continue

@@ -47,25 +47,28 @@ invalidates_locations: true
 
 ### 用参照物锁定「哪一个」放置面（`reference` + `relation`）
 
-任务里常带一个**空间关系**来指认目标：「棕盒**上**的白箱」「帽子**旁边**的盒子」。这时给检测 / 搜索类动作加两个参数：
+任务里常带一个**空间关系**来指认目标：「棕盒**上**的白箱」「帽子**旁边**的盒子」。仅对签名同时支持 `reference` 和 `relation` 的检测或搜索动作传入这两个参数。若现有动作无法区分同名目标，请先确认目标。
 
 - `reference`：参照物的英文名（**只在任务真的点了参照物时才加**——写一个现场没有的参照物会让检测直接失败，不会退回普通搜索）。
-- `relation`：`object_name` 相对 `reference` 的关系，取值**只能**是 `on` / `under` / `beside` / `near`，默认 `on`。
+- `relation`：`object_name` 相对 `reference` 的关系，取值**只能**是 `on` / `under` / `in` / `beside` / `near`，默认 `on`。
 
 | 任务里的说法 | relation | 例子 |
 |---|---|---|
 | 在…上面、放在…上 | `on` | 「棕盒上的白箱」→ `object_name="white box", reference="brown box", relation="on"` |
 | 在…下面；**有…在上面的那个** | `under` | 「放着杯子的那张桌子」= 杯子下面的桌子 → `object_name="table", reference="water cup", relation="under"` |
+| 在…里面 | `in` | 「抽屉里的盒子」→ `object_name="box", reference="drawer", relation="in"` |
 | 旁边、挨着、紧邻 | `beside` | 「帽子旁边的盒子」→ `object_name="box", reference="hat", relation="beside"` |
 | 附近、周围、那一带 | `near` | 「门口附近的箱子」→ `object_name="box", reference="door", relation="near"` |
 
 - `beside` 要求两者**高度相当**（挨在同一张台面上）；只是水平方向离得近、高度差很大时用 `near`。
 - 关系一律读作「`object_name` <relation> `reference`」——方向别写反。
-- 只有这四个值合法，`left_of` / `in_front_of` 这类**依赖观察视角**的说法不在其中（机器人一移动就不成立了）；遇到时改用最接近的合法值或干脆不加参照物。
+- 只支持表中五种关系。遇到 `left_of`、`in_front_of` 等依赖视角的限定，先澄清目标，避免猜测或丢弃限定。
 
 ## 放置方式（按你的抓取能力选一支，选定后只看你这一支）
 
 ### 支 A — 夹爪 / 吸盘臂（`motion.cartesian` + `grasp.parallel` 或 `grasp.suction`）
+
+`get_grasp_info_simple` 只接收 `object_name`，不要给它附加 `reference` 或 `relation`。
 
 放置高度用检测返回的 `place_z`（= 放置面高度 + 已配置堆叠偏移，**已算好**），**不要**自己拿 `position.z` 加减。
 检测结果若包含 `tip_floor_yaw_deg`，去放置点上方和下降时把它传给 `goto_xyzr` 的 `r`。
@@ -115,19 +118,17 @@ invalidates_locations: true
 
 ## 失败处理
 
-放置期失败代价比抓取期大（物体已悬空），按优先级：
-
-1. **定位 / 感知放置面失败**（未找到 / 未识别 / 置信度低）：物体仍在手上，**不要**强行释放。报"放置面未找到 / 未识别"，交回上层（可换更具体描述或改坐标重来）。
-2. **落点 / 放下失败**：**不要**原地释放。先用你这支自己的动作把物体抬回 / 退回安全高度、再回安全位姿，然后上报。
-3. **收尾（回位）失败**：再试一次回安全位姿；仍失败报"放置成功但回位失败，需手动复位"。
+1. **放置面定位失败**时不要强行释放。报告缺少的观测信息。
+2. **移动或放下失败**时先核对持物状态和自动恢复结果，不要自行追加释放或移动。状态未知时请人工确认。
+3. **归位失败**时报告放置结果与归位错误，避免重复已完成的放置。
 
 ## 与 Rails 的协作
 
 - **SafetyRail**：放置点 z 常比抓取点低，`place_z` 要算对，否则被 `z_min_safe` 拦下。
-- **RecoveryRail**：兜底 home + release；本 skill「失败处理」**克制释放**，就是为了不与它双重释放。
+- **RecoveryRail** 启用并触发时，仅在确认持物且动作带 `motion` 标签时保持夹持。其他情况默认先尝试释放，随后尝试归位。归位动作本身失败时不自动重试归位。不要重复已完成的恢复动作。
 
 ## Anti-patterns
 
 - ❌ 末端未持物就启用本 skill：会在空中释放，下游以为放好了。
-- ❌ 失败后立即释放：可能把物体丢在错误位置——先抬回搬运高度。
+- ❌ 放置失败后直接释放或重复归位。
 - ❌ 输出不在你能力/动作清单内的动作。

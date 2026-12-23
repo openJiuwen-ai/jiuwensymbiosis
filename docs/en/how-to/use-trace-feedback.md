@@ -120,14 +120,14 @@ Load a batch of trace JSON, extract every failed step, cluster them by normalize
 # Analyze the complete Trace directory
 python scripts/analyze_traces.py \
   --trace-dir ~/.jiuwensymbiosis/piper_workspace/traces \
-  --out reports/trace_feedback/latest \
+  --out outputs/trace_feedback/latest \
   --min-cluster-size 3
 
 # Debug one Trace file
-python scripts/analyze_traces.py --trace path/to/one_trace.json --out /tmp/out
+python scripts/analyze_traces.py --trace path/to/one_trace.json --out outputs/trace_feedback/one
 ```
 
-Output lands in the `--out` directory (default `reports/trace_feedback/latest`).
+The examples select report directories under `outputs/` with `--out`. Omitting the option keeps the default `reports/trace_feedback/latest`.
 
 ### 3.3 CLI options
 
@@ -144,7 +144,8 @@ Output lands in the `--out` directory (default `reports/trace_feedback/latest`).
 | Exit code | Meaning |
 |--------|------|
 | `0` | Completed normally. Includes "valid traces but no failed step" — an empty report is written, which is not an error |
-| `1` | Input error: path does not exist / no trace source given / no valid trace after loading (including a directory whose JSON files are all corrupt) |
+| `1` | Missing path or no valid traces, including directories containing only corrupt JSON files |
+| `2` | Invalid arguments, including omitting the source or passing both `--trace` and `--trace-dir` |
 
 ### 3.5 Clustering rules: how `FailureSignature` is built
 
@@ -248,11 +249,12 @@ agent:
     mode: stepagent
 ```
 
-Run the task a few times (`--mock` or on hardware); traces land in `<workspace>/traces/`. Then:
+Run a task with the configuration above. The example reads the default trace directory for the Piper CLI dry run (`--mock`). The dry run checks the invocation flow. Analyzing action failures requires traces containing failed steps. Physical Piper runs default to `piper_workspace` and the workbench defaults to `gui_workspace`. For a custom workspace, use its `traces/` subdirectory. If you set `agent.modules.tracing.dir`, use that directory directly.
 
 ```bash
 python scripts/analyze_traces.py \
-  --trace-dir ~/.jiuwensymbiosis/piper_workspace/traces \
+  --trace-dir ~/.jiuwensymbiosis/piper_mock_workspace/traces \
+  --out outputs/trace_feedback/latest \
   --min-cluster-size 2
 ```
 
@@ -278,7 +280,7 @@ The LLM automatically receives a diagnosis message on failure and self-corrects 
 You already have trace JSON (whether or not online mode was enabled — `modules.tracing.enabled=true` is enough), so simply:
 
 ```bash
-python scripts/analyze_traces.py --trace-dir <trace directory>
+python scripts/analyze_traces.py --trace-dir ~/.jiuwensymbiosis/piper_workspace/traces --out outputs/trace_feedback/latest
 ```
 
 ---

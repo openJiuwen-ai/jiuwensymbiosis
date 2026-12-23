@@ -29,7 +29,7 @@ python examples/run_task.py \
 
 该命令使用 `MockArmEnv` 和离线 `MockModelClient`，会建立 `RobotSession`、构造 Agent、注册工具和技能目录供模型按需读取，并执行一次模型调用，不连接 CAN、相机、检测服务或模型端点。
 
-`examples/run_task.py` 是通用任务入口：`--config` 选机器人（YAML 顶层 `adapter:` 字段从注册表选中），`--query`（或 `--voice`）给任务。这里 `--mock` 仅对 Piper 提供内存干跑；其他机器人走各自的真机会话。
+`examples/run_task.py` 是通用任务入口：`--config` 选机器人（YAML 顶层 `adapter:` 字段从注册表选中），`--query`（或 `--voice`）给任务。`--mock` 仅支持 Piper。选择其他本体时，命令在绑定设备前退出，退出码为 2。
 
 ## 3. 确认结果
 
@@ -101,6 +101,7 @@ Genesis / MuJoCo 仿真按需使用独立环境，安装、资产接入与运行
 ```bash
 python -m pip install -r requirements.txt
 python -m pip install -e . --no-deps
+python -m pip check
 ```
 
 首次运行真机前必须验收适配器连接、限位、急停、标定和工作空间。下一步可阅读[构建第一个机器人适配器](02-build-first-adapter.md)或[图形界面配置](../how-to/configure-gui.md)。

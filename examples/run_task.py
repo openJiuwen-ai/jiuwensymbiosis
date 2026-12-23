@@ -67,13 +67,16 @@ def _robot_session_builders() -> dict[str, Any]:
 
 def _resolve_robot(args: argparse.Namespace, raw: dict[str, Any]) -> str:
     """机器人身份：``--robot`` > config 顶层 ``adapter:`` > piper（向后兼容）。"""
-    return args.robot or raw.get("adapter") or "piper"
+    robot = args.robot or raw.get("adapter") or "piper"
+    if args.mock and robot != "piper":
+        raise ValueError(f"--mock 仅支持 Piper，当前选择了 {robot!r}。未连接设备。")
+    return robot
 
 
 def _build_session(args: argparse.Namespace, raw: dict[str, Any]) -> RobotSession:
     """构建 RobotSession：piper 的 --mock 用 MockArmEnv 干跑，否则按机器人从注册表加载。"""
     robot = _resolve_robot(args, raw)
-    if args.mock and robot == "piper":
+    if args.mock:
         from jiuwensymbiosis.api.actions import (
             CLOSE_GRIPPER,
             GET_GRASP_INFO_SIMPLE,
@@ -335,7 +338,7 @@ def main(argv: list[str] | None = None, *, resource_manager=None) -> int:
     p.add_argument(
         "--mock",
         action="store_true",
-        help="Piper-only dry run: MockArmEnv + offline model. Implies --stepagent (no real LLM).",
+        help="Use MockArmEnv and an offline model for Piper (implies --stepagent). Other adapters exit before binding.",
     )
     p.add_argument(
         "--robot",
@@ -410,6 +413,11 @@ def main(argv: list[str] | None = None, *, resource_manager=None) -> int:
 
     cfg_path = Path(args.config).resolve()
     raw = _load_yaml(cfg_path)
+    try:
+        robot = _resolve_robot(args, raw)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
 
     overrides: dict[str, Any] = {"execution": {}, "modules": {}, "logging": {}}
     if args.mock or args.stepagent:
@@ -449,10 +457,9 @@ def main(argv: list[str] | None = None, *, resource_manager=None) -> int:
         return 2
 
     agent_cfg.logging.configure()
-    robot = _resolve_robot(args, raw)
     binding = None
     try:
-        if args.mock and robot == "piper":
+        if args.mock:
             # This path uses MockArmEnv and does not touch physical resources.
             session = _build_session(args, raw)
         else:

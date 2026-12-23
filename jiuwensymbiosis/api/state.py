@@ -155,6 +155,23 @@ def apply_effects(
     return frozenset(result)
 
 
+def apply_dispatch_invalidations(
+    state: Iterable[str],
+    *,
+    provides: Iterable[str],
+    invalidates: Iterable[str],
+    effector: str | None = None,
+) -> frozenset[str]:
+    """Drop facts at dispatch, before any successful effects are known.
+
+    A grasp attempt makes prior payload evidence unreliable even if it fails.
+    """
+    dropped = set(invalidates)
+    if "payload.held" in provides:
+        dropped.update(PAYLOAD_TOKENS)
+    return apply_effects(state, invalidates=dropped, effector=effector)
+
+
 def missing_requirements(
     state: Iterable[str], requires: Iterable[str], *, effector: str | None = None
 ) -> tuple[str, ...]:

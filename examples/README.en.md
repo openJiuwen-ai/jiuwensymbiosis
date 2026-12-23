@@ -4,6 +4,10 @@ English | [中文](README.md)
 
 These examples run directly from the repository root. Install dependencies using the English [README](../README.md) first.
 
+## Hardware-free example
+
+Follow the [quick start](../docs/en/tutorial/01-quick-start.md) to run the Piper configuration with `--mock`. Other adapters exit with code 2 when this flag is set.
+
 ## Generic task runner
 
 `examples/run_task.py` is the single entry point for every robot and task: `--config` picks the robot (the YAML's top-level `adapter:` field selects it from the registry), and `--query` (or `--voice`) supplies the task, which is not in the config. The execution mode comes from the YAML's `agent.execution.mode`, defaulting to `fastagent` (compile once, no per-step LLM); add `--stepagent` for single-step debugging.
@@ -12,7 +16,7 @@ Both examples below are verified on real hardware. Before running you must compl
 
 ### SO-101 real hardware
 
-SO-101 requires Python 3.12, LeRobot 0.6.x, motor calibration, and a valid eye-to-hand calibration.
+SO-101 requires Python 3.12, LeRobot 0.7.x, motor calibration, and a valid eye-to-hand calibration.
 
 `configs/so101/so101.yaml` carries example values from an accepted device. Before touching hardware, set `safety_validated` to `false`, then fill in the serial port, camera serial, calibration paths, and local safety bounds. Only after passing limits, workspace, and E-stop acceptance may you set it back to `true`. Then run:
 
