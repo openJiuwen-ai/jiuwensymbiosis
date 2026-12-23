@@ -17,12 +17,15 @@ from __future__ import annotations
 
 import base64
 import io
+import posixpath
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import urlsplit, urlunsplit
 
 import numpy as np
 
 from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled, cancellable_call
+from jiuwensymbiosis.agent.config import NO_AUTH_PLACEHOLDER
 from jiuwensymbiosis.errors import InferenceServiceError
 
 if TYPE_CHECKING:
@@ -57,8 +60,12 @@ class CloudModel:
         """``cancel_token``: the run's token; once it is set, a request in flight is abandoned (``RunCancelled``)."""
         import httpx  # the [remote] extra, as for every HTTP client
 
-        self._url = api_base.rstrip("/") + "/chat/completions"
-        self._headers = {"Authorization": f"Bearer {api_key}"} if api_key and api_key != "EMPTY" else {}
+        endpoint = urlsplit(api_base)
+        path = posixpath.join(endpoint.path.rstrip("/"), "chat/completions")
+        self._url = urlunsplit((endpoint.scheme, endpoint.netloc, path, endpoint.query, endpoint.fragment))
+        self._headers: dict[str, str] = {}
+        if api_key and api_key != NO_AUTH_PLACEHOLDER:
+            self._headers["Authorization"] = f"Bearer {api_key}"
         self._model = model_name
         self._extra = dict(request_extra or {})
         self._client = httpx.Client(timeout=timeout_s, verify=verify_ssl)

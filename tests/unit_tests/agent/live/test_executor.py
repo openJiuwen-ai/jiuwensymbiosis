@@ -276,7 +276,8 @@ def test_recovery_ends_the_dialog_when_the_failed_close_may_have_grasped(live_co
     assert len(h.outcome) == 1 and "夹持物体" in str(h.outcome[0])
     assert h.tagged("live_error")[0]["released"] is False
     kinds = [k for k, _ in h.api.events]
-    assert kinds[kinds.index("close") :] == ["close"]  # hold position and preserve the payload
+    close_index = kinds.index("close")
+    assert kinds[close_index:] == ["close"]  # hold position and preserve the payload
 
 
 def test_recovery_releases_when_the_body_reports_no_payload_though_one_was_confirmed(live_config):

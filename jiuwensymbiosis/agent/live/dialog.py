@@ -136,13 +136,17 @@ class LiveDialog:
     def _arbiter(self) -> None:
         while not self._stop.is_set():
             try:
-                t_in, text, retried = self._inbox.get(timeout=0.1)
+                request = self._inbox.get(timeout=0.1)
             except queue.Empty:
+                request = None
+            if request is None:
                 continue
+            t_in, text, retried = request
             try:
                 self._token.raise_if_set()
                 self._handle(t_in, text, retried=retried)
             except RunCancelled:
+                logger.debug("[live] decision cancelled as the conversation ended")
                 return
             except Exception as exc:
                 logger.warning("[live] message not handled: %s: %s", type(exc).__name__, exc)
@@ -195,7 +199,7 @@ class LiveDialog:
                     self._set_destination(named, state)
                     state = self.belief.view
         candidates = TaskBelief.table_objects(state)
-        ids = {o.id for o in candidates}
+        ids = {item.id for item in candidates}
         current = state.holding or state.current
         current = current if current in ids else None
         before = tuple(TaskBelief.remaining(state))
@@ -209,8 +213,10 @@ class LiveDialog:
             # it again after the next look): the remove may name it. Rare, so asked here (~25 ms each).
             failed = TaskBelief.to_retry(state)
             if failed:
-                table = [o for o in state.scene if o.id != state.destination and o.id not in state.done]
-                let_go = frozenset(o.id for o in failed if self._decider.drops(table, o.id, text, handling=current))
+                table = [item for item in state.scene if item.id != state.destination and item.id not in state.done]
+                let_go = frozenset(
+                    item.id for item in failed if self._decider.drops(table, item.id, text, handling=current)
+                )
                 plan["given_up"] = state.given_up | let_go
         else:
             first = self._decider.first_target(candidates, current, text, op)
@@ -332,6 +338,7 @@ class LiveDialog:
             found = self._reviewer.full_set(candidates, current, before, text)
             ids = found.ids
         except RunCancelled:
+            logger.debug("[live] target review cancelled as the conversation ended")
             return
         except Exception as exc:  # review is an improvement; the first decision stands
             logger.warning("[live] review failed: %s: %s", type(exc).__name__, exc)
@@ -364,7 +371,7 @@ class LiveDialog:
 
         if self.belief.apply(merge) is None:
             return
-        names = {o.id: o.description for o in candidates}
+        names = {item.id: item.description for item in candidates}
         self._emit(
             "live_plan",
             {
@@ -377,11 +384,11 @@ class LiveDialog:
 
     def _set_destination(self, dest_id: str | None, state: BeliefState) -> bool:
         """Adopt the destination the user named (``None`` keeps the current guess); True if it changed."""
-        dest = next((o for o in state.scene if o.id == dest_id and o.id in state.containers), None)
+        dest = next((item for item in state.scene if item.id == dest_id and item.id in state.containers), None)
         if dest is None:
             self.belief.update(destination_confirmed=True)
             return False
-        inside = frozenset(o.id for o in state.scene if o.id != dest.id and _inside(o.box, dest.box))
+        inside = frozenset(item.id for item in state.scene if item.id != dest.id and _inside(item.box, dest.box))
         changed = dest.id != state.destination
         applied = self.belief.apply(
             lambda s: (
@@ -404,7 +411,7 @@ class LiveDialog:
 
     def _answer(self, text: str) -> None:
         state = self.belief.view
-        names = {o.id: o.description for o in state.scene}
+        names = {item.id: item.description for item in state.scene}
         status = (
             "paused"
             if state.paused
@@ -417,7 +424,7 @@ class LiveDialog:
         try:
             self._emit("assistant", self._reviewer.answer(list(state.scene), status, text))
         except RunCancelled:
-            return
+            logger.debug("[live] reply cancelled as the conversation ended")
         except Exception as exc:  # a missed chat reply is not a task failure
             logger.info("[live] reply failed: %s", exc)
 
@@ -434,29 +441,31 @@ class LiveDialog:
         located = self._locator.locate_inventory(describe)
         scene = scene_from_located(located)
         own = self._decider.robot_parts(scene) if scene else set()
-        scene = [o for o in scene if o.id not in own]
+        scene = [item for item in scene if item.id not in own]
         # Only an object the detector confirmed can be the destination: the VLM once listed the
         # shadowed inside of the one box on the table as a second "black box", which became the
         # destination, was looked at, and took the real box's measurement.
-        confirmed = {o.id for o in scene if o.source == "detector" and o.place is not None}
+        confirmed = {item.id for item in scene if item.source == "detector" and item.place is not None}
         containers = (self._decider.containers(scene) & confirmed) if scene else set()
         # Objects the task still wants that failed on the last look: tried once more if this
         # look shows them again, into the container the task named.
         retry = TaskBelief.to_retry(earlier)
         destination = self._same_destination(earlier, scene, containers) if retry else None
         if retry and destination is None:
-            lost = "、".join(o.description for o in retry)
+            lost = "、".join(item.description for item in retry)
             self._emit("live_status", {"text": f"重新观察后没认出原来的目的地，不再尝试：{lost}", "note": True})
             retry = []
         carried = destination is not None
         if not carried:
             destination = self._decider.destination(scene, containers)
-        dest = next((o for o in scene if o.id == destination), None)
-        inside = frozenset(o.id for o in scene if dest is not None and o.id != dest.id and _inside(o.box, dest.box))
+        dest = next((item for item in scene if item.id == destination), None)
+        inside = frozenset(
+            item.id for item in scene if dest is not None and item.id != dest.id and _inside(item.box, dest.box)
+        )
         if dest is not None:
             self._decider.destination_text = self._reviewer.destination_text = dest.name
-        table = [o for o in scene if o.id != destination and o.id not in inside]
-        found = [(o, self._decider.same_object(table, o)) for o in retry]
+        table = [item for item in scene if item.id != destination and item.id not in inside]
+        found = [(item, self._decider.same_object(table, item)) for item in retry]
         targets = tuple(dict.fromkeys(i for _, i in found if i is not None))
         self.belief.update(
             scene=tuple(scene),
@@ -479,8 +488,13 @@ class LiveDialog:
             "live_scene",
             {
                 "objects": [
-                    {"id": o.id, "name": o.description, "position": o.position, "located": o.grasp is not None}
-                    for o in scene
+                    {
+                        "id": item.id,
+                        "name": item.description,
+                        "position": item.position,
+                        "located": item.grasp is not None,
+                    }
+                    for item in scene
                 ],
                 "destination": dest.description if dest else None,
                 "in_destination": sorted(inside),
@@ -488,12 +502,12 @@ class LiveDialog:
                 "ms": round((time.perf_counter() - t0) * 1000.0),
             },
         )
-        names = {o.id: o.description for o in scene}
+        names = {item.id: item.description for item in scene}
         if targets:
             again = "、".join(names[i] for i in targets)
             self._emit("live_status", {"text": f"重新观察后再试一次：{again}", "note": True})
             self._emit("live_plan", {"targets": [names[i] for i in targets], "done": [], "pending_review": False})
-        missing = "、".join(o.description for o, i in found if i is None)
+        missing = "、".join(item.description for item, i in found if i is None)
         if missing:
             self._emit("live_status", {"text": f"重新观察后没在桌上认出 {missing}，不再尝试", "note": True})
         pending, self._pending = self._pending, None
@@ -502,8 +516,8 @@ class LiveDialog:
 
     def _same_destination(self, earlier: BeliefState, scene: list[SceneObject], containers: set[str]) -> str | None:
         """The container the earlier task named, in a new look (the only one there, or recognised)."""
-        old = next((o for o in earlier.scene if o.id == earlier.destination), None)
-        eligible = [o for o in scene if o.id in containers]
+        old = next((item for item in earlier.scene if item.id == earlier.destination), None)
+        eligible = [item for item in scene if item.id in containers]
         if old is None or not eligible:
             return None
         if len(eligible) == 1:
@@ -524,12 +538,14 @@ class LiveDialog:
 
 
 def _desc(scene: list[SceneObject], obj_id: str | None) -> str:
-    return next((o.description for o in scene if o.id == obj_id), obj_id or "")
+    return next((item.description for item in scene if item.id == obj_id), obj_id or "")
 
 
 def _inside(box: tuple[float, ...] | None, outer: tuple[float, ...] | None) -> bool:
     """Whether a box's centre lies within ``outer`` (image space): already in the container."""
-    if not box or not outer or len(box) < 4 or len(outer) < 4:
+    if box is None or outer is None:
+        return False
+    if len(box) < 4 or len(outer) < 4:
         return False
     cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
     return outer[0] <= cx <= outer[2] and outer[1] <= cy <= outer[3]

@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled
+from jiuwensymbiosis.agent.config import NO_AUTH_PLACEHOLDER
 from jiuwensymbiosis.agent.live import CloudModel
 from jiuwensymbiosis.errors import InferenceServiceError
 
@@ -69,6 +70,32 @@ def test_provider_specific_request_fields_are_sent_only_when_configured():
         assert cloud.complete("hi") == "ok"
     assert set(bodies[0]) == {"model", "messages", "temperature", "max_tokens"}
     assert bodies[1]["thinking"] == {"type": "disabled"}
+
+
+@pytest.mark.parametrize(
+    ("base", "credential", "expected_path", "expected_auth"),
+    [
+        ("https://cloud.test", "runtime-token", b"/chat/completions", "Bearer runtime-token"),
+        ("https://cloud.test/gateway/v1", "", b"/gateway/v1/chat/completions", None),
+        ("https://cloud.test/v1/?api-version=1", NO_AUTH_PLACEHOLDER, b"/v1/chat/completions?api-version=1", None),
+    ],
+)
+def test_request_preserves_the_endpoint_path_and_uses_only_configured_credentials(
+    base,
+    credential,
+    expected_path,
+    expected_auth,
+):
+    def handler(request):
+        assert request.url.raw_path == expected_path
+        assert request.headers.get("Authorization") == expected_auth
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    cloud = CloudModel(api_base=base, api_key=credential, model_name="m", timeout_s=1.0)
+    cloud.close()
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        cloud._client = client
+        assert cloud.complete("hi") == "ok"
 
 
 class _SocketLike(httpx.BaseTransport):

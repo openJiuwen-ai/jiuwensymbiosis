@@ -523,10 +523,10 @@ class Layout:
         body = registry.get_body(body_key)
         try:
             model = self._state.config_for(body_key, task_key)
-            if live and (
-                body.adapter != "piper" or model.detector_mode() == "disabled" or model.get("gui.disable_vision")
-            ):
-                raise ValueError("实时指令需要 Piper 本体、腕部相机和已配置的检测服务。")
+            if live and body.adapter != "piper":
+                raise ValueError("实时指令需要 Piper 本体。")
+            if live and (model.detector_mode() == "disabled" or model.get("gui.disable_vision")):
+                raise ValueError("实时指令需要腕部相机和已配置的检测服务。")
             selected_model = self._models.selected(ModelSpec(**(model.data.get("model") or {})))
             # Check what the conversation will run with, not the task's own mode and defaults.
             chat_agent_config(model.data, body_key=body_key, workspace=self._state.workspace, model_spec=selected_model)

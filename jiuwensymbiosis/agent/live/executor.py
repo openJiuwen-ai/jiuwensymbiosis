@@ -462,7 +462,7 @@ class LiveExecutor:
         picking and dropping it beside the box.
         """
         state = self._belief.view
-        known = next((o for o in state.scene if o.id == state.destination), None)
+        known = next((item for item in state.scene if item.id == state.destination), None)
         if known is None:
             text = "桌上没找到可以放东西的容器，等待新的指令"
         else:
@@ -473,7 +473,10 @@ class LiveExecutor:
     def _seen(self) -> dict[str, Any]:
         state = self._belief.view
         dest = self._destination(state)
-        return {"objects": [o.description for o in state.scene], "destination": dest.description if dest else None}
+        return {
+            "objects": [item.description for item in state.scene],
+            "destination": dest.description if dest else None,
+        }
 
     # ------------------------------------------------------------------ steps
     def _begin(self, tool: str, params: dict[str, Any]) -> _Step:
@@ -751,17 +754,17 @@ class LiveExecutor:
 
     # ------------------------------------------------------------------ plan reading
     def _next_target(self, state: BeliefState) -> SceneObject | None:
-        objects = {o.id: o for o in state.scene}
+        objects = {item.id: item for item in state.scene}
         remaining = [objects[i] for i in TaskBelief.remaining(state) if i in objects]
-        unlocated = [o for o in remaining if o.grasp is None or o.cut_edges]
+        unlocated = [item for item in remaining if item.grasp is None or item.cut_edges]
         if unlocated:
-            names = "、".join(o.description for o in unlocated)
+            names = "、".join(item.description for item in unlocated)
             self._emit("live_status", {"text": f"有目标没能定位到三维位置，跳过：{names}", "note": True})
-            self._belief.apply(lambda s: {"failed": s.failed | {o.id for o in unlocated}})
-        located = [(o, o.grasp) for o in remaining if o.grasp is not None and not o.cut_edges]
+            self._belief.apply(lambda s: {"failed": s.failed | {item.id for item in unlocated}})
+        located = [(item, item.grasp) for item in remaining if item.grasp is not None and not item.cut_edges]
         if not located:
             return None
-        by_id = {o.id: o for o, _grasp in located}
+        by_id = {item.id: item for item, _grasp in located}
         for preferred in (state.next_up, state.current):
             if preferred in by_id:
                 return by_id[preferred]
@@ -773,11 +776,11 @@ class LiveExecutor:
 
     @staticmethod
     def _destination(state: BeliefState) -> SceneObject | None:
-        return next((o for o in state.scene if o.id == state.destination and o.place is not None), None)
+        return next((item for item in state.scene if item.id == state.destination and item.place is not None), None)
 
     def _emit_plan(self) -> None:
         state = self._belief.view
-        names = {o.id: o.description for o in state.scene}
+        names = {item.id: item.description for item in state.scene}
         self._emit(
             "live_plan",
             {
@@ -858,7 +861,7 @@ def _version_changed(seen: int, state: BeliefState) -> bool:
 
 
 def _located_remaining(state: BeliefState) -> set[str]:
-    located = {o.id for o in state.scene if o.grasp is not None and not o.cut_edges}
+    located = {item.id for item in state.scene if item.grasp is not None and not item.cut_edges}
     return {t for t in TaskBelief.remaining(state) if t in located}
 
 

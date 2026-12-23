@@ -14,6 +14,7 @@ is required, :class:`ReachJudge` is optional and its absence only means "unknown
 
 from __future__ import annotations
 
+from abc import abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -34,6 +35,7 @@ Describe = Callable[[np.ndarray], list[RegionHint]]
 class InventoryLocator(Protocol):
     """Locates every object of one camera frame (required)."""
 
+    @abstractmethod
     def locate_inventory(self, describe: Describe) -> list[dict[str, Any]]:
         """Grab one frame, have ``describe`` name its objects, and locate each in the base frame.
 
@@ -42,7 +44,7 @@ class InventoryLocator(Protocol):
         ``place_position`` are TIP positions (mm) to close the gripper at and to release over it,
         and ``cut_edges`` / ``extent_mm`` say what was measured (``scene_from_located``).
         """
-        ...
+        raise NotImplementedError
 
 
 class ReachJudge(Protocol):

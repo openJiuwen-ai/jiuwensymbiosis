@@ -625,15 +625,13 @@ class PiperApi(BaseRobotApi):
                     max(box[2], det["box"][2]),
                     max(box[3], det["box"][3]),
                 )
-            record["cut_edges"] = [
-                edge
-                for edge, distance in zip(
-                    ("left", "top", "right", "bottom"),
-                    (box[0], box[1], width - 1 - box[2], height - 1 - box[3]),
-                    strict=True,
-                )
-                if distance <= 2
-            ]
+            edge_distances = {
+                "left": box[0],
+                "top": box[1],
+                "right": width - 1 - box[2],
+                "bottom": height - 1 - box[3],
+            }
+            record["cut_edges"] = [edge for edge, distance in edge_distances.items() if distance <= 2]
             records.append(record)
         check_detection_completion(self._seg_fn, captured, invalidate=self.invalidate_sensing_cache)
         return records

@@ -42,6 +42,7 @@ __all__ = [
     "Mode",
     "ExecMode",
     "ModelSpec",
+    "NO_AUTH_PLACEHOLDER",
     "RailConfig",
     "RobotAgentConfig",
     "ExecutionConfig",
@@ -89,6 +90,10 @@ ROBOT_PROMPT_TEMPLATE = (
 )
 
 
+# Model configuration placeholder for providers that do not require authentication.
+NO_AUTH_PLACEHOLDER = "EMPTY"
+
+
 @dataclass
 class ModelSpec:
     """Backend-agnostic model description.
@@ -106,7 +111,7 @@ class ModelSpec:
 
     provider: str = "OpenAI"
     api_base: str = "http://127.0.0.1:8110/v1"
-    api_key: str = "EMPTY"
+    api_key: str = NO_AUTH_PLACEHOLDER
     model_name: str = "Qwen/Qwen3-VL-32B-Instruct"
     temperature: float = 0.3
     max_tokens: int = 2048

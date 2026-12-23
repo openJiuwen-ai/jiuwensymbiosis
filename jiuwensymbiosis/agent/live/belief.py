@@ -169,7 +169,7 @@ class TaskBelief:
     def table_objects(state: BeliefState) -> list[SceneObject]:
         """Objects still candidates for picking: not the destination, not done, not failed."""
         excluded = set(state.done) | set(state.failed) | ({state.destination} if state.destination else set())
-        return [o for o in state.scene if o.id not in excluded]
+        return [item for item in state.scene if item.id not in excluded]
 
     @staticmethod
     def in_hand(state: BeliefState) -> str | None:
@@ -185,4 +185,4 @@ class TaskBelief:
     def to_retry(state: BeliefState) -> list[SceneObject]:
         """Failed objects the task still wants, to look for on the next look (once per object)."""
         skip = state.given_up | state.retried
-        return [o for o in state.scene if o.id in state.failed and o.id not in skip]
+        return [item for item in state.scene if item.id in state.failed and item.id not in skip]

@@ -87,7 +87,7 @@ class Decider:
         verb = _VERB["add" if op == "add" else "replace"].format(dest=self.destination_text)
         # The kind first, the camera's colour after it: "the purple roll of tape" read as another
         # object than the user's "black tape"; colour stays to tell two of a kind apart.
-        criteria = {o.id: f"the {_kind_then_colour(o)}, {o.position}" for o in scene}
+        criteria = {item.id: f"the {_kind_then_colour(item)}, {item.position}" for item in scene}
         criteria["all"] = "all of the objects on the table"
         criteria["none"] = (
             "nothing on the table is the kind of object the user names (the colours listed are a camera's "
@@ -98,7 +98,7 @@ class Decider:
         )
         if best == "none":
             return FirstTarget("none", None, p.get("none", 1.0))
-        ids = {o.id for o in scene}
+        ids = {item.id for item in scene}
         if best == "all":
             # "All" also wins for a kind with several members ("先把笔…" with two pens: all 0.89,
             # pens 0.06/0.03, the banana in hand 0.002), so it does not mean "keep" by itself:
@@ -108,7 +108,8 @@ class Decider:
             return FirstTarget("keep", current)
         return FirstTarget("go", best)
 
-    def none_is_confident(self, first: FirstTarget) -> bool:
+    @staticmethod
+    def none_is_confident(first: FirstTarget) -> bool:
         return first.kind == "none" and first.none_probability >= _NONE_CONFIDENT
 
     def before_held(self, scene: Sequence[SceneObject], held: str, target: str, message: str) -> bool:
@@ -118,7 +119,7 @@ class Decider:
         held one, then X). Speech-recognition errors on "first" (先 heard as 仙/现/鲜) still
         score as first; a three-way when-choice got those wrong.
         """
-        names = {o.id: o.description for o in scene}
+        names = {item.id: item.description for item in scene}
         if held not in names or target not in names:
             return False
         p = self._jev.noul(
@@ -134,7 +135,7 @@ class Decider:
 
     def drops(self, scene: Sequence[SceneObject], obj_id: str, message: str, *, handling: str | None) -> bool:
         """After a remove message: is ``obj_id`` among the objects no longer wanted?"""
-        obj = next((o for o in scene if o.id == obj_id), None)
+        obj = next((item for item in scene if item.id == obj_id), None)
         if obj is None:
             return False
         verb = _VERB["remove"].format(dest=self.destination_text).replace("want", "wants")
@@ -151,13 +152,13 @@ class Decider:
         """
         if not scene:
             return None
-        lines = "\n".join(f"{o.id}: {o.description}, {o.position}" for o in scene)
+        lines = "\n".join(f"{item.id}: {item.description}, {item.position}" for item in scene)
         state = (
             f"Objects on the table now:\n{lines}\n"
             f"Earlier there was a {earlier.description} ({earlier.position} in the camera image). "
             "Someone may have moved it, or taken it away, since then."
         )
-        criteria = {o.id: f"the {o.description}, {o.position}" for o in scene}
+        criteria = {item.id: f"the {item.description}, {item.position}" for item in scene}
         criteria["none"] = f"it is no longer on the table: none of these objects is that {earlier.description}"
         best, p = self._jev.choice(
             state, f"Which object on the table now is that same {earlier.description}?", criteria
@@ -171,22 +172,22 @@ class Decider:
         "where" question can land on any object a message's words resemble ("only the
         white things" picked a white charger as the destination on the real bench).
         """
-        lines = "\n".join(f"{o.id}: {o.description}, {o.position}" for o in scene)
+        lines = "\n".join(f"{item.id}: {item.description}, {item.position}" for item in scene)
         state = f"Objects on the table:\n{lines}"
-        return {
-            o.id
-            for o in scene
-            if self._jev.noul(state, f"Could other objects on the table be put into the {o.description} ({o.id})?")
-            >= 0.5
-        }
+        containers = set()
+        for item in scene:
+            question = f"Could other objects on the table be put into the {item.description} ({item.id})?"
+            if self._jev.noul(state, question) >= 0.5:
+                containers.add(item.id)
+        return containers
 
     def destination(self, scene: Sequence[SceneObject], containers: set[str]) -> str | None:
         """The perception-time guess of the container, among ``containers`` that can hold something."""
-        eligible = [o for o in scene if o.id in containers and can_hold(o, scene, containers)]
+        eligible = [item for item in scene if item.id in containers and can_hold(item, scene, containers)]
         if len(eligible) <= 1:
             return eligible[0].id if eligible else None
-        criteria = {o.id: f"the {o.description}, {o.position}" for o in eligible}
-        lines = "\n".join(f"{o.id}: {o.description}, {o.position}" for o in scene)
+        criteria = {item.id: f"the {item.description}, {item.position}" for item in eligible}
+        lines = "\n".join(f"{item.id}: {item.description}, {item.position}" for item in scene)
         best, _ = self._jev.choice(
             f"Objects on the table:\n{lines}",
             "Which of these containers would the other objects on the table most likely be put into?",
@@ -196,10 +197,10 @@ class Decider:
 
     def destination_for(self, scene: Sequence[SceneObject], containers: set[str], message: str) -> str | None:
         """The container the user names, or ``None`` when the message does not say (or there is no choice)."""
-        eligible = [o for o in scene if o.id in containers and can_hold(o, scene, containers)]
+        eligible = [item for item in scene if item.id in containers and can_hold(item, scene, containers)]
         if len(eligible) <= 1:
             return None
-        criteria = {o.id: f"the {o.description}, {o.position}" for o in eligible}
+        criteria = {item.id: f"the {item.description}, {item.position}" for item in eligible}
         criteria["unspecified"] = "the user does not say where to put them"
         best, _ = self._jev.choice(
             self._state(scene, None, message), "Where does the user want the objects put?", criteria
@@ -208,23 +209,22 @@ class Decider:
 
     def robot_parts(self, scene: Sequence[SceneObject]) -> set[str]:
         """Inventory entries that are the robot itself (a wrist camera sees its own fingers)."""
-        lines = "\n".join(f"{o.id}: {o.description}, {o.position}" for o in scene)
+        lines = "\n".join(f"{item.id}: {item.description}, {item.position}" for item in scene)
         state = f"A robot arm's wrist camera looks down at a table. It reported these objects:\n{lines}"
-        return {
-            o.id
-            for o in scene
-            if self._jev.noul(
-                state,
-                f"Is the {o.description} ({o.id}) a part of the robot itself, such as its "
-                "gripper fingers, arm or camera, rather than an object on the table?",
+        parts = set()
+        for item in scene:
+            question = (
+                f"Is the {item.description} ({item.id}) a part of the robot itself, such as its "
+                "gripper fingers, arm or camera, rather than an object on the table?"
             )
-            >= 0.5
-        }
+            if self._jev.noul(state, question) >= 0.5:
+                parts.add(item.id)
+        return parts
 
     @staticmethod
     def _state(scene: Sequence[SceneObject], current: str | None, message: str) -> str:
-        lines = "\n".join(f"{o.id}: {o.description}, {o.position}" for o in scene)
-        handling = next((f"{o.id} ({o.description})" for o in scene if o.id == current), "nothing")
+        lines = "\n".join(f"{item.id}: {item.description}, {item.position}" for item in scene)
+        handling = next((f"{item.id} ({item.description})" for item in scene if item.id == current), "nothing")
         return f"Objects on the table:\n{lines}\nThe robot is handling: {handling}\nThe user says: {message}"
 
 
@@ -242,9 +242,9 @@ def can_hold(container: SceneObject, scene: Sequence[SceneObject], containers: s
     long_c, short_c = sorted((float(v) for v in container.extent_mm[:2]), reverse=True)
     diagonal = math.hypot(long_c, short_c)
     sizes = [
-        sorted((float(v) for v in o.extent_mm[:2]), reverse=True)
-        for o in scene
-        if o.id not in containers and o.id != container.id and o.extent_mm is not None
+        sorted((float(v) for v in item.extent_mm[:2]), reverse=True)
+        for item in scene
+        if item.id not in containers and item.id != container.id and item.extent_mm is not None
     ]
     return not sizes or any(long_o <= diagonal and short_o <= long_c for long_o, short_o in sizes)
 
@@ -253,5 +253,6 @@ def _kind_then_colour(obj: SceneObject) -> str:
     """``obj`` named by its kind, the colour the camera saw after it ("roll of tape (purple)")."""
     name, colour = obj.name, obj.color
     if colour and name.lower().startswith(colour.lower()):
-        name = name[len(colour) :].strip()  # the description folded the colour into the name
+        prefix_length = len(colour)
+        name = name[prefix_length:].strip()
     return f"{name} ({colour})" if colour else name

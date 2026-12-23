@@ -58,9 +58,9 @@ class Reviewer:
         user gave an order ("先把笔…" with two pens: both pens, then the rest): 18/18 such
         messages and 0/102 others were flagged, and the object named first led 15/15.
         """
-        lines = "\n".join(f"{o.id}: {o.description}, {o.position}" for o in candidates)
-        names = {o.id: o.description for o in candidates}
-        handling = next((f"{o.id} ({o.description})" for o in candidates if o.id == current), "nothing")
+        lines = "\n".join(f"{item.id}: {item.description}, {item.position}" for item in candidates)
+        names = {item.id: item.description for item in candidates}
+        handling = next((f"{item.id} ({item.description})" for item in candidates if item.id == current), "nothing")
         plan = ", ".join(f"{i} ({names.get(i, i)})" for i in sorted(planned)) or "none"
         dest = self.destination_text
         prompt = (
@@ -85,7 +85,7 @@ class Reviewer:
         answer = _last_answer(self._model.complete(prompt, max_tokens=500))
         if answer is None:
             raise InferenceServiceError("review reply has no ids", code="inference_protocol_error", service="cloud")
-        offered = {o.id for o in candidates}
+        offered = {item.id for item in candidates}
         return FullSet([i for i in dict.fromkeys(answer.ids) if i in offered], answer.ordered)
 
     def inventory(self, rgb: np.ndarray) -> list[RegionHint]:
@@ -101,7 +101,7 @@ class Reviewer:
 
     def answer(self, scene: Sequence[SceneObject], status: str, message: str) -> str:
         """A short spoken-style reply to a question that does not change the task."""
-        lines = "\n".join(f"{o.id}: {o.description}, {o.position}" for o in scene)
+        lines = "\n".join(f"{item.id}: {item.description}, {item.position}" for item in scene)
         prompt = (
             "You are a robot arm talking with the person beside you. Objects on the table:\n"
             f"{lines}\nWhat you are doing: {status}\nThe person says: {message}\n"
