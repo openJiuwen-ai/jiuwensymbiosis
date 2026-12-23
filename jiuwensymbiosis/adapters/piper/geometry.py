@@ -19,12 +19,14 @@ RPY axis order:
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping
 from dataclasses import astuple, dataclass
 from typing import Any
 
 import numpy as np
 
+from jiuwensymbiosis.errors import POSE_FEEDBACK_UNAVAILABLE, pre_dispatch_feedback
 from jiuwensymbiosis.utils.geometry import (
     apply_transform,
     make_transform,
@@ -135,9 +137,16 @@ def normalize_flange_pose(pose: Any, *, read_pose: Callable[[], Any] | None = No
                 raise ValueError(f"Piper flange pose field {key!r} must be numeric; got {value!r}.") from exc
     missing_orientation = [key for key in fields[3:] if key not in target]
     if missing_orientation and read_pose is not None:
-        current = read_pose()  # read failure propagates before any command is sent
-        for key in missing_orientation:
-            target[key] = float(getattr(current, key))
+        with pre_dispatch_feedback("Piper: current orientation unreadable", code=POSE_FEEDBACK_UNAVAILABLE):
+            current = read_pose()
+            for key in missing_orientation:
+                raw = getattr(current, key)
+                if isinstance(raw, (bool, np.bool_)):
+                    raise ValueError(f"invalid {key} reading: {raw!r}")
+                reading = float(raw)
+                if not math.isfinite(reading):
+                    raise ValueError(f"invalid {key} reading: {raw!r}")
+                target[key] = reading
     return FlangePose(*(target[key] for key in fields))
 
 

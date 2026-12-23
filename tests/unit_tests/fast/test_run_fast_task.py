@@ -67,6 +67,40 @@ def test_skills_disabled_changes_planning_without_disabling_execution(monkeypatc
     assert plan.call_args.kwargs["skills_md"] == []
 
 
+@pytest.mark.parametrize("second_look", ["cleared", "blocked", "failed"])
+def test_replan_and_final_validation_use_the_same_obstruction_evidence(monkeypatch, tmp_path, caplog, second_look):
+    session = _make_session()
+    cfg = RobotAgentConfig(model_spec=ModelSpec(), workspace=str(tmp_path), model=build_mock_model())
+    plan = stub_fast_plan(monkeypatch)
+    # Model replies are deliberately identical across the three re-plans. The
+    # final parser must accept the grasp only once the cabinet is no longer blocking.
+    grasp = [{"op": "get_grasp_info_simple", "params": {"object_name": "box"}}, {"op": "close_gripper"}]
+    plan.side_effect = [PlanResult(sequence=[{"op": "home"}], tier="action"), PlanResult(sequence=grasp, tier="action")]
+    intent = {"targets": ["box"], "grounding": {"box": {"reference": "cabinet", "relation": "in"}}}
+    monkeypatch.setattr("jiuwensymbiosis.agent.fast.planner.parse_task", lambda *a, **kw: intent)
+    blocked = {"missing": ["box"], "references": [{"object": "cabinet"}]}
+    clear = {"objects": [{"object": "box"}]}
+    scenes = {"cleared": [blocked, clear], "blocked": [clear, blocked], "failed": [blocked, OSError("offline")]}
+    monkeypatch.setattr("jiuwensymbiosis.agent.run._perceive_scene", mock.Mock(side_effect=scenes[second_look]))
+
+    # Trigger one replan. The actual runner must reject a blocked replacement
+    # without discarding the original home step, which needs no cabinet access.
+    monkeypatch.setattr(
+        "jiuwensymbiosis.agent.fast.runner._drift", lambda step, *_: "drift" if step.op == "home" else None
+    )
+    with session:
+        result = run_fast_task(session, "pick", cfg)
+    assert plan.call_count == 2
+    assert plan.call_args.kwargs["blocked_access"] == ({} if second_look == "cleared" else {"box": "cabinet"})
+    assert result["ok"], result
+    executed = [step["op"] for step in result["steps"]]
+    if second_look == "cleared":
+        assert executed == ["<replan>", "get_grasp_info_simple", "close_gripper"]
+    else:
+        assert executed == ["home"]
+        assert any("cabinet" in message and "in the way" in message for message in caplog.messages)
+
+
 def test_tracking_uses_effective_env_even_with_an_env_only_servo(monkeypatch, tmp_path):
     session = _make_session()
     cfg = RobotAgentConfig(model_spec=ModelSpec(), workspace=str(tmp_path), model=build_mock_model())

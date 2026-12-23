@@ -4,6 +4,10 @@
 
 本目录提供可从仓库根目录直接运行的示例。先按照中文 [README](../README.zh.md) 安装依赖。
 
+## 无硬件示例
+
+按[快速开始](../docs/zh/tutorial/01-quick-start.md)使用 Piper 配置和 `--mock` 验证接线。其他本体使用此标志会退出，退出码为 2。
+
 ## 通用任务运行器
 
 `examples/run_task.py` 是所有机器人和任务的统一入口：用 `--config` 选机器人（YAML 顶层 `adapter:` 字段从注册表选中），用 `--query`（或 `--voice`）给任务，任务不在 config 里。执行模式取 YAML `agent.execution.mode`，默认 `fastagent`（编译一次、无逐步 LLM）；单步调试加 `--stepagent`。
@@ -12,7 +16,7 @@
 
 ### SO-101 真机
 
-SO-101 需要 Python 3.12、LeRobot 0.6.x、电机标定和有效的眼在手外标定。
+SO-101 需要 Python 3.12、LeRobot 0.7.x、电机标定和有效的眼在手外标定。
 
 `configs/so101/so101.yaml` 包含已验收设备的示例值。动手前先把 `safety_validated` 改为 `false`，再填写串口、相机序列号、标定路径和本机安全边界；只有完成限位、工作空间和急停验收后，才能重新改为 `true`。然后运行：
 

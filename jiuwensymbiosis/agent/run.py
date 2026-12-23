@@ -516,6 +516,17 @@ def _run_fast_task(
         ),
     }
 
+    def parse_plan(sequence: list, measured: WorldState, inputs: dict[str, Any]) -> list:
+        """Reparse against the same observations this particular plan was built with."""
+        return parse_sequence(
+            sequence,
+            allowed_ops=action_index,
+            special_ops=special_ops,
+            initial_state=measured.tokens or None,
+            grounding=inputs["grounding"],
+            blocked_access=inputs["blocked_access"],
+        )
+
     _check_cancel(cancel_token)
     world = WorldState.snapshot(session)
     _check_cancel(cancel_token)
@@ -533,9 +544,7 @@ def _run_fast_task(
 
     _check_cancel(cancel_token)
     raw = planned.sequence
-    steps = parse_sequence(
-        raw, allowed_ops=action_index, special_ops=special_ops, blocked_access=plan_kwargs["blocked_access"]
-    )
+    steps = parse_plan(raw, world, plan_kwargs)
     logger.info("[fast] %s-tier plan → %d steps", planned.tier, len(steps))
     logger.debug("[fast] task=%r", query)
 
@@ -579,12 +588,7 @@ def _run_fast_task(
             **fresh_kwargs,
         )
         logger.info("[fast] re-planned at %s-tier → %d steps", again.tier, len(again.sequence))
-        return parse_sequence(
-            again.sequence,
-            allowed_ops=action_index,
-            special_ops=special_ops,
-            blocked_access=plan_kwargs["blocked_access"],
-        )
+        return parse_plan(again.sequence, measured, fresh_kwargs)
 
     # The trace filename and frames directory derive from this conversation ID.
     conv_id = conversation_id or f"task-{uuid.uuid4().hex[:8]}"

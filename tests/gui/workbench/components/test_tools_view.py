@@ -251,6 +251,13 @@ class TestMissingCameraSerial:
         assert "1234" in texts
         assert "「配置」" not in texts
 
+    def test_wizard_shows_the_camera_the_adapter_will_select(self, wizard, monkeypatch):
+        monkeypatch.setenv("CAMERA_SERIAL", "from-host")
+        wizard._config_data = lambda _body: {"camera_serial": "from-file"}
+        wizard._render_hardware("piper")
+        texts = [c.text for c in _descendants(wizard._hw_rows) if getattr(c, "text", None)]
+        assert "from-host" in texts and "from-file" not in texts
+
 
 class TestMeasuredSize:
     """实测边长只喂给标定,不能倒灌回画图。"""
@@ -1092,6 +1099,31 @@ class TestHardwareHolder:
 
         assert chat.shutdowns == [] and started == []
         assert len(notes) == 1 and "camera_serial" in notes[0]
+
+    def test_an_explicitly_disabled_piper_camera_blocks_preview_even_with_an_override(
+        self, tools, chat, notes, started, monkeypatch
+    ):
+        monkeypatch.setenv("CAMERA_SERIAL", "from-env")
+        state = tools._state
+        state.current_body = "piper"
+        state.current_task = "pick_box"
+        config = state.config_for(state.current_body, state.current_task)
+        config.set("env.cfg.low_level.calib_path", "c.json")
+        config.set("env.cfg.low_level.camera_serial", None)
+
+        tools._start()
+
+        assert not chat.shutdowns and not started
+        assert len(notes) == 1 and "camera_serial" in notes[0]
+
+    def test_so101_preview_uses_grouped_camera_settings_without_a_piper_override(self, tools, monkeypatch):
+        monkeypatch.delenv("CAMERA_SERIAL", raising=False)
+        state = tools._state
+        state.current_body = "so101"
+        state.current_task = "pick_box"
+        config = state.config_for(state.current_body, state.current_task)
+        config.set("env.cfg.low_level", {"camera": {"serial": "desk", "calibration": "desk.json"}})
+        assert tools._precondition_block() is None
 
     def test_a_calibration_that_cannot_start_leaves_an_idle_conversation_alone(self, tools, chat, notes):
         tools._state.current_body = None

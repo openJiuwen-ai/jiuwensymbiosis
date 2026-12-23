@@ -8,7 +8,7 @@ env:
     low_level:
       can_port: "__CONFIGURE_PIPER_CAN_INTERFACE__"
       home_use_init_pose: false
-      camera_serial: null
+      # Omit to allow CAMERA_SERIAL. Set camera_serial: null to explicitly disable the camera.
 
 # 无本地模型启动；可在配置页切换到远程 HTTP。
 detector:

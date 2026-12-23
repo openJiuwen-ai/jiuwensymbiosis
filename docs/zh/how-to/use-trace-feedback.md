@@ -110,7 +110,7 @@ fast path（`run_fast_task`）没有逐步 LLM 调用，不允许启用 `modules
 | `failure_report.md` | 人读报告：概览 + 每 cluster 的工具/rail/reason/参数桶/证据 step | 工程师复盘 |
 | `skill_patch_proposals.md` | 人审用的 SKILL.md 补丁建议：模板 diff + 锚点 + 风险 + 验证建议 | 工程师改 skill |
 
-**不自动改任何源文件**——所有建议都写 reports，人审后手动改 SKILL.md。
+建议写入报告，供人工审核后修改 SKILL.md。脚本不会自动修改源文件。
 
 ### 3.2 快速上手
 
@@ -118,14 +118,14 @@ fast path（`run_fast_task`）没有逐步 LLM 调用，不允许启用 `modules
 # 分析整个 trace 目录
 python scripts/analyze_traces.py \
   --trace-dir ~/.jiuwensymbiosis/piper_workspace/traces \
-  --out reports/trace_feedback/latest \
+  --out outputs/trace_feedback/latest \
   --min-cluster-size 3
 
 # 调试单条 trace
-python scripts/analyze_traces.py --trace path/to/one_trace.json --out /tmp/out
+python scripts/analyze_traces.py --trace path/to/one_trace.json --out outputs/trace_feedback/one
 ```
 
-输出在 `--out` 目录（默认 `reports/trace_feedback/latest`）。
+示例用 `--out` 指定了 `outputs/` 下的报告目录。省略该参数时仍写入 `reports/trace_feedback/latest`。
 
 ### 3.3 CLI 参数
 
@@ -142,7 +142,8 @@ python scripts/analyze_traces.py --trace path/to/one_trace.json --out /tmp/out
 | 退出码 | 含义 |
 |--------|------|
 | `0` | 正常完成。包括「有合法 trace 但没失败 step」——输出空报告，不是错误 |
-| `1` | 输入错误：路径不存在 / 未给 trace 来源 / 加载后无合法 trace（含目录有 json 但全坏） |
+| `1` | 路径不存在或未加载到合法 trace，包括目录内的 JSON 全部损坏 |
+| `2` | 命令行参数错误，例如未指定来源或同时给出 `--trace` 和 `--trace-dir` |
 
 ### 3.5 聚类规则（FailureSignature 怎么算）
 
@@ -246,11 +247,12 @@ agent:
     mode: stepagent
 ```
 
-跑几次任务（`--mock` 或真机），trace 落盘到 `<workspace>/traces/`。然后：
+在上面的配置下运行任务。以下示例读取 Piper 命令行干跑（`--mock`）的默认轨迹目录。干跑只验证调用流程，分析动作失败需要包含失败步骤的轨迹。使用真机 Piper 时默认工作区名为 `piper_workspace`，工作台默认为 `gui_workspace`。若指定了工作区，请改用其中的 `traces/`。若设置了 `agent.modules.tracing.dir`，请直接使用该目录。
 
 ```bash
 python scripts/analyze_traces.py \
-  --trace-dir ~/.jiuwensymbiosis/piper_workspace/traces \
+  --trace-dir ~/.jiuwensymbiosis/piper_mock_workspace/traces \
+  --out outputs/trace_feedback/latest \
   --min-cluster-size 2
 ```
 
@@ -276,7 +278,7 @@ LLM 失败时自动收到诊断消息，当次自纠正。trace 仍落盘，供�
 已有 trace JSON（不论在线模式是否开启，只要 `modules.tracing.enabled=true` 就有），直接：
 
 ```bash
-python scripts/analyze_traces.py --trace-dir <trace 目录>
+python scripts/analyze_traces.py --trace-dir ~/.jiuwensymbiosis/piper_workspace/traces --out outputs/trace_feedback/latest
 ```
 
 ---

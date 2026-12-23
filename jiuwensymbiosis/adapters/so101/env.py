@@ -23,6 +23,7 @@ import numpy as np
 
 from jiuwensymbiosis.adapters.so101.config import So101Config
 from jiuwensymbiosis.adapters.so101.geometry import So101Pose
+from jiuwensymbiosis.adapters.so101.lowlevel import ARM_JOINT_ORDER
 from jiuwensymbiosis.agent.lifecycle import HardwareCleanupError
 from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
 from jiuwensymbiosis.env.protocol import HandGuidingDriver
@@ -148,14 +149,17 @@ class So101Env(BaseRobotEnv):
         raise AttributeError("So101Env.workspace_bounds is read-only (computed from config)")
 
     @property
+    def joint_names(self) -> list[str] | None:
+        """Return the driver's fixed vector order independently of the limit mapping."""
+        return list(ARM_JOINT_ORDER)
+
+    @joint_names.setter
+    def joint_names(self, _: list[str] | None) -> None:
+        raise AttributeError("So101Env.joint_names is read-only (the driver joint order)")
+
+    @property
     def joint_limits(self) -> dict[str, tuple[float, float]] | None:
-        """Joint soft limits (deg), always keyed over ``ARM_JOINT_ORDER`` (5 items).
-
-        Rebuilt fresh each access so SafetyRail's ``len(q) == len(names)`` check
-        and the ``q[i]`` index labels stay stable regardless of dict ordering.
-        """
-        from jiuwensymbiosis.adapters.so101.lowlevel import ARM_JOINT_ORDER
-
+        """Joint soft limits (deg), always keyed over ``ARM_JOINT_ORDER`` (5 items)."""
         limits = self.cfg.joint_limits
         if limits is None:
             return None

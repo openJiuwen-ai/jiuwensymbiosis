@@ -12,7 +12,7 @@ you declare. The Env verbs delegate here:
     get_pose() → x,y,z,rx,ry,rz         — current pose       (env.get_flange_pose)
     home()                              — blocking home move  (env.home)
     move_to_pose_blocking(pose)         — blocking move       (env.move_to_flange)
-    move_joint_blocking(q)              — [motion.joint]      (env.move_joint)
+    get_angles(), move_joint_blocking(q) — [motion.joint]      (env.move_joint)
     set_gripper(on) / set_suction(on)   — [grasp.*]           (env.set_end_effector)
     grab_frames() → (rgb, depth) | None — [vision.*] camera frames
 """
@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+
+from .config import XxxConfig
 
 
 class XxxDriver:
@@ -51,6 +53,7 @@ class XxxDriver:
         )
         # [必填-仅 motion.*] 工具末端偏移 mm (flange → tip)
         self.tool_offset_mm: float = 0.0
+        self._angles = [0.0] * len(XxxConfig.joint_names)
 
         self._connected: bool = False
 
@@ -100,10 +103,15 @@ class XxxDriver:
         self._pose["ry"] = float(getattr(pose, "ry", 90.0))
         self._pose["rz"] = float(getattr(pose, "rz", 0.0))
 
-    def move_joint_blocking(self, q: list[float]) -> None:
+    def get_angles(self) -> list[float]:
+        """Read measured joint positions in the configured driver-vector order."""
+        # TODO: Read all joints from hardware. Propagate any error.
+        return list(self._angles)
+
+    def move_joint_blocking(self, q: list[float], *, timeout_s: float = 30.0) -> None:
         """Blocking joint-space move. [选填-仅 motion.joint]"""
         # TODO: Send joint command to hardware
-        pass
+        self._angles = list(q)
 
     # ============================== 末端执行器 [选填-仅 grasp.*] ==============================
 

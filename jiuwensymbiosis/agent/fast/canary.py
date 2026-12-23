@@ -29,15 +29,15 @@ from jiuwensymbiosis.agent.fast.sequence import (
     ActionStep,
     LoopStep,
     SequenceError,
+    loop_exit_tokens,
     parse_sequence,
 )
 from jiuwensymbiosis.api.actions import ACTIONS
 from jiuwensymbiosis.api.decorators import ActionSpec, ToolMeta
 from jiuwensymbiosis.api.state import (
-    PAYLOAD_TOKENS,
     apply_effects,
     missing_requirements,
-    scoped_payload,
+    ruled_out_by,
     validate_tokens,
 )
 from jiuwensymbiosis.skills import SKILLS_DIR
@@ -116,10 +116,9 @@ def run_canary(
     capabilities of its actions, so an empty frontmatter list does not hide
     ``close_gripper``.
 
-    ``initial_tokens`` defaults to the skill's declared ``requires``. Payload
-    tokens in that default are also seeded as ``payload.*:effector`` for each
-    effector the workflow names, because ``parse_sequence`` looks them up that
-    way. An explicit ``initial_tokens`` is used as given.
+    ``initial_tokens`` defaults to the declared preconditions in the scopes
+    where the workflow needs them. An explicit ``initial_tokens`` is used as
+    given. Mutually exclusive facts about the same effector fail reparse.
 
     ``allowed_ops`` keeps only those names. It is not merged onto the full
     action catalogue. Omit it to use the catalogue.
@@ -500,7 +499,11 @@ def _contract_and_reparse(
     try:
         derived = _derive_contract(workflow, ops, special_ops)
         contract_ok, contract_detail = _compare_contract(spec, derived, special_ops)
-        reparse_ok, reparse_detail = _reparse(spec, workflow, ops, initial_tokens, special_ops)
+        if initial_tokens is None:
+            # Frontmatter is unscoped. A clear left hand and a loaded right
+            # hand must not seed both states on each hand.
+            initial_tokens = (t for t in derived.scoped_requires if _root_token(t) in spec.requires)
+        reparse_ok, reparse_detail = _reparse(workflow, ops, initial_tokens, special_ops)
     except ValueError as exc:
         # A bad effector (or any other simulation error) is a failed gate, not usage.
         return _simulation_failure(exc), None, (), ()
@@ -537,6 +540,9 @@ def _compare_contract(spec: SkillSpec, derived: _Derived, special_ops: frozenset
             return True, f"special ops [{shown}] authorized; contract skipped, schema only"
         # Mixed workflow: special steps stay out of the four fields. The derived
         # contract is the ordinary steps, and it must still match the declaration.
+    conflicts = derived.scoped_requires & ruled_out_by(derived.scoped_requires)
+    if conflicts:
+        return False, f"workflow requires mutually exclusive tokens: {sorted(conflicts)}"
     declared = {
         "requires": set(spec.requires),
         "provides": set(spec.provides),
@@ -564,16 +570,15 @@ def _compare_contract(spec: SkillSpec, derived: _Derived, special_ops: frozenset
 
 
 def _reparse(
-    spec: SkillSpec,
     workflow: list[Any],
     ops: Mapping[str, Any],
-    initial_tokens: Iterable[str] | None,
+    initial_tokens: Iterable[str],
     special_ops: frozenset[str],
 ) -> tuple[bool, str]:
-    if initial_tokens is not None:
-        initial = tuple(initial_tokens)
-    else:
-        initial = _scoped_initial(spec.requires, workflow)
+    initial = frozenset(initial_tokens)
+    conflicts = initial & ruled_out_by(initial)
+    if conflicts:
+        return False, f"initial state contains mutually exclusive tokens: {sorted(conflicts)}"
     try:
         # Only the caller's special_ops are authorized. An empty set keeps
         # track_detect / track_grasp failing schema instead of passing quietly.
@@ -581,45 +586,6 @@ def _reparse(
     except SequenceError as exc:
         return False, str(exc)
     return True, f"parse_sequence passed from {sorted(initial) or ['—']}"
-
-
-def _scoped_initial(requires: Iterable[str], workflow: Sequence[Any]) -> tuple[str, ...]:
-    """Declared requires, with payload tokens also qualified by each effector.
-
-    Frontmatter stays in the unscoped vocabulary. ``parse_sequence`` looks a
-    payload token up as ``token:effector`` when the step names an effector, so
-    seeding only the bare token makes a self-consistent ``effector="left"``
-    skill fail reparse.
-    """
-    effectors = _workflow_effectors(workflow)
-    initial: list[str] = []
-    seen: set[str] = set()
-    for token in requires:
-        _remember(initial, seen, token)
-        if token not in PAYLOAD_TOKENS:
-            continue
-        for effector in effectors:
-            for scoped in scoped_payload((token,), effector):
-                _remember(initial, seen, scoped)
-    return tuple(initial)
-
-
-def _workflow_effectors(raw: Sequence[Any]) -> tuple[str, ...]:
-    found: list[str] = []
-    seen: set[str] = set()
-    for _op, params in _iter_ops(raw):
-        effector = params.get("effector")
-        if isinstance(effector, str) and effector and effector not in seen:
-            seen.add(effector)
-            found.append(effector)
-    return tuple(found)
-
-
-def _remember(items: list[str], seen: set[str], token: str) -> None:
-    if token in seen:
-        return
-    seen.add(token)
-    items.append(token)
 
 
 def _capability_gate(
@@ -713,6 +679,7 @@ def _check(name: str, ok: bool, detail: str) -> dict[str, Any]:
 @dataclass(frozen=True)
 class _Derived:
     requires: tuple[str, ...]
+    scoped_requires: frozenset[str]
     provides: tuple[str, ...]
     invalidates: tuple[str, ...]
     invalidates_locations: bool
@@ -726,8 +693,8 @@ class _Derived:
 def _derive_contract(raw: Sequence[Any], ops: Mapping[str, Any], special_ops: frozenset[str]) -> _Derived:
     """Simulate the sequence with the same effects ``parse_sequence`` applies.
 
-    When the workflow parses, the steps are the ones ``parse_sequence`` returned
-    (one pass of each loop, effector kept on the step). A sequence that fails
+    When the workflow parses, keep the loop boundaries and effector names
+    that ``parse_sequence`` returned. A sequence that fails
     that parse is still simulated from the raw ops so an illegal parameter can
     fail reparse without hiding a contract mismatch. Known special ops are
     recorded and are not treated as an empty contract. Their capability rule is
@@ -736,12 +703,14 @@ def _derive_contract(raw: Sequence[Any], ops: Mapping[str, Any], special_ops: fr
     not contribute the four contract fields.
 
     Pre-conditions are tokens no earlier step established. Provides are tokens the
-    end state gained. Invalidates are tokens that were true at some point and are
-    not true at the end. ``invalidates_locations`` is true if any step moves the body.
+    end state gained on every path. Invalidates are facts a step can remove
+    without a guaranteed restoration. ``invalidates_locations`` is true if any
+    step moves the body.
     """
     parsed = _parsed_steps(raw, ops, special_ops)
-    pairs = _steps_as_pairs(parsed) if parsed is not None else _iter_ops(raw)
-    return _accumulate(pairs, ops)
+    if parsed is None:
+        return _accumulate((ActionStep(op, params) for op, params in _iter_ops(raw)), ops)
+    return _accumulate(parsed, ops)
 
 
 def _parsed_steps(
@@ -754,21 +723,13 @@ def _parsed_steps(
         return None
 
 
-def _steps_as_pairs(steps: Sequence[Any]) -> Iterable[tuple[str, dict[str, Any]]]:
-    for step in steps:
-        if isinstance(step, LoopStep):
-            yield step.detect_op, dict(step.detect_params)
-            yield from _steps_as_pairs(step.body)
-            continue
-        if isinstance(step, ActionStep):
-            yield step.op, dict(step.params)
-
-
-def _accumulate(pairs: Iterable[tuple[str, dict[str, Any]]], ops: Mapping[str, Any]) -> _Derived:
+def _accumulate(steps: Iterable[ActionStep | LoopStep], ops: Mapping[str, Any]) -> _Derived:
     state: frozenset[str] = frozenset()
-    requires: list[str] = []
-    seen_requires: set[str] = set()
-    ever: set[str] = set()
+    # Only guaranteed facts satisfy preconditions. A later action can also
+    # invalidate facts established on just one branch, such as an optional grasp.
+    possible = state
+    scoped_requires: set[str] = set()
+    removed: set[str] = set()
     invalidates_locations = False
     capabilities: list[str] = []
     seen_caps: set[str] = set()
@@ -779,7 +740,8 @@ def _accumulate(pairs: Iterable[tuple[str, dict[str, Any]]], ops: Mapping[str, A
     seen_specials: set[str] = set()
     has_ordinary = False
 
-    for op, params in pairs:
+    def advance(op: str, params: dict[str, Any]) -> tuple[str, ...]:
+        nonlocal state, possible, has_ordinary, invalidates_locations
         meta = _meta_for(op, ops)
         if meta is None:
             if op in KNOWN_SPECIAL_OPS and op not in seen_specials:
@@ -795,7 +757,7 @@ def _accumulate(pairs: Iterable[tuple[str, dict[str, Any]]], ops: Mapping[str, A
                     any_groups.append(rule.any_of)
                 if rule.none_of:
                     excluded.append((op, tuple(sorted(rule.none_of))))
-            continue
+            return ()
         has_ordinary = True
         cap = meta.capability
         if cap and cap not in seen_caps:
@@ -805,23 +767,45 @@ def _accumulate(pairs: Iterable[tuple[str, dict[str, Any]]], ops: Mapping[str, A
             invalidates_locations = True
         effector = params.get("effector")
         unmet = missing_requirements(state, meta.requires, effector=effector)
-        for token in unmet:
-            root = _root_token(token)
-            if root not in seen_requires:
-                seen_requires.add(root)
-                requires.append(root)
-            state = frozenset(set(state) | {token})
-            ever.add(root)
-        ever.update(_root_token(token) for token in state)
-        state = apply_effects(state, provides=meta.provides, invalidates=meta.invalidates, effector=effector)
-        ever.update(_root_token(token) for token in state)
+        scoped_requires.update(unmet)
+        before = state.union(unmet)
+        state = apply_effects(before, provides=meta.provides, invalidates=meta.invalidates, effector=effector)
+        prior = possible | before
+        possible = state
+        if prior != before:
+            possible = apply_effects(prior, provides=meta.provides, invalidates=meta.invalidates, effector=effector)
+        removed.update(_root_token(token) for token in prior - possible)
+        return unmet
 
-    initial = frozenset(requires)
+    for step in steps:
+        if isinstance(step, ActionStep):
+            advance(step.op, step.params)
+            continue
+        # A first pass determines capabilities and external requirements.
+        # Those requirements also hold on entry when the first scan misses.
+        # Reparse checks whether another pass is legal.
+        entry, possible_entry = state, possible
+        entry = entry.union(advance(step.detect_op, step.detect_params))
+        for action in step.body:
+            entry = entry.union(advance(action.op, action.params))
+        detector = _meta_for(step.detect_op, ops)
+        state = loop_exit_tokens(entry & state, detector, step.detect_params)
+        # A miss can occur before any body or on a later scan. Hitting the
+        # iteration cap instead retains the last successful body's effects.
+        scanning = possible_entry | entry
+        if step.max_iters != 1:
+            scanning |= possible
+        missed = loop_exit_tokens(scanning, detector, step.detect_params)
+        removed.update(_root_token(token) for token in scanning - missed)
+        possible |= missed
+
+    initial = frozenset(_root_token(token) for token in scoped_requires)
     final_roots = frozenset(_root_token(token) for token in state)
     provides = tuple(sorted(final_roots - initial))
-    invalidates = tuple(sorted(ever - final_roots))
+    invalidates = tuple(sorted(removed - final_roots))
     return _Derived(
-        requires=validate_tokens(requires, field="requires", owner="canary"),
+        requires=validate_tokens(sorted(initial), field="requires", owner="canary"),
+        scoped_requires=frozenset(scoped_requires),
         provides=validate_tokens(provides, field="provides", owner="canary"),
         invalidates=validate_tokens(invalidates, field="invalidates", owner="canary"),
         invalidates_locations=invalidates_locations,

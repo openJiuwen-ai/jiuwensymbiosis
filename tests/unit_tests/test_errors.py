@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from jiuwensymbiosis import errors
 from jiuwensymbiosis.errors import (
     DETECTION_REASONS,
@@ -67,6 +69,19 @@ class TestFindSkipRecoveryException:
 
     def test_non_exception_argument_returns_none(self):
         assert errors.find_skip_recovery_exception("not an exception") is None
+
+    @pytest.mark.parametrize("skip", [True, False])
+    def test_feedback_read_preserves_an_existing_recovery_decision(self, skip):
+        cause = RuntimeError("driver decision")
+        cause.skip_recovery = skip
+        wrapper = OSError("read failed")
+        with (
+            pytest.raises(OSError) as caught,
+            errors.pre_dispatch_feedback("cannot read joints", code=errors.JOINT_FEEDBACK_UNAVAILABLE),
+        ):
+            raise wrapper from cause
+        assert caught.value is wrapper
+        assert errors.find_skip_recovery_exception(wrapper) is (cause if skip else None)
 
     def test_marked_exception_is_returned(self):
         violation = SafetyViolationError("refused")

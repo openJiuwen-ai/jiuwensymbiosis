@@ -46,6 +46,7 @@
 ### Reference（参考）
 
 - [机器人适配器参考](zh/reference/adapter-reference.md)
+- [Piper 坐标、安全边界与迁移说明](zh/reference/piper-coordinates.md)
 - [特性矩阵](zh/reference/feature-matrix.md)
 - [命令行参考](zh/reference/cli.md)
 - [Agent 与框架 API 参考](zh/reference/framework-api.md)
@@ -58,6 +59,7 @@
 ### Explanation（解释）
 
 - [JiuwenSymbiosis 架构指南](zh/explanation/architecture.md)
+- [工作台架构](zh/explanation/gui-architecture.md)
 
 ## English Documentation
 
@@ -83,6 +85,7 @@
 ### Reference
 
 - [Robot Adapter Reference](en/reference/adapter-reference.md)
+- [Piper Coordinates, Safety Bounds and Migration](en/reference/piper-coordinates.md)
 - [Feature Matrix](en/reference/feature-matrix.md)
 - [Command-Line Reference](en/reference/cli.md)
 - [Agent and Framework API Reference](en/reference/framework-api.md)

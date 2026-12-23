@@ -87,7 +87,8 @@ Scene 打开后，主机构造 SceneContext，并在创建 ChatEngine 时注入�
 | scene.context / tools | 将场景事实、图片和引用送入 Chat，提供只读查询工具 |
 | runtime.chat | ChatService；会话、历史、运行句柄、事件和恢复 |
 | runtime.task_executor / scene_binding | 委托任务，将历史场景目标与实时执行目标关联 |
-| simulators.genesis | 复用 preview、相机工具、观测策略及执行逻辑，接入公共 Chat |
+| simulators.common | 提供仿真聊天、相机工具、预览、观测策略和执行逻辑 |
+| simulators.genesis.integration（拟新增） | 复用仿真公共模块，将 Genesis 接入公共 Chat 和 Runtime |
 | 现有 Runtime / Agent / API / Env | 资源准入、动作规划、能力校验、安全检查、执行与清理 |
 | GUI / CLI | 加载配置、接入场景和执行资源，展示消息、证据与任务结果 |
 
@@ -109,16 +110,18 @@ jiuwensymbiosis/
 ├── runtime/
 │   ├── chat.py, task_executor.py, scene_binding.py
 │   └── jobs.py, worker.py, store.py    # 复用现有任务生命周期
-└── simulators/genesis/
-    ├── chat.py, integration.py        # 公共 Chat 接入
-    └── agent.py, agent_camera.py, preview.py
+└── simulators/
+    ├── common/                        # 现有仿真公共模块
+    │   ├── chat.py, agent.py, agent_camera.py
+    │   └── camera.py, preview.py, visual_policy.py
+    └── genesis/integration.py         # 拟新增 Genesis 接入
 
 plugins/scene_gui/                     # 独立场景 GUI 插件
 scripts/scene/                        # 场景检查与缓存命令
 examples/chat.py                      # 无 GUI 的公共入口
 ```
 
-Genesis 已有实现位于独立 checkout，仍需选择性接入主仓库。
+初稿以独立的 Genesis 工作区为基线。当前仓库的[仿真公共模块](../jiuwensymbiosis/simulators/common/)已包含聊天、相机和预览等实现。下图中公共 Chat 与可选 SceneContext 的接入仍属设计目标。
 
 ![公共 Chat、可选 SceneContext 与机器人/仿真执行架构](../docs/images/architecture-scene.zh.svg)
 

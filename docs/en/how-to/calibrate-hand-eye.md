@@ -61,7 +61,10 @@ Edit [scripts/calibrate/calibrate.yaml](../../../scripts/calibrate/calibrate.yam
 camera_serial: "your-camera-serial"
 ```
 
-Or temporarily use an environment variable: `export CAMERA_SERIAL=your-camera-serial`.
+For Piper, `export CAMERA_SERIAL=your-camera-serial` overrides a YAML string or supplies an omitted serial. An explicit `camera_serial: null` disables the camera even when the variable is set. Set the SO-101 serial in its configuration. SO-101 uses a [fixed camera](calibrate-so101-eye-to-hand.md). Piper only accepts `eye_in_hand`.
+
+The workbench wizard shows the effective camera serial. It applies the calibration profile to the same hardware
+settings as the adapter, using a nonempty `env.cfg.low_level` or the top-level fields of a flat YAML file.
 
 > This configuration is purpose-built for calibration. **Do not** use `piper.yaml` — that one points at the calibration
 > file currently being generated.

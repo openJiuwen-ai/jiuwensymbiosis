@@ -226,6 +226,23 @@ def test_camera_environment_default_is_captured_for_resources_and_session(tmp_pa
     assert session.env.low_level is None
 
 
+@pytest.mark.parametrize("camera, expected", [({}, "from-env"), ({"camera_serial": None}, None)])
+def test_piper_distinguishes_an_unset_camera_from_an_explicit_opt_out(tmp_path, monkeypatch, camera, expected):
+    from unittest.mock import Mock
+
+    source = _piper_source(tmp_path / "piper.yaml")
+    monkeypatch.setenv("CAMERA_SERIAL", "from-env")
+    binding = prepare_binding(source, config_snapshot={"adapter": "piper", **camera}, workspace=tmp_path)
+    env = binding.build_session().env
+    assert env.cfg.camera_serial == expected
+    assert [k for k in binding.resources if k.startswith("camera:")] == ([f"camera:{expected}"] if expected else [])
+    driver = Mock()
+    monkeypatch.setattr("jiuwensymbiosis.adapters.piper.lowlevel.PiperLowLevel", driver)
+    env.connect()
+    env.disconnect()
+    assert driver.call_args.kwargs.get("camera_serial") == expected
+
+
 def test_adapter_device_resources_use_canonical_local_identities(tmp_path, monkeypatch):
     monkeypatch.delenv("CAMERA_SERIAL", raising=False)
     source = _piper_source(tmp_path / "piper.yaml")

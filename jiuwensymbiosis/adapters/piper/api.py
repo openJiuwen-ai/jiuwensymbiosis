@@ -183,9 +183,8 @@ class PiperApi(BaseRobotApi):
             raise ValueError(
                 f"PiperApi.goto_xyzr: this body only offers orientation_policy='top_down', got {orientation_policy!r}."
             )
-        if r is None:
-            r = self.env.get_flange_pose().rz
-        flange = self._tip_to_flange(x, y, z, float(r))
+        r = self._command_yaw(r)
+        flange = self._tip_to_flange(x, y, z, r)
         logger.info(
             "[PiperApi] goto_xyzr TIP=(%.2f, %.2f, %.2f, rz=%.2f) -> flange=(%.2f, %.2f, %.2f, ry=%.1f)",
             x,
@@ -198,6 +197,11 @@ class PiperApi(BaseRobotApi):
             _TOOL_DOWN_RY,
         )
         self.env.move_to_flange(flange)
+
+    def _command_yaw(self, r: float | None) -> float:
+        if r is not None:
+            return float(r)
+        return defaults.pose_value(defaults.read_flange_pose(self.env), "rz")
 
     def _tip_to_flange(self, x: float, y: float, z: float, r: float) -> FlangePose:
         offset = tip_offset_in_base(_TOOL_DOWN_RX, _TOOL_DOWN_RY, r, self.env.tool_offset_mm)
@@ -231,10 +235,8 @@ class PiperApi(BaseRobotApi):
         x = float(pose["x"])
         y = float(pose["y"])
         z = float(pose["z"])
-        r = resolve_yaw(pose)
-        if r is None:
-            r = self.env.get_flange_pose().rz
-        flange = self._tip_to_flange(x, y, z, float(r))
+        r = self._command_yaw(resolve_yaw(pose))
+        flange = self._tip_to_flange(x, y, z, r)
         self.env.servo_to_flange(
             {
                 "x": flange.x_mm,

@@ -23,9 +23,9 @@ Currently checks:
   ``defaults.move_direction`` or is given ``resolved_target=`` — hands the
   same target to the action. An unreadable pose, a converter or shape error,
   or a tool offset with no callable ``flange_to_tip`` at all, is refused.
-- ``motion.joint`` — joint soft limits on ``move_joint(q)`` and on
+- ``motion.joint`` — joint soft limits on ``move_joint(targets)`` and on
   ``move_named_joint(joint_name, position_rad)``: explicit ``joint_limits``, else the
-  env's. Each rejected branch (missing q / wrong type / wrong length / non-finite /
+  env's. Each rejected branch (missing or empty targets / wrong type / non-finite /
   out of range) gets its own message.
 - ``motion.base`` — per-command translation / turn cap from the env's
   ``base_step_limits``, so a hallucinated "drive 50 m" never reaches the wheels.
@@ -57,7 +57,15 @@ from typing import Any
 
 from jiuwensymbiosis.agent.abstractions import AbortError, AgentRail
 from jiuwensymbiosis.agent.trace import TraceEventSink
-from jiuwensymbiosis.errors import SAFETY_ERROR_CODE_KEY, PreDispatchRefusal, SafetyViolationError
+from jiuwensymbiosis.env.joints import joint_position, normalize_joint_targets
+from jiuwensymbiosis.errors import (
+    POSE_FEEDBACK_UNAVAILABLE,
+    SAFETY_ERROR_CODE_KEY,
+    PreDispatchRefusal,
+    SafetyViolationError,
+    find_skip_recovery_exception,
+    pre_dispatch_feedback,
+)
 from jiuwensymbiosis.kinematics.urdf_chain import MalformedJointLimit
 from jiuwensymbiosis.rails.tool_args import coerce_tool_args, dispatched_action
 
@@ -212,6 +220,8 @@ class SafetyRail(AgentRail):
             # The framework only propagates AbortError; any other exception
             # would be logged and the tool body would still run.
             self._cleanup_move_direction_sample()
+            if find_skip_recovery_exception(exc) is not None:
+                raise AbortError(str(exc), cause=exc) from exc
             violation = self._reject(tool_name, f"precheck failed ({exc})")
             try:
                 ctx.extra[SAFETY_ERROR_CODE_KEY] = violation.code
@@ -232,8 +242,7 @@ class SafetyRail(AgentRail):
         converter = getattr(api, "flange_to_tip", None)
         return converter if callable(converter) else None
 
-    def _tool_offset_mm(self, tool_name: str) -> float:
-        env = getattr(self.session, "env", None)
+    def _tool_offset_mm(self, tool_name: str, env: Any) -> float:
         try:
             raw = getattr(env, "tool_offset_mm", 0)
             value = float(raw or 0)
@@ -369,29 +378,24 @@ class SafetyRail(AgentRail):
         """
         from jiuwensymbiosis.api.defaults import direction_target
 
-        converter = self._direction_converter()
-        if self._tool_offset_mm(tool_name) != 0.0 and converter is None:
-            raise self._reject(
-                tool_name,
-                "current tip pose unavailable; refusing flange fallback while tool_offset_mm is set",
-            )
-        env = getattr(self.session, "env", None)
-        getter = getattr(env, "get_flange_pose", None)
-        if not callable(getter):
-            raise self._reject(tool_name, "current pose unreadable (no get_flange_pose)")
         try:
-            pose = getter()
-        except PreDispatchRefusal as exc:
-            raise self._reject(tool_name, str(exc)) from exc
-        except Exception as exc:
-            raise self._reject(tool_name, f"current pose unreadable ({exc})") from exc
-        try:
+            # The pose and the safety envelope must come from the same environment.
+            with pre_dispatch_feedback("current pose unreadable", code=POSE_FEEDBACK_UNAVAILABLE):
+                env = getattr(self.session, "env", None)
+                if env is None:
+                    raise ValueError("session environment unavailable")
+            converter = self._direction_converter()
+            if self._tool_offset_mm(tool_name, env) != 0.0 and converter is None:
+                raise self._reject(
+                    tool_name,
+                    "current tip pose unavailable; refusing flange fallback while tool_offset_mm is set",
+                )
             resolved = direction_target(
                 getattr(self.session, "api", None),
                 args.get("direction"),
                 args.get("distance_mm"),
                 flange_to_tip=converter,
-                pose=pose,
+                env=env,
             )
             self._pending_direction_target = resolved
             tip = resolved.tip
@@ -402,11 +406,7 @@ class SafetyRail(AgentRail):
                 raise self._reject(tool_name, "resolved tip pose is missing a coordinate")
             return x, y, z
         except PreDispatchRefusal as exc:
-            raise self._reject(tool_name, str(exc)) from exc
-        except SafetyViolationError:
-            raise
-        except Exception as exc:
-            raise self._reject(tool_name, f"current pose unreadable ({exc})") from exc
+            raise self._reject(tool_name, str(exc), code=exc.code) from exc
 
     def _coerce_number(self, tool_name: str, name: str, raw: Any) -> float | None:
         """One motion argument as a finite float. ``None`` stays ``None`` ("absent → skip")."""
@@ -424,10 +424,10 @@ class SafetyRail(AgentRail):
             raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.")
         return value
 
-    def _reject(self, tool_name: str, reason: str) -> SafetyViolationError:
+    def _reject(self, tool_name: str, reason: str, *, code: str | None = None) -> SafetyViolationError:
         """Notify the trace sink and build the rejection to raise."""
         self._notify_reject(tool_name, reason)
-        return SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.")
+        return SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.", code=code)
 
     def _check_base_step(self, tool_name: str, args: dict[str, Any]) -> None:
         """Cap one mobile-base command's translation and turn.
@@ -612,36 +612,13 @@ class SafetyRail(AgentRail):
         out of range". A joint the body states no limit for passes the range check, the same
         "no range stated → no range check" rule the rest of this rail follows.
         """
-        targets = args.get("targets")
-        if targets is None:
-            reason = "missing required joint targets"
-            self._notify_reject(tool_name, reason)
-            raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.")
-        if not isinstance(targets, Mapping):
-            reason = f"targets must be a mapping of joint name to position, got {type(targets).__name__}"
-            self._notify_reject(tool_name, reason)
-            raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.")
-        if not targets:
-            reason = "targets is empty — name at least one joint to move"
-            self._notify_reject(tool_name, reason)
-            raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.")
+        try:
+            targets = normalize_joint_targets(args.get("targets"))
+        except PreDispatchRefusal as exc:
+            raise self._reject(tool_name, str(exc)) from exc
 
         limits = self._resolve_joint_limits(tool_name) or {}
-        for name, raw in targets.items():
-            if not isinstance(name, str) or not name:
-                reason = f"joint name must be a non-empty string, got {name!r}"
-                self._notify_reject(tool_name, reason)
-                raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.")
-            try:
-                v = float(raw)
-            except (TypeError, ValueError):
-                reason = f"{name} is not a number: {raw!r}"
-                self._notify_reject(tool_name, reason)
-                raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.") from None
-            if not math.isfinite(v):
-                reason = f"{name} is non-finite: {raw!r}"
-                self._notify_reject(tool_name, reason)
-                raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.")
+        for name, v in targets.items():
             bounds = limits.get(name)
             if bounds is None:
                 continue
@@ -664,15 +641,9 @@ class SafetyRail(AgentRail):
             self._notify_reject(tool_name, reason)
             raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.")
         try:
-            v = float(args.get("position_rad"))  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            reason = f"position_rad is not a number: {args.get('position_rad')!r}"
-            self._notify_reject(tool_name, reason)
-            raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.") from None
-        if not math.isfinite(v):
-            reason = f"{name} target is non-finite: {v!r}"
-            self._notify_reject(tool_name, reason)
-            raise SafetyViolationError(f"SafetyRail: refusing {tool_name}: {reason}.")
+            v = joint_position("position_rad", args.get("position_rad"))
+        except PreDispatchRefusal as exc:
+            raise self._reject(tool_name, f"{name} target: {exc}") from exc
 
         limits = self._resolve_joint_limits(tool_name) or {}
         bounds = limits.get(name)

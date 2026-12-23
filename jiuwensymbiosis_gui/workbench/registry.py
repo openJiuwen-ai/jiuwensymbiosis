@@ -234,12 +234,13 @@ def _body_from_dict(entry: dict) -> RobotBody | None:
 
 def _task_from_dict(entry: dict) -> TaskDef:
     """把一条任务数据构造成 ``TaskDef``(``bodies`` 缺省=适用所有本体)。"""
+    default_query = entry.get("default_query")
     return TaskDef(
         key=str(entry["key"]),
         display_name=str(entry.get("display_name", entry["key"])),
         description=str(entry.get("description", "")),
         bodies=tuple(str(b) for b in entry.get("bodies") or ()),
-        default_query=str(entry.get("default_query", "")),
+        default_query=default_query if isinstance(default_query, str) else "",
         agent_defaults=dict(entry.get("agent_defaults") or {}),
     )
 

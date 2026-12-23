@@ -48,37 +48,39 @@ class TestPiperConfigDefaults:
     def test_from_dict_joint_limits_normalises_tuples(self):
         """YAML loads inner bounds as lists; from_dict must coerce to tuples."""
         cfg = PiperConfig.from_dict({"joint_limits": {"J1": [-360.0, 360.0], "J2": [-135.0, 135.0]}})
-        assert cfg.joint_limits == {"J1": (-360.0, 360.0), "J2": (-135.0, 135.0)}
+        assert cfg.joint_limits == {"j1": (-360.0, 360.0), "j2": (-135.0, 135.0)}
         # inner bounds are tuples, not lists (matches the dataclass annotation)
         assert all(isinstance(v, tuple) for v in cfg.joint_limits.values())
 
     @pytest.mark.parametrize(
-        ("raw", "expected"),
+        "raw",
         [
-            # wrong top-level type (not a dict) → None, no crash
-            ([-360.0, 360.0], None),
-            ("not-a-dict", None),
-            (5, None),
-            # inner value wrong arity/type → that joint dropped
-            ({"J1": 5}, None),  # scalar, not iterable
-            ({"J1": [1, 2, 3]}, None),  # 3 elements, not 2
-            ({"J1": ["a", "b"]}, None),  # not float-coercible
-            # mixed: one good + one bad → keep the good, drop the bad
-            ({"J1": [-360.0, 360.0], "J2": "bad"}, {"J1": (-360.0, 360.0)}),
-        ],
-        ids=[
-            "list-instead-of-dict",
-            "string-instead-of-dict",
-            "scalar",
-            "inner-scalar",
-            "inner-3-tuple",
-            "inner-non-float",
-            "mixed-good-and-bad",
+            [-360.0, 360.0],
+            "not-a-dict",
+            5,
+            {"J1": 5},
+            {"J1": [1, 2, 3]},
+            {"J1": ["a", "b"]},
+            {"J1": [0, float("inf")]},
+            {"J1": [float("nan"), 2]},
+            {"J1": [False, 2]},
+            {"J1": [2, -2]},
+            {"J7": [0, 2]},
+            {"j1": [0, 2], "J1": [-2, 0]},
         ],
     )
-    def test_from_dict_joint_limits_malformed_drops_safely(self, raw, expected):
-        cfg = PiperConfig.from_dict({"joint_limits": raw})
-        assert cfg.joint_limits == expected
+    def test_from_dict_rejects_invalid_joint_limits(self, raw):
+        with pytest.raises(ValueError, match="joint_limits"):
+            PiperConfig.from_dict({"joint_limits": raw})
+
+    def test_nested_invalid_limit_names_the_joint_and_rejects_the_whole_config(self):
+        low_level = {"joint_limits": {"j1": [-2, 2], "j2": [0, "bad"]}}
+        with pytest.raises(ValueError, match="joint_limits.*j2"):
+            PiperConfig.from_dict({"env": {"cfg": {"low_level": low_level}}})
+
+    def test_optional_partial_limits_use_the_piper_driver_names(self):
+        assert PiperConfig.from_dict({"joint_limits": None}).joint_limits is None
+        assert PiperConfig.from_dict({"joint_limits": {"J2": [-1, 2]}}).joint_limits == {"j2": (-1.0, 2.0)}
 
 
 class TestDetectorConfig:
@@ -125,8 +127,8 @@ class TestPiperConfigFromYaml:
         p = tmp_path / "limits.yaml"
         p.write_text(yaml.dump(data), encoding="utf-8")
         cfg = PiperConfig.from_yaml(p)
-        assert cfg.joint_limits == {"J1": (-360.0, 360.0), "J2": (-135.0, 135.0)}
-        assert isinstance(cfg.joint_limits["J1"], tuple)
+        assert cfg.joint_limits == {"j1": (-360.0, 360.0), "j2": (-135.0, 135.0)}
+        assert isinstance(cfg.joint_limits["j1"], tuple)
 
 
 class TestEnvVarOverrides:

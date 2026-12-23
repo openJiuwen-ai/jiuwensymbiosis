@@ -122,7 +122,7 @@ Unknown fields, invalid types and out-of-range values are rejected. Disabled mod
 | `stepagent.max_iterations` | `15` | Maximum stepagent loop iterations, integer ≥1; does not cap fast sequences |
 | `stepagent.system_prompt` | `null` | Override the stepagent system prompt; null uses the built-in prompt; not passed to the fast compiler |
 | `stepagent.parallel_tool_calls` | `false` | Parallel stepagent tool calls; incompatible with tracing and subject to builder motion-capability checks |
-| `fastagent.max_replans` | `2` | Maximum runtime replans, integer ≥0; zero disables replanning |
+| `fastagent.max_replans` | `2` | Maximum replanning attempts per run (integer ≥0). Zero disables replanning. |
 
 ### Skill recall `execution.fastagent.recall`
 
@@ -249,7 +249,7 @@ The planner cuts only after the capability gate, and only when recall is enabled
 - Stepagent parallel tool calls conflict with tracing; the builder also checks motion-capability conflicts.
 - Disabling recovery affects RecoveryRail and fast-runner automatic failure retreat, not cancellation, cleanup or action-internal control checks. Internal tracked-grasp retries are independently controlled by `max_grasp_retries`.
 - Disabling tracking removes tracking special operations; ordinary actions still run. `settle_grip_s` still applies to ordinary gripper commands.
-- `max_replans` caps replanning only. After exhausting the budget the runner still dispatches pending steps through existing execution checks. It is not a step or wall-time limit.
+- `max_replans` counts attempts across top-level actions, loop detection and loop bodies. Empty plans and failed attempts consume a slot. Each attempt can make multiple model calls. On failure or budget exhaustion the runner keeps the original steps and applies the usual execution checks. A successful replan replaces the entire remainder, including any active loop.
 - Tracing covers discrete actions and events, not each servo tick or fast planning before a trace is established.
 - The offline evidence CLI is available. [Spatial survey evidence](../how-to/spatial-memory.md). Agent-config spatial memory and context enhancement remain reserved. `modules.spatial_memory` and `modules.context` are rejected as unknown fields. Foundational execution memory is not optional.
 

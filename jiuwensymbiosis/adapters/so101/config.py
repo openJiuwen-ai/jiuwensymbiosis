@@ -30,6 +30,16 @@ _logger = get_logger(__name__)
 # Canonical 5-arm-joint order; the gripper is a separate end effector.
 _ARM_JOINT_SET = frozenset(ARM_JOINT_ORDER)
 
+# Flat key to its spelling inside the optional camera group. Editors use
+# the same mapping as the loader so they can preserve the user's YAML layout.
+CAMERA_FIELD_ALIASES = {
+    "camera_serial": "serial",
+    "calib_path": "calibration",
+    "camera_resolution": "resolution",
+    "camera_fps": "fps",
+    "camera_mount": "mount",
+}
+
 
 class DetectorServerConfig(_DetectorServerConfig):
     """Preserve SO-101's no-spawn default during Python config migration."""
@@ -443,13 +453,7 @@ class So101Config:
                 "contact_stall_samples": "gripper_contact_stall_samples",
                 "contact_hold_offset": "gripper_contact_hold_offset",
             },
-            "camera": {
-                "serial": "camera_serial",
-                "calibration": "calib_path",
-                "resolution": "camera_resolution",
-                "fps": "camera_fps",
-                "mount": "camera_mount",
-            },
+            "camera": {alias: key for key, alias in CAMERA_FIELD_ALIASES.items()},
             "grasp": {
                 "z_offset_mm": "grasp_z_offset_mm",
                 "place_z_offset_mm": "place_z_offset_mm",

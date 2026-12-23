@@ -146,10 +146,17 @@ before selecting them.
 
 ## Workbench and migration
 
-The workbench's vision settings switch between modes. Remote mode shows its URL and total timeout, with an explicit readiness check button. It does not prompt for local weights. Local mode shows model, device
-and startup settings. The disable-vision switch overrides both new and legacy settings.
-Hardware maintenance and calibration sessions start no detector process, contact no
-inference server. The Chat page's session is the exception: like a task run, it starts the local detector process.
+In the workbench's vision settings, remote mode shows the URL, total timeout and a readiness
+check button. It does not prompt for local weights. Local mode shows model, device and startup settings.
+
+Run and Chat both follow `detector.mode`. Only `local` starts a detector process.
+`remote` connects to an external HTTP service and `disabled` turns off detection.
+Calibration and hardware maintenance sessions neither start a detector nor check a remote service.
+
+**禁用视觉服务** overrides both current and legacy detector settings for new runs and chats.
+It disables detection, sets `camera_serial: null` for Piper and SO-101 in the execution
+configuration, and removes the SO-101 alias `camera.serial`. Cruzr's ROS cameras operate
+independently of this switch. See [Workbench configuration](configure-gui.md).
 
 Legacy `api_servers` detector entries remain temporarily supported with a warning.
 Explicit `spawn: false` selects remote mode; other existing detector

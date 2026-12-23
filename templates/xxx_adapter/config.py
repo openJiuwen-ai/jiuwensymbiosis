@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
 
-from jiuwensymbiosis.adapters._common.config import load_yaml_config
+from jiuwensymbiosis.adapters._common.config import load_yaml_config, parse_joint_limits
 from jiuwensymbiosis.perception.config import DetectorConfig, parse_detector_config
 
 
@@ -56,7 +56,8 @@ class XxxConfig:
     y_min_mm: float | None = -500.0  # Y 向工作空间下界
     y_max_mm: float | None = 500.0  # Y 向工作空间上界
     z_max_mm: float | None = 800.0  # Z 向工作空间上界 (None=不限制)
-    # [选填-仅 motion.joint] 关节软限位；单位须与 move_joint(q) 一致。
+    # [选填-仅 motion.joint] 关节软限位；单位须与 move_joint(targets) 一致。
+    joint_names: ClassVar[tuple[str, ...]] = ("J1", "J2", "J3", "J4", "J5", "J6")
     joint_limits: dict[str, tuple[float, float]] | None = None
 
     # ==================== 夹爪/吸盘 [选填-仅 grasp.*] ====================
@@ -86,6 +87,9 @@ class XxxConfig:
     #  Loaders — do NOT modify (framework contract)
     # ========================================================================
 
+    def __post_init__(self) -> None:
+        self.joint_limits = parse_joint_limits(self.joint_limits, self.joint_names)
+
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> XxxConfig:
         """Construct config from a flat dictionary.
@@ -98,20 +102,6 @@ class XxxConfig:
         clean["detector"] = parse_detector_config(data)
         if "camera_resolution" in clean and isinstance(clean["camera_resolution"], list):
             clean["camera_resolution"] = tuple(clean["camera_resolution"])
-        if "joint_limits" in clean:
-            raw_limits = clean["joint_limits"]
-            if not isinstance(raw_limits, dict):
-                clean["joint_limits"] = None
-            else:
-                normalised: dict[str, tuple[float, float]] = {}
-                for k, v in raw_limits.items():
-                    if not isinstance(v, (list, tuple)) or len(v) != 2:
-                        continue
-                    try:
-                        normalised[str(k)] = (float(v[0]), float(v[1]))
-                    except (TypeError, ValueError):
-                        continue
-                clean["joint_limits"] = normalised if normalised else None
         return cls(**clean)
 
     @classmethod

@@ -56,6 +56,7 @@ class ConfigView:
         """载入某(本体, 任务)的配置模型并重建表单;字段按本体切换「机器人参数」组。"""
         self._model = model
         self._body_key = body_key
+        self._model.fallback_adapter = registry.get_body(body_key).adapter
         self._fields = field_groups_for_config(body_key, model)
         self._title.set_text(f"配置:{title}")
         self._build_form()
@@ -201,7 +202,12 @@ class ConfigView:
             self._set(spec.path, kind(value))
 
     def _set(self, path: str, value: Any) -> None:
-        self._model.set(path, value)
+        try:
+            self._model.set(path, value)
+        except ValueError as exc:
+            ui.notify(str(exc), type="negative")
+            self._build_form(active=_YAML_TAB)
+            return
         if path in ("detector.mode", "agent.execution.mode", "agent.modules.visual_feedback.enabled"):
             self._fields = field_groups_for_config(self._body_key, self._model)
             self._build_form(active="视觉服务" if path == "detector.mode" else "执行方式")

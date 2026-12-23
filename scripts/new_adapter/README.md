@@ -7,7 +7,7 @@
 **它主要做什么**
 
 - 自动生成符合框架契约的 `config.py`、`lowlevel.py`、`env.py`、`api.py`、`session.py`、`__init__.py`；
-- 根据自由度、夹爪/吸盘、相机、检测、连接方式，自动声明 capabilities 和 API mixin；
+- 根据自由度、夹爪/吸盘、相机、检测、连接方式，自动声明能力并用 `@implements` 绑定动作；
 - 把 `configs/<name>/default.yaml` 的连接参数一路传到 low-level driver；
 - 给每个待接入函数放入可运行 mock 和参考形状，让新本体能先离线通过结构校验；
 - 用 `GENERATED-MOCK` 标记剩余待填项，重跑命令即可继续扫描和复检。
@@ -63,7 +63,7 @@ python -m scripts.new_adapter.main --help
 |------|------|
 | 适配器名字 | 小写包名，如 `my_arm`、`demo_scara` |
 | 自由度 | `4` 表示 SCARA 风格 `x,y,z,r`；`6` 表示六轴 `x,y,z,rx,ry,rz` |
-| 是否支持关节运动 | SDK 是否有类似 `move_joint(q)` 的接口 |
+| 是否支持关节运动 | SDK 能否读回所有关节并按相同顺序下发完整向量 |
 | 末端执行器 | `none` / `parallel` / `suction` |
 | 是否有相机 | 是否能取 RGB 或 RGB-D 图像 |
 | 是否做目标检测 | 是否需要 `object_name -> 3D 抓取点` |
@@ -167,9 +167,11 @@ home_pose_xyzrxryrz_mm_deg: [200.0, 0.0, 250.0, 0.0, 90.0, 0.0]
 | `get_pose()` | 返回 FLANGE 系末端位姿，单位保持 mm/deg |
 | `home()` | 阻塞式回零或移动到 home |
 | `move_to_pose_blocking()` | 阻塞式笛卡尔运动 |
-| `move_joint_blocking()` | 如果启用 `--joint`，补关节运动 |
+| `get_angles()` / `move_joint_blocking(q)` | 常规 SDK 启用 `--joint` 时按 `joint_names` 顺序读写完整向量。部分目标依赖读回，禁止将缺失关节补零 |
 | `set_gripper()` / `set_suction()` | 如果有末端执行器，补开合/吸附释放 |
 | `grab_frames()` | 如果有相机，返回 `(rgb, depth_m)` 或 `None` |
+
+`joint_ik` 后端使用 `close()` 清理，通过 `read_arm_joints()` 和 `send_arm_joints()` 读写 `arm_joint_names` 对应的关节。
 
 CAN 模板的 `connect()` docstring 里会给一个参考形状：
 
@@ -205,19 +207,12 @@ self._connected = True
 python3 -m py_compile scripts/new_adapter/render.py
 ```
 
-### 4.2 跑 new_adapter 单测
+### 4.2 跑生成器集成测试
 
-当前环境没有 `black` 时，先跳过 `black_clean`：
+缺少 `black` 时，格式检查用例会自动跳过。
 
 ```bash
-PYTHONPATH=$PWD conda run -n jiuwensymbiosis python -m pytest \
-    tests/unit_tests/scripts/test_new_adapter.py -q -k 'not black_clean'
-```
-
-预期结果类似：
-
-```text
-11 passed, 1 deselected
+PYTHONPATH=$PWD conda run -n jiuwensymbiosis python -m pytest tests/integration/test_new_adapter.py -q
 ```
 
 ### 4.3 校验某个生成出的本体
@@ -284,7 +279,7 @@ PYTHONPATH=$PWD conda run -n jiuwensymbiosis python -m scripts.new_adapter.main 
 不加 `--force` 时，同名适配器会进入续跑阶段 B，不会重写已有文件。加 `--force` 才会覆盖。
 
 **Q：为什么 mock 阶段能通过 smoke？**
-生成器会写入内存态 mock：位置存在 `_pose` 里，`connect()` 只标记已连接。这让框架结构先跑通，等你逐个函数替换成真实 SDK。
+生成器会写入内存态 mock：位置存在 `_pose` 里，`connect()` 只标记已连接。这让框架结构先跑通，等你逐个函数替换成真实 SDK。冒烟检查验证调用和结果的 JSON 序列化。可序列化的 `ok=False` 也可能通过，缺少安全默认参数的动作会跳过。请单独验证业务结果和硬件行为。
 
 **Q：补完一个函数后为什么要删 `GENERATED-MOCK`？**
 向导靠这行标记判断“还有哪里没填”。不删的话，它会继续把该函数列为待办。

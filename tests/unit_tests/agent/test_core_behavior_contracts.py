@@ -310,6 +310,30 @@ def _fast_step(tmp_path, session, step, *, recovery=True):
         )
 
 
+@pytest.mark.parametrize("action", ["move_direction", "goto_xyzr"])
+def test_fast_pose_failure_skips_motion_and_recovery(tmp_path, monkeypatch, action):
+    from jiuwensymbiosis.api import defaults
+    from jiuwensymbiosis.api.actions import GOTO_XYZR, MOVE_DIRECTION, implements
+
+    @implements(MOVE_DIRECTION)
+    def move_direction(self, direction: str, distance_mm: float):
+        return defaults.move_direction(self, direction, distance_mm)
+
+    @implements(GOTO_XYZR)
+    def goto_xyzr(self, x: float, y: float, z: float, r=None, orientation_policy="top_down"):
+        return defaults.goto_xyzr(self, x, y, z, r, orientation_policy=orientation_policy)
+
+    session = robot()
+    monkeypatch.setattr(type(session.api), "move_direction", move_direction, raising=False)
+    monkeypatch.setattr(type(session.api), "goto_xyzr", goto_xyzr)
+    session.env.get_flange_pose = Mock(side_effect=OSError("encoder offline"))
+    params = {"direction": "up", "distance_mm": 10} if action == "move_direction" else {"x": 150, "y": 0, "z": 100}
+    result = _fast_step(tmp_path, session, ActionStep(action, params))
+    assert not result["ok"] and result["steps"][-1]["error_code"] == "pose_feedback_unavailable", result
+    session.env.get_flange_pose.assert_called_once_with()
+    assert counts(session) == (0, 0, 0)
+
+
 @pytest.mark.parametrize("failure", ["adapter", "inner", "unmarked", "conversion", "skipped"])
 def test_fast_recovery_exactly_once(tmp_path, monkeypatch, failure):
     from jiuwensymbiosis.agent.fast import ability_exec

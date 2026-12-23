@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -11,7 +11,12 @@ from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled
 from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
 from jiuwensymbiosis.errors import error_code
 from jiuwensymbiosis.runtime.log_capture import LogCapture, Sanitizer
-from jiuwensymbiosis.runtime.session_cleanup import redacted_report, settle_deferred, settle_session
+from jiuwensymbiosis.runtime.session_cleanup import (
+    redacted_report,
+    settle_deferred,
+    settle_session,
+    with_cleanup_errors,
+)
 from jiuwensymbiosis.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -48,10 +53,8 @@ def build_agent_config(binding, options):
     if not isinstance(options, dict):
         raise ValueError("agent_options must be an object")
     data = binding.config_data()
-    agent = data.get("agent")
-    if agent is not None and not isinstance(agent, dict):
-        raise TypeError("agent must be a mapping")
-    _reject_host_owned(set(agent or {}) | set(options))
+    agent = runtime_agent_block(data)
+    _reject_host_owned(set(options))
     config = RobotAgentConfig.from_dict(agent, overrides=options)
     config.validate(for_execution=True)
     config.model_spec = ModelSpec(**(data.get("model") or {}))
@@ -132,6 +135,22 @@ def run_job(request: JobRequest) -> None:
     def detach_log() -> None:
         log.removeHandler(handler)
         handler.close()
+
+    def publish_outcome(report: CleanupReport, phase: str) -> None:
+        """Record a pass without letting a storage failure strand the next one."""
+        try:
+            runtime.store.update(
+                job_id,
+                {"phase": phase if report.released else "blocked", "result": sanitize(outcome)},
+                event_kind="run_finished" if report.released else "blocked",
+                event_data=sanitize(outcome if report.released else {"cleanup": {**asdict(report), "released": False}}),
+            )
+        except Exception as exc:
+            runtime.storage_failed(exc)
+        # Detach before releasing the process slot to a new owner.
+        if report.released:
+            detach_log()
+        runtime.record_cleanup(job_id, lease, report, sanitize=sanitize)
 
     session = None
     config = None
@@ -218,54 +237,22 @@ def run_job(request: JobRequest) -> None:
                     )
             outcome["log_tail"] = "\n".join(handler.tail)
             phase = normalize_result(outcome)
-            runtime.store.update(
-                job_id,
-                {"phase": phase if report.released else "blocked", "result": sanitize(outcome)},
-                event_kind="run_finished" if report.released else "blocked",
-                event_data=sanitize(
-                    outcome
-                    if report.released
-                    else {
-                        "cleanup": {
-                            "pending_work": report.pending_work,
-                            "errors": report.errors,
-                            "connected": report.connected,
-                            "released": False,
-                        }
-                    }
-                ),
-            )
-            # Final facts and log capture belong to this operation. Finish them
-            # before another task can acquire the process slot.
-            if report.released:
-                detach_log()
-            released = runtime.record_cleanup(job_id, lease, report, sanitize=sanitize)
-            if not released and report.pending_work:
+            publish_outcome(report, phase)
+            if report.pending_work:
                 report = settle_deferred(session, token, errors=unrecoverable_cleanup)
-                if report.released:
-                    runtime.store.update(
-                        job_id, {"phase": phase}, event_kind="run_finished", event_data=sanitize(outcome)
-                    )
-                    detach_log()
-                runtime.record_cleanup(job_id, lease, report, sanitize=sanitize)
+                publish_outcome(report, phase)
         except Exception as exc:
             runtime.storage_failed(exc)
             # A persistence failure must not skip resource cleanup. Preserve
             # uncertain reports, while clean hardware can still be released.
             if session is not None and not lease.released:
                 try:
-                    session.disconnect()
-                    report = session.cleanup_report()
+                    report = settle_deferred(session, token)
                 except Exception as cleanup_error:
                     report = CleanupReport(
                         errors=(str(cleanup_error),), pending_work=token.pending_work, connected=True
                     )
-            if unrecoverable_cleanup:
-                report = CleanupReport(
-                    pending_work=report.pending_work,
-                    connected=report.connected,
-                    errors=(*report.errors, *unrecoverable_cleanup),
-                )
+            report = with_cleanup_errors(report, unrecoverable_cleanup)
             try:
                 if report.released:
                     detach_log()

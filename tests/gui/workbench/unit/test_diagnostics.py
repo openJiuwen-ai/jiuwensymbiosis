@@ -259,6 +259,24 @@ def test_safety_rejection_code_gets_its_own_card():
     assert d.steps  # 给出可操作的下一步,而不是只报错
 
 
+def test_joint_feedback_failure_distinguishes_readback_from_limit_rejection():
+    d = diagnose("invalid joint feedback", code="joint_feedback_unavailable")
+    assert "关节反馈" in d.title and "未下发" in d.cause
+    assert "限位" not in "".join(d.steps)
+
+
+def test_feedback_loss_before_trim_reports_the_original_dispatch():
+    d = diagnose("encoder offline", code="joint_feedback_lost_after_dispatch")
+    assert "关节反馈" in d.title and "已下发" in d.cause
+    assert "补偿" in d.cause and "未下发" not in d.cause
+
+
+def test_missing_pose_takes_precedence_over_safety_rail_text():
+    d = diagnose("SafetyRail: refusing move_direction: current pose unreadable", code="pose_feedback_unavailable")
+    assert "位姿反馈" in d.title and "未下发" in d.cause
+    assert "越界" not in d.cause and "限位" not in "".join(d.steps)
+
+
 def test_unknown_code_falls_back_to_the_text_rules():
     # 适配器自带的 code 没有对应卡时,不能吃掉文本判断
     d = diagnose("RuntimeError: target 'banana' not detected", code="hardware_send_mismatch")

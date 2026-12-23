@@ -11,9 +11,10 @@ import pytest
 
 from jiuwensymbiosis.adapters.piper import api as api_module
 from jiuwensymbiosis.adapters.piper.geometry import FlangePose, tip_offset_in_base
+from jiuwensymbiosis.agent.cancel import RunCancelled
 from jiuwensymbiosis.agent.fast.realtime.binding import ServoBinding
 from jiuwensymbiosis.agent.fast.realtime.servo import ServoConfig, ServoController
-from jiuwensymbiosis.errors import SafetyViolationError
+from jiuwensymbiosis.errors import PreDispatchRefusal, SafetyViolationError
 from jiuwensymbiosis.rails.safety import SafetyRail
 
 
@@ -96,19 +97,79 @@ def test_servo_missing_orientation_uses_live_pose_for_safety(piper_factory):
     assert robot.arm.commands == []
 
 
-def test_servo_cannot_invent_missing_orientation_after_read_failure(piper_factory, monkeypatch):
+@pytest.mark.parametrize("mode", ["blocking", "servo", "flange_servo"])
+@pytest.mark.parametrize("failure", ["read_error", "invalid_yaw"])
+def test_missing_orientation_requires_valid_feedback_before_dispatch(piper_factory, monkeypatch, mode, failure):
     robot = piper_factory(tool_offset_mm=95)
 
     def fail_read():
         raise OSError("CAN read failed")
 
-    monkeypatch.setattr(robot.arm, "GetArmEndPoseMsgs", fail_read)
-    with pytest.raises(RuntimeError, match="failed to read end pose"):
-        robot.env.servo_to_flange({"x": 200, "y": 20, "z": 50})
+    if failure == "read_error":
+        monkeypatch.setattr(robot.arm, "GetArmEndPoseMsgs", fail_read)
+    else:
+        robot.arm.pose = (*robot.arm.pose[:-1], float("nan"))
+    target = {"x": 200, "y": 20, "z": 100}
+    expected_error = "failed to read end pose" if failure == "read_error" else "rz"
+    with pytest.raises(PreDispatchRefusal, match=expected_error) as refused:
+        if mode == "flange_servo":
+            robot.env.servo_to_flange(target)
+        else:
+            _send_tip(robot, target, mode)
+    assert refused.value.code == "pose_feedback_unavailable"
+    assert refused.value.skip_recovery and refused.value.pre_dispatch_only
     assert robot.arm.commands == []
     # A complete safe target has all geometry needed even without readback.
     robot.env.servo_to_flange({"x": 200, "y": 20, "z": 50, "rx": 0, "ry": 0, "r": 90})
     assert robot.arm.commands == [(200000, 20000, 50000, 0, 0, 90000)]
+
+
+@pytest.mark.parametrize("source", ["can", "flange"])
+def test_boolean_orientation_is_rejected_before_servo(piper_factory, monkeypatch, source):
+    robot = piper_factory()
+    if source == "can":
+        robot.arm.pose = (*robot.arm.pose[:-1], np.bool_(True))
+    else:
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(robot.env.low_level, "get_pose", lambda: SimpleNamespace(rz=np.bool_(True)))
+    with pytest.raises(PreDispatchRefusal) as refused:
+        robot.env.servo_to_flange({"x": 200, "y": 20, "z": 100, "rx": 180, "ry": 0})
+    assert refused.value.code == "pose_feedback_unavailable"
+    assert robot.arm.commands == []
+
+
+def test_yaw_read_preserves_cancellation(piper_factory, monkeypatch):
+    robot = piper_factory()
+
+    def cancelled():
+        raise RunCancelled()
+
+    monkeypatch.setattr(robot.env, "get_flange_pose", cancelled)
+    with pytest.raises(RunCancelled):
+        robot.api.goto_xyzr(200, 20, 100)
+    assert robot.arm.commands == []
+
+
+def test_invalid_explicit_yaw_is_rejected_without_reading_feedback(piper_factory):
+    robot = piper_factory()
+    robot.arm.calls.clear()
+    with pytest.raises(SafetyViolationError) as refused:
+        robot.api.goto_xyzr(200, 20, 100, r=float("nan"))
+    assert refused.value.code == "safety_rejected"
+    assert robot.arm.calls == []
+
+
+def test_feedback_loss_after_dispatch_remains_a_motion_failure(piper_factory, monkeypatch):
+    robot = piper_factory()
+
+    def fail_poll(*args, **kwargs):
+        raise TimeoutError("lost feedback after dispatch")
+
+    monkeypatch.setattr(robot.env.low_level, "_wait_pose_reached", fail_poll)
+    with pytest.raises(TimeoutError, match="lost feedback after dispatch"):
+        robot.api.goto_xyzr(200, 20, 100, r=90)
+    assert len(robot.arm.commands) == 1
 
 
 @pytest.mark.parametrize("mode", ["blocking", "servo"])

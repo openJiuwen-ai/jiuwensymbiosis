@@ -12,16 +12,34 @@ import time
 import pytest
 
 from jiuwensymbiosis.agent.cancel import (
+    CancellationSignal,
     CancelToken,
     RunCancelled,
+    bind_cancel_token,
     cancellable_await,
     cancellable_call,
+    current_cancel_token,
     sleep_cancellable,
 )
 
 
 def _trip_after(token: CancelToken, delay: float) -> None:
     threading.Thread(target=lambda: (time.sleep(delay), token.set()), daemon=True).start()
+
+
+def test_current_signal_follows_the_bound_token_and_restores_the_outer_context():
+    outer = current_cancel_token()
+    token = CancelToken()
+    with bind_cancel_token(token):
+        signal: CancellationSignal | None = current_cancel_token()
+        assert signal is token
+        with bind_cancel_token(None):
+            assert current_cancel_token() is None
+        token.set()
+        assert current_cancel_token() is signal and signal.is_set()
+        with pytest.raises(RunCancelled):
+            signal.raise_if_set()
+    assert current_cancel_token() is outer
 
 
 def test_raise_if_set_and_is_set():

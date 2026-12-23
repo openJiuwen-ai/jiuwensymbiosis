@@ -280,12 +280,6 @@ class So101Api(BaseRobotApi):
         ry_override: Any = None,
     ) -> tuple[float, float, float]:
         """Resolve a complete orientation without imposing an accidental pose."""
-        cur = self.env.get_flange_pose()
-        current = (
-            float(getattr(cur, "rx", 180.0)),
-            float(getattr(cur, "ry", 0.0)),
-            float(getattr(cur, "rz", getattr(cur, "r", 0.0))),
-        )
         selected = policy
         if selected is None:
             selected = getattr(self.env.cfg, "cartesian_orientation_policy", "preserve")
@@ -293,10 +287,12 @@ class So101Api(BaseRobotApi):
             raise So101PreDispatchError(f"orientation_policy must be a string, got {type(selected).__name__}.")
         selected = selected.strip().lower()
 
+        # Only components left unspecified by both the policy and the caller need a live reading.
+        base: tuple[float | None, float | None, float | None]
         if selected == "preserve":
-            base = current
+            base = (None, None, None)
         elif selected == "top_down":
-            base = (180.0, 0.0, current[2])
+            base = (180.0, 0.0, None)
         elif selected == "grasp":
             configured = getattr(self.env.cfg, "grasp_orientation", None)
             if configured is None:
@@ -313,16 +309,21 @@ class So101Api(BaseRobotApi):
             )
 
         try:
-            values = (
-                base[0] if rx_override is None else float(rx_override),
-                base[1] if ry_override is None else float(ry_override),
-                base[2] if rz_override is None else float(rz_override),
-            )
+            rx = base[0] if rx_override is None else float(rx_override)
+            ry = base[1] if ry_override is None else float(ry_override)
+            rz = base[2] if rz_override is None else float(rz_override)
         except (TypeError, ValueError) as exc:
             raise So101PreDispatchError("orientation overrides must be numeric.") from exc
-        if not all(np.isfinite(value) for value in values):
-            raise So101PreDispatchError(f"resolved orientation must be finite, got {values!r}.")
-        return values
+        if not all(np.isfinite(value) for value in (rx, ry, rz) if value is not None):
+            raise So101PreDispatchError(f"resolved orientation must be finite, got {(rx, ry, rz)!r}.")
+        if rx is not None and ry is not None and rz is not None:
+            return rx, ry, rz
+        cur = defaults.read_flange_pose(self.env)
+        return (
+            defaults.pose_value(cur, "rx") if rx is None else rx,
+            defaults.pose_value(cur, "ry") if ry is None else ry,
+            defaults.pose_yaw(cur) if rz is None else rz,
+        )
 
     @implements(GOTO_POSE)
     def goto_pose(self, pose: So101Pose) -> None:

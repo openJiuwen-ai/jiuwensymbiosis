@@ -34,6 +34,25 @@ def test_get_set_nested_paths():
     assert cm.get("env.cfg.missing", "d") == "d"
 
 
+def test_hardware_form_edits_preserve_flat_device_selection(monkeypatch):
+    from jiuwensymbiosis.adapters.piper.config import PiperConfig
+
+    monkeypatch.setenv("CAMERA_SERIAL", "from-host")
+    cm = ConfigModel.from_dict({"adapter": "piper", "can_port": "chosen", "camera_serial": None, "move_speed": 18})
+    assert cm.get("env.cfg.low_level.move_speed") == 18
+    cm.set("env.cfg.low_level.move_speed", 25)
+    cfg = PiperConfig.from_dict(cm.data)
+    assert cfg.move_speed == 25 and cfg.can_port == "chosen" and cfg.camera_serial is None
+
+
+def test_camera_form_updates_existing_so101_aliases():
+    cm = ConfigModel.from_dict({"adapter": "so101", "camera": {"serial": "old", "calibration": "old.json"}})
+    assert cm.get("env.cfg.low_level.camera_serial") == "old"
+    cm.set("env.cfg.low_level.camera_serial", "desk")
+    cm.set("env.cfg.low_level.calib_path", "desk.json")
+    assert cm.data == {"adapter": "so101", "camera": {"serial": "desk", "calibration": "desk.json"}}
+
+
 def test_yaml_roundtrip_preserves_values_and_chinese():
     cm = ConfigModel.from_dict(
         {"env": {"cfg": {"prompt": "把黑盒放到白盒上"}}, "agent": {"execution": {"stepagent": {"mode": "tool"}}}}

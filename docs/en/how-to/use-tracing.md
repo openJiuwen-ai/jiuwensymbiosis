@@ -34,8 +34,7 @@ There are two equivalent ways; **the configuration file is recommended** (declar
 
 #### Option 1: Configuration file (recommended)
 
-Add an `agent:` block to the task YAML. It sits beside `env:` (hardware), `model:` (model) and `api_servers:`
-(detection service) as the declarative entry point for agent behavior; every field is optional and tracing defaults to off:
+Merge the settings below into `agent.modules.tracing` in your task YAML, keeping the other Agent settings. Tracing defaults to off.
 
 ```yaml
 agent:
@@ -49,9 +48,7 @@ agent:
       capture_loggers: ["jiuwensymbiosis"]
 ```
 
-`build_robot_agent` reads this block, assembles the `TraceRail`, injects the sink into three rails, and attaches
-`TraceLogHandler` — no extra wiring by hand. The `agent:` block is **entirely optional and purely additive**: leave it
-out and tracing stays off; other modules use their own defaults.
+The host parses the configuration. The Agent builder installs `TraceRail` and `TraceLogHandler` and connects the enabled rails that emit trace events. Fastagent starts tracing after planning and validation succeed, so a planning failure may leave no trace file.
 
 > Field names must match the schema (for instance `modules.tracing.enabled`). A misspelling
 > raises `TypeError` at load time instead of being silently ignored — deliberately, to avoid the hidden "configured but
@@ -89,7 +86,7 @@ raises on unknown keys. The configuration-file path is simply the demo calling i
 
 ### Where Trace files are stored
 
-The default directory resolution order (the same as workspace resolution):
+Set `agent.modules.tracing.dir` to choose the trace directory directly. The default is `traces/` under the workspace. The CLI and directly built Agents select the workspace in this order.
 
 ```
 explicit config.workspace
@@ -98,7 +95,7 @@ explicit config.workspace
   > ~/.jiuwensymbiosis/{session.name}_workspace/      ← final default
 ```
 
-The most typical landing path is `~/.jiuwensymbiosis/<robot-name>_workspace/traces/`. In that directory:
+Piper CLI hardware and `--mock` runs default to `piper_workspace` and `piper_mock_workspace` respectively under `~/.jiuwensymbiosis/`. Workbench jobs use the Runtime workspace, which defaults to `~/.jiuwensymbiosis/gui_workspace/`. The trace directory contains these files.
 
 ```text
 traces/
@@ -114,8 +111,7 @@ traces/
 - **Frame images** (only with `modules.tracing.save_frames=True`): `traces/frames/{run_token}/step_NNN.jpg`, in a **separate
   subdirectory per invoke**, so step numbers never overwrite each other across runs.
 
-`run_token` = `{safe_cid}_{timestamp}_{microseconds}_{pid}`, exactly matching that invoke's JSON filename — so the
-frames referenced by any historical trace stay valid forever.
+`run_token` = `{safe_cid}_{timestamp}_{microseconds}_{pid}`. Visual feedback and tracing share the same saved image for each step. Once the trace frame budget runs out, visual feedback can still inject images with a null `frame_path` in the event.
 
 `step_000.jpg` is the initial frame. A later step's before-frame is the previous step's after-frame, so tracing does not
 capture two images for every action.
@@ -123,11 +119,11 @@ capture two images for every action.
 Set `modules.tracing.dir` to override only the trace output directory. Set `modules.tracing.save_frames: false` when image evidence is not
 needed or storage is constrained.
 
-With `modules.tracing.console: true`, each tool call prints a compact start/result line:
+With `modules.tracing.console: true`, the framework logger reports the start and outcome of each tool call. Parameters and output details are logged at DEBUG.
 
 ```text
-[trace] #1 goto_xyzr({'x': 150, 'y': 0, 'z': 80}) …
-[trace]   └ ✅ 0.80s
+[trace] #1 goto_xyzr started
+[trace] #1 goto_xyzr succeeded in 0.80s
 ```
 
 This is an operational dashboard, not the persisted source of truth. Use JSON or replay for full parameters, Rail
@@ -180,7 +176,7 @@ Common evidence:
 | `success=false`, `error=...` | The tool or a pre-tool Rail failed |
 | `SafetyRail/reject` | A workspace, Z-floor, or joint-limit check blocked the action |
 | `RecoveryRail/recover` | Recovery attempted home and end-effector release after failure |
-| `VisualFeedback/inject_frame` | A frame was staged for the next model call |
+| `VisualFeedback/inject_frame` | `success` records whether the staged frame was injected before the next model call |
 | `log_events` | `WARNING+` records emitted during this step |
 | `trace_log` | Captured records emitted outside an active step |
 

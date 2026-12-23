@@ -22,8 +22,8 @@ z_min_safe_mm: 50.0  # [选填] Z 向安全下限 (SafetyRail 用)
 # x_max_mm: 700.0               # [选填] X 向工作空间上界
 # y_min_mm: -500.0              # [选填] Y 向工作空间下界
 # y_max_mm: 500.0               # [选填] Y 向工作空间上界
-# 关节软限位 [选填-仅 motion.joint]。单位须与 move_joint(q) 一致（Piper=degree）；
-# 键顺序 = q 索引顺序，按 J1/J2/... 写。限位值以官方手册为准，示例仅为占位。
+# 关节软限位 [选填-仅 motion.joint]。单位须与 move_joint 的 targets 一致。
+# 键须与配置类的 joint_names 一致，可只配部分关节。限位值以官方手册为准，示例仅为占位。
 # joint_limits:
 #   J1: [-360.0, 360.0]
 #   J2: [-135.0, 135.0]

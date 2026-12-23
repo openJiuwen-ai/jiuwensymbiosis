@@ -48,25 +48,28 @@ invalidates_locations: true
 
 ### 用参照物锁定「哪一个」（`reference` + `relation`）
 
-任务里常带一个**空间关系**来指认目标：「棕盒**上**的白箱」「帽子**旁边**的盒子」。这时给检测 / 搜索类动作加两个参数：
+任务里常带一个**空间关系**来指认目标：「棕盒**上**的白箱」「帽子**旁边**的盒子」。仅对签名同时支持 `reference` 和 `relation` 的检测或搜索动作传入这两个参数。若现有动作无法区分同名目标，请先确认目标。
 
 - `reference`：参照物的英文名（**只在任务真的点了参照物时才加**——写一个现场没有的参照物会让检测直接失败，不会退回普通搜索）。
-- `relation`：`object_name` 相对 `reference` 的关系，取值**只能**是 `on` / `under` / `beside` / `near`，默认 `on`。
+- `relation`：`object_name` 相对 `reference` 的关系，取值**只能**是 `on` / `under` / `in` / `beside` / `near`，默认 `on`。
 
 | 任务里的说法 | relation | 例子 |
 |---|---|---|
 | 在…上面、放在…上 | `on` | 「棕盒上的白箱」→ `object_name="white box", reference="brown box", relation="on"` |
 | 在…下面；**有…在上面的那个** | `under` | 「放着杯子的那张桌子」= 杯子下面的桌子 → `object_name="table", reference="water cup", relation="under"` |
+| 在…里面 | `in` | 「抽屉里的盒子」→ `object_name="box", reference="drawer", relation="in"` |
 | 旁边、挨着、紧邻 | `beside` | 「帽子旁边的盒子」→ `object_name="box", reference="hat", relation="beside"` |
 | 附近、周围、那一带 | `near` | 「门口附近的箱子」→ `object_name="box", reference="door", relation="near"` |
 
 - `beside` 要求两者**高度相当**（挨在同一张台面上）；只是水平方向离得近、高度差很大时用 `near`。
 - 关系一律读作「`object_name` <relation> `reference`」——方向别写反。
-- 只有这四个值合法，`left_of` / `in_front_of` 这类**依赖观察视角**的说法不在其中（机器人一移动就不成立了）；遇到时改用最接近的合法值或干脆不加参照物。
+- 只支持表中五种关系。遇到 `left_of`、`in_front_of` 等依赖视角的限定，先澄清目标，避免猜测或丢弃限定。
 
 ## 抓取方式（按你的抓取能力选一支，选定后只看你这一支）
 
 ### 支 A — 夹爪 / 吸盘臂（`motion.cartesian` + `grasp.parallel` 或 `grasp.suction`）
+
+`get_grasp_info_simple` 只接收 `object_name`，不要给它附加 `reference` 或 `relation`。
 
 用 `get_grasp_info_simple(object_name)` 一站式拿抓取点，**不要**用 `analyze_scene` + `pixel_to_base_xyz` 手算。返回的 `grasp_z` 是**已算好**的夹取高度（顶面下方合适深度、且不低于桌面）——**下降一律降到 `grasp_z`，别自己拿 `position.z` 加减**。
 检测结果若包含 `tip_floor_yaw_deg`，接近和下降时把它传给 `goto_xyzr` 的 `r`。
@@ -78,8 +81,12 @@ invalidates_locations: true
 | 3 | `<检测目标>` | `{"object_name": "<目标>"}` | 拿 `x,y` 与 `grasp_z`。 |
 | 4 | `goto_xyzr` | `{"x":x,"y":y,"z":"grasp_z + 40"}` | 到目标正上方（approach ≈ +30~50mm）。 |
 | 5 | `goto_xyzr` | `{"x":x,"y":y,"z":grasp_z}` | 降到 `grasp_z`（检测给的，别改）。 |
-| 6 | `<抓取>` | `{}` | 到位后闭合 / 开吸。 |
-| 7 | `goto_xyzr` | `{"x":x,"y":y,"z":"grasp_z + 60"}` | 提到搬运高度（lift ≈ +50~80mm）。 |
+| 6 | `<抓取>` | `{}` | 到位后闭合 / 开吸，检查本次持物证据。 |
+| 7 | `goto_xyzr` | `{"x":x,"y":y,"z":"grasp_z + 60"}` | 确认持物后才提到搬运高度（lift ≈ +50~80mm）。 |
+
+`ok=true` 说明命令执行成功。提起前还要确认本次动作结果或适配器反馈表明已持物。只有适配器显式声明 `trust_command_grasp` 时，才可能接受无测量的命令成功。不能用上次开合命令替代反馈。
+
+fastagent 对 `close_gripper` 和 `activate_suction` 检查抓取证据。结果未知时停止本次抓取。明确空合时，仅在满足追踪重试条件且仍有预算时由执行器重试。
 
 **腕部相机(eye-in-hand)**：若接着要 `visual_place`，请在 home 处**一次性**把"要抓物"和"放置目标"两个坐标都 `get_grasp_info_simple` 读好再移动——移动后腕部相机就拍不到放置目标了。
 
@@ -143,22 +150,19 @@ fast 编译器会另外给出本次机器人可用的【特殊动作】。这些
 
 ## 失败处理
 
-任一步返回失败，先记一句错因（不念堆栈），再**按载荷状态**处理（"释放"= 你这支自己的释放 / 回位动作）：
+先记录失败步骤、原因和已经执行的恢复动作。
 
-- **已持物**（抓取动作已成功 / `holding_payload=true`）：**禁止释放**。保持夹持，由 RecoveryRail 安全回 home；若恢复失败，立即上报并等待人工处理。
-- **未确认持物**（`holding_payload=false` 或状态不可用）：恢复流程会先尝试**释放**再回 home，避免接触检测假阴性时闭爪拖件。
-- **载荷未知**（例如抓取动作本身失败）：保守执行一次**释放**，再回 home。
-- **运动下发前被拒绝**（参数 / IK / 安全检查失败，未发生实际运动）：不释放、不回 home；修正参数或换路径。
-- RecoveryRail 已完成的释放或 home **不要重复执行**。
-- 最后报"第 N 步（动作）失败：<原因>"，不要原样重试。
+- 已确认持物时不要自行释放。确认空载或持物状态未知时都不要提起，也不要继续放置。
+- 运动下发前被拒绝时，检查参数或路径。取消后停止发令。恢复失败或物体位置不明时上报并等待人工确认。
 
 检测 `score < 0.4` 视为识别失败：把目标描述换得更具体一次（补颜色 / 形状 / 大小 / 位置），仍失败则放弃并报告。
 
 ## 与 Rails 的协作
 
-- **SafetyRail**：在运动下发前拒绝越界 / 越过 `z_min_safe` 的目标；其 `ValueError` 按「失败处理」，**不要**吞，也不要为此释放或回 home。
-- **VisualFeedbackRail**：`motion` 工具后自动注入观测，**不要**重复 `get_image`。
-- **RecoveryRail**：按载荷三态恢复——持物运动失败时保持夹持并回 home，明确空载时不重复释放，载荷未知时才保守释放；预派发拒绝不触发恢复。**不要**重复它已完成的动作。
+- **SafetyRail** 在派发前拒绝越界目标。不要为此释放或归位。
+- **VisualFeedbackRail** 启用后在动作结束时暂存观测，在下次模型调用前注入。不要重复 `get_image`。
+- **RecoveryRail** 启用并触发时，仅在确认持物且动作带 `motion` 标签时保持夹持。其他情况默认先尝试释放，随后尝试归位。归位动作本身失败时不自动重试归位。不要重复已完成的恢复动作。
+- fastagent 的独立失败退避按实际持物状态决定是否释放。关闭自动恢复时，不要假定机器人已归位。
 
 ## Anti-patterns
 

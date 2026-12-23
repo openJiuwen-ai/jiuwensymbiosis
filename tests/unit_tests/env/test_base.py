@@ -5,9 +5,13 @@
 
 from __future__ import annotations
 
+from unittest.mock import Mock
+
+import numpy as np
 import pytest
 
 from jiuwensymbiosis.env.base import KNOWN_CAPABILITIES, BaseRobotEnv, RobotObservation
+from jiuwensymbiosis.errors import PreDispatchRefusal
 
 
 class TestKnownCapabilities:
@@ -198,6 +202,55 @@ class TestOptionalHardwareContract:
 
     def test_workspace_bounds_defaults_none(self):
         assert self._make_env().workspace_bounds is None
+
+    def test_limit_keys_cannot_turn_a_partial_command_into_a_short_vector(self):
+        env = self._make_env()
+        env.joint_limits = {"j2": (-1.0, 1.0)}
+        driver = env.low_level = Mock(spec=["move_joint_blocking", "get_angles"])
+        driver.get_angles.return_value = [0.1, 0.2]
+        with pytest.raises(PreDispatchRefusal) as refused:
+            env.move_joint({"j2": 0.5})
+        assert refused.value.code == "joint_feedback_unavailable"
+        driver.move_joint_blocking.assert_not_called()
+
+        env.joint_limits = {"j1": (-1.0, 1.0), "j2": (-1.0, 1.0)}
+        env.move_joint({"j2": 0.5, "j1": -0.3})
+        driver.move_joint_blocking.assert_called_once_with([-0.3, 0.5])
+
+    @pytest.mark.parametrize("names", [None, ["j1", "j1"], ["j1", ""]])
+    def test_unusable_joint_order_is_a_pre_dispatch_refusal(self, names):
+        env = self._make_env()
+        env.joint_names = names
+        driver = env.low_level = Mock(spec=["move_joint_blocking", "get_angles"])
+        with pytest.raises(PreDispatchRefusal):
+            env.move_joint({"j1": 0.5})
+        assert driver.mock_calls == []
+
+    @pytest.mark.parametrize("partial", [False, True])
+    @pytest.mark.parametrize(
+        "bad", [True, np.bool_(False), "0.1", None, float("nan"), float("inf"), pytest.param(10**400, id="overflow")]
+    )
+    def test_invalid_joint_target_refused_before_read_or_write(self, partial, bad):
+        env = self._make_env()
+        env.joint_names = ["j1", "j2"]
+        driver = env.low_level = Mock(spec=["move_joint_blocking", "get_angles"])
+        driver.get_angles.return_value = [1.0, 2.0]
+        targets = {"j2": bad} if partial else {"j1": 0, "j2": bad}
+        with pytest.raises(PreDispatchRefusal, match="j2") as refused:
+            env.move_joint(targets)
+        assert refused.value.code == "safety_rejected"
+        assert refused.value.skip_recovery
+        assert driver.mock_calls == []
+
+    @pytest.mark.parametrize("method", ["move_joint", "move_named_joints"])
+    def test_named_driver_receives_only_validated_real_positions(self, method):
+        env = self._make_env()
+        driver = env.low_level = Mock(spec=["move_joints_blocking"])
+        move = getattr(env, method)
+        with pytest.raises(PreDispatchRefusal, match="j2"):
+            move({"j1": 0, "j2": True})
+        move({"j1": np.int64(1), "j2": np.float32(0.5)})
+        driver.move_joints_blocking.assert_called_once_with({"j1": 1.0, "j2": 0.5})
 
     @pytest.mark.parametrize(
         ("verb", "args"),

@@ -99,13 +99,17 @@ Key semantics:
 - `stop_base_drive(handle)` is idempotent and returns boolean `ok` and `dispatched` on success and failure. The flag covers the entire drive for that handle and excludes hold and stop commands. Approach logs a warning and uses `None` for a missing or non-boolean flag. Across steps, one confirmed dispatch yields `True`. Only confirmed negatives throughout yield `False`. All other combinations yield `None`.
 - An empty stop result fails with `drive_failed`. Cruzr's `--forward` and `--spin` return `ok=False` on timeout. Continuous forward approach treats `drive_timeout` and `sigterm` as failures and preserves the reason.
 - `get_pose()`/`home_pose` return the vendor Pose — `(x,y,z,r)` for SCARA or `(x,y,z,rx,ry,rz)` for six-axis;
+- For bodies that omit both `rx` and `ry`, `defaults.goto_xyzr` accepts a complete, finite XYZ sample and uses a fixed tilt of `(180°, 0°)` for `preserve`. If the caller omits yaw, the action keeps `rz` or `r` and uses `0°` for XYZ-only bodies. Empty samples, invalid readings and a single tilt axis under `preserve` cause a refusal before dispatch.
 - `move_to_pose_blocking()` takes a FLANGE target and must block until completion or failure; TIP↔FLANGE conversion belongs to the Api layer (`goto_xyzr`);
 - `move_joint_blocking()` units are the adapter's convention but must match `joint_limits`;
 - `servo_to_pose()` is non-blocking; explicit `False` means the controller did not advance this tick, `True` or legacy `None` means accepted;
 - base verbs use **metres** (detections are millimetres) and return `{ok, reason, ...}`;
 - `grab_frames()` returns aligned `(rgb_uint8, depth_m_float32)` or `None`;
 - `close()` must be idempotent.
-- Failure classification: a pre-dispatch rejection raises `SafetyViolationError` (default `skip_recovery=True`, so RecoveryRail neither releases nor homes). Api-layer shared defaults use the equally marked `ValueError` subclass `PreDispatchRefusal` (`code = SAFETY_REJECTED`, the literal `"safety_rejected"`, `skip_recovery=True`) for the same class of pre-dispatch refusals. A violation observed only after commands were sent (such as tracking) must raise an error that explicitly declares `skip_recovery = False` so RecoveryRail still releases/homes.
+- The safety rail raises `SafetyViolationError` for out-of-bounds targets. API parameter checks use the `ValueError` subclass `PreDispatchRefusal`, which defaults to the same error code, `"safety_rejected"`.
+- If a required starting sample is missing or invalid before dispatch, import `PreDispatchRefusal` and the relevant constant from `jiuwensymbiosis.errors`. Use `JOINT_FEEDBACK_UNAVAILABLE` (`joint_feedback_unavailable`) for joint readings and `POSE_FEEDBACK_UNAVAILABLE` (`pose_feedback_unavailable`) for Cartesian position or orientation. The workbench suggests checking the corresponding readings. RecoveryRail skips release and homing for this unsent command.
+- Raise `PreDispatchRefusal(message, code=JOINT_FEEDBACK_UNAVAILABLE)` directly or use the same module's `pre_dispatch_feedback(message, code=...)` context manager around the initial read and decoding only. Keep target validation, dispatch and settling checks outside that scope.
+- Treat lost feedback or failure to reach a target after dispatch as a runtime failure. If the exception inherits a recovery opt-out, explicitly set `skip_recovery=False` to keep recovery enabled.
 - For fastagent tracking, `SafetyViolationError` and `PreDispatchRefusal` set both `skip_recovery=True` and `pre_dispatch_only=True`. Use the same flags for a custom refusal of the current command. To hold position for the entire attempt, set `skip_recovery=True` alone. If the exception inherits a pre-dispatch marker, explicitly set `pre_dispatch_only=False` to override it.
 
 The named `VisionDriver` Protocol currently covers only eye-in-hand calibration. Eye-to-hand adapters such as SO-101 expose `tf_base_cam` and `calibration` through body-specific structured interfaces and declare the `vision.eye_to_hand` marker; there is no standalone named eye-to-hand Protocol yet.
@@ -127,10 +131,10 @@ Abstract methods on `BaseRobotEnv`:
 
 | Field | Type | Convention |
 |---|---|---|
-| `pose` | `dict | None` | SCARA commonly `x,y,z,r`; six-axis `x,y,z,rx,ry,rz` |
-| `joints` | `list[float] | None` | Units per robot |
-| `rgb` | `np.ndarray | None` | H×W×3 `uint8` |
-| `depth` | `np.ndarray | None` | H×W `float32` metres, aligned to RGB |
+| `pose` | `Optional[dict]` | SCARA commonly `x,y,z,r`; six-axis `x,y,z,rx,ry,rz` |
+| `joints` | `Optional[list[float]]` | Units per robot |
+| `rgb` | `Optional[np.ndarray]` | H×W×3 `uint8` |
+| `depth` | `Optional[np.ndarray]` | H×W `float32` metres, aligned to RGB |
 | `extra` | `dict` | Lightweight gripper/force/status flags |
 
 Env properties:
@@ -141,15 +145,15 @@ Env properties:
 | `z_min_safe` | `None` | SafetyRail TIP Z floor |
 | `workspace_bounds` | `None` | SafetyRail, `(xmin,ymin,xmax,ymax)` |
 | `joint_limits` | `None` | SafetyRail, matched by joint name; joints absent from the mapping are not range-checked |
-| `joint_names` | `joint_limits` key order | Joint order for an indexed driver. SafetyRail matches `joint_limits` by name; `move_joint` still uses `joint_names` to turn names into vector indexes. When unset, this falls back to `joint_limits` key order. A partial limit map must declare the full observation and driver order explicitly, or the fallback name set is incomplete and an unknown name raises `ValueError` in `move_joint` |
+| `joint_names` | `joint_limits` key order | Complete order for an indexed driver. Use unique, nonempty names in the driver's read and write order. A partial limit map requires an explicit, complete `joint_names` list |
 | `home_pose` | `None` | Api `get_home_pose()` |
 | `tool_offset_mm` | `0.0` | TIP↔FLANGE geometry; non-numeric or non-finite values are refused |
 | `joint_units` | `None` | `move_joint`/observed joint unit (`"deg"`/`"rad"`; unstated means unknown) |
 | `default_orientation_policy` | `None` | Default tilt `goto_xyzr` applies when omitted |
-| `base_step_limits` | `None` | SafetyRail, `(max|translation|m, max|turn|rad)` per base command |
+| `base_step_limits` | `None` | SafetyRail, `(max_abs_translation_m, max_abs_turn_rad)` per base command |
 | `lift_limits` | `None` | SafetyRail, `set_lifter` soft limits |
 | `waist_step_limit_rad` | `None` | SafetyRail, `turn_waist` per-command cap |
-| `holding_payload` | Not provided | On a motion/grasp failure, a held payload suppresses only the release; homing still runs (preferring `recovery_home`) |
+| `holding_payload` | Not provided | World state and recovery. On failure of a `motion` action with confirmed payload, RecoveryRail retains the grip and attempts home (preferring `recovery_home`). |
 | `cameras` | `(None,)` | Perceivable cameras (best-first); `grab_calibrated_frame(camera)` |
 | `urdf_path`/`arm_chains`/`arm_joints` | `None` | Derive `planning.reachability`; joints each arm actuates |
 
@@ -161,9 +165,17 @@ Default delegations:
 |---|---|
 | `get_flange_pose()` | `driver.get_pose()` |
 | `move_to_flange(pose)` | `driver.move_to_pose_blocking(pose)` |
-| `move_joint(targets)` | Named: straight to `move_joints_blocking`; indexed: read current config, rewrite named entries, then `move_joint_blocking(q)` |
+| `move_joint(targets)` | Named drivers receive `move_joints_blocking(targets)`. Indexed drivers receive `move_joint_blocking(q)` in `joint_names` order. |
 | `set_end_effector(True/False)` | `set_gripper()` or `set_suction()` by capability |
 | `grab_rgb()` | default `get_observation().rgb` |
+
+Pass `move_joint(targets)` a nonempty map of joint names to absolute positions. Each position and `move_named_joint`’s `position_rad` must be a real number representable as a finite float. The framework rejects booleans, numeric strings, `null`, `NaN`, infinities and overflowing values before dispatch. Update callers that pass `"0.2"` to pass `0.2`.
+
+For an indexed driver, the Env can skip readback when `joint_names` explicitly declares the complete order and the targets cover every joint. Partial targets require a complete, finite, one-dimensional vector from `get_angles()` to hold omitted joints. Legacy adapters that rely on `joint_limits` key order must read back the vector to check its length even when the command covers all limit keys. An unreadable or wrong-length vector or an unknown name prevents dispatch.
+
+Cruzr's `move_joints_blocking` permits open-loop motion only for known joints when the current connection has never received a state frame. A result with `open_loop=True` gives no evidence of arrival. Once feedback has been received, every target joint needs a valid starting position. An empty frame, duplicate names or mismatched name and position counts prevent starting a move. Arrival requires a new frame after the ramp. Missing, invalid or out-of-tolerance final readings raise errors.
+
+**Piper configuration migration**　You can omit `joint_limits`, use `null` or an empty map, or list only joints that have limits. Legacy keys `J1` through `J6` normalize to `j1` through `j6`. Remove duplicate case aliases and correct unknown names. Each pair needs finite bounds with lower ≤ upper. Invalid entries that older versions skipped now fail configuration loading.
 
 `reset()` and software `emergency_stop()` default to no-ops. Physical E-stop always belongs to the hardware safety system.
 
@@ -197,7 +209,7 @@ Piper's `close_gripper` reports the first kind. The firmware has no speed settin
 
 `env.holding_payload` exposes the driver's measured verdict to the world state and recovery. The legacy `gripper_state` field records the last commanded open/closed state.
 
-A body whose end effector has no measured channel declares `trust_command_grasp = True` on its Api class: a successful command is then accepted as evidence (logged as a warning at runtime, so the acceptance is auditable). This is an **explicit downgrade declaration** — the fail-closed default is unchanged; remove it and provide measured evidence once the driver gains a feedback channel. `env.holding_payload` takes no part in this decision; it remains the coarse RecoveryRail-only flag.
+A body whose end effector has no measured channel declares `trust_command_grasp = True` on its Api class: a successful command is then accepted as evidence (logged as a warning at runtime, so the acceptance is auditable). This is an **explicit downgrade declaration** — the fail-closed default is unchanged; remove it and provide measured evidence once the driver gains a feedback channel. `env.holding_payload` can be stale. Use feedback from this grasp. Explicit negative evidence overrides command trust, and `holding_payload: null` in the result means unknown.
 
 ## 6. Config and Session builder
 
@@ -370,7 +382,7 @@ Do not add strings casually to dodge an unknown-capability error. A marker capab
 | Entry | Purpose |
 |---|---|
 | `scripts/validate_adapter.py --module ...` | Static check of directory, signatures, capability alignment, and Driver members |
-| `scripts/smoke_test_adapter.py --module ...` | Inject a stub driver into the Env (no real hardware connection), invoke every generated tool, check serializable results |
+| `scripts/smoke_test_adapter.py --module ...` | Check stub calls and JSON serialization, including NumPy conversion. `ok=False` can pass. Actions without safe defaults are marked `skip`. |
 | `tests/unit_tests/env/` | Env, capability, and safety-property reference tests |
 | `tests/unit_tests/api/` | action vocabulary, `@implements`, and capability derivation |
 | `tests/unit_tests/agent/` | Session, Builder, Rails, and tool assembly |

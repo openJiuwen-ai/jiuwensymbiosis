@@ -3,7 +3,7 @@
 # 每条档案回答标定运行需要、而本体运行配置回答不了的两件事:
 #   profile        写进临时标定 YAML 的 `calibration:` 段(轨迹空间、可观测性阈值、
 #                  采集门限)。标定工作流从这里读,不从运行配置读。
-#   env_overrides  建标定会话前 deep-merge 进 `env.cfg.low_level` 的覆盖项。运行
+#   env_overrides  建标定会话前写入当前硬件配置层级（env.cfg.low_level 或平铺顶层）。运行
 #                  配置的软限位是按任务收紧的,而标定要求姿态尽量张开——不放宽的话
 #                  示教到的姿态会在采集时被驱动拒绝。标定不经过 SafetyRail(那是
 #                  agent 的 rail),驱动的限位检查才是这里要放开的那道。
