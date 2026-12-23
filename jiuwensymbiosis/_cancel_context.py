@@ -14,9 +14,13 @@ from typing import Protocol
 class CancellationSignal(Protocol):
     """Read-only view of the run token available to cooperative operations."""
 
-    def is_set(self) -> bool: ...
+    def is_set(self) -> bool:
+        """Return whether cancellation has been requested."""
+        ...
 
-    def raise_if_set(self) -> None: ...
+    def raise_if_set(self) -> None:
+        """Interrupt the current operation if cancellation was requested."""
+        ...
 
 
 _current_token: ContextVar[CancellationSignal | None] = ContextVar("robot_run_cancel_token", default=None)

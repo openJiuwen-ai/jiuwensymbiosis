@@ -63,9 +63,11 @@ def camera_settings(hardware: dict[str, Any], adapter: str) -> tuple[str | None,
         from jiuwensymbiosis.adapters.piper.config import PiperConfig
 
         serial = PiperConfig.resolve_camera_serial(hardware)
-    elif adapter == "so101" and isinstance(camera := hardware.get("camera"), dict):
-        serial = hardware.get("camera_serial", camera.get("serial"))
-        calibration = hardware.get("calib_path", camera.get("calibration"))
+    elif adapter == "so101":
+        camera = hardware.get("camera")
+        if isinstance(camera, dict):
+            serial = hardware.get("camera_serial", camera.get("serial"))
+            calibration = hardware.get("calib_path", camera.get("calibration"))
     return serial, calibration
 
 

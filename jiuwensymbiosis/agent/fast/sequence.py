@@ -149,7 +149,9 @@ def _step_focus(params: Mapping[str, Any]) -> tuple[str | None, str | None]:
     if not isinstance(obj, str) or not obj.strip():
         return None, None
     ref, rel = params.get("reference"), params.get("relation")
-    if isinstance(ref, str) and ref.strip() and isinstance(rel, str) and rel in CONTAINMENT_RELATIONS:
+    if not isinstance(ref, str) or not ref.strip():
+        return obj, None
+    if isinstance(rel, str) and rel in CONTAINMENT_RELATIONS:
         return obj, ref
     return obj, None
 

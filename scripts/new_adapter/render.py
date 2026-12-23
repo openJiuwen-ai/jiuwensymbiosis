@@ -410,8 +410,10 @@ def _config_optional_fields(spec: Spec) -> str:
 def render_config(spec: Spec) -> str:
     home_default = ", ".join(str(value) for _, value in _default_pose_pairs(spec))
     camera_resolution_fix = _camera_resolution_fix() if spec.has_camera else ""
+    config_imports = "load_yaml_config"
     joint_check = ""
     if spec.joint:
+        config_imports += ", parse_joint_limits"
         joint_check = _indent(
             """
             def __post_init__(self) -> None:
@@ -436,7 +438,7 @@ def render_config(spec: Spec) -> str:
         from pathlib import Path
         from typing import Any, ClassVar, Optional
 
-        from jiuwensymbiosis.adapters._common.config import load_yaml_config{", parse_joint_limits" if spec.joint else ""}
+        from jiuwensymbiosis.adapters._common.config import {config_imports}
 
 
         @dataclass
