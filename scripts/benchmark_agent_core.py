@@ -198,6 +198,12 @@ def _run(backend, executable, args):
         return json.loads((Path(directory) / "result.json").read_text(encoding="utf-8"))
 
 
+def _write_report(report, stream):
+    """Emit the same JSON document to the CLI and the optional report file."""
+    json.dump(report, stream, indent=2)
+    stream.write("\n")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", choices=["python", "rust", "both"], default="both")
@@ -234,11 +240,11 @@ def main(argv=None):
             }
         except KeyError as exc:
             raise RuntimeError(f"Missing benchmark metric: {exc}") from exc
-    data = json.dumps(report, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(data, encoding="utf-8")
-    sys.stdout.write(data)
+        with args.output.open("w", encoding="utf-8") as stream:
+            _write_report(report, stream)
+    _write_report(report, sys.stdout)
 
 
 if __name__ == "__main__":
