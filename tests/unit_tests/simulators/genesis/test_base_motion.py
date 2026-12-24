@@ -160,7 +160,12 @@ def test_root_minus_y_is_measured_as_body_front(monkeypatch):
         get_vel=lambda: [tensor([0.1, 0.2, 0.3])],
         get_ang=lambda: [tensor([0.4, 0.5, 0.6])],
     )
-    state = bm.measure(SimpleNamespace(entity=entity))
+    # The Genesis body owns the entity read; the common measure only delegates.
+    from jiuwensymbiosis.simulators.genesis.omni_base import Moz1Base
+
+    base = Moz1Base.__new__(Moz1Base)
+    base.entity = entity
+    state = bm.measure(base)
     assert state["body_yaw_rad"] == pytest.approx(-math.pi / 2)
     assert state["position_m"] == [0, 0, 0.1]
     assert state["quaternion_wxyz"] == [1, 0, 0, 0]

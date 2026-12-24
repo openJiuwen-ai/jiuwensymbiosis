@@ -27,31 +27,12 @@ def validate_move(dx: float, dy: float, dyaw: float) -> None:
 
 
 def measure(robot) -> dict:
-    """Read real root state; yaw describes the body front, not URDF root +X."""
-    if hasattr(robot, "observe_base"):
-        return dict(robot.observe_base())
-    import torch
+    """Read real root state through the body's own ``observe_base`` hook.
 
-    entity = robot.entity
-    # Queue all authored-root readings before one device-to-host synchronization.
-    # No step runs between these getters: every field belongs to the same state.
-    tensor = torch.cat((entity.get_pos()[0], entity.get_quat()[0], entity.get_vel()[0], entity.get_ang()[0]))
-    values = tensor.cpu().tolist()
-    pos, quat, vel, ang = values[:3], values[3:7], values[7:10], values[10:13]
-    w, x, y, z = quat
-    # Rotate body front (root -Y) into world coordinates, including tilt.
-    yaw = math.atan2(-(1 - 2 * (x * x + z * z)), -2 * (x * y - w * z))
-    if not all(math.isfinite(v) for v in values):
-        raise RuntimeError("Non-finite physical base observation")
-    return {
-        "position_m": pos,
-        "quaternion_wxyz": quat,
-        "body_yaw_rad": yaw,
-        "linear_velocity_m_s": vel,
-        "angular_velocity_rad_s": ang,
-        "frame": "world",
-        "command_frame": "body_forward_left_up",
-    }
+    The body owns its engine reads (a Genesis entity or a native MuJoCo model);
+    yaw describes the body front, not URDF root +X.
+    """
+    return dict(robot.observe_base())
 
 
 @dataclass(frozen=True)

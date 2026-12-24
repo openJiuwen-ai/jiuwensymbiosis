@@ -15,7 +15,6 @@ factories and fault injection, without a Genesis SDK, CUDA or the event loop.
 from __future__ import annotations
 
 import logging
-import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,8 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .preview_backends import preview_backend
-from .runtime import create_runtime
-from .scene_catalog import resolve_scene, validate_material_bundle
+from .runtime import backend_for, create_runtime
 
 logger = logging.getLogger("jiuwensymbiosis.simulators.common.reconfigurator")
 
@@ -104,19 +102,16 @@ class ReconfigurationCleanupError(RuntimeError):
         super().__init__(f"{message}{suffix}")
 
 
-def precheck_scene(scene_id: str, directory: Path) -> None:
-    """Reject a missing or unusable asset before releasing the current renderer."""
-    asset = resolve_scene(scene_id)
-    if asset.asset.preview_mode == "urdf":
-        from ..genesis.urdf_compat import validate_urdf
+def precheck_scene(scene_id: str, directory: Path, backend: str = "genesis") -> None:
+    """Reject a missing or unusable asset before releasing the current renderer.
 
-        validate_urdf(asset.preview_path)
-        validate_material_bundle(asset)
-    elif asset.asset.preview_mode == "static_usd":
-        with tempfile.TemporaryDirectory(prefix="check-", dir=directory) as check:
-            from ..genesis.usd_scene import prepare_static_stage
-
-            prepare_static_stage(asset.preview_path, Path(check) / "background.usda")
+    The selected engine owns its asset validators; the common layer only
+    dispatches through ``backend_for``. ``backend`` defaults to the
+    ``PreviewSettings`` default, so a directly constructed ``Reconfigurator``
+    keeps a working precheck; the worker hands its ``Reconfigurator`` the
+    selected backend's ``precheck_scene`` instead.
+    """
+    backend_for(backend).precheck_scene(scene_id, directory)
 
 
 class Reconfigurator:

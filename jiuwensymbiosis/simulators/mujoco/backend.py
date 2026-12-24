@@ -3,6 +3,7 @@
 import importlib
 import math
 from contextlib import contextmanager
+from pathlib import Path
 
 from ..common.preview_backends import MODES, MUJOCO_VERSION
 
@@ -64,3 +65,14 @@ def reset_world(runtime, settings, directory, *, phase, stopping, startup):
         "reset_generation": replacement.cycle,
         "stop_confirmation": "measured",
     }
+
+
+def precheck_scene(scene_id: str, directory: Path) -> None:
+    """Resolve the asset through the shared index; a native world parses the MJCF when it is created."""
+    from ..common.scene_catalog import resolve_scene
+
+    resolve_scene(scene_id)
+
+
+def synchronize_render() -> None:
+    """The OpenGL renderer returns a complete frame, so no device stream is pending."""
