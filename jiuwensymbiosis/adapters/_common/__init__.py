@@ -7,8 +7,10 @@ builder (``builder``) and the reusable
 motion core for joint-level arms — ``geometry`` (pose/unit/SE(3) conversions),
 ``joint_transport`` (the vendor SDK seam), ``kinematics`` (FK/IK backend seam +
 waypoint planning/rejection), and ``kinematic_driver`` (``KinematicArmDriver``,
-a ``CartesianDriver`` built from a transport + an FK/IK backend). Adapters import
-these submodules directly, so importing this package stays side-effect free.
+a ``CartesianDriver`` built from a transport + an FK/IK backend). ``socketcan`` is the
+read-only SocketCAN view (links, adapter serials, passive listening, a link scan that
+takes a body's frame decoder, the udev naming rule) behind ``jiuwensymbiosis-can``.
+Adapters import these submodules directly, so importing this package stays side-effect free.
 Runtime and CLI entry points also consume ``config`` (source-aware parsing)
 and ``resources`` (adapter-declared resource identities). Both keep body-specific
 declarations with the adapter; neither imports runtime or GUI code.

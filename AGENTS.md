@@ -66,6 +66,11 @@ jiuwensymbiosis-skills  [--json]                                    # skill libr
 jiuwensymbiosis-skills  --recall "task" [--recall-k N] [--config YAML] [--json]  # lexical shortlist; k defaults to execution.fastagent.recall.k
 jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world state (connects!)
 
+# CAN links: scan is read-only (adapters, serials, bus state, decoded Piper status; sends no frame);
+# rules writes only its --output FILE and prints the sudo install command, never runs it
+jiuwensymbiosis-can scan [--json]
+jiuwensymbiosis-can rules --output FILE     # udev rule keeping hand-given link names by adapter serial
+
 # Skill canary — promotion gate, no model.
 # Exit 0 pass, 2 a gate failed, 1 usage. Invalid UTF-8 is a gate failure (2).
 jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--special-ops op1,op2] [--allow-builtin] [--json]
@@ -409,10 +414,13 @@ jiuwensymbiosis/          # Main package
   adapters/
     piper/                # Piper 6-DoF reference adapter (6-DoF + gripper + wrist vision)
       arm_model.py        # Piper kinematics model
+      can_probe.py        # Decode Piper CAN broadcasts for jiuwensymbiosis-can scan
     so101/                # SO-101 5-DoF arm (gripper + eye-to-hand camera)
     cruzr/                # Cruzr mobile dual-arm (base + lifter + waist + paddle grasp)
     _common/              # Shared adapter building blocks (builder, capability_spec, geometry,
-                          #   joint_transport, kinematic_driver, kinematics, lerobot_backend)
+                          #   joint_transport, kinematic_driver, kinematics, lerobot_backend,
+                          #   socketcan: read-only SocketCAN discovery, link scan with an
+                          #   injected decoder, udev naming rule)
   calibration/            # Body-agnostic hand-eye calibration subsystem (see above)
   runtime/
     bindings.py           # Immutable source-aware config and adapter resource identities
