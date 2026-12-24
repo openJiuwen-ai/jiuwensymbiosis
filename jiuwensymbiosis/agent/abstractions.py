@@ -4,8 +4,8 @@
 """Core selection is process-wide. Only the extension types and host helpers in __all__ are public.
 
 The host helpers cover what a host reads beyond the hook API: whether a hook asked the agent to finish
-(:func:`force_finish_requested`), writing into the invocation's stream (:func:`write_stream_chunk`), and whether
-an agent runs the tool calls of one model reply one at a time (:func:`tool_calls_run_one_at_a_time`). They serve
+(:func:`force_finish_requested`), stream mode and output (:func:`is_streaming_invocation`, :func:`write_stream_chunk`),
+and whether an agent runs a reply's tool calls one at a time (:func:`tool_calls_run_one_at_a_time`). They serve
 trusted in-process hosts such as the workbench conversation and are not plugin API (see the GUI plugin guide).
 """
 
@@ -50,9 +50,50 @@ if CORE_BACKEND == "python":
     )
     from openjiuwen.core.single_agent.schema.agent_card import AgentCard
 elif CORE_BACKEND == "rust":
-    raise ValueError("Unsupported SYMBIOSIS_CORE_BACKEND='rust'. Rust Core is currently disabled. Use python.")
+    try:
+        from openjiuwen_py.common import (
+            LogManager,
+            configure_log_config,
+            get_client_registry,
+            get_log_config_snapshot,
+            llm_logger,
+        )
+        from openjiuwen_py.model import (
+            KV_CACHE_AFFINITY_PARENT_SESSION_ID_ENV,
+            AssistantMessage,
+            AssistantMessageChunk,
+            BaseModelClient,
+            Model,
+            ModelClientConfig,
+            ModelRequestConfig,
+            ToolCall,
+            ToolMessage,
+            UserMessage,
+        )
+        from openjiuwen_py.runner import Runner
+        from openjiuwen_py.session import CheckpointerFactory, OutputSchema, Session, create_agent_session
+        from openjiuwen_py.single_agent import (
+            AbilityManager,
+            AbortError,
+            AgentCallbackContext,
+            AgentCallbackEvent,
+            AgentCallbackManager,
+            AgentCard,
+            AgentRail,
+            InvokeInputs,
+            ReActAgent,
+            ReActAgentConfig,
+            ToolCallInputs,
+            rail,
+        )
+        from openjiuwen_py.tool import LocalFunction, Tool, ToolCard
+    except ImportError as exc:
+        raise ImportError(
+            "SYMBIOSIS_CORE_BACKEND='rust' requires compatible openjiuwen-py bindings. "
+            "Install the wheel built from agent-core-rust/crates/ffi/py for this Python and platform."
+        ) from exc
 else:
-    raise ValueError(f"Unsupported SYMBIOSIS_CORE_BACKEND={CORE_BACKEND!r}. Use python.")
+    raise ValueError(f"Unsupported SYMBIOSIS_CORE_BACKEND={CORE_BACKEND!r}. Use python or rust.")
 
 
 def create_turn_session(card, session_id: str, inputs):
@@ -88,6 +129,7 @@ __all__ = [
     "ModelClientConfig",
     "ModelRequestConfig",
     "force_finish_requested",
+    "is_streaming_invocation",
     "tool_calls_run_one_at_a_time",
     "write_stream_chunk",
 ]
@@ -100,6 +142,11 @@ def force_finish_requested(ctx: AgentCallbackContext) -> bool:
     the call (a tool call does not execute) and ends the invocation with the requested result.
     """
     return bool(ctx.has_force_finish_request)
+
+
+def is_streaming_invocation(ctx: AgentCallbackContext) -> bool:
+    """Both Core agents flag streaming turns. Even a plain invoke can have a writable session."""
+    return getattr(ctx, "extra", {}).get("_streaming") is True
 
 
 async def write_stream_chunk(ctx: AgentCallbackContext, kind: str, payload: dict[str, Any]) -> bool:

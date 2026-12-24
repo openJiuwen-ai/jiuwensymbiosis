@@ -27,7 +27,7 @@ EXTENSIONS = {
     "runtime": {"AgentRail"},
     "simulators": {"LocalFunction", "ToolCard", "AgentRail", "AssistantMessage", "UserMessage"},
     # The workbench conversation's rail reads the rail context and checks the agent it built.
-    "cli": {"force_finish_requested", "write_stream_chunk", "tool_calls_run_one_at_a_time"},
+    "cli": {"force_finish_requested", "is_streaming_invocation", "write_stream_chunk", "tool_calls_run_one_at_a_time"},
 }
 DEVICE = {"session", "cancel", "lifecycle"}
 PUBLIC = {
@@ -170,13 +170,14 @@ def test_public_facades():
 
 
 def test_core_provenance():
-    from jiuwensymbiosis.agent.abstractions import LogManager, Model, ReActAgent
+    from jiuwensymbiosis.agent.abstractions import CORE_BACKEND, LogManager, Model, ReActAgent
 
+    expected = {"python": "openjiuwen", "rust": "openjiuwen_py"}[CORE_BACKEND]
     for symbol in (Model, ReActAgent, LogManager):
-        assert symbol.__module__.split(".")[0] == "openjiuwen"
+        assert symbol.__module__.split(".")[0] == expected
 
 
-@pytest.mark.parametrize("value", ["", "   ", "unsupported", " RuSt "])
+@pytest.mark.parametrize("value", ["", "   ", "unsupported"])
 def test_explicit_invalid_backend_does_not_fall_back(value):
     child = subprocess.run(
         [sys.executable, "-c", "import jiuwensymbiosis.agent.abstractions"],
@@ -188,8 +189,23 @@ def test_explicit_invalid_backend_does_not_fall_back(value):
     )
     assert child.returncode != 0
     assert "ValueError: Unsupported SYMBIOSIS_CORE_BACKEND=" in child.stderr
-    if value.strip().lower() == "rust":
-        assert "Rust Core is currently disabled" in child.stderr
+
+
+def test_rust_without_bindings_does_not_fall_back():
+    child = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.modules['openjiuwen_py'] = None; import jiuwensymbiosis.agent.abstractions",
+        ],
+        cwd=ROOT,
+        env={**os.environ, "SYMBIOSIS_CORE_BACKEND": " RuSt "},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert child.returncode != 0
+    assert "requires compatible openjiuwen-py bindings" in child.stderr
 
 
 def test_contracts_without_external_harness():
@@ -197,8 +213,10 @@ def test_contracts_without_external_harness():
 import sys
 class Block:
     def find_spec(self, fullname, *args):
-        if fullname.startswith('openjiuwen.harness'):
+        if fullname.startswith('openjiuwen.harness') or fullname == other:
             raise ModuleNotFoundError(fullname)
+import os
+other = 'openjiuwen' if os.environ.get('SYMBIOSIS_CORE_BACKEND', 'python').strip().lower() == 'rust' else 'openjiuwen_py'
 sys.meta_path.insert(0,Block())
 import jiuwensymbiosis.agent as agent
 assert 'jiuwensymbiosis.agent.builder' not in sys.modules

@@ -142,7 +142,7 @@ def test_repeat_configuration_keeps_existing_loggers_and_outputs(upstream, tmp_p
     logger.warning("first-write")
     snapshot = get_log_config_snapshot()
     with patch(
-        "openjiuwen.core.common.logging.log_config.configure_log_config",
+        "jiuwensymbiosis.agent.abstractions.configure_log_config",
         side_effect=AssertionError("unchanged policy must not reset upstream"),
     ):
         configure_openjiuwen_logging(logging.WARNING)

@@ -37,9 +37,7 @@ class TestRailContextContract:
     """The rail-context details a host reads beyond the hook API, checked against the installed openjiuwen."""
 
     def test_a_finish_request_reads_as_requested_until_openjiuwen_consumes_it(self):
-        from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
-
-        from jiuwensymbiosis.agent.abstractions import force_finish_requested
+        from jiuwensymbiosis.agent.abstractions import AgentCallbackContext, force_finish_requested
 
         ctx = AgentCallbackContext(agent=None)
         assert force_finish_requested(ctx) is False
@@ -52,9 +50,12 @@ class TestRailContextContract:
         """What a stop between announcing a step and running its action relies on."""
         from types import SimpleNamespace
 
-        from openjiuwen.core.single_agent.rail.base import AgentCallbackContext, AgentCallbackEvent, rail
-
-        from jiuwensymbiosis.agent.abstractions import force_finish_requested
+        from jiuwensymbiosis.agent.abstractions import (
+            AgentCallbackContext,
+            AgentCallbackEvent,
+            force_finish_requested,
+            rail,
+        )
 
         seen = []
 
@@ -107,9 +108,7 @@ class TestRailContextContract:
 
     @pytest.mark.parametrize("session", [None, object()], ids=["no session", "a session without a stream"])
     async def test_a_hook_without_a_session_stream_writes_nothing(self, session):
-        from openjiuwen.core.single_agent.rail.base import AgentCallbackContext
-
-        from jiuwensymbiosis.agent.abstractions import write_stream_chunk
+        from jiuwensymbiosis.agent.abstractions import AgentCallbackContext, write_stream_chunk
 
         ctx = AgentCallbackContext(agent=None, session=session)
         assert await write_stream_chunk(ctx, "test.marker", {}) is False
@@ -121,9 +120,7 @@ def _two_reads_then_done():
 
     One class for the whole run: openjiuwen keeps the first client registered under a name.
     """
-    from openjiuwen.core.foundation.llm.model_clients.base_model_client import BaseModelClient
-    from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
-    from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
+    from jiuwensymbiosis.agent.abstractions import AssistantMessageChunk, BaseModelClient, ToolCall
 
     class TwoReadsThenDone(BaseModelClient):
         __client_name__ = "abstractions_two_reads_then_done"
@@ -218,8 +215,12 @@ class TestToolCallOrderContract:
                 parallel_tool_calls=built_by != "sequential",
             )
             if built_by == "reconfigured after build":
+                from copy import copy
+
                 core = agent.react_agent
-                core.configure(core.config.model_copy(update={"parallel_tool_calls": False}))
+                updated = copy(core.config)
+                updated.parallel_tool_calls = False
+                core.configure(updated)
 
         try:
             async for _chunk in agent.stream({"query": "读两次", "conversation_id": "c"}):

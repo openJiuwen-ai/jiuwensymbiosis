@@ -23,8 +23,8 @@ from jiuwensymbiosis.agent import RobotAgentConfig
 ```
 
 The root package re-exports Core’s `AgentRail`, `Tool`, `ToolCard`, and `LocalFunction` alongside the local `ToolOutput` contract.
-`jiuwensymbiosis.agent.abstractions` also exports `force_finish_requested`, `write_stream_chunk` and `tool_calls_run_one_at_a_time`. They are helpers for trusted in-process hosts such as the workbench conversation, not plugin API; see [Add a GUI plugin](../how-to/add-gui.md#execute-tasks-through-the-shared-runtime).
-Python Core is the default. Symbiosis uses `openjiuwen==0.1.17` for tool deadlines and per-agent cleanup. You can set `SYMBIOSIS_CORE_BACKEND=python` before import. Rust integration is pending. Selecting an unavailable backend raises an error.
+`jiuwensymbiosis.agent.abstractions` also exports `force_finish_requested`, `is_streaming_invocation`, `write_stream_chunk` and `tool_calls_run_one_at_a_time`. These helpers are reserved for trusted in-process hosts such as the workbench conversation. See [Add a GUI plugin](../how-to/add-gui.md#execute-tasks-through-the-shared-runtime).
+Python Core (`openjiuwen==0.1.17`) is the default. To use Rust Core, install the `openjiuwen-py` wheel built from `agent-core-rust/crates/ffi/py` for your Python and platform, then set `SYMBIOSIS_CORE_BACKEND=rust` before import. See [Compare Agent Core backends](../how-to/compare-agent-core.md).
 
 ## Single-robot calls and compatibility
 
@@ -35,7 +35,7 @@ Star imports from `jiuwensymbiosis.agent` now expose `RobotSession`, `RobotAgent
 - Tool arguments must be complete JSON objects. The guard rejects truncated arguments and implicit retries. The model may submit a corrected call in a later turn.
 - Synchronous actions without a cancellation token stay on the calling thread. The event loop cannot interrupt a blocking call. Runtime and the workbench supply cancellation tokens and retain hardware leases until outstanding work ends, including after a timeout.
 - `jiuwensymbiosis.agent.cancel` exports the read-only `CancellationSignal` protocol. `current_cancel_token()` returns the bound signal or `None`. Cooperative operations can call `is_set()` or `raise_if_set()`. Hosts that request cancellation should keep the original `CancelToken` and call its `set()` method.
-- Backend selection trims whitespace and ignores case at import time. An unset variable selects Python. Empty and unknown values raise an error. Rust Core is currently disabled. Selecting `rust` raises an error even with locally installed Rust bindings. There is no fallback to Python.
+- Each process selects `python` or `rust` once at import time, trimming whitespace and ignoring case. An unset variable selects Python. Empty and unknown values raise an error. Missing or incompatible Rust bindings fail at import without falling back to Python.
 
 The `{{conversation_id}}` field in a custom system prompt uses the caller's business ID. The agent assigns a private storage key to sessions it creates. Fastagent runs callbacks and tool calls on one event loop per task. Keep loop-bound objects within that task.
 

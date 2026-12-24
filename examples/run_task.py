@@ -25,6 +25,7 @@ For a dry run without hardware or a real LLM (piper only), pass ``--mock``.
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import sys
 import uuid
@@ -41,6 +42,7 @@ clear_proxy_env()
 
 from jiuwensymbiosis import RobotSession, run_robot_task  # noqa: E402 - after clear_proxy_env() (proxy hygiene)
 from jiuwensymbiosis.agent import ModelSpec, RobotAgentConfig  # noqa: E402 - after clear_proxy_env() (proxy hygiene)
+from jiuwensymbiosis.contracts import MotionResult  # noqa: E402 - after proxy cleanup
 from jiuwensymbiosis.utils.logging import get_logger  # noqa: E402 - after proxy cleanup
 
 logger = get_logger("jiuwensymbiosis.cli.run_task")
@@ -83,6 +85,7 @@ def _build_session(args: argparse.Namespace, raw: dict[str, Any]) -> RobotSessio
             GET_HOME_POSE,
             GET_POSE,
             GOTO_XYZR,
+            HOME,
             OPEN_GRIPPER,
             PIXEL_TO_BASE_XYZ,
             implements,
@@ -94,7 +97,7 @@ def _build_session(args: argparse.Namespace, raw: dict[str, Any]) -> RobotSessio
             """无硬件环境下的 Piper 机械臂模拟 API。
 
             每个方法都绑定共享动作词表里的一条契约，和真实适配器同形——mock 换掉的
-            只是「怎么做」，不是「做什么」。``home`` 由 BaseRobotApi 提供。
+            只是「怎么做」，不是「做什么」。运动回执来自模拟环境的执行后状态。
             """
 
             # Narrow the base ``env`` (BaseRobotEnv) to the mock subtype so the
@@ -116,12 +119,51 @@ def _build_session(args: argparse.Namespace, raw: dict[str, Any]) -> RobotSessio
                 """获取初始位姿。"""
                 return self.env.home_pose
 
+            def _motion_result(self, target: dict[str, float]) -> MotionResult:
+                # MockArmEnv applies the exact target synchronously and TIP == flange.
+                # Read back state without invoking a second model-visible tool.
+                try:
+                    pose = self.env.get_flange_pose()
+                    actual = {"x": pose.x, "y": pose.y, "z": pose.z, "r": pose.r}
+                    if not all(math.isfinite(value) for value in actual.values()):
+                        raise ValueError("non-finite mock pose")
+                except Exception:
+                    return {
+                        "ok": False,
+                        "goal_reached": None,
+                        "evidence": "unknown",
+                        "reason": "feedback_unavailable",
+                        "dispatched": True,
+                        "skip_recovery": True,
+                    }
+                reached = all(actual[key] == value for key, value in target.items())
+                result: MotionResult = {
+                    "ok": reached,
+                    "goal_reached": reached,
+                    "evidence": "simulated",
+                    "actual_pose": actual,
+                }
+                if not reached:
+                    result["reason"] = "goal_not_reached"
+                    result["dispatched"] = True
+                return result
+
+            @implements(HOME)
+            def home(self) -> MotionResult:
+                """回到初始位并核对模拟位姿。"""
+                self.env.home()
+                return self._motion_result(self.env.home_pose)
+
             @implements(GOTO_XYZR)
             def goto_xyzr(
                 self, x: float, y: float, z: float, r: float | None = None, orientation_policy: str = "top_down"
-            ) -> None:
+            ) -> MotionResult:
                 """移动到指定坐标 (x, y, z, r)。"""
                 self.env.move(x, y, z, r)
+                target = {"x": x, "y": y, "z": z}
+                if r is not None:
+                    target["r"] = r
+                return self._motion_result(target)
 
             @implements(CLOSE_GRIPPER)
             def close_gripper(self, force_n: float | None = None) -> dict:

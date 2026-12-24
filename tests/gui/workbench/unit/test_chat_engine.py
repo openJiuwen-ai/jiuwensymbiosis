@@ -1222,20 +1222,20 @@ class _HeldMove:
 def _goto(call_id: str, x: float, y: float = 0.0, z: float = 250.0, *, index: int = 0):
     import json
 
-    from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
+    from jiuwensymbiosis.agent.abstractions import ToolCall
 
     arguments = json.dumps({"x": x, "y": y, "z": z})
     return ToolCall(id=call_id, type="function", name="goto_xyzr", arguments=arguments, index=index)
 
 
 def _read_pose():
-    from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
+    from jiuwensymbiosis.agent.abstractions import ToolCall
 
     return ToolCall(id="r1", type="function", name="get_pose", arguments="{}", index=0)
 
 
 def _chunk(content: str = "", *, thought: str = "", calls=None):
-    from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
+    from jiuwensymbiosis.agent.abstractions import AssistantMessageChunk
 
     return AssistantMessageChunk(content=content, reasoning_content=thought or None, tool_calls=calls or [])
 
@@ -1794,8 +1794,56 @@ def test_a_stop_landing_while_the_step_is_opened_keeps_its_action_from_running(t
     assert [(data["index"], data["ok"], data["tool"]) for data in finished] == [(1, False, "goto_xyzr")]
 
 
+async def test_step_dispatch_waits_for_the_reader_to_deliver_its_marker(tmp_path):
+    import asyncio
+
+    engine, session, _agent, _admission = _engine(tmp_path)
+    rail = _chat_rail(engine, session)
+    written = asyncio.Queue()
+    ctx = _ToolCtx("get_pose", {}, stream=written.put)
+    ctx.extra["_streaming"] = True
+    hook = asyncio.create_task(rail.before_tool_call(ctx))
+    marker = await asyncio.wait_for(written.get(), 1)
+    await asyncio.sleep(0)
+    assert not hook.done()
+    engine._facts.release(marker.payload["batch"])
+    await asyncio.wait_for(hook, 1)
+    assert [tag for tag, _ in engine.drain()] == ["narration", "step_started"]
+
+
+@pytest.mark.parametrize("failure", ["lost", "write error"])
+def test_a_lost_announcement_stops_the_conversation_before_motion(tmp_path, monkeypatch, failure):
+    from tests.gui.workbench.scripted_agent import ScriptedEndpoint, script, scripted_chat, until
+    from tests.helpers import make_mock_session
+
+    async def lose_marker(ctx, kind, payload):
+        if failure == "write error":
+            raise OSError("stream closed")
+        return True
+
+    monkeypatch.setattr(chat_engine_mod, "write_stream_chunk", lose_marker)
+    monkeypatch.setattr(chat_engine_mod, "_ANNOUNCEMENT_TIMEOUT_S", 0.02)
+    session = make_mock_session()
+    script([_chunk(calls=[_goto("c1", 210.0)])], [_chunk("好了")])
+    engine = scripted_chat(str(tmp_path), session)
+    engine.start()
+    try:
+        assert until(engine.is_ready)
+        before = dict(session.env.get_observation().pose)
+        assert engine.ask("往前挪 10 毫米")
+        assert until(lambda: not engine.is_running())
+    finally:
+        engine.request_stop()
+        engine.join(10)
+
+    assert ScriptedEndpoint.requests == 1
+    assert dict(session.env.get_observation().pose) == before
+    assert session.cleanup_report().released and engine.can_dispose()
+    assert [step["error"] for tag, step in engine.drain() if tag == "step_finished"] == [chat_engine_mod._NOT_RUN]
+
+
 def test_a_stop_in_the_moment_a_step_is_shown_keeps_its_action_from_running(tmp_path, monkeypatch):
-    """The step reaches the page in the yield before its action; a stop pressed then skips the action."""
+    """The step reaches the page before its action. A stop pressed then skips the action."""
     from jiuwensymbiosis_gui.workbench.maintenance import BoundedEventQueue
     from tests.gui.workbench.scripted_agent import ScriptedEndpoint, script, scripted_chat, until
     from tests.helpers import make_mock_session

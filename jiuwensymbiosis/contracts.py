@@ -53,6 +53,7 @@ __all__ = [
     "ApproachFailure",
     "SearchResult",
     "TargetApproachResult",
+    "MotionResult",
     "MeasuredBaseMotionResult",
     # Frame projection
     "BasePoint",
@@ -78,6 +79,23 @@ class SimulationSnapshotResult(TypedDict):
     entities: NotRequired[list[dict]]
     total: NotRequired[int]
     next_offset: NotRequired[int | None]
+
+
+class MotionResult(TypedDict):
+    """Outcome of a blocking motion with target feedback.
+
+    Missing feedback means goal_reached=None and ok=False. When available,
+    actual_pose reports the observed TIP in the base frame (mm/deg).
+    Simulated observations are not hardware measurements.
+    """
+
+    ok: bool
+    goal_reached: bool | None
+    evidence: Literal["measured", "simulated", "unknown"]
+    actual_pose: NotRequired[dict[str, float]]
+    reason: NotRequired[str]
+    dispatched: NotRequired[bool | None]
+    skip_recovery: NotRequired[bool]
 
 
 class MeasuredBaseMotionResult(TypedDict):

@@ -256,12 +256,16 @@ workbench and is not part of the plugin API:
   `jiuwensymbiosis.runtime` exports these names (`TaskEventRail`, `LogCapture`, `Sanitizer`, `settle_session`,
   `settle_deferred`, `with_cleanup_errors`, `runtime_agent_block`) for trusted in-process hosts such as this
   workbench (its conversation and its maintenance tools). They may change with the worker and are not part of the
-  plugin API: a plugin does not import them. The same holds for the three host helpers
+  plugin API: a plugin does not import them. The same holds for the four host helpers
   `jiuwensymbiosis.agent.abstractions` exports for the conversation, which reads its rail context and checks the
   agent it built only through them, never through openjiuwen: `force_finish_requested` (whether a hook asked the
-  agent to finish), `write_stream_chunk` (write into the invocation's stream) and `tool_calls_run_one_at_a_time`
+  agent to finish), `is_streaming_invocation` (whether the turn is streamed),
+  `write_stream_chunk` (write into the invocation's stream) and `tool_calls_run_one_at_a_time`
   (whether the agent runs one reply's tool calls one at a time). They are trusted in-process host helpers, not
   plugin API.
+- During a streamed turn, standard chat waits for the step announcement to enter the page event queue before dispatching an action.
+  If writing and delivering the announcement takes more than five seconds, the conversation stops and skips the
+  pending action. This check requires no browser acknowledgement.
 
 The cost of the exception: its turns and events are not in the job store, so there is no durable record or
 cursor-based replay, and a reopened page does not show earlier messages. It moves into the Runtime once the Runtime

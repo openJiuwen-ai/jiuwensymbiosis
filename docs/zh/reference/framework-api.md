@@ -20,8 +20,8 @@ from jiuwensymbiosis.agent import RobotAgentConfig
 ```
 
 根包还重导出 Core 的 `AgentRail`、`Tool`、`ToolCard`、`LocalFunction` 和本仓定义的 `ToolOutput`。
-`jiuwensymbiosis.agent.abstractions` 另导出 `force_finish_requested`、`write_stream_chunk` 和 `tool_calls_run_one_at_a_time`，它们只供受信的进程内宿主（如工作台的对话）复用，不属于插件接口，见[接入一个 GUI 插件](../how-to/add-gui.md#通过共享-runtime-执行任务)。
-默认使用 Python Core，依赖 `openjiuwen==0.1.17` 的工具超时和按实例清理能力。可在导入前显式设置 `SYMBIOSIS_CORE_BACKEND=python`。Rust 绑定待联调，选择不可用的后端会报错。
+`jiuwensymbiosis.agent.abstractions` 另导出 `force_finish_requested`、`is_streaming_invocation`、`write_stream_chunk` 和 `tool_calls_run_one_at_a_time`，它们只供受信的进程内宿主（如工作台的对话）复用，不属于插件接口，见[接入一个 GUI 插件](../how-to/add-gui.md#通过共享-runtime-执行任务)。
+默认使用 Python Core（`openjiuwen==0.1.17`）。使用 Rust Core 时，需另行安装适配当前平台及解释器的 `openjiuwen-py`，并在导入前设置 `SYMBIOSIS_CORE_BACKEND=rust`。详见[切换和对比 Agent Core](../how-to/compare-agent-core.md)。
 
 ## 单机器人调用与兼容性
 
@@ -32,7 +32,7 @@ from jiuwensymbiosis.agent import RobotAgentConfig
 - 工具参数必须是完整的 JSON 对象。拒绝截断参数和隐式工具重试。模型可以在下一轮提交修正后的新调用。
 - 未提供取消令牌时，同步动作在调用线程执行，阻塞期间事件循环无法抢占它。Runtime 和工作台使用取消令牌跟踪在途动作，超时后等待实际执行结束才释放硬件。
 - `jiuwensymbiosis.agent.cancel` 导出只读协议 `CancellationSignal`。`current_cancel_token()` 返回当前信号，未绑定时返回 `None`。协作式操作可调用 `is_set()` 或 `raise_if_set()`。需要发起取消的宿主应保留原始 `CancelToken` 并调用其 `set()`。
-- 后端变量在导入时去除两侧空白并转小写。未设置时使用 Python，显式空值和未知值会报错。Rust Core 目前未启用。即使本机已安装 Rust 绑定，选择 `rust` 也会报错，不会回退到 Python。
+- 每个进程选择一次后端。导入时去除两侧空白并转小写。支持 `python` 和 `rust`。未设置时使用 Python，显式空值和未知值会报错。Rust 绑定缺失或不兼容时导入失败，不会回退到 Python。
 
 自定义系统提示词中的 `{{conversation_id}}` 使用调用方的业务 ID。Agent 为自建会话分配独立的 Core 存储键。fastagent 在同一个事件循环上执行任务回调和工具调用，跨回调保存的异步对象只能在本次任务内使用。
 

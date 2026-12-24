@@ -12,7 +12,7 @@ Claude-specific pointers only.
 
 JiuwenSymbiosis is an embodied agent framework built on `openjiuwen` for robotics. It provides hardware-agnostic tools and safety policies for single-robot tasks. Multi-robot delegation is pending. The core design principle is **a shared action vocabulary (ActionSpec) + capability gating**: a single codebase adapts to different robot form factors (6-DoF arm, mobile dual-arm, suction cup, gripper) through one contract per action and per-body `@implements` bindings — the generator starts a new adapter with six Python files and one YAML config.
 
-The verified backend is Python Core (`openjiuwen==0.1.17`). Set `SYMBIOSIS_CORE_BACKEND=python` before import or leave it unset. The `rust` branch is reserved for S5 integration. This project does not install the Rust bindings or silently fall back to Python.
+Python Core (`openjiuwen==0.1.17`) is the default. To run Rust Core, install compatible `openjiuwen-py` bindings from `agent-core-rust/crates/ffi/py` separately and set `SYMBIOSIS_CORE_BACKEND=rust` before import. Each process loads one backend and fails if it is unavailable. Run the shared behavior tests once per backend. See [Core comparison](docs/zh/how-to/compare-agent-core.md) for the offline workload and OpenHarmony bundle.
 
 ## Build & Test Commands
 
