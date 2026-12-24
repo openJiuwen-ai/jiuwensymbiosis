@@ -614,6 +614,8 @@ def test_scan_reports_permission_denied_per_link_and_keeps_successful_rows(monke
     locked, heard = json.loads(capsys.readouterr().out)
     assert locked["link"]["name"] == "can_left" and locked["decoded"] is None
     assert "PermissionError" in locked["listen_error"] and "raw SocketCAN" in locked["listen_error"]
+    assert "CAP_NET_RAW if required" in locked["listen_error"]
+    assert "sudo jiuwensymbiosis-can scan" in locked["listen_error"]
     assert heard["link"]["name"] == "can_right" and heard["listen_error"] is None
     assert heard["decoded"]["present"] is False and heard["decoded"]["frames_dropped"] is None
 

@@ -67,6 +67,8 @@ jiuwensymbiosis-skills  --recall "task" [--recall-k N] [--config YAML] [--json] 
 jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world state (connects!)
 
 # CAN links: scan lists links read-only; Piper decoding requires raw SocketCAN access.
+# If denied, check the host or container policy (including CAP_NET_RAW if required).
+# On an authorized host with a trusted system installation, retry with sudo jiuwensymbiosis-can scan.
 # rules writes only its --output FILE and prints the sudo install command, never runs it
 jiuwensymbiosis-can scan [--json]
 jiuwensymbiosis-can rules --output FILE     # udev rule keeping hand-given link names by adapter serial

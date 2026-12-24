@@ -109,8 +109,14 @@ Outside what `scan` supports: a Piper sharing its bus with an AgileX chassis or 
 
 `scan` sends no CAN frame, changes no link and can run while another process drives the arm.
 Listing links reads host metadata without elevated privileges. Passive listening additionally needs the host or container
-policy to allow a raw SocketCAN socket (`AF_CAN`, `SOCK_RAW`). If listening is denied, check that policy or run on a
-host where SocketCAN is available.
+policy to allow a raw SocketCAN socket (`AF_CAN`, `SOCK_RAW`). If listening reports a permission error, the next
+step depends on where the command runs.
+
+- On the host, if authorized and using a trusted system installation, retry once as root with
+  `sudo jiuwensymbiosis-can scan`.
+- In a container, ask the administrator to check that its security profile allows opening the `AF_CAN` socket.
+  If the deployment also requires `CAP_NET_RAW`, grant it to the scan process, for example with
+  `--cap-add=NET_RAW` when starting a Docker container.
 
 With `--json`, stdout contains an ASCII array. Each row includes `link` (with `is_up`), `decoded`, and `listen_error`.
 A skipped link or a failed read has `decoded: null`; `listen_error` explains the skip or the socket error.

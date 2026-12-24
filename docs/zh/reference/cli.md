@@ -107,7 +107,11 @@ Piper 主控以固定的 200 Hz 发送状态和关节反馈（AgileX 在 piper_s
 
 `scan` 只接收 CAN 帧，不改变链路状态，可在其他进程驱动机械臂时运行。
 读取链路信息无需提权。被动监听要求宿主机或容器允许打开 SocketCAN 原始套接字（`AF_CAN`、`SOCK_RAW`）。
-遇到权限错误时，请检查该环境的 SocketCAN 策略，或在支持 SocketCAN 的宿主机上运行。
+监听遇到权限错误时，可以按运行环境排查。
+
+- 在宿主机上，如果有授权且 CLI 来自可信的系统安装，可用 `sudo jiuwensymbiosis-can scan` 以 root 身份重试一次。
+- 在容器里，请管理员确认安全策略允许打开 `AF_CAN` 套接字。如果部署还要求 `CAP_NET_RAW`，请将该权限授予扫描进程，
+  例如启动 Docker 容器时加 `--cap-add=NET_RAW`。
 
 `--json` 的标准输出是纯 ASCII 数组，每行包含 `link`（含 `is_up`）、`decoded` 和 `listen_error`。
 链路被跳过或监听失败时，`decoded` 为 `null`，`listen_error` 说明跳过原因或套接字错误。

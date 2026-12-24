@@ -435,7 +435,11 @@ def scan(
             except OSError as exc:
                 error = f"{type(exc).__name__}: {exc}"
                 if isinstance(exc, PermissionError):
-                    error += "; check whether the host or container allows raw SocketCAN listening"
+                    error += (
+                        ". Check the host or container policy for raw SocketCAN, including CAP_NET_RAW if required. "
+                        "On the host, authorized users with a system installation can retry with "
+                        "'sudo jiuwensymbiosis-can scan'."
+                    )
             else:
                 decoded = decode(sample)
         rows.append(ScanRow(link=link, decoded=decoded, listen_error=error))

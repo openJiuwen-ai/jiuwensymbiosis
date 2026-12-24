@@ -185,7 +185,7 @@ Piper、SO-101、Cruzr 不提供该能力。
 | 语音前端 | ◐ | 远程使用 `.[remote,voice-io]`；ASR 默认 disabled，TTS 默认 null；本地 FunASR/ChatTTS 显式可选 |
 | 手眼标定 | ◐ | `pip install -e ".[calib,piper]"` 或 `.[calib,so101]` |
 | 动作/技能/状态自省 | ✅ | `jiuwensymbiosis-actions` / `-skills` / `-state` |
-| CAN 链路扫描与命名规则 | ◐ | Linux SocketCAN + USB-CAN 适配器；`jiuwensymbiosis-can scan`（只读；解码 Piper 状态需允许监听 SocketCAN 原始套接字）/ `rules`（打印 udev 规则；带 `--output` 时写入该文件并打印 sudo 安装命令，不执行该命令） |
+| CAN 链路扫描与命名规则 | ◐ | Linux SocketCAN + USB-CAN 适配器。`jiuwensymbiosis-can scan` 为只读操作。解码 Piper 状态需允许监听 SocketCAN 原始套接字（见[权限排查](cli.md#can-链路扫描与命名jiuwensymbiosis-can)，按部署要求检查 `CAP_NET_RAW`）。`rules` 打印 udev 规则。带 `--output` 时写入该文件并打印 sudo 安装命令，不执行该命令。 |
 | 技能金丝雀校验 | ✅ | `jiuwensymbiosis-canary` |
 | Trace 回放 | ✅ | `jiuwensymbiosis-replay` |
 | 核心测试 | ✅ | `pip install -e ".[dev]"`；`make test-core` |

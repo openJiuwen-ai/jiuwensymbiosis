@@ -438,7 +438,9 @@ def can_main(argv: list[str] | None = None) -> int:
         help="List CAN links, their USB adapters and the Piper status heard on each.",
         description=(
             "List CAN links and listen passively with a raw SocketCAN socket. "
-            "If host or container policy blocks listening, the link is still listed with a listen error."
+            "If listening is denied, check the host or container policy, including CAP_NET_RAW if required. "
+            "On the host, authorized users with a system installation can retry with 'sudo jiuwensymbiosis-can scan'. "
+            "Links with listen errors are still listed."
         ),
     )
     scan_p.add_argument(
