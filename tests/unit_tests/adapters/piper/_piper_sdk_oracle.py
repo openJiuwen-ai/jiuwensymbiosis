@@ -3,9 +3,8 @@
 
 """piper_sdk's own parser as the oracle for the Piper CAN decoder, recorded so the check needs no SDK.
 
-``piper_sdk_0_6_2_decoded.json`` holds frame sets and what piper_sdk 0.6.2 (``C_PiperParserV2``)
-decoded from them. It was written by this module, run from the repository root in an environment
-with piper_sdk 0.6.2 and python-can installed:
+``piper_sdk_0_6_1_decoded.json`` holds frame sets and their ``C_PiperParserV2`` results.
+To regenerate it, run this module from the repository root with piper_sdk 0.6.1 and python-can installed:
 
     python -m tests.unit_tests.adapters.piper._piper_sdk_oracle
 
@@ -21,8 +20,8 @@ import random
 from pathlib import Path
 from typing import Any
 
-FIXTURE = Path(__file__).with_name("piper_sdk_0_6_2_decoded.json")
-SDK_VERSION = "0.6.2"
+SDK_VERSION = "0.6.1"
+FIXTURE = Path(__file__).with_name(f"piper_sdk_{SDK_VERSION.replace('.', '_')}_decoded.json")
 # Status, joints and the six joint drivers: the frames the decoder reads.
 FRAME_IDS = (0x2A1, 0x2A5, 0x2A6, 0x2A7, *range(0x261, 0x267))
 # piper_sdk ArmLowSpdFeedback.foc_status fields that flag a driver fault, in bit order.

@@ -303,12 +303,12 @@ def _assert_decoded_as_the_sdk(frames: dict[int, bytes], sdk: dict) -> None:
 
 
 def test_decoding_agrees_with_the_recorded_piper_sdk_parser():
-    """piper_sdk 0.6.2's parser is the independent oracle for byte layouts, enums and bit meanings.
+    """The Piper SDK parser is the independent oracle for byte layouts, enums and bit meanings.
 
     Its results are recorded in a fixture (see ``_piper_sdk_oracle``), so this runs without the SDK.
     """
     recorded = oracle.recording()
-    assert recorded["piper_sdk"] == "0.6.2" and len(recorded["cases"]) == 32
+    assert recorded["piper_sdk"] == "0.6.1" and len(recorded["cases"]) == 32
     # Every control mode (8) and arm status (16) the SDK names, and its UNKNOWN, occur in the recording.
     assert len({case["sdk"]["ctrl_mode"] for case in recorded["cases"]}) == 9
     assert len({case["sdk"]["arm_status"] for case in recorded["cases"]}) == 17
