@@ -11,11 +11,15 @@ import json
 import logging
 import os
 import runpy
+import stat
 import sys
 import webbrowser
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
+
+if TYPE_CHECKING:
+    from jiuwensymbiosis.adapters._common.socketcan import CanInterface, RuleEntry
 
 _PILImage: Any = None
 try:
@@ -405,3 +409,260 @@ def state_main(*, resource_manager=None) -> int:
             state = WorldState.snapshot(session).describe()
         introspect.emit(state, introspect.render_state(state), as_json=args.json, stream=out)
         return 0
+
+
+# ---------------------------------------------------------------------------
+# CAN maintenance CLI. ``scan`` lists the host's CAN links and the Piper status
+# heard on each, read-only; ``rules`` prints the udev rule that keeps the links'
+# names by USB adapter serial and writes only the --output file. Neither sends a
+# frame, changes a link or runs sudo: the install command is printed for the operator.
+#
+#   jiuwensymbiosis-can scan  [--listen-s S] [--json]
+#   jiuwensymbiosis-can rules [--bitrate BPS] [--output FILE [--force]]
+# ---------------------------------------------------------------------------
+# Links are listened to one after another: a minute bounds a mistyped value and is far
+# longer than any Piper frame period.
+_CAN_MAX_LISTEN_S = 60.0
+
+
+def can_main(argv: list[str] | None = None) -> int:
+    """Console-script entry: find the Piper arms on this host's CAN links; print the udev naming rule."""
+    parser = argparse.ArgumentParser(
+        prog="jiuwensymbiosis-can",
+        description="List the CAN links on this host and the Piper heard on each, and print the udev rule "
+        "that names the links by USB adapter serial. Sends no CAN frame, changes no link, runs no sudo.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    scan_p = sub.add_parser(
+        "scan",
+        help="List CAN links, their USB adapters and the Piper status heard on each.",
+        description=(
+            "List CAN links and listen passively with a raw SocketCAN socket. "
+            "If listening is denied, check the host or container policy, including CAP_NET_RAW if required. "
+            "On the host, authorized users with a system installation can retry with 'sudo jiuwensymbiosis-can scan'. "
+            "Links with listen errors are still listed."
+        ),
+    )
+    scan_p.add_argument(
+        "--listen-s", type=float, default=0.3, help="Seconds to listen on each link, 0.05 to 60 (default 0.3)."
+    )
+    scan_p.add_argument("--json", action="store_true", help="Emit JSON instead of the readable listing.")
+    rules_p = sub.add_parser(
+        "rules", help="Print the udev rule that keeps each hand-named link's name by adapter serial and brings it up."
+    )
+    rules_p.add_argument(
+        "--bitrate", type=int, default=1_000_000, help="Bitrate the rule sets, a standard CAN rate (default 1000000)."
+    )
+    rules_p.add_argument(
+        "--output",
+        metavar="FILE",
+        help="Write the rule to FILE, in a private directory, and print the sudo install command.",
+    )
+    rules_p.add_argument(
+        "--force",
+        action="store_true",
+        help="Replace FILE even though this tool did not write it (never a symlink or another user's file).",
+    )
+    args = parser.parse_args(argv)
+
+    if args.command == "rules":
+        from jiuwensymbiosis.adapters._common import socketcan
+
+        if args.bitrate not in socketcan.BITRATES:
+            rules_p.error(f"--bitrate must be one of {', '.join(map(str, socketcan.BITRATES))} bit/s")
+        return _can_rules(args.bitrate, args.output, force=args.force)
+    from dataclasses import asdict
+
+    from jiuwensymbiosis.adapters._common import socketcan
+    from jiuwensymbiosis.adapters.piper import can_probe
+
+    # NaN fails both comparisons, infinity the upper one.
+    if not can_probe.MIN_LISTEN_S <= args.listen_s <= _CAN_MAX_LISTEN_S:
+        scan_p.error(f"--listen-s must be {can_probe.MIN_LISTEN_S} to {_CAN_MAX_LISTEN_S:g} seconds")
+    with _machine_output(args.json) as out:
+        rows = socketcan.scan(can_probe.report, listen_s=args.listen_s)
+        if args.json:
+            # Link names and USB strings may hold any byte (undecodable ones arrive as surrogates).
+            json.dump([asdict(row) for row in rows], out, indent=2, ensure_ascii=True)
+            out.write("\n")
+        else:
+            print(socketcan.render_scan(rows, can_probe.describe), file=out)
+    return 0
+
+
+def _can_rules(bitrate: int, output: str | None, *, force: bool) -> int:
+    from jiuwensymbiosis.adapters._common import socketcan
+
+    # The rule needs no bitrate or controller state, so no ``ip`` query runs.
+    links = socketcan.list_can_interfaces(link_details=lambda _name: None)
+    entries, left_out = socketcan.rule_links(links, bitrate=bitrate)
+    installed, unread = _installed_rules(socketcan.UDEV_RULES_PATH)
+    kept, dropped = socketcan.carry_over(installed, links)
+    notes = [*_left_out_notes(left_out), *unread, *_carry_over_notes(kept, dropped)]
+    if notes:
+        print("\n".join(notes))
+    if not entries and not kept:
+        logger.error("no CAN link can be named in the rule (%d found)", len(links))
+        return 1
+    try:
+        text = socketcan.udev_rules([*entries, *kept])
+    except (ValueError, FileNotFoundError) as exc:
+        logger.error("cannot build the udev rule: %s", exc)
+        return 1
+    if output is None:
+        print(text, end="")
+        return 0
+    try:
+        written = _write_rules_file(output, text, force=force, header=socketcan.RULES_HEADER)
+    except (OSError, ValueError) as exc:
+        logger.error("did not write %s: %s", output, exc)
+        return 1
+    try:
+        command = socketcan.install_command(str(written), entries, text=text)
+    except FileNotFoundError as exc:
+        logger.error("wrote %s but cannot build the install command: %s", written, exc)
+        return 1
+    print(f"Wrote {socketcan.shown(str(written))}. Look at it, then install it with this command")
+    print("(it needs sudo; this tool runs none of it). It replaces the whole installed file.")
+    print("Taking a link down interrupts any process driving that arm: stop those first.")
+    print(command)
+    return 0
+
+
+def _left_out_notes(left_out: list[tuple[CanInterface, str]]) -> list[str]:
+    """Why each plugged-in link has no rule, as udev comments: stdout without --output stays a rules file."""
+    from jiuwensymbiosis.adapters._common.socketcan import shown
+
+    return [
+        f"# {shown(link.name)} (adapter {shown(link.adapter_serial or '-')}) is left out: {why}"
+        for link, why in left_out
+    ]
+
+
+def _carry_over_notes(kept: list[RuleEntry], dropped: list[str]) -> list[str]:
+    """Which installed rules stay and why each other installed rule line goes, as udev comments."""
+    notes = [
+        f"# keeps the installed rule naming {entry.name} (adapter {entry.adapter_serial}, channel {entry.channel}, "
+        f"{entry.bitrate} bit/s): no replacement rule for that adapter channel"
+        for entry in kept
+    ]
+    return notes + [f"# drops installed {item}" for item in dropped]
+
+
+def _installed_rules(path: str) -> tuple[str, list[str]]:
+    """The installed rules file ("" when absent) and a note when it exists but cannot be read."""
+    text = ""
+    notes: list[str] = []
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        logger.debug("no installed udev rules at %s", path)
+    except (OSError, UnicodeDecodeError) as exc:
+        notes.append(f"# cannot read {path} ({type(exc).__name__}): existing rules are not kept")
+    return text, notes
+
+
+def _only_member(gid: int, uid: int) -> bool:
+    """Whether user ``uid`` is the one member of group ``gid``, as primary or supplementary group.
+
+    That is the user private group most distributions give each user, so a directory writable by
+    it is writable by that user alone. The same test as Debian's OpenSSH applies to group-writable
+    paths (user-group-modes).
+    """
+    import grp
+    import pwd
+
+    try:
+        group = grp.getgrgid(gid)
+        user = pwd.getpwuid(uid)
+    except KeyError as exc:
+        logger.debug("group %d or user %d is not in the user database: %s", gid, uid, exc)
+        return False
+    primary = {entry.pw_uid for entry in pwd.getpwall() if entry.pw_gid == gid}
+    supplementary = set(group.gr_mem)
+    if not primary <= {uid} or not supplementary <= {user.pw_name}:
+        return False
+    # A group without members usually belongs to a setgid program, not to a user.
+    return bool(primary or supplementary)
+
+
+def _shared_directory(directory: Path) -> str | None:
+    """Why another user could replace a file in ``directory`` or above it; None when only root and this user can.
+
+    Each directory from ``directory`` up to ``/`` must belong to root or this user, and must not be
+    writable by other users unless its sticky bit stops them from replacing what they do not own.
+    """
+    uid = os.geteuid()
+    for current in (directory, *directory.parents):
+        info = current.stat()
+        if info.st_uid not in (0, uid):
+            return f"{current} belongs to another user"
+        if info.st_mode & stat.S_ISVTX:
+            continue
+        group_shared = bool(info.st_mode & stat.S_IWGRP) and not _only_member(info.st_gid, uid)
+        if info.st_mode & stat.S_IWOTH or group_shared:
+            return f"{current} is writable by other users and has no sticky bit"
+    return None
+
+
+def _check_existing(target: Path, *, force: bool, header: str) -> None:
+    """Raise ``ValueError`` unless ``target`` is absent or a file ``rules`` may replace."""
+    try:
+        info = target.lstat()
+    except FileNotFoundError:
+        logger.debug("%s does not exist yet", target)
+        return
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError(f"{target} is a symlink, which is never followed or replaced")
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"{target} exists and is not a regular file")
+    if info.st_uid != os.geteuid():
+        raise ValueError(f"{target} belongs to another user")
+    if info.st_nlink > 1:
+        raise ValueError(f"{target} has other hard links, which replacing it would leave behind")
+    if force:
+        return
+    expected = header.encode("utf-8") + b"\n"
+    # O_NONBLOCK: should the file have become a FIFO since lstat, opening it does not wait for a writer.
+    fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY, mode=0o600)
+    try:
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            first_line = handle.readline(len(expected))
+    finally:
+        os.close(fd)
+    if first_line != expected:
+        raise ValueError(f"{target} was not written by jiuwensymbiosis-can; pass --force to replace it")
+
+
+def _write_rules_file(path: str, text: str, *, force: bool, header: str) -> Path:
+    """Write ``text`` to ``path`` by an atomic replace and return the absolute path written.
+
+    Refused (``ValueError``) when another user could replace the file before the operator installs
+    it (see :func:`_shared_directory`), and when an existing ``path`` is a symlink, not a regular
+    file, another user's, hard-linked, or without this tool's header as its first line (``force``
+    waives only the header). The text goes to a new file in the same directory, is synced, and then
+    replaces ``path``, so a failed write leaves the old file as it was.
+    """
+    requested = Path(path)
+    directory = requested.parent.resolve(strict=True)
+    target = directory / requested.name
+    problem = _shared_directory(directory)
+    if problem is not None:
+        raise ValueError(f"{problem}: another user could swap the file before it is installed; use a private directory")
+    _check_existing(target, force=force, header=header)
+    temporary = directory / f".{requested.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode=0o644)
+    try:
+        try:
+            with os.fdopen(fd, "wb", closefd=False) as handle:
+                handle.write(text.encode("utf-8"))
+                handle.flush()
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(temporary, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
+        raise
+    return target
