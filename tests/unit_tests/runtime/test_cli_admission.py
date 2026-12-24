@@ -997,3 +997,39 @@ def test_task_cli_only_overrides_explicit_agent_options(monkeypatch, explicit):
     assert cfg.execution.fastagent.tracking.servo.control_hz == (9 if explicit else 7)
     assert cfg.execution.fastagent.tracking.servo.max_lin_step_mm == 2
     assert cfg.modules.tracing.enabled and cfg.modules.tracing.max_frames == 3
+
+
+@pytest.mark.parametrize("mock", [True, False])
+@pytest.mark.parametrize("blocked", [False, True])
+def test_truth_refused_before_connect(tmp_path, monkeypatch, capsys, mock, blocked):
+    from examples import run_task
+    from jiuwensymbiosis.runtime import bindings
+
+    events = []
+    session = _Session(events, CleanupReport(connected=blocked))
+    session.environment = "mock" if mock else "hardware"
+    session.env = SimpleNamespace(capabilities=set(), truth_authorized=False)
+    manager = _RecordingManager(tmp_path / "resources", events)
+    binding = _ConfiguredBinding(events, session, {"adapter": "piper"})
+    monkeypatch.setattr(run_task, "_load_yaml", lambda _: {"adapter": "piper"})
+    monkeypatch.setattr(bindings, "prepare_binding", lambda *_a, **_kw: binding)
+    monkeypatch.setattr(run_task, "_build_session", lambda *_a: session)
+    monkeypatch.setattr(run_task, "run_robot_task", lambda *_a, **_kw: pytest.fail("must not plan or dispatch"))
+    path = tmp_path / "target.yaml"
+    path.write_text("outcome: {entities: [{name: cube, evidence: simulation.truth}]}", encoding="utf-8")
+    args = ["--config", "unused.yaml", "--query", "test", "--outcome", str(path)]
+    try:
+        assert run_task.main([*args, "--mock"] if mock else args, resource_manager=manager) == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        if mock:
+            assert not events and not manager.records()
+        else:
+            assert events == ["acquire", "build_session", "disconnect", "cleanup_report", ("finish", session.report)]
+            assert bool(manager.records()) == blocked
+        if blocked and not mock:
+            assert "ResourceBlockedError" in captured.err and "仿真真值" not in captured.err
+        else:
+            assert "仿真真值" in captured.err
+    finally:
+        _clear_blocked(manager)

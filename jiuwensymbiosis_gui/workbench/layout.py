@@ -13,13 +13,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from nicegui import app, ui
 
 from jiuwensymbiosis.agent.config import ModelSpec
+from jiuwensymbiosis.api.outcome_spec import parse_outcome
 from jiuwensymbiosis.runtime import ResourceBusyError, RuntimeClosedError
 from jiuwensymbiosis.utils.logging import get_logger
 from jiuwensymbiosis_gui.workbench import ABOUT_TEXT, APP_NAME, registry
@@ -363,7 +364,7 @@ class Layout:
             return
         self._start_run(self._state.current_task)
 
-    def _start_run(self, task_key: str) -> None:
+    def _start_run(self, task_key: str, *, outcome: Mapping[str, object] | None = None) -> None:
         if not self._models.ready:
             ui.notify("正在恢复统一模型设置，请稍后再试。", type="warning")
             return
@@ -375,6 +376,9 @@ class Layout:
         try:
             model = self._state.config_for(body_key, task_key)
             model.validate_agent()
+            if outcome is not None:
+                # Even navigating to the run page can release a tool or end an idle chat.
+                parse_outcome(outcome)
             selected_model = self._models.selected(ModelSpec(**(model.data.get("model") or {})))
         except (TypeError, ValueError) as exc:
             ui.notify(str(exc), type="negative")
@@ -390,7 +394,7 @@ class Layout:
                 self._goto(self._run_tab)
                 self._run.show_model_help(missing)
             return
-        engine = self._new_run_engine(task_key, body_key, model.data, selected_model)
+        engine = self._new_run_engine(task_key, body_key, model.data, selected_model, outcome=outcome)
         if engine is None:
             return
         # 准备好了才要工具页放开相机与机械臂(阻塞等待)。放不开就不开跑:标定的
@@ -408,7 +412,13 @@ class Layout:
         self._run.attach(engine)
 
     def _new_run_engine(
-        self, task_key: str, body_key: str, config_data: dict[str, Any], model_spec: ModelSpec
+        self,
+        task_key: str,
+        body_key: str,
+        config_data: dict[str, Any],
+        model_spec: ModelSpec,
+        *,
+        outcome: Mapping[str, object] | None = None,
     ) -> RunEngine | None:
         """The run's engine, not started yet; ``None`` (told on the page) when the application is closing."""
         try:
@@ -420,6 +430,7 @@ class Layout:
                 config_source=self._state.current_config_file,
                 host=self._state.host,
                 model_spec=model_spec,
+                outcome=outcome,
             )
         except RuntimeError as exc:  # the application is closing: its host refuses a new Runtime
             ui.notify(f"无法运行：{exc}", type="negative")

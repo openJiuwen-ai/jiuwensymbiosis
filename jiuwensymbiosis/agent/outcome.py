@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import Future
 from contextvars import copy_context
 from dataclasses import dataclass, replace
@@ -15,10 +15,12 @@ from time import monotonic
 from typing import Any, TypeVar, cast
 
 from jiuwensymbiosis.agent.session import CancelToken, RobotSession, RunCancelled
-from jiuwensymbiosis.api.outcome_spec import EntitySpec, OutcomeSpec, preflight_error
+from jiuwensymbiosis.api.outcome_result import Check, Status, TaskOutcome, expected_checks
+from jiuwensymbiosis.api.outcome_spec import EntitySpec, OutcomeSpec, env_preflight_error
+from jiuwensymbiosis.api.outcome_spec import load_outcome as load_outcome
+from jiuwensymbiosis.api.outcome_spec import parse_outcome as parse_outcome
 from jiuwensymbiosis.api.receipt_log import Receipt
-from jiuwensymbiosis.api.state import EXCLUDES, PAYLOAD_TOKENS
-from jiuwensymbiosis.env.base import env_capabilities
+from jiuwensymbiosis.api.state import EXCLUDES, PAYLOAD_TOKENS, ruled_out_by, scoped_payload
 from jiuwensymbiosis.env.final_state import Environment, FinalState, StateSample, TruthReader
 
 DEFAULT_READ_TIMEOUT_S = 2.0
@@ -132,13 +134,7 @@ class _Budget:
 
 def _reader(session: RobotSession, spec: OutcomeSpec) -> TruthReader:
     env = session.env
-    error = preflight_error(
-        spec,
-        environment=session.environment,
-        capabilities=env_capabilities(env),
-        authorized=env.truth_authorized,
-        has_reader=callable(getattr(env, "query_truth", None)),
-    )
+    error = env_preflight_error(spec, environment=session.environment, env=env)
     if error:
         raise EvidenceUnavailable(error)
     return cast(TruthReader, env)
@@ -428,3 +424,236 @@ def collect_evidence(
     if budget.token is not None:
         budget.token.raise_if_set()
     return FinalEvidence(run, FinalState(valid, state.effectors), tuple(facts), tuple(dict.fromkeys(codes)))
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionFacts:
+    execution_ok: bool | None
+    sequence_ok: bool | None
+
+
+def _latest(samples: list[StateSample]) -> StateSample | None:
+    """Resolve only comparable measurements of one proposition in one scope."""
+    if not samples:
+        return None
+    newest = max(samples, key=lambda sample: sample.sampled_at)
+    simultaneous = [sample for sample in samples if sample.sampled_at == newest.sampled_at]
+    values = {s.value for s in simultaneous if s.value is not None}
+    if len(values) > 1:
+        raise EvidenceUnavailable("conflicting_evidence")
+    return next((s for s in simultaneous if s.value is not None), newest)
+
+
+def _state_sample(state: FinalState, token: str, effector: str | None) -> StateSample | None:
+    """Use only measurements and same-scope exclusions. Absence never implies false."""
+    candidates: dict[str | None, list[StateSample]] = {}
+    for sample in state.samples:
+        scope = sample.effector
+        if (effector is not None or token not in PAYLOAD_TOKENS) and scope != effector:
+            continue
+        if sample.token != token:
+            (target,) = scoped_payload((token,), scope)
+            if sample.value is not True or target not in ruled_out_by(scoped_payload((sample.token,), scope)):
+                continue
+            sample = replace(sample, token=token, value=False)
+        candidates.setdefault(scope, []).append(sample)
+
+    direct = _latest(candidates.pop(None, []))
+    if effector is not None:
+        return _latest(candidates.get(effector, []))
+    if token not in PAYLOAD_TOKENS:
+        return direct
+
+    hands = {name: _latest(group) for name, group in candidates.items()}
+    roster = set(state.effectors or ())
+    if state.effectors is not None and not hands.keys() <= roster:
+        raise EvidenceUnavailable("conflicting_evidence")
+    measured = [s for s in hands.values() if s is not None and s.value is not None]
+    complete = bool(roster) and len(measured) == len(roster)
+    # One held payload establishes global holding and disproves all-clear.
+    # Stowage requires a global verdict or agreement across the entire body.
+    if token == "payload.held":
+        decisive = [s for s in measured if s.value]
+    elif token == "payload.clear":
+        decisive = [s for s in measured if not s.value]
+        if direct is not None and direct.value is True and not complete:
+            direct = None
+    else:
+        decisive = []
+    if decisive:
+        aggregate = max(decisive, key=lambda s: s.sampled_at)
+    elif complete and len({s.value for s in measured}) == 1:
+        # The oldest constituent limits the freshness of a body-wide conclusion.
+        aggregate = replace(min(measured, key=lambda s: s.sampled_at), effector=None)
+    else:
+        return direct
+    if direct is None:
+        return aggregate
+    if token == "payload.clear" and direct.value is True and decisive:
+        # Even a newer unscoped flag cannot certify every hand is empty.
+        if direct.sampled_at >= aggregate.sampled_at:
+            raise EvidenceUnavailable("conflicting_evidence")
+    return _latest([direct, aggregate])
+
+
+_MISSING_REASONS = {
+    "missing_run_result": "缺少本次动作序列的执行结果",
+    "missing_state": "缺少有效的终态测量",
+    "conflicting_evidence": "终态测量相互矛盾",
+    "missing_center": "缺少物体在世界坐标系中的中心位置",
+    "ambiguous_entity": "场景中有多个同名物体，无法确认目标",
+    "incomplete_pagination": "场景物体列表不完整",
+    "snapshot_expired_or_scene_reset": "场景快照已过期或场景已重置",
+    "snapshot_mismatch": "物体数据来自不同场景快照",
+    "scene_changed": "任务期间场景已切换或重置",
+    "read_timeout": "读取终态证据超时",
+    "pending_work": "设备操作尚未结束，未读取终态",
+    "unfinished_change": "状态变更尚未完成，终态未知",
+    "not_executed": "执行未确认完成，未读取终态",
+}
+
+
+def _missing(check: Check, code: str) -> None:
+    check["code"] = code
+    check["reason"] = _MISSING_REASONS.get(code, "无法获取有效的终态证据")
+
+
+def _verdict(check: Check, actual: object, passed: bool, code: str, reason: str) -> None:
+    check["actual"] = actual
+    if passed:
+        check["status"] = "passed"
+        check.pop("code", None)
+        check.pop("reason", None)
+    else:
+        check["status"] = "failed"
+        check["code"] = code
+        check["reason"] = reason
+
+
+def _state_check(check: Check, token: str, evidence: FinalEvidence) -> None:
+    try:
+        sample = _state_sample(evidence.state, token, check.get("effector"))
+    except EvidenceUnavailable as exc:
+        _missing(check, exc.code)
+        return
+    if sample is None or sample.value is None:
+        code = next(
+            (
+                c
+                for c in evidence.codes
+                if c in ("pending_work", "not_executed", "read_timeout", "read_failed", "unfinished_change")
+            ),
+            "missing_state",
+        )
+        _missing(check, code)
+        return
+    check["source"] = sample.source
+    check["sampled_at"] = sample.sampled_at
+    if sample.effector is not None:
+        check["effector"] = sample.effector
+    if check["expected"]:
+        reason = {
+            "body.home": "结束时机器人未归位",
+            "payload.held": "结束时夹爪为空",
+            "payload.clear": "结束时执行器未清空",
+            "payload.stowed": "结束时物体未处于安全携带姿态",
+        }[token]
+        _verdict(check, sample.value, sample.value, "condition_unmet", reason)
+    else:
+        _verdict(check, sample.value, not sample.value, "forbidden_state", f"检测到禁止状态 {token}")
+
+
+def _entity_check(check: Check, item: EntitySpec, fact: EntityFact | None, evidence: FinalEvidence) -> None:
+    if fact is None:
+        _missing(check, evidence.codes[0] if evidence.codes else "missing_entity")
+        return
+    scene = evidence.run.scene
+    if scene is not None:
+        check["scene_instance_id"] = scene.scene_instance_id
+        check["reset_generation"] = scene.reset_generation
+    if fact.entity_id is not None:
+        check["entity_id"] = fact.entity_id
+    if fact.snapshot_id is not None:
+        check["snapshot_id"] = fact.snapshot_id
+    if fact.step is not None:
+        check["step"] = fact.step
+    if fact.captured_at is not None:
+        check["sampled_at"] = fact.captured_at
+    name = item.name or item.entity_id
+    if fact.exists is None:
+        _missing(check, fact.code or "missing_entity")
+    elif check["check"].endswith(".exists"):
+        reason = f"未找到{name}" if item.exists else f"{name}仍在场景中"
+        _verdict(check, fact.exists, fact.exists is item.exists, "existence_mismatch", reason)
+    elif not fact.exists or fact.center_mm is None or not all(map(_finite, fact.center_mm)):
+        _missing(check, fact.code or "missing_center")
+    elif check["check"].endswith(".min_height_mm"):
+        z, minimum = fact.center_mm[2], item.min_height_mm
+        assert minimum is not None
+        _verdict(check, z, z >= minimum, "below_min_height", f"{name}中心高度 {z:g} mm，目标至少 {minimum:g} mm")
+    else:
+        assert item.center_mm is not None and item.tolerance_mm is not None
+        distance = math.dist(fact.center_mm, item.center_mm)
+        _verdict(
+            check,
+            list(fact.center_mm),
+            distance <= item.tolerance_mm,
+            "outside_tolerance",
+            f"{name}中心偏差 {distance:g} mm，允许偏差 {item.tolerance_mm:g} mm",
+        )
+
+
+class TaskOutcomeEvaluator:
+    """Evaluate a frozen set of facts without consulting a clock, model or device."""
+
+    def evaluate(self, spec: OutcomeSpec, execution: ExecutionFacts, evidence: FinalEvidence) -> TaskOutcome:
+        checks = expected_checks(spec)
+        entities = {f"entities[{fact.index}]": fact for fact in evidence.entities}
+        targets = {f"entities[{i}]": item for i, item in enumerate(spec.entities)}
+        for check in checks:
+            group, _, token = check["check"].partition(".")
+            if group == "sequence_ok":
+                if execution.sequence_ok is None:
+                    _missing(check, "missing_run_result")
+                else:
+                    _verdict(check, execution.sequence_ok, execution.sequence_ok, "sequence_failed", "动作序列未完成")
+            elif group in targets:
+                _entity_check(check, targets[group], entities.get(group), evidence)
+            else:
+                _state_check(check, token, evidence)
+
+        status: Status
+        if execution.execution_ok is False or any(c["status"] == "failed" for c in checks):
+            status = "failed"
+        elif (
+            execution.execution_ok is not True
+            or not (spec.requires or spec.forbids or spec.entities)
+            or any(c["status"] != "passed" for c in checks)
+        ):
+            status = "insufficient_evidence"
+        else:
+            status = "passed"
+        return TaskOutcome(
+            run_id=evidence.run.run_id,
+            environment=evidence.run.environment,
+            execution_ok=execution.execution_ok,
+            status=status,
+            task_success=status == "passed",
+            checks=checks,
+        )
+
+
+_EXECUTION_FIELDS = ("ok", "steps_done", "steps", "result_type", "output", "reason", "error", "error_code")
+
+
+def attach_outcome(raw: object, task_outcome: TaskOutcome) -> dict[str, Any]:
+    """Preserve foreign results verbatim and never trust a caller-supplied outcome."""
+    if isinstance(raw, dict) and "outcome" not in raw:
+        return {**raw, "outcome": task_outcome}
+    result: dict[str, Any] = {"raw_result": raw, "outcome": task_outcome}
+    missing = object()
+    for field in _EXECUTION_FIELDS:
+        value = raw.get(field, missing) if isinstance(raw, Mapping) else getattr(raw, field, missing)
+        if value is not missing:
+            result[field] = value
+    return result

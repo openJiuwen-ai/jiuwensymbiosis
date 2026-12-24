@@ -5,6 +5,7 @@ import logging
 import queue
 from dataclasses import dataclass
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -18,6 +19,7 @@ from jiuwensymbiosis_gui.workbench.run_engine import (
     default_workspace,
     strip_vision_services,
 )
+from jiuwensymbiosis_gui.workbench.run_status import outcome_from_result
 from tests.mocks.mock_session import make_mock_session
 
 
@@ -99,8 +101,6 @@ def test_two_page_subscriptions_do_not_consume_each_others_events(running_engine
 
 
 def test_refresh_does_not_retry_a_rejected_submission(tmp_path):
-    from unittest.mock import Mock
-
     runtime = Mock()
     runtime.prepare_binding.side_effect = ValueError("invalid config")
     engine = RunEngine(registry.get_task("pick_box"), {}, workspace=str(tmp_path), body_key="piper", runtime=runtime)
@@ -113,8 +113,6 @@ def test_refresh_does_not_retry_a_rejected_submission(tmp_path):
 
 @pytest.mark.parametrize("prompt", [None, ""])
 def test_prepare_freezes_the_default_query_for_an_unset_or_empty_prompt(tmp_path, prompt):
-    from unittest.mock import Mock
-
     runtime = Mock()
     runtime.submit_task.return_value = {"job_id": "job"}
     task = registry.get_task("pick_box")
@@ -124,11 +122,51 @@ def test_prepare_freezes_the_default_query_for_an_unset_or_empty_prompt(tmp_path
     engine._config.set("env.cfg.prompt", "later edit")
     engine.start()
     assert runtime.submit_task.call_args.args[2] == task.default_query
+    assert runtime.submit_task.call_args.kwargs == {}
+
+
+def test_outcome_frozen_per_task_and_revalidated_on_rerun(tmp_path):
+    runtime = Mock()
+    runtime.submit_task.return_value = {"job_id": "job"}
+    task = registry.get_task("pick_box")
+    declaration = {"requires": ["payload.held"]}
+    engine = RunEngine(task, {}, workspace=tmp_path, body_key="piper", runtime=runtime, outcome=declaration)
+    assert engine.prepare()
+    declaration["requires"].clear()
+    engine.start()
+    first = runtime.submit_task.call_args
+    assert first.kwargs["outcome"]["requires"] == ["payload.held"]
+    first.kwargs["outcome"]["requires"].clear()
+
+    rerun = engine.rerun_with({"env": {"cfg": {"prompt": "edited"}}}, config_source=engine.config_source)
+    rerun.start()
+    second = runtime.submit_task.call_args
+    assert second.args[1] != first.args[1] and second.args[2] == "edited"
+    assert second.kwargs["outcome"]["requires"] == ["payload.held"]
+    RunEngine(task, {}, workspace=tmp_path, body_key="piper", runtime=runtime).start()
+    assert runtime.submit_task.call_args.kwargs == {}
+
+
+def test_invalid_goal_precedes_binding_and_submission(tmp_path):
+    runtime = Mock()
+    engine = RunEngine(
+        registry.get_task("pick_box"),
+        {},
+        workspace=tmp_path,
+        body_key="piper",
+        runtime=runtime,
+        outcome={"sequence_ok": True},
+    )
+    assert not engine.prepare()
+    engine.start()
+    [(kind, failure)] = engine.drain()
+    assert kind == "run_finished" and not failure["ok"] and failure["error"]
+    runtime.check_new_task.assert_not_called()
+    runtime.prepare_binding.assert_not_called()
+    runtime.submit_task.assert_not_called()
 
 
 def test_preparation_rejects_a_task_without_a_query_or_valid_default(tmp_path):
-    from unittest.mock import Mock
-
     runtime = Mock()
     engine = RunEngine(
         SimpleNamespace(default_query=" "), {}, workspace=str(tmp_path), body_key="piper", runtime=runtime
@@ -275,6 +313,66 @@ def test_expired_event_cursor_restores_final_result_from_snapshot(running_engine
     events = running_engine.drain()
     assert ("run_finished", final["result"]) in events
     assert any(kind == "log" and "保留窗口" in data["msg"] for kind, data in events)
+
+
+def test_outcome_event_and_snapshot_agree(running_engine, monkeypatch):
+    reason = "结束时夹爪为空"
+    check = {
+        "check": "requires.payload.held",
+        "status": "failed",
+        "source": "device_observation",
+        "expected": True,
+        "actual": False,
+        "code": "condition_unmet",
+        "reason": reason,
+    }
+    task_outcome = {
+        "run_id": "run",
+        "environment": "mock",
+        "execution_ok": True,
+        "status": "failed",
+        "task_success": False,
+        "checks": [check],
+    }
+    wrapped = {
+        "ok": True,
+        "outcome_requested": True,
+        "log_tail": "diagnostics",
+        "result": {"ok": True, "steps_done": 1, "steps": [{"ok": True}], "outcome": task_outcome},
+    }
+    runtime = running_engine._runtime
+    snapshot = {"cleanup": {"released": True}, "phase": "incomplete", "result": wrapped}
+    monkeypatch.setattr(runtime, "get_job", lambda job_id: snapshot)
+    event = {"kind": "run_finished", "data": wrapped}
+    for gap, events in [(False, [event]), (True, []), (True, [event])]:
+        page = running_engine.subscribe()
+        batch = {"gap": gap, "next_seq": 17, "events": events}
+        monkeypatch.setattr(runtime, "read_events", Mock(return_value=batch))
+        [(kind, data)] = [(k, d) for k, d in page.drain() if k == "run_finished"]
+        assert kind == "run_finished" and data == wrapped
+        shown = outcome_from_result(data)
+        assert shown.status == "未完成" and not shown.is_failure
+        assert reason in shown.narration and reason in shown.detail
+        # The retained event may arrive after a snapshot already supplied this result.
+        batch.update(gap=False, events=[event])
+        assert page.drain() == []
+        assert ("run_finished", wrapped) in page.subscribe().drain()
+
+
+def test_blocked_snapshot_defers_completion_until_release(running_engine, monkeypatch):
+    runtime = running_engine._runtime
+    wrapped = {"ok": True, "outcome_requested": True, "result": {"result_type": "stopped", "output": "cancelled"}}
+    snapshot = {"cleanup": {"released": False}, "phase": "blocked", "result": wrapped}
+    monkeypatch.setattr(runtime, "get_job", lambda job_id: snapshot)
+    batch = {"gap": True, "events": [], "next_seq": 51}
+    monkeypatch.setattr(runtime, "read_events", Mock(return_value=batch))
+    items = running_engine.drain()
+    assert all(k != "run_finished" for k, _ in items)
+    assert any(k == "narration" and "收尾" in v for k, v in items)
+    snapshot.update(cleanup={"released": True}, phase="cancelled")
+    batch.update(gap=False, events=[{"kind": "run_finished", "data": wrapped}])
+    assert running_engine.drain() == [("run_finished", wrapped)]
+    assert "用户已停止" in outcome_from_result(wrapped).narration
 
 
 def test_queue_log_handler_enqueues_and_keeps_tail():
