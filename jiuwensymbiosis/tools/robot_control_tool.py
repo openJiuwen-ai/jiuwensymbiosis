@@ -90,9 +90,10 @@ def action_scope(api: Any, method: Callable[..., Any], params: dict[str, Any]) -
 
 async def invoke_action(api, method, args, params, state: ActionDispatch, *, action: str | None = None):
     """Call a bound adapter exactly once. Only the adapter body proves a failure."""
-    name = action if action is not None else getattr(method, "__name__", "unknown")
-    if action is None and (meta := getattr(method, "__tool_meta__", None)) is not None:
-        name = meta.name
+    name = action
+    if name is None:
+        meta = getattr(method, "__tool_meta__", None)
+        name = meta.name if meta is not None else getattr(method, "__name__", "unknown")
     if state.call_id is None:
         state.call_id = reserve_call(name)
     call_id = state.call_id

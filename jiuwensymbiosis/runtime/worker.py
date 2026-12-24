@@ -10,11 +10,11 @@ from typing import TYPE_CHECKING, Any
 from jiuwensymbiosis.agent import ModelSpec, RobotAgentConfig, run_robot_task
 from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled
 from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
-from jiuwensymbiosis.api.outcome_result import preflight_failure
+from jiuwensymbiosis.api.outcome_result import preflight_failure, valid_task_outcome
 from jiuwensymbiosis.api.outcome_spec import env_preflight_error, parse_outcome
 from jiuwensymbiosis.errors import error_code
 from jiuwensymbiosis.runtime.log_capture import LogCapture, Sanitizer
-from jiuwensymbiosis.runtime.results import WrappedResult, normalize_result, valid_task_outcome
+from jiuwensymbiosis.runtime.results import WrappedResult, normalize_result, wrap_task_result
 from jiuwensymbiosis.runtime.session_cleanup import (
     redacted_report,
     settle_deferred,
@@ -230,12 +230,9 @@ def run_job(request: JobRequest) -> None:
         session.cancel_token = token
         config.prepare_session(session)
         result = execute(session, config)
-        wrapped_result = {
-            "ok": True,
-            "result": result,
-            "conversation_id": f"gui-{job_id}",
-            "workspace": str(binding.workspace),
-        }
+        wrapped_result = wrap_task_result(result, outcome_requested=request.outcome is not None)
+        wrapped_result["conversation_id"] = f"gui-{job_id}"
+        wrapped_result["workspace"] = str(binding.workspace)
     except (RunCancelled, asyncio.CancelledError):
         wrapped_result = {
             "ok": True,

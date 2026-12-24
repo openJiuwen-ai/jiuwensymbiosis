@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 from jiuwensymbiosis.agent.session import RunCancelled
+from jiuwensymbiosis.api.outcome_spec import OutcomeSpec, env_preflight_error
 from jiuwensymbiosis.env.final_state import FinalState, StateSample
 from jiuwensymbiosis.env.mock import MockArmEnv
 from jiuwensymbiosis.simulators.common import agent
@@ -17,12 +18,17 @@ from tests.mocks.mock_scene import MockScene
 TOKENS = frozenset({"payload.held", "payload.clear", "payload.stowed", "body.home"})
 
 
-def test_mock_requires_object_provider_and_never_synthesizes_measurements():
+def test_mock_requires_object_provider_and_never_synthesizes_payload_measurements():
     for scene in (None, SimpleNamespace(render_rgb=Mock()), MockScene(objects=[])):
         env = MockArmEnv(scene=scene)
         assert env.truth_authorized is isinstance(scene, MockScene)
         env.home()
         assert env.read_final_state(TOKENS, deadline=float("inf")) == FinalState()
+        env.connect()
+        try:
+            assert env.read_final_state(TOKENS - {"body.home"}, deadline=float("inf")) == FinalState()
+        finally:
+            env.disconnect()
 
 
 @pytest.fixture
@@ -46,6 +52,15 @@ def simulation(monkeypatch):
     assert preview.status.call_count == 2  # Session precheck, then arm capability check.
     preview.status.reset_mock()
     return session.env, preview, state
+
+
+@pytest.mark.parametrize("field", ["requires", "forbids"])
+def test_preflight_checks_known_payload_effectors_without_reading_status(simulation, field):
+    env, preview, _ = simulation
+    for name, error in [("left", None), (None, None), ("typo", "final_state_unavailable")]:
+        spec = OutcomeSpec(effector=name, **{field: ("payload.held",)})
+        assert env_preflight_error(spec, environment="simulation", env=env) == error
+    preview.status.assert_not_called()
 
 
 def test_effector_sample_provenance(simulation):
@@ -132,11 +147,59 @@ def test_read_deadline_and_unsupported_tokens(simulation, monkeypatch):
     preview.status.assert_called_once_with()
 
 
+def test_scoped_read_does_not_wait_for_the_other_hand(simulation):
+    env, preview, state = simulation
+    assert env.final_state_tokens == {"payload.held", "payload.clear"}
+    state["final_effector_samples"]["left"]["sampled_at"] = 9.8
+    observed = env.read_final_state(TOKENS, effector="left", deadline=11, sampled_after=9.5)
+    assert observed.samples and all(s.effector == "left" for s in observed.samples)
+    preview.status.assert_called_once_with()
+
+
+def test_new_publication_without_a_measurement_waits_for_the_next_sample(simulation, monkeypatch):
+    env, preview, state = simulation
+    preview.status.side_effect = [{**state, "final_effector_samples": {}}, state]
+    wait = Mock()
+    monkeypatch.setattr(env.driver.cancelled, "wait", wait)
+    observed = env.read_final_state(TOKENS, effector="left", deadline=11, sampled_after=8.9)
+    assert observed.samples and all(s.effector == "left" for s in observed.samples)
+    wait.assert_called_once_with(0.05)
+    assert preview.status.call_count == 2
+
+
+def test_cached_observation_equal_to_completion_cannot_outlive_read_budget(simulation, monkeypatch):
+    env, preview, _ = simulation
+    monkeypatch.setattr(agent, "time", SimpleNamespace(monotonic=Mock(side_effect=[10.0, 10.0, 10.01])))
+    wait = Mock()
+    monkeypatch.setattr(env.driver.cancelled, "wait", wait)
+    assert env.read_final_state(TOKENS, deadline=10.01, sampled_after=9.0) == FinalState()
+    wait.assert_called_once_with(pytest.approx(0.01))
+    preview.status.assert_called_once_with()
+
+
+def test_cancelled_while_waiting_for_a_new_publication(simulation, monkeypatch):
+    env, preview, state = simulation
+    state["final_effector_samples"].clear()
+    monkeypatch.setattr(env.driver.cancelled, "wait", lambda _: env.driver.cancelled.set())
+    with pytest.raises(RunCancelled):
+        env.read_final_state(TOKENS, deadline=11, sampled_after=9.95)
+    preview.status.assert_called_once_with()
+
+
+def test_reset_while_waiting_for_contact_invalidates_the_read(simulation, monkeypatch):
+    env, preview, state = simulation
+    preview.status.side_effect = [state, {**state, "cycle": 4}]
+    monkeypatch.setattr(env.driver.cancelled, "wait", lambda _: None)
+    assert env.read_final_state(TOKENS, deadline=11, sampled_after=9.5) == FinalState()
+    assert preview.status.call_count == 2
+
+
 @pytest.mark.parametrize("mode", ["visual", "perception"])
 def test_visual_policy_does_not_read_simulator_evidence(simulation, mode):
     _, preview, _ = simulation
     env = agent.SimulationEnv(agent.SimulationDriver(preview, observation_mode=mode))
     assert not env.truth_authorized
+    assert not env.final_state_tokens
     assert env.read_final_state(TOKENS, deadline=11) == FinalState()
     with pytest.raises(RuntimeError, match="disabled"):
         env.query_truth("list_entities", {})

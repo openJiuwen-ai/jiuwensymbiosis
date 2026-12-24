@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, TypeGuard, cast
 
+from jiuwensymbiosis._cancel_context import current_cancel_token
 from jiuwensymbiosis.agent import build_robot_agent
 from jiuwensymbiosis.agent.abstractions import LocalFunction, ToolCard
 from jiuwensymbiosis.agent.config import ModelSpec, RobotAgentConfig, build_model
@@ -264,8 +265,15 @@ class SimulationDriver:
         }
 
 
+_EFFECTOR_FRESHNESS_S = 2.0
+
+
 def _fresh_stamp(stamp: object, now: float) -> TypeGuard[float]:
-    return isinstance(stamp, (float, int)) and not isinstance(stamp, bool) and max(0.0, now - 2.0) <= stamp <= now
+    return (
+        isinstance(stamp, (float, int))
+        and not isinstance(stamp, bool)
+        and max(0.0, now - _EFFECTOR_FRESHNESS_S) <= stamp <= now
+    )
 
 
 def _effector_scene(state: dict) -> tuple[str, int] | None:
@@ -278,12 +286,13 @@ def _effector_scene(state: dict) -> tuple[str, int] | None:
         state.get("state") != "ready"
         or scene.get("arm_planning_ready") is not True
         or scene.get("effectors_ready") is not True
-        or not isinstance(instance, str)
-        or not instance
-        or type(generation) is not int
-        or generation < 0
-        or scene.get("reset_generation", generation) != generation
     ):
+        return None
+    if not isinstance(instance, str) or not instance:
+        return None
+    if not isinstance(generation, int) or isinstance(generation, bool) or generation < 0:
+        return None
+    if scene.get("reset_generation", generation) != generation:
         return None
     return instance, generation
 
@@ -346,32 +355,64 @@ class SimulationEnv(BaseRobotEnv):
             raise RunCancelled("仿真任务已取消。")
         return result
 
-    def read_final_state(self, tokens: frozenset[str], *, effector: str | None = None, deadline: float) -> FinalState:
-        requested = tokens & {"payload.held", "payload.clear"}
-        if not requested or not self.truth_authorized or self._effector_scene is None or time.monotonic() >= deadline:
+    @property
+    def final_state_tokens(self) -> frozenset[str]:
+        if self.truth_authorized and self._effector_scene is not None and self._effectors:
+            return frozenset({"payload.held", "payload.clear"})
+        return frozenset()
+
+    @property
+    def final_state_effectors(self) -> frozenset[str]:
+        return self._effectors
+
+    def read_final_state(
+        self,
+        tokens: frozenset[str],
+        *,
+        effector: str | None = None,
+        deadline: float,
+        sampled_after: float | None = None,
+    ) -> FinalState:
+        """Wait for the next physical sample when a cached frame predates the action."""
+        requested = tokens & self.final_state_tokens
+        if not requested or (effector is not None and effector not in self._effectors):
             return FinalState()
-        if self.driver.cancelled.is_set():
-            raise RunCancelled("仿真任务已取消。")
-        state = self.driver.preview.status()
+        token = current_cancel_token()
         now = time.monotonic()
-        if self.driver.cancelled.is_set():
-            raise RunCancelled("仿真任务已取消。")
+        deadline = min(deadline, now + _EFFECTOR_FRESHNESS_S)
+        while now < deadline:
+            if token is not None:
+                token.raise_if_set()
+            if self.driver.cancelled.is_set():
+                raise RunCancelled("仿真任务已取消。")
+            state = self.driver.preview.status()
+            now = time.monotonic()
+            if self.driver.cancelled.is_set():
+                raise RunCancelled("仿真任务已取消。")
+            if now >= deadline:
+                break
+            frame = self._effector_frame(state, requested, effector, now)
+            if sampled_after is None or frame.effectors is None:
+                return frame
+            # A new publication can contain old measurements or none during a contact transition.
+            if frame.samples and all(s.sampled_at > sampled_after for s in frame.samples):
+                return frame
+            self.driver.cancelled.wait(min(0.05, deadline - now))
+            now = time.monotonic()
+        return FinalState()
+
+    def _effector_frame(self, state: dict, requested: frozenset[str], effector: str | None, now: float) -> FinalState:
         binding = _effector_scene(state)
         reports = state.get("effectors")
         measurements = state.get("final_effector_samples")
         published = state.get("measured_at")
-        if (
-            now >= deadline
-            or binding != self._effector_scene
-            or not self.driver.matches_truth_binding(self._effector_scene)
-            or not _fresh_stamp(published, now)
-            or not isinstance(reports, dict)
-            or not reports
-            or reports.keys() != self._effectors
-            or not all(isinstance(name, str) and name for name in reports)
-            or not isinstance(measurements, dict)
-            or not measurements.keys() <= reports.keys()
-        ):
+        if binding is None or binding != self._effector_scene or not self.driver.matches_truth_binding(binding):
+            return FinalState()
+        if not _fresh_stamp(published, now) or not isinstance(reports, dict):
+            return FinalState()
+        if reports.keys() != self._effectors or not all(isinstance(name, str) and name for name in reports):
+            return FinalState()
+        if not isinstance(measurements, dict) or not measurements.keys() <= reports.keys():
             return FinalState()
         samples = []
         for name, report in reports.items():
@@ -381,19 +422,16 @@ class SimulationEnv(BaseRobotEnv):
             if not isinstance(sample, dict) or not isinstance(report, dict):
                 continue
             held, at, sequence = sample.get("holding_payload"), sample.get("sampled_at"), sample.get("sequence")
-            if (
-                type(held) is not bool
-                or held is not report.get("holding_payload")
-                or not _fresh_stamp(at, now)
-                or at > published
-                or type(sequence) is not int
-                or sequence < 1
-            ):
+            if not isinstance(held, bool) or held is not report.get("holding_payload"):
+                continue
+            if not _fresh_stamp(at, now) or at > published:
+                continue
+            if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 1:
                 continue
             basis = "simulation.grasp_contact" if held else "simulation.supported_release"
             for token in sorted(requested):
                 value = held if token == "payload.held" else not held
-                samples.append(StateSample(token, name, value, basis, at, at + 2.0, sequence))
+                samples.append(StateSample(token, name, value, basis, at, at + _EFFECTOR_FRESHNESS_S, sequence))
         return FinalState(tuple(samples), tuple(reports))
 
     def navigate_relative(self, dx_m: float, dy_m: float = 0.0, dyaw_rad: float = 0.0) -> dict:

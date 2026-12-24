@@ -155,21 +155,24 @@ def _writing(log: ReceiptLog, call_id: int | None = None) -> Iterator[None]:
 
 
 def reserve_call(action: str) -> int | None:
-    if (log := current_log()) is not None:
+    log = current_log()
+    if log is not None:
         with _writing(log):
             return log.reserve(action)
     return None
 
 
 def is_recorded(call_id: int | None) -> bool:
-    if call_id is not None and (log := current_log()) is not None:
+    log = current_log()
+    if call_id is not None and log is not None:
         with _writing(log, call_id):
             return log.recorded(call_id)
     return False
 
 
 def save_result(call_id: int | None, result: ActionResult) -> None:
-    if call_id is not None and (log := current_log()) is not None:
+    log = current_log()
+    if call_id is not None and log is not None:
         with _writing(log, call_id):
             log.record(replace(result, run_id=log.run_id, call_id=call_id))
 
@@ -185,7 +188,8 @@ def record_call(
     dispatched: bool | None = None,
     grasp_confirmed: bool | None = None,
 ) -> None:
-    if call_id is not None and (log := current_log()) is not None:
+    log = current_log()
+    if call_id is not None and log is not None:
         with _writing(log, call_id):
             log.record(
                 interpret_action(
@@ -203,18 +207,21 @@ def record_call(
 
 
 def confirm_call(call_id: int | None, phase: _Phase, value: bool | None, *, sampled_at: float | None = None) -> None:
-    if call_id is not None and (log := current_log()) is not None:
+    log = current_log()
+    if call_id is not None and log is not None:
         with _writing(log, call_id):
             log.confirm(call_id, Confirmation(phase, value, time.monotonic(), sampled_at))
 
 
 def invalidate_call(call_id: int | None, *, effector: str | None = None) -> None:
-    if call_id is not None and (log := current_log()) is not None:
+    log = current_log()
+    if call_id is not None and log is not None:
         with _writing(log, call_id):
             log.invalidate(call_id, effector=effector)
 
 
 def complete_call(call_id: int | None) -> None:
-    if call_id is not None and (log := current_log()) is not None:
+    log = current_log()
+    if call_id is not None and log is not None:
         with _writing(log, call_id):
             log.complete(call_id, at=time.monotonic())

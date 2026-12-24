@@ -61,6 +61,8 @@ from jiuwensymbiosis.contracts import (
     CloseEffectorResult,
     GraspFailure,
     GraspResult,
+    MotionResult,
+    MoveDirectionResult,
     NavigationResult,
     ObjectGeometryResult,
     PlannedMotionResult,
@@ -127,6 +129,7 @@ def _register(*specs: ActionSpec) -> dict[str, ActionSpec]:
 # =============================================================================
 GOTO_XYZR = ActionSpec(
     name="goto_xyzr",
+    result=MotionResult | None,
     description=(
         "Move the end-effector TIP to absolute (x, y, z[, r]) in mm/deg, base frame. r is the YAW "
         "and ONLY the yaw; if omitted the current yaw is kept. The remaining tilt is chosen by "
@@ -150,6 +153,7 @@ GOTO_XYZR = ActionSpec(
 
 GOTO_POSE = ActionSpec(
     name="goto_pose",
+    result=MotionResult | None,
     description="Move the end-effector TIP to an absolute 6-DoF pose (x, y, z in mm; rx, ry, rz in deg), "
     "base frame — the same point goto_xyzr and get_pose speak about, so a pose read from one "
     "can be commanded to the other. Use it when the ORIENTATION matters; when top-down with a "
@@ -183,6 +187,7 @@ GOTO_POSE = ActionSpec(
 
 MOVE_DIRECTION = ActionSpec(
     name="move_direction",
+    result=MoveDirectionResult,
     description=(
         "Move the end-effector a relative distance in one cardinal direction. "
         "direction ∈ {forward, back, left, right, up, down} (forward=+x, left=+y, up=+z, base frame); "
@@ -216,6 +221,7 @@ GET_HOME_POSE = ActionSpec(
 # =============================================================================
 HOME = ActionSpec(
     name="home",
+    result=MotionResult | None,
     description=(
         "Return the body to its safe home posture, doing the minimum motion the current state "
         "needs (already home → does nothing). Always safe to call; use it to wrap up a workflow."

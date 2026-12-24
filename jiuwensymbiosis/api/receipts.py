@@ -69,11 +69,8 @@ def motion_result(
 ) -> MotionResult:
     """Package an adapter's verdict. Only use this for motions requiring confirmation."""
     pose = _copy_pose(actual_pose)
-    if (
-        not isinstance(goal_reached, bool)
-        or evidence not in ("measured", "simulated")
-        or (actual_pose is not None and pose is None)
-    ):
+    invalid_pose = actual_pose is not None and pose is None
+    if not isinstance(goal_reached, bool) or evidence not in ("measured", "simulated") or invalid_pose:
         goal_reached, evidence, pose = None, "unknown", None
         skip_recovery = True
         reason = reason or "feedback_unavailable"

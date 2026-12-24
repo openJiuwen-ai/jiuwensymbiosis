@@ -114,6 +114,8 @@ with session:
 """Mock SCARA 驱动 — 替换为真实串口/CAN 通信。"""
 from types import SimpleNamespace
 
+from jiuwensymbiosis.env.protocol import MotionSample
+
 class MockScaraDriver:
     def __init__(self):
         self._pose = {"x": 200.0, "y": 0.0, "z": 250.0, "rz": 0.0}
@@ -131,18 +133,22 @@ class MockScaraDriver:
         p = self._pose
         return SimpleNamespace(x=p["x"], y=p["y"], z=p["z"], rz=p["rz"])
 
-    def home(self) -> None:
+    def home(self) -> MotionSample | None:
         self._pose = {"x": 200.0, "y": 0.0, "z": 250.0, "rz": 0.0}
+        return None
 
-    def move_to_pose_blocking(self, pose) -> None:
+    def move_to_pose_blocking(self, pose) -> MotionSample | None:
         self._pose["x"] = pose.x
         self._pose["y"] = pose.y
         self._pose["z"] = pose.z
         self._pose["rz"] = getattr(pose, "rz", 0.0)
+        return None
 
     def set_suction(self, on: bool) -> None:
         pass
 ```
+
+示例只缓存下发目标，两个阻塞方法均返回 `None`。驱动能测量到位状态时再返回 `MotionSample`，由 Env 转交并在 Api 中转换为 `MotionResult`。如需按终态验收，还要为可测状态实现[适配器证据契约](../reference/adapter-reference.md)。
 
 ## 3. 定义 Config
 
@@ -179,6 +185,7 @@ class ScaraConfig:
 ```python
 """SCARA Env — 包装 MockScaraDriver。"""
 from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
+from jiuwensymbiosis.env.protocol import MotionSample
 from jiuwensymbiosis.adapters.my_scara.lowlevel import MockScaraDriver
 
 
@@ -208,8 +215,8 @@ class ScaraEnv(BaseRobotEnv):
         p = ll.get_pose()
         return RobotObservation(pose={"x": p.x, "y": p.y, "z": p.z, "r": p.rz})
 
-    def home(self) -> None:
-        self._require_cartesian().home()
+    def home(self) -> MotionSample | None:
+        return self._require_cartesian().home()
 
     @property
     def z_min_safe(self) -> float:
@@ -254,6 +261,7 @@ from jiuwensymbiosis.api.actions import (
     implements,
 )
 from jiuwensymbiosis.api.base import BaseRobotApi
+from jiuwensymbiosis.contracts import MotionResult
 
 
 class ScaraApi(BaseRobotApi):
@@ -267,7 +275,7 @@ class ScaraApi(BaseRobotApi):
         z: float,
         r: float | None = None,
         orientation_policy: Literal["top_down", "preserve"] = "top_down",
-    ) -> None:
+    ) -> MotionResult | None:
         return defaults.goto_xyzr(
             self, x, y, z, r, orientation_policy=orientation_policy
         )

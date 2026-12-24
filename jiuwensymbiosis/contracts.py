@@ -54,12 +54,26 @@ __all__ = [
     "SearchResult",
     "TargetApproachResult",
     "MotionResult",
+    "MoveDirectionResult",
     "MeasuredBaseMotionResult",
     # Frame projection
     "BasePoint",
     "SimulationSnapshotResult",
+    "TRUTH_SOURCE",
+    "TRUTH_WORLD_FRAME",
+    "TRUTH_LENGTH_UNIT",
+    "TRUTH_UNKNOWN_ENTITY",
+    "TRUTH_EXPIRED_SNAPSHOT",
     "NavigationResult",
 ]
+
+
+# Shared wire contract for simulation.truth providers and task evidence readers.
+TRUTH_SOURCE: Literal["simulation_ground_truth"] = "simulation_ground_truth"
+TRUTH_WORLD_FRAME = "world"
+TRUTH_LENGTH_UNIT = "m"
+TRUTH_UNKNOWN_ENTITY = "unknown_entity_id"
+TRUTH_EXPIRED_SNAPSHOT = "snapshot_expired_or_scene_reset"
 
 
 class SimulationSnapshotResult(TypedDict):
@@ -81,21 +95,33 @@ class SimulationSnapshotResult(TypedDict):
     next_offset: NotRequired[int | None]
 
 
-class MotionResult(TypedDict):
-    """Outcome of a blocking motion with target feedback.
+class _MotionFeedback(TypedDict, total=False):
+    """Legacy acknowledgements need not include target feedback."""
 
-    Missing feedback means goal_reached=None and ok=False. When available,
-    actual_pose reports the observed TIP in the base frame (mm/deg).
-    Simulated observations are not hardware measurements.
+    goal_reached: bool | None
+    evidence: Literal["measured", "simulated", "unknown"]
+    actual_pose: dict[str, float]
+    reason: str
+    dispatched: bool | None
+    skip_recovery: bool
+
+
+class MotionResult(_MotionFeedback):
+    """A blocking motion receipt. Adapters without receipts can still return None.
+
+    A failed measurement gives goal_reached=None and ok=False. When present,
+    actual_pose is the observed TIP in the base frame (mm/deg), never the target.
     """
 
     ok: bool
-    goal_reached: bool | None
-    evidence: Literal["measured", "simulated", "unknown"]
-    actual_pose: NotRequired[dict[str, float]]
-    reason: NotRequired[str]
-    dispatched: NotRequired[bool | None]
-    skip_recovery: NotRequired[bool]
+
+
+class MoveDirectionResult(MotionResult):
+    """Relative command and resolved TIP target, with optional measured feedback."""
+
+    direction: str
+    distance_mm: float
+    pose: dict[str, float]
 
 
 class MeasuredBaseMotionResult(TypedDict):

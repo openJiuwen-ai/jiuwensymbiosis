@@ -71,8 +71,8 @@ batch in an engine-owned queue (``_FactQueue``) and writes only a marker naming 
 the stream (``_FACT_CHUNK``); ``_drive`` releases the batches as it reaches their markers, in
 stream order. Before a streamed tool call the rail waits for the reader to deliver the step
 announcement to the page queue. A stop while waiting skips the action and reports the step as
-not run. Batches whose markers are never read — the turn stopped or failed first, or a hook ran without a session stream,
-or the agent was driven by ``invoke``, whose own session stream nobody reads — are delivered when
+not run. Batches can lose their markers when a turn stops or fails, a hook runs without a
+session stream, or no reader drains an ``invoke`` stream. The rail delivers those batches when
 the turn ends, before ``turn_finished``. A stop that lets the turn run on (an action was executing)
 leaves ``_drive`` reading the stream to its end, so the agent can wind down, but it shows nothing
 from it; the rail then delivers its facts directly, behind whatever is still held. One flag decides
@@ -110,6 +110,7 @@ from jiuwensymbiosis.agent import ModelSpec, RobotAgentConfig, build_robot_agent
 from jiuwensymbiosis.agent.abstractions import (
     force_finish_requested,
     is_streaming_invocation,
+    model_response_text,
     tool_calls_run_one_at_a_time,
     write_stream_chunk,
 )
@@ -426,7 +427,7 @@ class _ChatRail(TaskEventRail):
         """Capture this call's prose and thought, then forward both to the view."""
         try:
             await super().after_model_call(ctx)
-            self.emitter.assistant_text(self._turn_text, self._response_text(ctx, "reasoning_content"))
+            self.emitter.assistant_text(self._turn_text, model_response_text(ctx, "reasoning_content"))
         finally:
             await self._publish(ctx)
 

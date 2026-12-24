@@ -110,3 +110,21 @@ def test_no_success_or_implicit_dispatch_for_an_aborted_call(status):
     assert receipt.status == status and receipt.reason == "stopped"
     assert receipt.ok is not True
     assert receipt.dispatched is (False if status == "rejected" else None)
+
+
+@pytest.mark.parametrize("action", ["home", "goto_xyzr", "goto_pose", "move_direction"])
+def test_motion_vocabulary_exposes_optional_feedback(action):
+    from jiuwensymbiosis.api.actions import ACTIONS
+
+    schema = ACTIONS[action].result_schema()
+    fields = schema["properties"]
+    assert fields["ok"] == {"type": "boolean"}
+    assert fields["actual_pose"] == {"type": "object"}
+    assert set(fields["goal_reached"]["type"]) == {"boolean", "null"}
+    assert set(fields["evidence"]["enum"]) == {"measured", "simulated", "unknown"}
+    if action == "move_direction":
+        assert schema["type"] == "object"
+        assert set(schema["required"]) == {"ok", "direction", "distance_mm", "pose"}
+    else:
+        assert set(schema["type"]) == {"object", "null"}
+        assert schema["required"] == ["ok"]

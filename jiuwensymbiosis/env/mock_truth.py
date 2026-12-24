@@ -19,6 +19,14 @@ import uuid
 from collections import OrderedDict
 from typing import Any
 
+from jiuwensymbiosis.contracts import (
+    TRUTH_EXPIRED_SNAPSHOT,
+    TRUTH_LENGTH_UNIT,
+    TRUTH_SOURCE,
+    TRUTH_UNKNOWN_ENTITY,
+    TRUTH_WORLD_FRAME,
+)
+
 _MAX_SNAPSHOTS = 16
 _TTL_S = 60.0
 # One mock command (move/home/servo_to_flange) is one step. No integrator; dt is 1 s.
@@ -132,7 +140,7 @@ class MockSceneTruth:
                 "bounds_m": [low, high],
                 "center_m": center,
                 "size_m": [sx, sy, sz],
-                "frame": "world",
+                "frame": TRUTH_WORLD_FRAME,
             }
         return found
 
@@ -146,18 +154,18 @@ class MockSceneTruth:
         if snapshot_id:
             cached = self._snapshots.get(snapshot_id)
             if cached is None:
-                raise ValueError("snapshot_expired_or_scene_reset")
+                raise ValueError(TRUTH_EXPIRED_SNAPSHOT)
             return cached
         result = {
-            "source": "simulation_ground_truth",
+            "source": TRUTH_SOURCE,
             "scene_instance_id": self.scene_instance_id,
             "reset_generation": self.reset_generation,
             "snapshot_id": uuid.uuid4().hex,
             "step": self._step,
             "sim_time": float(self._sim_time),
             "captured_at": now,
-            "frame": "world",
-            "units": {"length": "m", "angle": "rad", "time": "s"},
+            "frame": TRUTH_WORLD_FRAME,
+            "units": {"length": TRUTH_LENGTH_UNIT, "angle": "rad", "time": "s"},
             "robot": self._robot(),
             "entities": self._entities(),
         }
@@ -192,7 +200,7 @@ class MockSceneTruth:
         entity_id = params.get("entity_id")
         entity = snapshot["entities"].get(entity_id)
         if entity is None:
-            raise ValueError("unknown_entity_id")
+            raise ValueError(TRUTH_UNKNOWN_ENTITY)
         frame = params.get("frame") or "world"
         if frame not in {"world", "base"}:
             raise ValueError("frame_must_be_world_or_base")

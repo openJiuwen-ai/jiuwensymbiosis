@@ -4,7 +4,11 @@ Symbiosis 仍在 Python 进程中运行。默认后端使用 `openjiuwen==0.1.17
 
 ## 主机验证
 
-在安装了 Symbiosis 测试依赖和 maturin 的环境中，从仓库根目录执行。下面的命令将绑定安装到独立目录。相邻的 `agent-core-rust` 需要包含与本仓兼容的 Python FFI。不同实现可能使用相同的 `0.1.0` 版本号，复测时保留源码版本和 wheel。
+从 [agent-core-rust](https://gitcode.com/openJiuwen/agent-core-rust) 的 `crates/ffi/py` 为目标平台和 Python ABI 单独构建 `openjiuwen-py`。Symbiosis 的 `pyproject.toml` 不从包索引安装该可选绑定，因为版本号 `0.1.0` 无法唯一标识所需的 FFI 实现。
+
+板测使用 `3bf6bb87befa90e7c1822940d85c2ee850386a85` 加本地改动，打包脚本生成的 `rust-source.sha256` 为 `9be43540fecda6a7e8830c9ec073841d8b828f905e62ec8153b68cfa1a2617f3`。仅检出该提交不能复现这份工作树。复测时保留快照和 wheel，其他构建应先运行下方两组契约测试。
+
+在安装了 Symbiosis 测试依赖和 maturin 的环境中，从仓库根目录执行。下面的命令将绑定安装到独立目录。
 
 ```bash
 out=outputs/rust-agent-core/host
@@ -25,9 +29,11 @@ python scripts/benchmark_agent_core.py --warmup 5 --iterations 50 --output "$out
 
 ## RoboPi 开发板
 
-打包脚本面向 Linux 主机、OpenHarmony ARM64 和板载 CPython 3.12。板上需要已有 `/data/jiuwen/venv/bin/python`、`/sys_prod/robot/out/lib/libpython3.12.so.1.0` 以及 Symbiosis 和 Python Core 的第三方依赖。测试需要 pytest 和 pytest-asyncio。请核对实际加载的 NumPy 版本，Python Core 0.1.17 排除了 2.4.0。
+打包脚本面向 Linux 主机、OpenHarmony ARM64 和板载 CPython 3.12。板上需要已有 `/data/jiuwen/venv/bin/python`、`/sys_prod/robot/out/lib/libpython3.12.so.1.0` 以及 Symbiosis 和 Python Core 的第三方依赖。测试需要 pytest 和 pytest-asyncio。`openjiuwen==0.1.17` 的 wheel 元数据声明 `numpy!=2.4.0`，只排除这一版。请核对实际加载的 NumPy 版本。
 
 在主机设置 `OHOS_NDK` 指向 SDK 的 `openharmony/native`。脚本在临时目录构建 Rust 工作树快照，包含未提交的源码。使用 release 和 `panic=abort`，原生 panic 可终止当前进程。部署包包含 Symbiosis 源码、模拟任务、两个 Core、json-repair 和文件校验清单。其余依赖由开发板提供。脚本只生成压缩包，不访问板端。
+
+随包的 `python/WHEELS.json` 记录实际 Python Core 和 json-repair 版本及许可文件。脚本核对 wheel 文件摘要，缺少许可证时停止打包。`rust/CARGO-LICENSES.json` 按锁定的 Cargo 元数据和 OHOS 目标编译记录列出包名、版本、许可和相对压缩包根目录的文件路径。仅在主机运行的构建工具不计入。Rust 仓原始 LICENSE 和第三方声明保存在 `rust/`。若 crate 没有独立许可文件，应先核对对应版本的上游许可，在仓库的 `Open_Source_Software_Notice.txt` 补充声明后重新打包。
 
 ```bash
 rustup target add aarch64-unknown-linux-ohos

@@ -135,7 +135,7 @@ def _build_session(args: argparse.Namespace, raw: dict[str, Any]) -> RobotSessio
                         raise ValueError("non-finite mock pose")
                 except Exception:
                     return motion_result(goal_reached=None, evidence="unknown", dispatched=True)
-                reached = all(actual[key] == value for key, value in target.items())
+                reached = all(actual.get(key) == value for key, value in target.items())
                 return motion_result(
                     goal_reached=reached,
                     evidence="simulated",
@@ -367,7 +367,9 @@ class _PreflightRefused(Exception):
 def _load_target(path: Path) -> OutcomeSpec:
     if path.suffix.lower() not in (".json", ".yaml", ".yml"):
         raise ValueError("--outcome 仅接受 .json、.yaml 或 .yml 文件")
-    return load_outcome(path.read_text(encoding="utf-8"), format="json" if path.suffix.lower() == ".json" else "yaml")
+    return load_outcome(
+        path.read_text(encoding="utf-8"), file_format="json" if path.suffix.lower() == ".json" else "yaml"
+    )
 
 
 def main(argv: list[str] | None = None, *, resource_manager=None) -> int:
@@ -375,7 +377,12 @@ def main(argv: list[str] | None = None, *, resource_manager=None) -> int:
     p = argparse.ArgumentParser(description="Generic task runner (jiuwensymbiosis).")
     p.add_argument("--config", required=True, help="Path to a robot config YAML (its adapter: field picks the robot).")
     p.add_argument("--query", help='User task, e.g. --query "把箱子搬到桌上". The task is not in the config.')
-    p.add_argument("--outcome", type=Path, metavar="PATH", help="单次文本任务的验收条件（JSON 或 YAML）")
+    p.add_argument(
+        "--outcome",
+        type=Path,
+        metavar="PATH",
+        help="单次文本任务的验收条件（JSON 或 YAML）。环境不支持请求的终态测量或仿真真值时，执行前拒绝。",
+    )
     p.add_argument(
         "--server-url",
         default=None,
@@ -465,7 +472,7 @@ def main(argv: list[str] | None = None, *, resource_manager=None) -> int:
 
     if args.outcome is None:
         return _run_cli(args, resource_manager, None)
-    if args.voice or args.voice_text is not None or args.voice_audio_file is not None or args.voice_once:
+    if any((args.voice, args.voice_text is not None, args.voice_audio_file is not None, args.voice_once)):
         print("--outcome 仅用于单次文本任务，不能与语音模式同时使用。", file=sys.stderr)
         return 2
     try:
@@ -567,9 +574,7 @@ def _run_cli(args: argparse.Namespace, resource_manager: Any, target: OutcomeSpe
 
     session_scope: AbstractContextManager[RobotSession]
     mock_session = None
-    wrapped_result: dict[str, Any] = {"ok": True}
-    if target is not None:
-        wrapped_result["outcome_requested"] = True
+    execution_error = None
     try:
         if binding is None:
             configure(session)
@@ -603,10 +608,14 @@ def _run_cli(args: argparse.Namespace, resource_manager: Any, target: OutcomeSpe
         if target is None:
             raise
         # Admission may have superseded the task result with a cleanup failure.
-        wrapped_result.update(ok=False, error=type(exc).__name__)
+        execution_error = type(exc).__name__
         result = None
 
-    from jiuwensymbiosis.runtime.results import normalize_result
+    from jiuwensymbiosis.runtime.results import normalize_result, wrap_task_result
+
+    wrapped_result = wrap_task_result(result, outcome_requested=target is not None)
+    if execution_error:
+        wrapped_result.update({"ok": False, "error": execution_error})
 
     if target is not None and mock_session is not None:
         # Hardware admission checks release even on cancellation. Mock has no lease.
@@ -615,8 +624,7 @@ def _run_cli(args: argparse.Namespace, resource_manager: Any, target: OutcomeSpe
         except Exception:
             released = False
         if not released:
-            wrapped_result.update(ok=False, error="模拟会话尚未确认释放")
-    wrapped_result["result"] = result
+            wrapped_result.update({"ok": False, "error": "模拟会话尚未确认释放"})
     phase = normalize_result(wrapped_result)
     logger.info("=== Agent result: %s ===", phase)
     if target is not None and phase != "succeeded":

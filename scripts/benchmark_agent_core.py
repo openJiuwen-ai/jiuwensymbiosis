@@ -28,21 +28,21 @@ _TARGETS = [(200, 0, 100), (200, 0, 200)]
 
 
 def _validate_task(result, moves, turns):
-    if (
-        result.get("output") != "done"
-        or result.get("ok") is False
-        or result.get("result_type", "answer") != "answer"
-        or moves != _TARGETS
-        or turns != len(_TARGETS) + 1
-    ):
+    answered = (
+        result.get("output") == "done"
+        and result.get("ok") is not False
+        and result.get("result_type", "answer") == "answer"
+    )
+    if not answered or moves != _TARGETS or turns != len(_TARGETS) + 1:
         raise RuntimeError(f"Invalid benchmark task: {result=}, {moves=}, {turns=}")
 
 
 def _latencies(elapsed, warmup):
-    samples = elapsed[1 + warmup :]
+    first_sample = 1 + warmup
+    samples = elapsed[first_sample:]
     return {
         "first_task_ms": elapsed[0],
-        "warmup_ms": elapsed[1 : 1 + warmup],
+        "warmup_ms": elapsed[1:first_sample],
         "samples_ms": samples,
         "p50_ms": median(samples),
         "p95_ms": sorted(samples)[math.ceil(len(samples) * 0.95) - 1],
@@ -123,9 +123,7 @@ def _measure(args, workspace):
             return AssistantMessage(content="", tool_calls=[call])
 
     model = Model(
-        model_client_config=ModelClientConfig(
-            client_provider=OfflineClient.__client_name__, api_key="mock", api_base="mock"
-        ),
+        model_client_config=ModelClientConfig(client_provider=OfflineClient.__client_name__),
         model_config=ModelRequestConfig(model_name="mock", temperature=0, max_tokens=64),
     )
     config = RobotAgentConfig(
@@ -194,9 +192,9 @@ def _run(backend, executable, args):
         try:
             proc = subprocess.run(cmd, cwd=directory, env=env, stdout=subprocess.DEVNULL, timeout=args.timeout)
         except subprocess.TimeoutExpired as exc:
-            raise SystemExit(f"{backend} benchmark exceeded {args.timeout} seconds") from exc
+            raise RuntimeError(f"{backend} benchmark exceeded {args.timeout} seconds") from exc
         if proc.returncode:
-            raise SystemExit(f"{backend} benchmark failed (exit {proc.returncode})")
+            raise RuntimeError(f"{backend} benchmark failed (exit {proc.returncode})")
         return json.loads((Path(directory) / "result.json").read_text(encoding="utf-8"))
 
 
@@ -229,16 +227,22 @@ def main(argv=None):
         "backends": backends,
     }
     if len(backends) == 2:
-        report["rust_over_python"] = {
-            key: backends["rust"][key] / backends["python"][key]
-            for key in ("cold_start_ms", "first_task_ms", "p50_ms", "p95_ms", "peak_rss_kib")
-        }
+        try:
+            report["rust_over_python"] = {
+                key: backends["rust"][key] / backends["python"][key]
+                for key in ("cold_start_ms", "first_task_ms", "p50_ms", "p95_ms", "peak_rss_kib")
+            }
+        except KeyError as exc:
+            raise RuntimeError(f"Missing benchmark metric: {exc}") from exc
     data = json.dumps(report, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(data, encoding="utf-8")
-    print(data, end="")
+    sys.stdout.write(data)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except RuntimeError as error:
+        raise SystemExit(str(error)) from error

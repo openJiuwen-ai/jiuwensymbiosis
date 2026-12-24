@@ -84,13 +84,13 @@ def test_reject_invalid_declarations(data, field):
 )
 def test_file_loader_rejects_invalid_root_and_nested_duplicates(text, format):
     with pytest.raises(ValueError):
-        load_outcome(text, format=format)
+        load_outcome(text, file_format=format)
 
 
 def test_local_yaml_loader_rejects_merge_before_flattening():
     text = "outcome: {entities: [{<<: {name: box}, evidence: simulation.truth}]}"
     with pytest.raises(ValueError, match="merge"):
-        load_outcome(text, format="yaml")
+        load_outcome(text, file_format="yaml")
     assert yaml.safe_load(text)["outcome"]["entities"][0]["name"] == "box"
 
 
@@ -105,8 +105,8 @@ def test_round_trip_preserves_order_and_does_not_share_containers():
         ],
     }
     spec = parse_outcome(raw)
-    assert spec == load_outcome(json.dumps({"outcome": raw}), format="json")
-    assert spec == load_outcome(yaml.safe_dump({"outcome": raw}), format="yaml")
+    assert spec == load_outcome(json.dumps({"outcome": raw}), file_format="json")
+    assert spec == load_outcome(yaml.safe_dump({"outcome": raw}), file_format="yaml")
     data = outcome_data(spec)
     assert "sequence_ok" not in data
     assert parse_outcome(json.loads(json.dumps(data, allow_nan=False))) == spec

@@ -87,7 +87,7 @@ def _dict_literal(pairs: list[tuple[str, str]]) -> str:
 # writes the mechanism itself. Same omission as ``ACTIONS_WITH_GENERIC_DEFAULT``.
 _GENERIC_FORWARDERS: dict[str, tuple[str, str, str]] = {
     "get_home_pose": ("", "", "dict"),
-    "move_direction": ("direction: str, distance_mm: float", "direction, distance_mm", "dict"),
+    "move_direction": ("direction: str, distance_mm: float", "direction, distance_mm", "MoveDirectionResult"),
     "move_joint": ("targets: dict[str, float]", "targets", "Any"),
     "activate_suction": ("", "", "dict"),
     "deactivate_suction": ("", "", "dict"),
@@ -675,6 +675,8 @@ def render_lowlevel(spec: Spec) -> str:
         from types import SimpleNamespace
         from typing import Any, Optional
 
+        from jiuwensymbiosis.env.protocol import MotionSample
+
 
         class {spec.driver_cls}:
             """Hardware driver — mock tracks pose in memory until you wire real I/O."""
@@ -742,7 +744,7 @@ def render_lowlevel(spec: Spec) -> str:
                 {SENTINEL}
                 return SimpleNamespace(**self._pose)
 
-            def home(self) -> None:
+            def home(self) -> MotionSample | None:
                 """Execute homing sequence (blocking).
 
                 Reference shape::
@@ -750,13 +752,15 @@ def render_lowlevel(spec: Spec) -> str:
                     self._client.home()
                     self._client.wait_until_idle()
 
-                If there is no dedicated home command, call move_to_pose_blocking(self.home_pose).
+                Without a dedicated command, return self.move_to_pose_blocking(self.home_pose).
+                Only return a MotionSample if the driver measured the final flange pose.
                 """
                 {SENTINEL}
                 hp = self.home_pose
         __HOME_UPDATE__
+                return None
 
-            def move_to_pose_blocking(self, pose: Any) -> None:
+            def move_to_pose_blocking(self, pose: Any) -> MotionSample | None:
                 """Blocking Cartesian move to pose in FLANGE frame (mm/deg).
 
                 Reference shape::
@@ -764,10 +768,12 @@ def render_lowlevel(spec: Spec) -> str:
                     {move_ref}
                     self._client.wait_until_idle()
 
-                Keep units at the framework boundary as mm/deg.
+                Keep units at the framework boundary as mm/deg. Return MotionSample
+                with measured flange feedback, or None if the driver has no feedback.
                 """
                 {SENTINEL}
         __POSE_UPDATE__
+                return None
 
         __OPTIONAL_METHODS__
         ''',
@@ -854,6 +860,7 @@ def render_env(spec: Spec) -> str:
         from typing import Optional
 
         from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
+        from jiuwensymbiosis.env.protocol import MotionSample
         from jiuwensymbiosis.adapters.{spec.name}.lowlevel import {spec.driver_cls}
 
 
@@ -908,11 +915,11 @@ def render_env(spec: Spec) -> str:
                 return RobotObservation(pose=pose, rgb=rgb, depth=depth)
 
             # ---------------------------------------------------- safe posture
-            def home(self) -> None:
+            def home(self) -> MotionSample | None:
                 """Return the body to its safe home posture (blocking). REQUIRED —
                 ``home`` is the one unconditional action, so every body states its own.
                 """
-                self._require_cartesian().home()
+                return self._require_cartesian().home()
 
             # ----------------------------------------------- safety boundaries
             @property
@@ -970,6 +977,7 @@ def _api_imports(spec: Spec, tilted: bool, action_specs: list[str]) -> str:
         "    implements,",
         ")",
         "from jiuwensymbiosis.api.base import BaseRobotApi",
+        "from jiuwensymbiosis.contracts import MotionResult, MoveDirectionResult",
     ]
     return "\n".join(lines)
 
@@ -1134,7 +1142,7 @@ def render_api(spec: Spec) -> str:
 
             @implements(GOTO_XYZR)
             def goto_xyzr(self, x: float, y: float, z: float, r: Optional[float] = None,
-                          orientation_policy: Literal["top_down"] = "top_down") -> None:
+                          orientation_policy: Literal["top_down"] = "top_down") -> MotionResult | None:
                 """Move tip to target. tip↔flange geometry stays in the api layer.
 
                 TODO: add "preserve" (keep the live tilt) once the tip↔flange conversion below
@@ -1147,7 +1155,7 @@ def render_api(spec: Spec) -> str:
                 if r is None:
         __R_DEFAULT__
         __POSE_BUILD__
-                self.env.move_to_flange(pose)
+                return defaults.motion_receipt(self, self.env.move_to_flange(pose))
 
         __GENERIC_BLOCK__
 
@@ -1725,6 +1733,7 @@ def render_env_joint_ik(spec: Spec) -> str:
         from typing import Any, Optional
 
         from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
+        from jiuwensymbiosis.env.protocol import MotionSample
         from jiuwensymbiosis.adapters.{spec.name}.lowlevel import build_driver
 
 
@@ -1797,11 +1806,11 @@ def render_env_joint_ik(spec: Spec) -> str:
                 return RobotObservation(pose=pose, joints=joints, rgb=rgb, depth=depth, extra=extra)
 
             # ---------------------------------------------------- safe posture
-            def home(self) -> None:
+            def home(self) -> MotionSample | None:
                 """Return the body to its safe home posture (blocking). REQUIRED —
                 ``home`` is the one unconditional action, so every body states its own.
                 """
-                self._require_cartesian().home()
+                return self._require_cartesian().home()
 
             # ----------------------------------------------- safety boundaries
             @property
@@ -1889,6 +1898,7 @@ def _api_imports_joint_ik(action_specs: list[str]) -> str:
         "    implements,",
         ")",
         "from jiuwensymbiosis.api.base import BaseRobotApi",
+        "from jiuwensymbiosis.contracts import MotionResult, MoveDirectionResult",
     ]
     return "\n".join(lines)
 
@@ -1898,7 +1908,7 @@ def _api_goto_joint_ik(spec: Spec) -> str:
         '''
         @implements(GOTO_XYZR)
         def goto_xyzr(self, x: float, y: float, z: float, r: Optional[float] = None,
-                      orientation_policy: Literal["top_down"] = "top_down") -> None:
+                      orientation_policy: Literal["top_down"] = "top_down") -> MotionResult | None:
             """Position-first Cartesian move; the local IK handles posture.
 
             TODO: add "preserve" (keep the live tilt) — the pose below hard-codes rx/ry.
@@ -1908,7 +1918,7 @@ def _api_goto_joint_ik(spec: Spec) -> str:
             if r is None:
                 r = getattr(self.env.get_flange_pose(), "rz", 0.0)
             pose = SimpleNamespace(x=float(x), y=float(y), z=float(z), rx=180.0, ry=0.0, rz=float(r))
-            self.env.move_to_flange(pose)
+            return defaults.motion_receipt(self, self.env.move_to_flange(pose))
         ''',
         4,
     )

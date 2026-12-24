@@ -17,6 +17,7 @@ from __future__ import annotations
 from jiuwensymbiosis.adapters.xxx.lowlevel import XxxDriver
 
 from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
+from jiuwensymbiosis.env.protocol import MotionSample
 
 
 class XxxEnv(BaseRobotEnv):
@@ -115,7 +116,7 @@ class XxxEnv(BaseRobotEnv):
 
     # ------------------------------------------------------------- safe posture
 
-    def home(self) -> None:
+    def home(self) -> MotionSample | None:
         """Return the body to its safe home posture (blocking) — REQUIRED.
 
         ``home`` is the one unconditional action (``capability=None`` in the vocabulary),
@@ -123,7 +124,10 @@ class XxxEnv(BaseRobotEnv):
         arm delegates to the driver, as below; a body whose safe posture is composite
         (straighten a torso, square a waist, then fold the arms) writes that sequence here.
         """
-        self._require_cartesian().home()
+        return self._require_cartesian().home()
+
+    # Only declare final_state_tokens when read_final_state can supply fresh
+    # measurements. See docs/en/reference/adapter-reference.md.
 
     # ----------------------------------------------------------- optional overrides
 

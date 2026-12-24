@@ -35,7 +35,7 @@ from typing import Any
 import numpy as np
 
 from jiuwensymbiosis.api.receipts import motion_result
-from jiuwensymbiosis.contracts import MotionResult
+from jiuwensymbiosis.contracts import MotionResult, MoveDirectionResult
 from jiuwensymbiosis.env.protocol import MotionSample
 from jiuwensymbiosis.errors import POSE_FEEDBACK_UNAVAILABLE, PreDispatchRefusal, pre_dispatch_feedback
 
@@ -396,7 +396,7 @@ def move_direction(
     *,
     flange_to_tip: Callable[[Any], dict[str, float]] | None = None,
     resolved_target: Any | None = None,
-) -> dict:
+) -> MoveDirectionResult:
     """Relative Cartesian nudge with a self-contained bounds check.
 
     SafetyRail also watches this action: it turns direction and distance into an
@@ -420,8 +420,9 @@ def move_direction(
     _check_translation_bounds(api.env, **target.tip)
     sample = api.env.move_to_flange(target.flange)
     receipt = motion_receipt(api, sample, flange_to_tip=flange_to_tip)
+    status: MotionResult = receipt if receipt is not None else {"ok": True}
     return {
-        **(receipt if receipt is not None else {"ok": True}),
+        **status,
         "direction": target.direction,
         "distance_mm": target.distance_mm,
         "pose": target.tip,

@@ -5,15 +5,14 @@
 
 from __future__ import annotations
 
-import math
-import re
 from collections.abc import Mapping
-from typing import Any, Literal, NotRequired, TypedDict, TypeGuard
+from typing import Any, Literal, NotRequired, TypedDict
+
+from jiuwensymbiosis.api.outcome_result import valid_task_outcome
 
 __all__ = ["RunPhase", "normalize_result"]
 
 RunPhase = Literal["succeeded", "failed", "incomplete", "cancelled"]
-_STATUSES = ("passed", "failed", "insufficient_evidence")
 
 
 class WrappedResult(TypedDict):
@@ -30,84 +29,19 @@ class WrappedResult(TypedDict):
     log_tail: NotRequired[str]
 
 
-def _text(value: object) -> bool:
-    return isinstance(value, str) and bool(value.strip())
+def wrap_task_result(result: object, *, outcome_requested: bool) -> WrappedResult:
+    """Preserve the host request independently of the verdict returned by the task."""
+    wrapped: WrappedResult = {"ok": True, "result": result}
+    if outcome_requested:
+        wrapped["outcome_requested"] = True
+    return wrapped
 
 
-def _number(value: object) -> bool:
-    try:
-        return isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value)
-    except OverflowError:
+def _valid_execution(payload: Mapping[str, Any]) -> bool:
+    if payload.get("result_type", "answer") != "answer" or payload.get("ok", True) is not True:
         return False
-
-
-def _point(value: object) -> bool:
-    return isinstance(value, list) and len(value) == 3 and all(map(_number, value))
-
-
-def _valid_check(item: Any) -> bool:
-    """Validate the published evidence shape without running the task evaluator again."""
-    if not isinstance(item, Mapping) or not {"check", "expected", "actual", "source", "status"} <= item.keys():
-        return False
-    name, source, status = item["check"], item["source"], item["status"]
-    if not isinstance(name, str) or not _text(name) or not _text(source) or status not in _STATUSES:
-        return False
-    if status != "passed":
-        return _text(item.get("code")) and _text(item.get("reason"))
-    expected, actual = item["expected"], item["actual"]
-    if name == "sequence_ok":
-        return source == "run_result" and expected is True and actual is True
-    if name.startswith(("requires.", "forbids.")):
-        from jiuwensymbiosis.api.state import KNOWN_STATE_TOKENS
-
-        return (
-            name.partition(".")[2] in KNOWN_STATE_TOKENS
-            and source in ("device_observation", "action_feedback")
-            and expected is name.startswith("requires.")
-            and actual is expected
-        )
-    if (
-        source != "simulation.truth"
-        or item.get("frame", "world") != "world"
-        or not re.fullmatch(r"entities\[[0-9]+\]\.(exists|min_height_mm|center_mm)", name)
-    ):
-        return False
-    if name.endswith(".exists"):
-        return isinstance(expected, bool) and actual is expected
-    if name.endswith(".min_height_mm"):
-        return _number(expected) and _number(actual) and actual >= expected
-    return (
-        isinstance(expected, Mapping)
-        and _point(expected.get("center_mm"))
-        and _number(expected.get("tolerance_mm"))
-        and _point(actual)
-        and math.dist(actual, expected["center_mm"]) <= expected["tolerance_mm"]
-    )
-
-
-def valid_task_outcome(value: Any) -> TypeGuard[Mapping[str, Any]]:
-    """Detect missing, contradictory or damaged task facts at the host boundary."""
-    if not isinstance(value, Mapping) or not _text(value.get("run_id")):
-        return False
-    checks = value.get("checks")
-    status = value.get("status")
-    if (
-        value.get("environment") not in ("hardware", "simulation", "mock", "unknown")
-        or status not in _STATUSES
-        or value.get("task_success") is not (status == "passed")
-        or "execution_ok" not in value
-        or (value["execution_ok"] is not None and not isinstance(value["execution_ok"], bool))
-        or not isinstance(checks, list)
-        or not checks
-        or not all(map(_valid_check, checks))
-        or len({item["check"] for item in checks}) != len(checks)
-    ):
-        return False
-    return status != "passed" or (
-        value["execution_ok"] is True
-        and all(item["status"] == "passed" for item in checks)
-        and any(item["check"] != "sequence_ok" for item in checks)
-    )
+    # Fast tasks need a successful sequence even when the receipt is intact.
+    return "ok" in payload or ("steps_done" not in payload and "result_type" in payload)
 
 
 def normalize_result(wrapped_result: Any) -> RunPhase:
@@ -128,13 +62,9 @@ def normalize_result(wrapped_result: Any) -> RunPhase:
             return "incomplete"
         if payload.get("result_type") == "stopped":
             return "cancelled"
-        if (
-            wrapped_result["outcome_requested"] is not True
-            or wrapped_result["ok"] is not True
-            or payload.get("result_type", "answer") != "answer"
-            or payload.get("ok", True) is not True
-            or ("ok" not in payload and ("steps_done" in payload or "result_type" not in payload))
-        ):
+        if wrapped_result["outcome_requested"] is not True or wrapped_result["ok"] is not True:
+            return "incomplete"
+        if not _valid_execution(payload):
             return "incomplete"
         task_outcome = payload.get("outcome")
         if valid_task_outcome(task_outcome) and task_outcome["status"] == "passed":

@@ -5,12 +5,15 @@
 
 from __future__ import annotations
 
+import math
+from time import monotonic
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 
 from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
+from jiuwensymbiosis.env.final_state import FinalState, StateSample
 from jiuwensymbiosis.env.mock_truth import MockSceneTruth
 
 
@@ -39,6 +42,7 @@ class MockArmEnv(BaseRobotEnv):
         }
     )
     name = "mock_arm"
+    final_state_tokens = frozenset({"body.home"})
 
     def __init__(
         self,
@@ -104,6 +108,29 @@ class MockArmEnv(BaseRobotEnv):
     @property
     def truth_authorized(self) -> bool:
         return self._truth is not None
+
+    def read_final_state(
+        self,
+        tokens: frozenset[str],
+        *,
+        effector: str | None = None,
+        deadline: float,
+        sampled_after: float | None = None,
+    ) -> FinalState:
+        """The simulated 4-DOF arm has exact pose readback. Suction commands do not prove contact."""
+        if not self._connected or "body.home" not in tokens or monotonic() >= deadline:
+            return FinalState()
+        current = self.get_flange_pose()
+        at = monotonic()
+        if at >= deadline or (sampled_after is not None and at <= sampled_after):
+            return FinalState()
+        pose = (current.x, current.y, current.z, current.r)
+        home = self.home_pose
+        target = (home["x"], home["y"], home["z"], home.get("r", home.get("rz", 0.0)))
+        if not all(math.isfinite(v) for v in (*pose, *target)):
+            return FinalState()
+        sample = StateSample("body.home", None, pose == target, "mock_pose", at, min(deadline, at + 2.0))
+        return FinalState((sample,))
 
     def query_truth(self, operation: str, params: dict | None = None) -> dict:
         """Read simulator ground truth. Requires a scene that exposes ``objects``."""

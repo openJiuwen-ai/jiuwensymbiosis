@@ -17,9 +17,11 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from jiuwensymbiosis.env.protocol import MotionSample
 from scripts.new_adapter import checks
 from scripts.new_adapter.spec import Spec
 
@@ -344,6 +346,28 @@ def test_joint_ik_adapter_passes_checks(spec, cleanup):
     module = f"jiuwensymbiosis.adapters.{spec.name}"
     assert checks.run_validate(module).ok, "validate failed"
     assert checks.run_smoke(module).ok, "smoke failed"
+
+
+@pytest.mark.parametrize("backend", ["sdk_cartesian", "joint_ik"])
+def test_generated_motion_receipts_use_driver_feedback(backend, cleanup, monkeypatch):
+    spec = Spec(name=f"gfeedback_{backend}", motion_backend=backend).normalized()
+    cleanup.append(spec.name)
+    assert _run_generator(spec).returncode == 0
+    package = f"jiuwensymbiosis.adapters.{spec.name}"
+    cfg = getattr(importlib.import_module(f"{package}.config"), spec.config_cls)()
+    env = getattr(importlib.import_module(f"{package}.env"), spec.env_cls)(cfg)
+    api = getattr(importlib.import_module(f"{package}.api"), spec.api_cls)(env)
+    driver = SimpleNamespace(home=lambda: None, move_to_pose_blocking=lambda pose: None)
+    monkeypatch.setattr(env, "_require_cartesian", lambda: driver)
+    assert api.home() is None
+    assert api.goto_xyzr(100, 0, 200, r=0) is None
+
+    sample = MotionSample(flange=SimpleNamespace(x=95, y=0, z=199), goal_reached=False, dispatched=True)
+    driver.home = lambda: sample
+    driver.move_to_pose_blocking = lambda pose: sample
+    for receipt in (api.home(), api.goto_xyzr(100, 0, 200, r=0)):
+        assert receipt["evidence"] == "measured" and receipt["ok"] is False
+        assert receipt["actual_pose"] == {"x": 95, "y": 0, "z": 199}
 
 
 def test_joint_ik_seams_are_the_only_pending(cleanup):

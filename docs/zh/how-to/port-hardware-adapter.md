@@ -59,6 +59,9 @@ Api 用 `@implements(SPEC)` 绑定共享词表里本体支持的动作，公开�
 ```python
 from typing import Literal
 
+from jiuwensymbiosis.api import defaults
+from jiuwensymbiosis.contracts import MotionResult
+
 
 class MyApi(BaseRobotApi):
     # 末端没有实测通道时必须声明：fastagent 下「指令成功」不建立 payload.held，
@@ -68,7 +71,7 @@ class MyApi(BaseRobotApi):
 
     @implements(GOTO_XYZR)
     def goto_xyzr(self, x: float, y: float, z: float, r: float | None = None,
-                  *, orientation_policy: Literal["top_down", "preserve"] = "top_down") -> None:
+                  *, orientation_policy: Literal["top_down", "preserve"] = "top_down") -> MotionResult | None:
         return defaults.goto_xyzr(self, x, y, z, r, orientation_policy=orientation_policy)
 
     @implements(CLOSE_GRIPPER)
@@ -110,13 +113,16 @@ LLM 工具 → Api @implements/覆写 → Env 公开动词 → Driver → 控制
 一个笛卡尔驱动的最小形状如下，能力对应的完整 Protocol 成员见[适配器参考](../reference/adapter-reference.md#3-driver-protocol-契约)：
 
 ```python
+from jiuwensymbiosis.env.protocol import MotionSample
+
+
 class MyDriver:
     def __init__(self, can_port: str) -> None: ...
     def connect(self) -> None: ...
     def close(self) -> None: ...
     def get_pose(self): ...
-    def home(self) -> None: ...
-    def move_to_pose_blocking(self, pose) -> None: ...
+    def home(self) -> MotionSample | None: ...
+    def move_to_pose_blocking(self, pose) -> MotionSample | None: ...
 
     # 按声明能力提供
     def get_angles(self) -> list[float]: ...
@@ -130,6 +136,8 @@ Env 会调用该方法，因此脚手架内部可以运行，但尚不满足正�
 生产适配器前，应重命名该方法或补一个幂等的 `close()` 别名，并让 Env 委托给它。
 
 不要一次同时替换所有硬件功能。推荐依次验证连接和状态、Home、单个安全位姿、末端开闭、相机帧，最后才启用 Agent。
+
+驱动有到位反馈时，在同一次阻塞调用内返回 `MotionSample`，Env 原样转交给 Api。无反馈时保留 `None`。只有能测量任务终态的 Env 才应声明 `final_state_tokens` 并实现 `read_final_state`。详见[回执和终态证据](../reference/adapter-reference.md)。
 
 ## 3. 补齐生产 Env 与机型专属 Api
 
@@ -161,10 +169,10 @@ class MyEnv(BaseRobotEnv):
             self.low_level = None
         self._connected = False
 
-    def home(self) -> None:
+    def home(self) -> MotionSample | None:
         if not self._connected or self.low_level is None:
             raise RuntimeError("robot is disconnected")
-        self.low_level.home()
+        return self.low_level.home()
 
     def get_observation(self) -> RobotObservation:
         if self.low_level is None:
@@ -186,15 +194,18 @@ class MyEnv(BaseRobotEnv):
 ```python
 from typing import Literal
 
+from jiuwensymbiosis.api import defaults
+from jiuwensymbiosis.contracts import MotionResult
+
 
 @implements(GOTO_XYZR)   # 描述、能力门、参数都来自词表里的那条 spec
 def goto_xyzr(self, x: float, y: float, z: float, r: float | None = None,
-              *, orientation_policy: Literal["top_down"] = "top_down") -> None:
+              *, orientation_policy: Literal["top_down"] = "top_down") -> MotionResult | None:
     if orientation_policy != "top_down":
         raise ValueError("This tool supports only top_down")
     yaw = self.env.get_flange_pose().rz if r is None else r
     flange = MyPose(x, y, z + self.env.tool_offset_mm, 180.0, 0.0, yaw)
-    self.env.move_to_flange(flange)
+    return defaults.motion_receipt(self, self.env.move_to_flange(flange))
 ```
 
 这个示例只适用于沿基座 Z 轴的标量偏移。倾斜工具必须使用完整变换，不能照搬 `z + offset`。上一段是 TIP→FLANGE（给尖端目标加上偏移得到法兰命令），`flange_to_tip` 是反方向，对竖直下垂工具是减而不是加。同一换算应实现为公开方法 `flange_to_tip(flange)`（入参是 SafetyRail 解析出的法兰目标，返回含数值 `x` / `y` / `z` 的映射）；`BaseRobotApi` 的默认实现把 `tool_offset_mm` 沿法兰局部 +Z 旋到基座系，竖直下垂工具（rx=180、ry=0）数值仍是 `z - tool_offset_mm`。工具轴或欧拉约定不同的本体必须覆写。

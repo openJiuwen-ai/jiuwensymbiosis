@@ -4,7 +4,11 @@ Symbiosis runs in Python with either Core. The default uses `openjiuwen==0.1.17`
 
 ## Host
 
-In a Symbiosis development environment with maturin, run the following from the repository root. The sibling Rust checkout must provide compatible Python bindings. Keep the wheel and source revision together because different builds can share version `0.1.0`.
+Build `openjiuwen-py` separately from `crates/ffi/py` in [agent-core-rust](https://gitcode.com/openJiuwen/agent-core-rust) for the target platform and Python ABI. Symbiosis omits this optional binding from its package-index dependencies in `pyproject.toml` because version `0.1.0` alone cannot identify the required FFI implementation.
+
+The board run used `3bf6bb87befa90e7c1822940d85c2ee850386a85` with local changes. The bundle script recorded `9be43540fecda6a7e8830c9ec073841d8b828f905e62ec8153b68cfa1a2617f3` in `rust-source.sha256`. Checking out the commit alone cannot reproduce that snapshot. Retain the source snapshot and wheel for repeat runs. For other builds, run the contract checks below on both backends before comparing them.
+
+In a Symbiosis development environment with maturin, run the following from the repository root to install the bindings in an isolated directory.
 
 ```bash
 out=outputs/rust-agent-core/host
@@ -25,9 +29,11 @@ Select the backend before import. Start a fresh process to change it. When Rust 
 
 ## RoboPi
 
-The bundle targets a Linux build host and an OpenHarmony ARM64 board with CPython 3.12. It uses the board's existing `/data/jiuwen/venv/bin/python`, `/sys_prod/robot/out/lib/libpython3.12.so.1.0` and third-party dependencies. The tests use pytest and pytest-asyncio. Check the version of NumPy actually loaded. Python Core 0.1.17 excludes 2.4.0.
+The bundle targets a Linux build host and an OpenHarmony ARM64 board with CPython 3.12. It uses the board's existing `/data/jiuwen/venv/bin/python`, `/sys_prod/robot/out/lib/libpython3.12.so.1.0` and third-party dependencies. The tests use pytest and pytest-asyncio. The `openjiuwen==0.1.17` wheel metadata specifies `numpy!=2.4.0`, which excludes only that release. Check which version the board loads.
 
 Set `OHOS_NDK` to the SDK's `openharmony/native` directory. The build script snapshots the Rust working tree, including uncommitted source, and builds a release extension with `panic=abort`. A native panic can end the process. The archive contains Symbiosis, both Core implementations, json-repair, offline tests and file checksums. Building it does not access the board.
+
+The bundle records installed Python Core and json-repair versions and license files in `python/WHEELS.json`. Packaging verifies wheel checksums and stops on missing license files. The `rust/CARGO-LICENSES.json` inventory uses locked Cargo metadata and OHOS target build records to list package names, versions, licenses and paths relative to the archive root. It excludes host-only build tools. The Rust project's original LICENSE and third-party notice are in `rust/`. For crates without separate license files, verify the specific upstream release and supplement the repository's `Open_Source_Software_Notice.txt` before rebuilding.
 
 ```bash
 rustup target add aarch64-unknown-linux-ohos

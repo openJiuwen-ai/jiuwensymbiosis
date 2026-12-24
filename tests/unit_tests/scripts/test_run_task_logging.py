@@ -337,3 +337,19 @@ def test_outcome_disallowed_in_voice_mode(monkeypatch, capsys, flags):
     monkeypatch.setattr(run_task, "_load_yaml", Mock(side_effect=AssertionError))
     assert run_task.main(["--config", "unused.yaml", "--outcome", "never-open.yaml", *flags]) == 2
     assert "语音" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("token,expected", [("body.home", 0), ("payload.held", 1)])
+def test_cli_mock_checks_real_state_support(tmp_path, capsys, monkeypatch, token, expected):
+    """Run the real CLI and its built-in model with the mock arm initially at home."""
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "mock.yaml"
+    config.write_text("adapter: piper\n", encoding="utf-8")
+    request = tmp_path / "request.yaml"
+    request.write_text(f"outcome:\n  requires: [{token}]\n", encoding="utf-8")
+    code = run_task.main(["--config", str(config), "--mock", "--query", "回到初始位", "--outcome", str(request)])
+    assert code == expected
+    captured = capsys.readouterr()
+    if expected:
+        assert "无法测量" in captured.err and "任务未执行" in captured.err
+        assert not captured.out

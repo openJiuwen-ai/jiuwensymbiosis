@@ -43,6 +43,20 @@ You may add Your own copyright statement to Your modifications and may provide a
 8. Limitation of Liability. In no event and under no legal theory, whether in tort (including negligence), contract, or otherwise, unless required by applicable law (such as deliberate and grossly negligent acts) or agreed to in writing, shall any Contributor be liable to You for damages, including any direct, indirect, special, incidental, or consequential damages of any character arising as a result of this License or out of the use or inability to use the Work (including but not limited to damages for loss of goodwill, work stoppage, computer failure or malfunction, or any and all other commercial damages or losses), even if such Contributor has been advised of the possibility of such damages.
 9. Accepting Warranty or Additional Liability. While redistributing the Work or Derivative Works thereof, You may choose to offer, and charge a fee for, acceptance of support, warranty, indemnity, or other liability obligations and/or rights consistent with this License. However, in accepting such obligations, You may act only on Your own behalf and on Your sole responsibility, not on behalf of any other Contributor, and only if You agree to indemnify, defend, and hold each Contributor harmless for any liability incurred by, or claims asserted against, such Contributor by reason of your accepting any such warranty or additional liability.
 END OF TERMS AND CONDITIONS
+Software: openjiuwen-py 0.1.0 (optional Rust Agent Core binding, imported as openjiuwen_py)
+Copyright notice:
+Copyright (c) 2026 Huawei Technologies Co., Ltd.
+
+License: Apache License V2.0
+See the Apache license above and the accompanying LICENSE file.
+Source: https://gitcode.com/openJiuwen/agent-core-rust (crates/ffi/py)
+Tested source: 3bf6bb87befa90e7c1822940d85c2ee850386a85 with local changes.
+Source file manifest SHA-256: 9be43540fecda6a7e8830c9ec073841d8b828f905e62ec8153b68cfa1a2617f3
+The binding is built separately for the Python ABI and platform. The version
+alone does not identify a compatible build. The OHOS bundle also includes
+the Rust project's LICENSE, Open_Source_Software_Notice.txt and a target
+dependency inventory in rust/CARGO-LICENSES.json.
+
 Software: opentelemetry-sdk 1.46.1 (pinned runtime version)
 Copyright notice:
 Copyright The OpenTelemetry Authors
@@ -835,3 +849,40 @@ in its METADATA License-Expression.
 Upstream LICENSE: https://github.com/stack-of-tasks/pinocchio/blob/v4.1.0/LICENSE
 Upstream package.xml: https://github.com/stack-of-tasks/pinocchio/blob/v4.1.0/package.xml
 PyPI release: https://pypi.org/project/pin/4.1.0/
+
+Additional notices for the OHOS Rust extension
+
+The following crate archives omit standalone license files. Their entries
+refer to the Apache or MIT license texts above. See rust/CARGO-LICENSES.json
+in the bundle for the actual list of compiled target packages.
+
+Software: a2a-client-lf 0.2.9 (Apache-2.0)
+Software: a2a-lf 0.4.2 (Apache-2.0)
+Software: a2a-pb 0.3.2 (Apache-2.0)
+Software: a2a-server-lf 0.5.3 (Apache-2.0)
+Copyright AGNTCY Contributors (https://github.com/agntcy)
+Copyright A2A Contributors (https://github.com/a2aproject)
+Source: https://github.com/a2aproject/a2a-rs/tree/9a8d77eb9458e4a7d3673d3e11f00c8536cf0318
+License: Apache License V2.0
+
+Software: pbjson 0.9.0 (MIT)
+Software: pbjson-types 0.9.0 (MIT)
+Copyright (c) 2020 InfluxData
+Source: https://github.com/influxdata/pbjson/blob/48ee5989564e0ace82ad71b87736d3d1b2e0e1cd/LICENSE
+License: MIT License
+
+Software: tonic-prost 0.14.6 (MIT)
+Copyright (c) 2025 Lucio Franco
+Source: https://github.com/hyperium/tonic/blob/6cb6056b5a748bc5a29bd48f4602dbc4e552bb7d/LICENSE
+License: MIT License
+
+Software: rmcp 1.8.0 (Apache-2.0)
+The upstream license also retains the MIT terms for contributions whose
+authors have not consented to relicensing.
+Copyright (c) 2024-2025 Model Context Protocol a Series of LF Projects, LLC.
+Source: https://github.com/modelcontextprotocol/rust-sdk/blob/25220361d5540715294c501c289d79de4bec2bfc/LICENSE
+License: Apache License V2.0 and the MIT License for those contributions
+
+Software: sse-stream 0.2.4 (MIT OR Apache-2.0)
+Source: https://github.com/4t145/sse-stream/tree/92dcf45bf1917324e60378bddbc92de3ed258eb0
+License: Apache License V2.0 option

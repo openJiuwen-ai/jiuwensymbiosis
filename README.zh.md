@@ -120,6 +120,8 @@ python examples/run_task.py \
 
 `examples/run_task.py` 是通用任务入口：用 `--config` 选机器人（YAML 顶层 `adapter:` 字段从注册表选中），用 `--query`（或 `--voice`）给任务，任务不在 config 里。`--mock` 仅对 Piper 提供无硬件干跑；选择其他本体时使用 `--mock` 会在设备绑定前退出（退出码 2）。各自完整的前置条件见[示例说明](examples/README.md)。
 
+单次文本任务可以用 `--outcome PATH` 声明最终目标，例如要求模拟臂回到起始位。见[任务验收](docs/zh/how-to/check-task-outcomes.md)和[双 Core 对比](docs/zh/how-to/compare-agent-core.md)。
+
 自行编写 Python 入口时，必须在导入 `openjiuwen` 或间接导入它的模块前调用 `clear_proxy_env()`；仓库内置 CLI 和示例已处理。
 
 ## License

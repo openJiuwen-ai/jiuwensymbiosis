@@ -36,6 +36,7 @@ class Binding:
 def runtime(tmp_path):
     runtime = Runtime(tmp_path / "workspace", resource_directory=tmp_path / "locks", cleanup_timeout=0.01)
     session = Mock()
+    session.env.final_state_tokens = frozenset({"body.home"})
     session.env.get_observation.return_value = SimpleNamespace(joints=None, rgb=None)
     session.cleanup_report.side_effect = lambda: CleanupReport(pending_work=session.cancel_token.pending_work)
     binding = Binding(runtime.workspace, session)
@@ -844,3 +845,22 @@ def test_geometry_survives_runtime_redaction(runtime, monkeypatch):
     events = runtime.read_events(job["job_id"], limit=500)["events"]
     assert [e["data"] for e in events if e["kind"] == "run_finished"] == [final["result"]]
     assert "sensitive-key" not in str(final)
+
+
+@pytest.mark.parametrize("available", [frozenset(), frozenset({"body.home"}), None])
+def test_worker_rejects_incomplete_state_support_before_connect(runtime, monkeypatch, available):
+    runtime, binding = runtime
+    session = binding.session
+    session.environment = "hardware"
+    session.env.final_state_tokens = available
+    run = Mock()
+    monkeypatch.setattr(worker, "run_robot_task", run)
+    goal = {"requires": ["body.home"], "forbids": ["payload.stowed"]}
+    job = runtime.submit_task(binding.binding_id, "unsupported", "home", outcome=goal)
+    final = wait_job(runtime, job)
+    assert final["phase"] == "incomplete" and final["cleanup"]["released"]
+    result = final["result"]["result"]
+    assert result["reason"] == "final_state_unavailable" and result["outcome"]["execution_ok"] is None
+    session.connect.assert_not_called()
+    session.env.read_final_state.assert_not_called()
+    run.assert_not_called()

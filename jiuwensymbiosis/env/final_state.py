@@ -6,6 +6,8 @@
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
+from jiuwensymbiosis.contracts import SimulationSnapshotResult
+
 Environment = Literal["hardware", "simulation", "mock", "unknown"]
 
 
@@ -32,4 +34,8 @@ class FinalState:
 
 
 class TruthReader(Protocol):
-    def query_truth(self, operation: str, params: dict[str, Any]) -> dict[str, Any]: ...
+    """Read explicit simulation.truth snapshots, separate from body sensor observations."""
+
+    def query_truth(self, operation: str, params: dict[str, Any]) -> SimulationSnapshotResult:
+        """Use list_entities and entity_state on one scene and snapshot per read phase."""
+        ...

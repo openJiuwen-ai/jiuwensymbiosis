@@ -142,11 +142,10 @@ class _ToolGuard(AgentRail):
         raw, ok, _ = tool_call_outcome(ctx, self.robot_session, interrupted=interrupted)
         action, params = _call_details(ctx)
         error = getattr(ctx, "exception", None)
+        tool_failed = error is not None or (raw is not None and not ok)
         if self._cancelled() or isinstance(error, (RunCancelled, asyncio.CancelledError)):
             record_call(call_id, action, params, None, status="cancelled", reason="cancelled")
-        elif (error is not None or (raw is not None and not ok)) and (
-            action in ACTIONS or ctx.inputs.tool_name == "robot_control"
-        ):
+        elif tool_failed and (action in ACTIONS or ctx.inputs.tool_name == "robot_control"):
             # A Core schema rejection can precede even LocalFunction's signature.bind.
             record_call(call_id, action, params, None, status="rejected", reason="tool_rejected_before_adapter")
         elif raw is not None or getattr(ctx.inputs, "tool_msg", None) is not None:

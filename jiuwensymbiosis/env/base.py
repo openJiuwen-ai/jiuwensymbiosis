@@ -176,8 +176,25 @@ class BaseRobotEnv(ABC):
         """Whether the current observation policy explicitly permits simulation truth."""
         return False
 
-    def read_final_state(self, tokens: frozenset[str], *, effector: str | None = None, deadline: float) -> FinalState:
-        """Supply measured evidence by a monotonic deadline. Recovery flags are not measurements."""
+    @property
+    def final_state_tokens(self) -> frozenset[str]:
+        """State measurements available to task acceptance, declared before connect."""
+        return frozenset()
+
+    @property
+    def final_state_effectors(self) -> frozenset[str] | None:
+        """Complete payload measurement roster, or None if unknown before connecting."""
+        return None
+
+    def read_final_state(
+        self,
+        tokens: frozenset[str],
+        *,
+        effector: str | None = None,
+        deadline: float,
+        sampled_after: float | None = None,
+    ) -> FinalState:
+        """Read by a monotonic deadline, strictly after sampled_after. Recovery flags are not evidence."""
         return FinalState()
 
     def reset(self) -> None:

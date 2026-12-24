@@ -12,7 +12,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, fields
 from typing import Any, Literal
 
-from jiuwensymbiosis.api.state import EXCLUDES, validate_tokens
+from jiuwensymbiosis.api.state import EXCLUDES, PAYLOAD_TOKENS, validate_tokens
 from jiuwensymbiosis.env.base import env_capabilities
 from jiuwensymbiosis.env.final_state import Environment
 
@@ -52,18 +52,31 @@ def preflight_error(
 
 
 def env_preflight_error(spec: OutcomeSpec, *, environment: Environment, env: Any) -> str | None:
-    """Inspect the declared truth channel only when the request needs it."""
-    if not spec.entities:
-        return None
-    if environment not in ("simulation", "mock"):
-        return "simulation_truth_unavailable"
-    return preflight_error(
-        spec,
-        environment=environment,
-        capabilities=env_capabilities(env),
-        authorized=getattr(env, "truth_authorized", False),
-        has_reader=callable(getattr(env, "query_truth", None)),
-    )
+    """Reject impossible checks before connecting or planning, without sampling the device."""
+    if spec.entities:
+        if environment not in ("simulation", "mock"):
+            return "simulation_truth_unavailable"
+        error = preflight_error(
+            spec,
+            environment=environment,
+            capabilities=env_capabilities(env),
+            authorized=getattr(env, "truth_authorized", False),
+            has_reader=callable(getattr(env, "query_truth", None)),
+        )
+        if error:
+            return error
+    if spec.requires or spec.forbids:
+        available = getattr(env, "final_state_tokens", None)
+        if not isinstance(available, AbstractSet) or not callable(getattr(env, "read_final_state", None)):
+            return "final_state_unavailable"
+        requested = {*spec.requires, *spec.forbids}
+        if not requested <= available:
+            return "final_state_unavailable"
+        if spec.effector is not None and requested & PAYLOAD_TOKENS:
+            effectors = getattr(env, "final_state_effectors", None)
+            if isinstance(effectors, AbstractSet) and spec.effector not in effectors:
+                return "final_state_unavailable"
+    return None
 
 
 def _object(pairs: Iterable[tuple[str, object]]) -> dict[str, object]:
@@ -89,19 +102,23 @@ def _yaml(text: str) -> object:
             return _object(self.construct_pairs(node, deep=deep))
 
     try:
-        return yaml.load(text, Loader=Loader)
+        loader = Loader(text)
+        try:
+            return loader.get_single_data()
+        finally:
+            loader.dispose()
     except yaml.YAMLError as exc:
         raise ValueError(f"outcome: invalid YAML: {exc}") from exc
 
 
-def load_outcome(text: str, *, format: Literal["json", "yaml"]) -> OutcomeSpec:
+def load_outcome(text: str, *, file_format: Literal["json", "yaml"]) -> OutcomeSpec:
     """Load a single wrapped declaration without silently overwriting duplicate keys."""
     if not isinstance(text, str):
         raise ValueError("outcome: expected text")
     try:
-        if format == "json":
+        if file_format == "json":
             data = json.loads(text, object_pairs_hook=_object)
-        elif format == "yaml":
+        elif file_format == "yaml":
             data = _yaml(text)
         else:
             raise ValueError("outcome: expected json or yaml")

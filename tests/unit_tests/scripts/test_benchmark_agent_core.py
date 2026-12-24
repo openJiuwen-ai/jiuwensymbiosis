@@ -21,8 +21,9 @@ def test_current_backend_runs_in_a_fresh_process(tmp_path, monkeypatch, capsys):
     output = tmp_path / "results" / "report.json"
     benchmark.main(["--backend", CORE_BACKEND, "--iterations", "2", "--warmup", "1", "--output", str(output)])
     assert os.environ["SYMBIOSIS_CORE_BACKEND"] == "invalid-in-parent"
-    report = json.loads(output.read_text())
-    assert report == json.loads(capsys.readouterr().out)
+    data = output.read_text()
+    assert capsys.readouterr().out == data
+    report = json.loads(data)
     assert list(report["backends"]) == [CORE_BACKEND]
     result = report["backends"][CORE_BACKEND]
     assert result["interpreter"] == sys.executable
@@ -39,6 +40,7 @@ def test_current_backend_runs_in_a_fresh_process(tmp_path, monkeypatch, capsys):
     "response,moves,turns",
     [
         ({"output": "failed"}, benchmark._TARGETS, 3),
+        ({"output": "done", "ok": False}, benchmark._TARGETS, 3),
         ({"output": "done", "result_type": "stopped"}, benchmark._TARGETS, 3),
         ({"output": "done"}, [], 3),
         ({"output": "done"}, benchmark._TARGETS[::-1], 3),
@@ -74,9 +76,19 @@ def test_compare_uses_selected_interpreters_and_isolated_backend_env(tmp_path, m
     assert json.loads(capsys.readouterr().out)["rust_over_python"]["p50_ms"] == 0.5
 
 
-def test_worker_failure_does_not_write_comparison(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["benchmark failed", "benchmark exceeded", "Missing benchmark metric"])
+def test_worker_failure_does_not_write_comparison(tmp_path, monkeypatch, capsys, failure):
+    def worker(cmd, *, cwd, timeout, **kwargs):
+        if failure == "benchmark exceeded":
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        if failure == "benchmark failed":
+            return SimpleNamespace(returncode=1)
+        (Path(cwd) / "result.json").write_text("{}")
+        return SimpleNamespace(returncode=0)
+
     output = tmp_path / "failed.json"
-    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=1))
-    with pytest.raises(SystemExit, match="benchmark failed"):
+    monkeypatch.setattr(subprocess, "run", worker)
+    with pytest.raises(RuntimeError, match=failure):
         benchmark.main(["--output", str(output)])
+    assert capsys.readouterr().out == ""
     assert not output.exists()

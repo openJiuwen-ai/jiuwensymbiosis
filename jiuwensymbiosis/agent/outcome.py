@@ -12,7 +12,7 @@ from contextvars import copy_context
 from dataclasses import dataclass, replace
 from threading import Thread
 from time import monotonic
-from typing import Any, TypeVar, cast
+from typing import Any, TypeGuard, TypeVar, cast
 
 from jiuwensymbiosis.agent.session import CancelToken, RobotSession, RunCancelled
 from jiuwensymbiosis.api.outcome_result import Check, Status, TaskOutcome, expected_checks
@@ -21,6 +21,14 @@ from jiuwensymbiosis.api.outcome_spec import load_outcome as load_outcome
 from jiuwensymbiosis.api.outcome_spec import parse_outcome as parse_outcome
 from jiuwensymbiosis.api.receipt_log import Receipt
 from jiuwensymbiosis.api.state import EXCLUDES, PAYLOAD_TOKENS, ruled_out_by, scoped_payload
+from jiuwensymbiosis.contracts import (
+    TRUTH_EXPIRED_SNAPSHOT,
+    TRUTH_LENGTH_UNIT,
+    TRUTH_SOURCE,
+    TRUTH_UNKNOWN_ENTITY,
+    TRUTH_WORLD_FRAME,
+    SimulationSnapshotResult,
+)
 from jiuwensymbiosis.env.final_state import Environment, FinalState, StateSample, TruthReader
 
 DEFAULT_READ_TIMEOUT_S = 2.0
@@ -121,7 +129,7 @@ class _Budget:
             raise EvidenceUnavailable("read_timeout") from exc
         except (ValueError, RuntimeError) as exc:
             # The simulator transports these two stable protocol codes verbatim.
-            if str(exc) in ("unknown_entity_id", "snapshot_expired_or_scene_reset"):
+            if str(exc) in (TRUTH_UNKNOWN_ENTITY, TRUTH_EXPIRED_SNAPSHOT):
                 raise EvidenceUnavailable(str(exc)) from exc
             raise EvidenceUnavailable("read_failed") from exc
         except (RunCancelled, EvidenceUnavailable):
@@ -151,37 +159,34 @@ def _identifier(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _binding(data: dict[str, Any]) -> SceneBinding:
-    scene, generation = data.get("scene_instance_id"), data.get("reset_generation")
-    units = data.get("units")
-    step = data.get("step")
-    if not (
-        data.get("source") == "simulation_ground_truth"
-        and data.get("frame") == "world"
-        and isinstance(units, dict)
-        and units.get("length") == "m"
-        and isinstance(scene, str)
-        and scene.strip()
-        and type(generation) is int
-        and generation >= 0
-        and _identifier(data.get("snapshot_id"))
-        and type(step) is int
-        and step >= 0
-        and _finite(data.get("captured_at"))
-        and data["captured_at"] >= 0
-    ):
+def _counter(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _binding(data: SimulationSnapshotResult) -> SceneBinding:
+    """A third-party truth reader must still satisfy the snapshot contract at runtime."""
+    if data.get("source") != TRUTH_SOURCE or data.get("frame") != TRUTH_WORLD_FRAME:
         raise EvidenceUnavailable("invalid_snapshot")
-    return SceneBinding(scene, generation)
+    units = data.get("units")
+    if not isinstance(units, dict) or units.get("length") != TRUTH_LENGTH_UNIT:
+        raise EvidenceUnavailable("invalid_snapshot")
+    if not _identifier(data.get("scene_instance_id")) or not _identifier(data.get("snapshot_id")):
+        raise EvidenceUnavailable("invalid_snapshot")
+    if not _counter(data.get("reset_generation")) or not _counter(data.get("step")):
+        raise EvidenceUnavailable("invalid_snapshot")
+    if not _finite(data.get("captured_at")) or data["captured_at"] < 0:
+        raise EvidenceUnavailable("invalid_snapshot")
+    return SceneBinding(data["scene_instance_id"], data["reset_generation"])
 
 
 def bind_scene(session: RobotSession, spec: OutcomeSpec, token: CancelToken | None) -> SceneBinding | None:
     """Check the connected scene before planning. Never carry its snapshot into final reads."""
-    if not spec.entities:
-        return None
     budget = _Budget(session, token)
     budget.check()
     try:
         reader = _reader(session, spec)
+        if not spec.entities:
+            return None
         scene = _binding(budget.read(lambda: reader.query_truth("list_entities", {"limit": 1})))
     except (RunCancelled, EvidenceUnavailable):
         raise
@@ -213,7 +218,7 @@ class _Snapshot:
         self.names: dict[str, str] | None = None
         self.details: dict[str, dict[str, Any] | None] = {}
 
-    def query(self, operation: str, **params: Any) -> dict[str, Any]:
+    def query(self, operation: str, **params: Any) -> SimulationSnapshotResult:
         if self.snapshot_id is not None:
             params["snapshot_id"] = self.snapshot_id
         data = self.budget.read(lambda: self.reader.query_truth(operation, params))
@@ -233,12 +238,9 @@ class _Snapshot:
         while True:
             page = self.query("list_entities", offset=len(names), limit=50)
             rows, count = page.get("entities"), page.get("total")
-            if (
-                type(count) is not int
-                or count < 0
-                or (total is not None and total != count)
-                or not isinstance(rows, list)
-            ):
+            if not _counter(count) or not isinstance(rows, list):
+                raise EvidenceUnavailable("incomplete_pagination")
+            if total is not None and total != count:
                 raise EvidenceUnavailable("incomplete_pagination")
             total = count
             for row in rows:
@@ -255,22 +257,24 @@ class _Snapshot:
             if offset is None and len(names) == total:
                 self.names = names
                 return names
-            if not rows or type(offset) is not int or offset != len(names) or offset >= total:
+            if not rows or not _counter(offset):
+                raise EvidenceUnavailable("incomplete_pagination")
+            if offset != len(names) or offset >= total:
                 raise EvidenceUnavailable("incomplete_pagination")
 
     def detail(self, key: str) -> dict[str, Any] | None:
         if key not in self.details:
             try:
-                entity = self.query("entity_state", entity_id=key, frame="world").get("entity")
+                entity = self.query("entity_state", entity_id=key, frame=TRUTH_WORLD_FRAME).get("entity")
             except EvidenceUnavailable as exc:
-                if exc.code != "unknown_entity_id":
+                if exc.code != TRUTH_UNKNOWN_ENTITY:
                     raise
                 entity = None
             else:
                 if (
                     not isinstance(entity, dict)
                     or entity.get("entity_id") != key
-                    or entity.get("frame", "world") != "world"
+                    or entity.get("frame", TRUTH_WORLD_FRAME) != TRUTH_WORLD_FRAME
                 ):
                     raise EvidenceUnavailable("invalid_entity")
             self.details[key] = entity
@@ -301,35 +305,41 @@ class _Snapshot:
         return EntityFact(index, key, exists, center, self.snapshot_id, self.step, self.captured_at, code)
 
 
+def _sampled_after(run: RunEvidence, effector: str | None) -> float:
+    """A measurement must follow the run start and every change affecting its scope."""
+    after = run.started_at
+    for receipt in run.receipts:
+        if not receipt.invalidates_state:
+            continue
+        scope = receipt.affected_effector
+        if scope is not None and effector is not None and scope != effector:
+            continue
+        end = receipt.completed_at
+        if end is None or not _finite(end):
+            return math.inf
+        after = max(after, end)
+    return after
+
+
 def _valid(sample: StateSample, tokens: frozenset[str], effector: str | None, run: RunEvidence, now: float) -> bool:
-    if not (
-        isinstance(sample, StateSample)
-        and sample.token in tokens
-        and (sample.effector is None or _identifier(sample.effector))
-        and sample.source in ("device_observation", "action_feedback")
-        and _identifier(sample.basis)
-        and (sample.value is None or type(sample.value) is bool)
-        and _finite(run.started_at)
-        and _finite(sample.sampled_at)
-        and _finite(sample.valid_until)
-        and run.started_at < sample.sampled_at <= now <= sample.valid_until
-    ):
+    if not isinstance(sample, StateSample) or sample.token not in tokens:
+        return False
+    if sample.source not in ("device_observation", "action_feedback") or not _identifier(sample.basis):
+        return False
+    if sample.effector is not None and not _identifier(sample.effector):
+        return False
+    if sample.value is not None and not isinstance(sample.value, bool):
+        return False
+    if not all(map(_finite, (run.started_at, sample.sampled_at, sample.valid_until))):
+        return False
+    if not sample.sampled_at <= now <= sample.valid_until:
         return False
     if sample.token in PAYLOAD_TOKENS:
         if effector is not None and sample.effector != effector:
             return False
     elif sample.effector is not None:
         return False
-    for receipt in run.receipts:
-        if not receipt.invalidates_state:
-            continue
-        scope = receipt.affected_effector
-        if scope is not None and sample.effector is not None and scope != sample.effector:
-            continue
-        end = receipt.completed_at
-        if end is None or not _finite(end) or sample.sampled_at <= end:
-            return False
-    return True
+    return sample.sampled_at > _sampled_after(run, sample.effector)
 
 
 def _covered(token: str, sample: StateSample, effector: str | None) -> bool:
@@ -384,7 +394,7 @@ def collect_evidence(
     state = FinalState()
     try:
         budget.check()
-        if any(r.invalidates_state and r.completed_at is None for r in run.receipts):
+        if any(r.invalidates_state and not _finite(r.completed_at) for r in run.receipts):
             raise EvidenceUnavailable("unfinished_change")
         now = monotonic()
         samples = tuple(s for s in run.reusable_samples if _valid(s, tokens, spec.effector, run, now))
@@ -396,6 +406,7 @@ def collect_evidence(
                         _tokens(missing),
                         effector=spec.effector,
                         deadline=budget.deadline,
+                        sampled_after=_sampled_after(run, spec.effector),
                     )
                 )
                 if not isinstance(observed, FinalState) or not isinstance(observed.samples, tuple):
@@ -497,13 +508,14 @@ def _state_sample(state: FinalState, token: str, effector: str | None) -> StateS
 
 
 _MISSING_REASONS = {
+    "invalid_target": "缺少物体位置验收所需的目标参数",
     "missing_run_result": "缺少本次动作序列的执行结果",
     "missing_state": "缺少有效的终态测量",
     "conflicting_evidence": "终态测量相互矛盾",
     "missing_center": "缺少物体在世界坐标系中的中心位置",
     "ambiguous_entity": "场景中有多个同名物体，无法确认目标",
     "incomplete_pagination": "场景物体列表不完整",
-    "snapshot_expired_or_scene_reset": "场景快照已过期或场景已重置",
+    TRUTH_EXPIRED_SNAPSHOT: "场景快照已过期或场景已重置",
     "snapshot_mismatch": "物体数据来自不同场景快照",
     "scene_changed": "任务期间场景已切换或重置",
     "read_timeout": "读取终态证据超时",
@@ -589,10 +601,14 @@ def _entity_check(check: Check, item: EntitySpec, fact: EntityFact | None, evide
         _missing(check, fact.code or "missing_center")
     elif check["check"].endswith(".min_height_mm"):
         z, minimum = fact.center_mm[2], item.min_height_mm
-        assert minimum is not None
+        if minimum is None:
+            _missing(check, "invalid_target")
+            return
         _verdict(check, z, z >= minimum, "below_min_height", f"{name}中心高度 {z:g} mm，目标至少 {minimum:g} mm")
     else:
-        assert item.center_mm is not None and item.tolerance_mm is not None
+        if item.center_mm is None or item.tolerance_mm is None:
+            _missing(check, "invalid_target")
+            return
         distance = math.dist(fact.center_mm, item.center_mm)
         _verdict(
             check,
@@ -606,7 +622,8 @@ def _entity_check(check: Check, item: EntitySpec, fact: EntityFact | None, evide
 class TaskOutcomeEvaluator:
     """Evaluate a frozen set of facts without consulting a clock, model or device."""
 
-    def evaluate(self, spec: OutcomeSpec, execution: ExecutionFacts, evidence: FinalEvidence) -> TaskOutcome:
+    @staticmethod
+    def evaluate(spec: OutcomeSpec, execution: ExecutionFacts, evidence: FinalEvidence) -> TaskOutcome:
         checks = expected_checks(spec)
         entities = {f"entities[{fact.index}]": fact for fact in evidence.entities}
         targets = {f"entities[{i}]": item for i, item in enumerate(spec.entities)}

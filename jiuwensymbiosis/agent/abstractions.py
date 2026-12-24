@@ -4,7 +4,8 @@
 """Core selection is process-wide. Only the extension types and host helpers in __all__ are public.
 
 The host helpers cover what a host reads beyond the hook API: whether a hook asked the agent to finish
-(:func:`force_finish_requested`), stream mode and output (:func:`is_streaming_invocation`, :func:`write_stream_chunk`),
+(:func:`force_finish_requested`), model response text (:func:`model_response_text`),
+stream mode and output (:func:`is_streaming_invocation`, :func:`write_stream_chunk`),
 and whether an agent runs a reply's tool calls one at a time (:func:`tool_calls_run_one_at_a_time`). They serve
 trusted in-process hosts such as the workbench conversation and are not plugin API (see the GUI plugin guide).
 """
@@ -130,6 +131,7 @@ __all__ = [
     "ModelRequestConfig",
     "force_finish_requested",
     "is_streaming_invocation",
+    "model_response_text",
     "tool_calls_run_one_at_a_time",
     "write_stream_chunk",
 ]
@@ -147,6 +149,13 @@ def force_finish_requested(ctx: AgentCallbackContext) -> bool:
 def is_streaming_invocation(ctx: AgentCallbackContext) -> bool:
     """Both Core agents flag streaming turns. Even a plain invoke can have a writable session."""
     return getattr(ctx, "extra", {}).get("_streaming") is True
+
+
+def model_response_text(ctx: AgentCallbackContext, field: str) -> str:
+    """Python Core passes a message object and Rust Core passes its wire dictionary."""
+    response = getattr(getattr(ctx, "inputs", None), "response", None)
+    value = response.get(field) if isinstance(response, dict) else getattr(response, field, None)
+    return value.strip() if isinstance(value, str) else ""
 
 
 async def write_stream_chunk(ctx: AgentCallbackContext, kind: str, payload: dict[str, Any]) -> bool:

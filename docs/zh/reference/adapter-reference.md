@@ -117,6 +117,12 @@ Protocol 定义在 `jiuwensymbiosis/env/protocol.py`，**按能力切片**——
 多能力驱动可定义组合 Protocol 收紧 `low_level` 类型；`PiperFullDriver` 是
 `CartesianDriver + JointDriver + CameraDriver + GripperDriver + VisionDriver` 的现有示例。
 
+### 阻塞运动回执
+
+`CartesianDriver.home()` 和 `move_to_pose_blocking(pose)` 返回 `MotionSample | None`（`jiuwensymbiosis.env.protocol`）。Env 的 `home`、`move_to_flange` 原样转交该值。驱动有实测反馈时，用 `MotionSample(flange=observed, goal_reached=reached, dispatched=True)` 记录实测法兰位姿（mm、度）和是否到位。没有反馈通道的旧驱动可以返回 `None`。不要把指令目标或 SDK 接收确认当成测量值。
+
+`defaults.motion_receipt(api, sample)` 使用 `api.flange_to_tip` 转换坐标，无需再次读取。共享的 `MotionResult`（`jiuwensymbiosis.contracts`）仅要求 `ok`。例如 Cruzr 的 `home` 可能只返回确认结果。驱动提供样本时，转换函数补充 `goal_reached` 和 `evidence`，可另含实测 TIP 的 `actual_pose`、`dispatched`、`reason`、`skip_recovery`。实测证据为 `measured`，内存仿真为 `simulated`。若返回样本无法解析，回执包含 `ok=False`、`goal_reached=None`、`evidence="unknown"` 和 `skip_recovery=True`。传入 `None` 时该函数返回 `None`，不构造到位结论。
+
 ## 4. BaseRobotEnv 契约
 
 `BaseRobotEnv` 的抽象方法：
@@ -179,6 +185,16 @@ Cruzr 的 `move_joints_blocking` 在当前连接从未收到状态帧时才允�
 **Piper 配置迁移**　`joint_limits` 可以省略、设为 `null` 或空映射，也可以只列部分关节。旧键 `J1` 至 `J6` 会归一为 `j1` 至 `j6`。请删除重复的大小写别名并修正未知关节。上下界须为有限数值且下界不大于上界。旧版会跳过的错误条目现在会导致配置加载失败。
 
 `reset()` 和软件 `emergency_stop()` 默认无操作。物理急停始终属于硬件安全系统。
+
+### 终态证据
+
+任务在原会话内验收，条件声明见[任务验收指南](../how-to/check-task-outcomes.md)。两种证据接口定义在 `jiuwensymbiosis.env.final_state`。
+
+- 要提供**状态测量**，在 Env 的 `final_state_tokens: frozenset[str]` 中只声明能够测量的状态，默认为空集。若连接前能确定可测的执行器全名单，通过 `final_state_effectors` 返回该集合，预检会拒绝未知的执行器名。名单未知时保留默认的 `None`。实现 `read_final_state(tokens, *, effector=None, deadline, sampled_after=None) -> FinalState`。按需返回 `FinalState(samples, effectors)`，其中 `effectors` 为执行器全名单，未知时为 `None`。不要通过重发动作获得读数。
+- 每条 `StateSample` 给出 `token`、`effector`、布尔值或未知值 `value`、测量依据 `basis`、`sampled_at` 和 `valid_until`，可带 `sequence`。来源 `source` 为 `device_observation` 或 `action_feedback`。时间使用与 `deadline` 一致的单调时钟（秒）。提供 `sampled_after` 时，仅接受严格晚于该时间的测量。等待新帧须遵守共享截止时间，不能给旧帧重写时间。缺测时返回空样本或未知值。
+- 只有显式 `environment="simulation"` 或 `"mock"` 的会话才能使用**实体真值**。Env 还须具备 `simulation.truth`、`truth_authorized=True` 并实现 `TruthReader.query_truth`。读取同一场景、同一重置代次中的终态快照，使用 `simulation_ground_truth`、世界坐标系和米制长度，按毫米验收。硬件不能通过此接口为实体条件提供证据。
+
+`query_truth(operation, params) -> SimulationSnapshotResult` 复用 `list_entities` 和 `entity_state`。执行前绑定 `scene_instance_id` 和 `reset_generation`。终态查询使用同一 `snapshot_id`、`step` 和 `captured_at`，返回 `frame="world"`、`units.length="m"`。仅收到 `unknown_entity_id` 不能证明实体不存在，还须核对完整清单。收到 `snapshot_expired_or_scene_reset` 时不得跨场景或快照拼接证据。
 
 ## 5. Api、`@implements` 与覆写规则
 

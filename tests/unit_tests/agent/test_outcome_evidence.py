@@ -178,6 +178,8 @@ def test_static_truth_gate_and_no_queries_for_self_state(monkeypatch):
     query = Mock()
     monkeypatch.setattr(session.env, "query_truth", query)
     assert bind_scene(session, OutcomeSpec(requires=("body.home",)), None) is None
+    with pytest.raises(EvidenceUnavailable, match="final_state_unavailable"):
+        bind_scene(session, OutcomeSpec(requires=("payload.held",)), None)
     for env in ("hardware", "unknown"):
         session.environment = env
         with pytest.raises(EvidenceUnavailable, match="simulation_truth_unavailable"):
@@ -218,7 +220,10 @@ def test_reuse_only_measured_samples_after_related_changes(monkeypatch):
     spec = replace(spec, effector="left", forbids=("body.home", "payload.stowed"))
     final = collect_evidence(session, spec, run, None)
     read.assert_called_once_with(
-        frozenset({"payload.held", "payload.clear", "payload.stowed", "body.home"}), effector="left", deadline=12
+        frozenset({"payload.held", "payload.clear", "payload.stowed", "body.home"}),
+        effector="left",
+        deadline=12,
+        sampled_after=6,
     )
     assert final.state == FinalState((home, clear), ("left", "right"))
     assert collect_evidence(session, spec, replace(run, reusable_samples=(home, clear)), None).state.samples == (
@@ -226,6 +231,18 @@ def test_reuse_only_measured_samples_after_related_changes(monkeypatch):
         clear,
     )
     assert read.call_count == 1
+
+
+def test_other_effector_does_not_delay_evidence_read(monkeypatch):
+    session = _session()
+    sample = StateSample("payload.held", "right", True, "contact", 5, 11)
+    read = Mock(return_value=FinalState((sample,), ("left", "right")))
+    monkeypatch.setattr(outcome, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(session.env, "read_final_state", read)
+    spec = OutcomeSpec(requires=("payload.held",), effector="right")
+    evidence = collect_evidence(session, spec, _state_run(), None)
+    assert read.call_args.kwargs["sampled_after"] == 1
+    assert evidence.state.samples == (sample,)
 
 
 def test_stale_or_incomparable_measurements_are_unknown(monkeypatch):
@@ -246,8 +263,9 @@ def test_stale_or_incomparable_measurements_are_unknown(monkeypatch):
     assert not collect_evidence(session, spec, _state_run(*bad), None).state.samples
     read.assert_called_once()
     run = _state_run(held)
-    pending = replace(run, receipts=(replace(run.receipts[0], completed_at=None),))
-    assert collect_evidence(session, spec, pending, None).codes == ("unfinished_change",)
+    for completed in (None, float("nan")):
+        pending = replace(run, receipts=(replace(run.receipts[0], completed_at=completed),))
+        assert collect_evidence(session, spec, pending, None).codes == ("unfinished_change",)
     read.assert_called_once()
 
 

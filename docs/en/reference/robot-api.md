@@ -25,8 +25,10 @@ Subclasses implement:
 connect() -> None
 disconnect() -> None
 get_observation() -> RobotObservation
-home() -> None
+home() -> MotionSample | None
 ```
+
+`home()` and `move_to_flange(pose)` can return a driver's `MotionSample`. The API converts it to `MotionResult` with observed tool-tip (TIP) coordinates in `actual_pose`. Drivers returning `None` remain compatible. For final state checks, see `final_state_tokens` and `read_final_state` in the [adapter reference](adapter-reference.md).
 
 `home` is abstract because it backs the one unconditional action (`ActionSpec(capability=None)`): a Cartesian default would smuggle `motion.cartesian` into bodies the capability gate cannot stop. Optional lifecycle hooks are `reset()` and `emergency_stop()`. Common contract properties include `capabilities`, `low_level`, `z_min_safe`, `workspace_bounds`, `joint_limits`, `home_pose`, `tool_offset_mm`, `joint_units`, `default_orientation_policy`, `base_step_limits`, `lift_limits`, `waist_step_limit_rad`, `cameras`, and `urdf_path`/`arm_chains`/`arm_joints`.
 
@@ -130,6 +132,8 @@ surfaces must leave `min(forward, distance_tolerance_m)` after subtracting body 
 clearance. Defaults satisfy `0.8 >= 0.55 + 0.15 + 0.05`; protruding geometry or larger bodies
 can still yield `insufficient_target_clearance`. Preserve that refusal.
 
+[Task outcomes](../how-to/check-task-outcomes.md) use the Env's `query_truth` directly for authorized entity snapshots, independently of the model tools below. Effector checks use separate `FinalState` samples.
+
 `simulation.truth` gates `sim_list_entities`, `sim_get_robot_state`, and `sim_get_entity_state`;
 these return explicit `simulation_ground_truth` snapshots and are not marker capabilities
 or sensor substitutes. The mock pairing is tests-only: `tests.mocks.mock_api.MockSceneTruthApi`
@@ -163,6 +167,8 @@ Each `ActionSpec` additionally carries a planning contract that the two-tier pla
 - `produces_location`/`consumes_location`/`invalidates_locations` — location freshness (an action that senses where something is *produces*; one that moves the base *invalidates* every prior location)
 
 A contract never encodes an order; `parse_sequence` rejects only permutations whose pre-conditions do not hold. `WorldState.snapshot(session)` reports the same vocabulary at runtime (observation overrides belief; an absent token is unknown, never false).
+
+`home`, `goto_xyzr` and `goto_pose` declare `MotionResult | None`. The `MoveDirectionResult` from `move_direction` also includes direction, distance and the resolved TIP target `pose`. Only `actual_pose` represents the observed TIP. Receipts can omit `goal_reached` and `evidence`. The `ok` flag alone cannot prove arrival.
 
 ## Tool generation
 

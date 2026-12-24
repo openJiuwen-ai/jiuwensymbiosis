@@ -24,10 +24,16 @@ ENTRIES = {
 EXTENSIONS = {
     "tools": {"Tool", "ToolCard", "LocalFunction", "ToolOutput"},
     "rails": {"AgentRail", "AbortError", "UserMessage"},
-    "runtime": {"AgentRail"},
+    "runtime": {"AgentRail", "model_response_text"},
     "simulators": {"LocalFunction", "ToolCard", "AgentRail", "AssistantMessage", "UserMessage"},
     # The workbench conversation's rail reads the rail context and checks the agent it built.
-    "cli": {"force_finish_requested", "is_streaming_invocation", "write_stream_chunk", "tool_calls_run_one_at_a_time"},
+    "cli": {
+        "force_finish_requested",
+        "is_streaming_invocation",
+        "model_response_text",
+        "write_stream_chunk",
+        "tool_calls_run_one_at_a_time",
+    },
 }
 DEVICE = {"session", "cancel", "lifecycle"}
 PUBLIC = {

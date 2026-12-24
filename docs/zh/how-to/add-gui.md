@@ -67,6 +67,8 @@ python -m jiuwensymbiosis_gui --gui example \
 
 界面应把用户命令交给统一 Runtime，而不是自己构建 Agent、Planner、Rails 或 `RobotSession`。不同 GUI 通过 Runtime 共享任务状态和本机资源准入；已接入的官方 CLI 目前只共享本机资源准入，仍保留各自执行和输出，不会写入 Runtime 的 job 记录。
 
+可用 `Runtime.submit_task(..., outcome=...)` 传入[验收条件](check-task-outcomes.md)的内层对象，如 `{"requires": ["body.home"]}`（需要相应状态测量能力）。条件参与请求去重，改变条件时应使用新的 `request_id`。请求验收后，显示任务的最终阶段和各项判定，证据不足时为 `incomplete`。内置工作台仅提供宿主编程传参和结果展示，任务页面尚无条件编辑入口。
+
 下面用 `start_ui_event_loop` 表示插件自己的 UI 生命周期；实际页面回调调用 `submit`、`read_job`、`cancel`，而 Runtime 在整个 UI 存活期间保持打开：
 
 ```python
@@ -77,11 +79,12 @@ from jiuwensymbiosis.runtime import Runtime
 runtime = Runtime(workspace=options.workspace)
 try:
     binding = runtime.prepare_binding(options.config_path)
-    def submit(query, request_id=None):
+    def submit(query, request_id=None, *, outcome=None):
         return runtime.submit_task(
             binding.binding_id,
             request_id=request_id or uuid4().hex,
             query=query,
+            outcome=outcome,
         )
 
     def read_job(job_id, after_seq):
@@ -132,7 +135,7 @@ finally:
 - 运行和重跑在请求空闲对话让出设备前先校验最终指令、配置和设备绑定。指令只含空白字符，或 YAML 的 `agent` 块含 `workspace` 等宿主专属字段时，工作台保留对话并提示修改。详见[工作台使用指南](configure-gui.md)。
 - 浏览器断开既不结束对话，也不释放硬件；重新打开的页面会接回它。同一时刻只有一个页面显示它：最后接回的页面接管，之前的页面保留已显示的内容，但不再接收、显示新的事件，也不再接受输入。任何已打开页面的「对话」页上的「■ 结束对话」都结束宿主持有的这段对话，无论该页是否显示它。点「■ 结束对话」、显示它的页面离开「对话」页、在对话空闲时开始运行/重新执行/回到起始位或「工具」页的工具（感知测试、手眼标定、硬件控制），或退出程序（`AppHost.close` 停止它，并报告它是否已释放硬件）时结束。普通对话某一轮意外失败时（agent 自己给出的错误答复只算这一轮失败，不在此列）它也像点「■ 结束对话」一样结束：agent 可能还在执行这一轮的一部分，而没有公开接口能指出是哪一部分，所以对话的事件循环上的任务全部取消、机械臂释放，页面说明原因。普通对话的 agent 逐个执行模型同一次回复里的工具调用（`parallel_tool_calls` 关闭）：停止与单次运动上限在每个调用执行前判断，只有后面的调用等着当前这个时，才拦得住同一回复中后面的运动。引擎在开放输入之前检查它构建出的 agent，若同时执行这些调用，就放开已占用的一切。对话正在执行一轮或正在结束、或者本程序里的其他操作占着硬件时，这些操作被拒绝，对话保持原样；这项操作自身的准备失败（配置或引擎、「工具」页放不开、起始姿态已不属于这次运行）时同样在对话让位之前拒绝。这道门只看本进程里的占用者，以本进程的 Runtime 实际持有的租约为准，不看占用记录里写的 pid（pid 会被复用，容器里的程序可能都是 PID 1）；别的程序（命令行、另一个工作台）占着同一设备时，由 Runtime 按设备的准入拒绝，页面提示写明是哪台设备；过门之后、准入之前本程序别的操作抢先占用时，提示说明是本程序的另一个操作。因为门只算本进程，空闲的对话会先让位；之后若别的程序占着这次操作需要的另一台设备，准入仍会拒绝，而对话已经结束。
 - Piper 的实时指令复用相同的宿主和租约，执行过程中仍接受输入。Jev 兼容服务负责解析指令，执行器通过 `ServoBinding` 逐点校验并使用共享恢复。单次工具位移上限、Trace 和诊断用于普通对话。参见[实时指令配置](../reference/agent-config.md#实时指令配置)。
-- 它复用 Runtime 的日志捕获与脱敏（`runtime/log_capture.py`；页面显示的步骤、答话、安全事件和错误同样脱敏，相机画面除外；模型文本和操作员的话不截短，日志记录沿用 Runtime 对单条文本的上限，步骤输出是 Runtime 的摘要；流式答话片段按累积文本脱敏，密钥跨片段时连开头也不会显示；凭据取值不论长短都在正文里替换为 `Sanitizer` 的标记（包括去掉首尾空白后的取值，以及 Python `repr()` 转义后的写法），只有占位值（如 `ModelSpec` 默认的 `EMPTY`）除外，名为凭据的字段整个隐去；步骤输出先脱敏、再只截一次，以截断标记结尾）、收尾协议（`runtime/session_cleanup.py`）和 agent 配置块规则（`runtime_agent_block`）；它的每一轮不是 Runtime job。`jiuwensymbiosis.runtime` 导出的这些名字（`TaskEventRail`、`LogCapture`、`Sanitizer`、`settle_session`、`settle_deferred`、`with_cleanup_errors`、`runtime_agent_block`）只供这类受信的进程内宿主使用（本工作台的对话和维护工具），可能随 worker 变化，不属于插件接口，插件不应导入。`jiuwensymbiosis.agent.abstractions` 为对话导出的四个宿主函数也是如此：对话只经它们读 rail 上下文、检查自己构建出的 agent，不直接接触 openjiuwen。它们是 `force_finish_requested`（钩子是否要求 agent 结束）、`is_streaming_invocation`（本轮是否使用流式调用）、`write_stream_chunk`（往本次调用的 stream 写一块）和 `tool_calls_run_one_at_a_time`（agent 是否逐个执行同一次回复里的工具调用），只供受信的进程内宿主复用，不属于插件接口。
+- 它复用 Runtime 的日志捕获与脱敏（`runtime/log_capture.py`；页面显示的步骤、答话、安全事件和错误同样脱敏，相机画面除外；模型文本和操作员的话不截短，日志记录沿用 Runtime 对单条文本的上限，步骤输出是 Runtime 的摘要；流式答话片段按累积文本脱敏，密钥跨片段时连开头也不会显示；凭据取值不论长短都在正文里替换为 `Sanitizer` 的标记（包括去掉首尾空白后的取值，以及 Python `repr()` 转义后的写法），只有占位值（如 `ModelSpec` 默认的 `EMPTY`）除外，名为凭据的字段整个隐去；步骤输出先脱敏、再只截一次，以截断标记结尾）、收尾协议（`runtime/session_cleanup.py`）和 agent 配置块规则（`runtime_agent_block`）；它的每一轮不是 Runtime job。`jiuwensymbiosis.runtime` 导出的这些名字（`TaskEventRail`、`LogCapture`、`Sanitizer`、`settle_session`、`settle_deferred`、`with_cleanup_errors`、`runtime_agent_block`）只供这类受信的进程内宿主使用（本工作台的对话和维护工具），可能随 worker 变化，不属于插件接口，插件不应导入。`jiuwensymbiosis.agent.abstractions` 为对话导出的五个宿主函数也是如此：对话只经它们读 rail 上下文、检查自己构建出的 agent，不直接接触 openjiuwen。它们是 `force_finish_requested`（钩子是否要求 agent 结束）、`is_streaming_invocation`（本轮是否使用流式调用）、`model_response_text`（读取模型响应中的文本字段）、`write_stream_chunk`（往本次调用的 stream 写一块）和 `tool_calls_run_one_at_a_time`（agent 是否逐个执行同一次回复里的工具调用），只供受信的进程内宿主复用，不属于插件接口。
 - 普通对话使用流式调用时，会在派发动作前等待步骤通知进入工作台事件队列。通知写入或交付超时（共 5 秒）时，工作台停止本次对话，跳过尚未派发的动作。此处只确认入队，无需等待浏览器渲染。
 
 这一例外的代价：每一轮和事件都不进 job store，没有持久记录，也不能按游标回看；重新打开的页面看不到之前的消息。Runtime 提供多轮会话任务（一次准入、多次提交、事件持久化）后，对话页迁回 Runtime。插件不能使用这一例外，仍按上文提交 Runtime 单次任务。

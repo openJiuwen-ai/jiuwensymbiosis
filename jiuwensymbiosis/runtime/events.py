@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from jiuwensymbiosis.agent.abstractions import AgentRail
+from jiuwensymbiosis.agent.abstractions import AgentRail, model_response_text
 from jiuwensymbiosis.agent.observation import action_observation, begin_action_observation, tool_call_outcome
 from jiuwensymbiosis.api.actions import ACTIONS
 from jiuwensymbiosis.runtime.log_capture import MAX_TEXT, TRUNCATED, Sanitizer, truncate_text
@@ -114,16 +114,9 @@ class TaskEventRail(AgentRail):
         # its own context. Keep that context until the matching finish event.
         self._pending: dict[int, _OpenStep] = {}
 
-    @staticmethod
-    def _response_text(ctx: Any, field: str) -> str:
-        """Python Core passes a message object and Rust Core passes its wire dictionary."""
-        response = getattr(getattr(ctx, "inputs", None), "response", None)
-        value = response.get(field) if isinstance(response, dict) else getattr(response, field, None)
-        return value.strip() if isinstance(value, str) else ""
-
     async def after_model_call(self, ctx: Any) -> None:
         """Attach the latest textual model response to subsequent step facts."""
-        self._turn_text = self._response_text(ctx, "content")
+        self._turn_text = model_response_text(ctx, "content")
 
     async def before_tool_call(self, ctx: Any) -> None:
         """Emit a step-start fact, or request the agent to stop before a step."""

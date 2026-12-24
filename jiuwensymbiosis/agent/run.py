@@ -140,7 +140,7 @@ def _run_task(
                 sequence = _SequenceResult()
                 raw = _run_fast_task(session, query, config, conv_id, token, sequence=sequence)
                 ok = raw.get("ok")
-                execution = ExecutionFacts(ok if type(ok) is bool else None, sequence.ok)
+                execution = ExecutionFacts(ok if isinstance(ok, bool) else None, sequence.ok)
             else:
                 raw = _run_step_task(session, query, config, conv_id)
                 kind = raw.get("result_type") if isinstance(raw, Mapping) else getattr(raw, "result_type", None)
@@ -705,7 +705,7 @@ def _run_fast_task(
                     max_replans=config.execution.fastagent.max_replans,
                     recovery_enabled=config.modules.recovery.enabled,
                 )
-                if sequence is not None and type(result.get("ok")) is bool:
+                if sequence is not None and isinstance(result.get("ok"), bool):
                     sequence.ok = result["ok"]
                 ctx.inputs.result = result
     _check_cancel(cancel_token)

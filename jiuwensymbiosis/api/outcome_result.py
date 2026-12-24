@@ -3,10 +3,13 @@
 
 """Serializable task checks shared by preflight and final evaluation."""
 
-from typing import Literal, NotRequired, TypedDict
+import math
+import re
+from collections.abc import Mapping
+from typing import Any, Literal, NotRequired, TypedDict, TypeGuard, get_args
 
 from jiuwensymbiosis.api.outcome_spec import OutcomeSpec
-from jiuwensymbiosis.api.state import PAYLOAD_TOKENS
+from jiuwensymbiosis.api.state import KNOWN_STATE_TOKENS, PAYLOAD_TOKENS
 from jiuwensymbiosis.env.final_state import Environment
 
 Status = Literal["passed", "failed", "insufficient_evidence"]
@@ -80,14 +83,16 @@ def expected_checks(spec: OutcomeSpec) -> list[Check]:
 
 def preflight_failure(spec: OutcomeSpec, *, run_id: str, environment: Environment, code: str) -> dict[str, object]:
     """Report an admission refusal or a failed scene binding without making up steps."""
-    status: Status = "failed" if code == "simulation_truth_unavailable" else "insufficient_evidence"
+    state_refusal = code == "final_state_unavailable"
+    status: Status = "failed" if state_refusal or code == "simulation_truth_unavailable" else "insufficient_evidence"
     reason = {
+        "final_state_unavailable": "当前环境无法测量所需的终态条件，任务未执行",
         "simulation_truth_unavailable": "当前环境不允许或不支持仿真真值验收，任务未执行",
         "read_timeout": "读取仿真场景起点超时，任务未执行",
     }.get(code, "无法确认仿真场景起点，任务未执行")
     checks = expected_checks(spec)
     for check in checks:
-        if check["source"] == "simulation.truth":
+        if check["source"] == ("device_observation" if state_refusal else "simulation.truth"):
             check.update({"status": status, "code": code, "reason": reason})
     task_outcome: TaskOutcome = {
         "run_id": run_id,
@@ -121,3 +126,81 @@ def outcome_failure_reason(task_outcome: object) -> str:
         if first:
             return first
     return ""
+
+
+def _text(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _number(value: object) -> bool:
+    try:
+        return isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _point(value: object) -> bool:
+    return isinstance(value, list) and len(value) == 3 and all(map(_number, value))
+
+
+def _valid_check(item: Any) -> bool:
+    """Validate the published evidence shape without running the task evaluator again."""
+    if not isinstance(item, Mapping) or not {"check", "expected", "actual", "source", "status"} <= item.keys():
+        return False
+    name, source, status = item["check"], item["source"], item["status"]
+    if not isinstance(name, str) or not name.strip():
+        return False
+    if not _text(source) or status not in get_args(Status):
+        return False
+    if status != "passed":
+        return _text(item.get("code")) and _text(item.get("reason"))
+    expected, actual = item["expected"], item["actual"]
+    if name == "sequence_ok":
+        return source == "run_result" and expected is True and actual is True
+    if name.startswith(("requires.", "forbids.")):
+        return (
+            name.partition(".")[2] in KNOWN_STATE_TOKENS
+            and source in ("device_observation", "action_feedback")
+            and expected is name.startswith("requires.")
+            and actual is expected
+        )
+    if (
+        source != "simulation.truth"
+        or item.get("frame", "world") != "world"
+        or not re.fullmatch(r"entities\[[0-9]+\]\.(exists|min_height_mm|center_mm)", name)
+    ):
+        return False
+    if name.endswith(".exists"):
+        return isinstance(expected, bool) and actual is expected
+    if name.endswith(".min_height_mm"):
+        return _number(expected) and _number(actual) and actual >= expected
+    return (
+        isinstance(expected, Mapping)
+        and _point(expected.get("center_mm"))
+        and _number(expected.get("tolerance_mm"))
+        and _point(actual)
+        and math.dist(actual, expected["center_mm"]) <= expected["tolerance_mm"]
+    )
+
+
+def valid_task_outcome(value: Any) -> TypeGuard[Mapping[str, Any]]:
+    """Detect missing, contradictory or damaged task facts at the host boundary."""
+    if not isinstance(value, Mapping) or not _text(value.get("run_id")):
+        return False
+    checks = value.get("checks")
+    status = value.get("status")
+    if value.get("environment") not in get_args(Environment) or status not in get_args(Status):
+        return False
+    if value.get("task_success") is not (status == "passed") or "execution_ok" not in value:
+        return False
+    if value["execution_ok"] is not None and not isinstance(value["execution_ok"], bool):
+        return False
+    if not isinstance(checks, list) or not checks or not all(map(_valid_check, checks)):
+        return False
+    if len({item["check"] for item in checks}) != len(checks):
+        return False
+    return status != "passed" or (
+        value["execution_ok"] is True
+        and all(item["status"] == "passed" for item in checks)
+        and any(item["check"] != "sequence_ok" for item in checks)
+    )

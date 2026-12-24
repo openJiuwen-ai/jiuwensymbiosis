@@ -8,6 +8,8 @@
 
 按[快速开始](../docs/zh/tutorial/01-quick-start.md)使用 Piper 配置和 `--mock` 验证接线。其他本体使用此标志会退出，退出码为 2。
 
+单次文本任务可加 `--outcome PATH`。例如文件 `outputs/outcomes/home.yaml` 只含 `outcome: {requires: [body.home]}` 时，CLI 检查模拟臂的最终位姿。见[完整可运行示例和退出码](../docs/zh/how-to/check-task-outcomes.md)。
+
 ## 通用任务运行器
 
 `examples/run_task.py` 是所有机器人和任务的统一入口：用 `--config` 选机器人（YAML 顶层 `adapter:` 字段从注册表选中），用 `--query`（或 `--voice`）给任务，任务不在 config 里。执行模式取 YAML `agent.execution.mode`，默认 `fastagent`（编译一次、无逐步 LLM）；单步调试加 `--stepagent`。

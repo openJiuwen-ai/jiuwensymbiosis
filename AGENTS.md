@@ -12,7 +12,7 @@ Claude-specific pointers only.
 
 JiuwenSymbiosis is an embodied agent framework built on `openjiuwen` for robotics. It provides hardware-agnostic tools and safety policies for single-robot tasks. Multi-robot delegation is pending. The core design principle is **a shared action vocabulary (ActionSpec) + capability gating**: a single codebase adapts to different robot form factors (6-DoF arm, mobile dual-arm, suction cup, gripper) through one contract per action and per-body `@implements` bindings — the generator starts a new adapter with six Python files and one YAML config.
 
-Python Core (`openjiuwen==0.1.17`) is the default. To run Rust Core, install compatible `openjiuwen-py` bindings from `agent-core-rust/crates/ffi/py` separately and set `SYMBIOSIS_CORE_BACKEND=rust` before import. Each process loads one backend and fails if it is unavailable. Run the shared behavior tests once per backend. See [Core comparison](docs/zh/how-to/compare-agent-core.md) for the offline workload and OpenHarmony bundle.
+Python Core (`openjiuwen==0.1.17`) is the default. To run Rust Core, install compatible `openjiuwen-py` bindings from `agent-core-rust/crates/ffi/py` separately and set `SYMBIOSIS_CORE_BACKEND=rust` before import. Each process loads one backend and fails if it is unavailable. Run the shared behavior tests once per backend. See [Core comparison](docs/en/how-to/compare-agent-core.md) ([中文](docs/zh/how-to/compare-agent-core.md)) for the offline workload and OpenHarmony bundle.
 
 ## Build & Test Commands
 
@@ -57,6 +57,9 @@ python scripts/validate_adapter.py --module jiuwensymbiosis.adapters.my_robot
 python examples/run_task.py --config configs/piper/piper.yaml --mock --query "<任务>"
 # CLI entry point (after pip install)
 jiuwensymbiosis-run --config configs/piper/piper.yaml --mock --query "<任务>"
+
+# Add --outcome PATH to a single text task to request final checks.
+# See docs/en/how-to/check-task-outcomes.md for file syntax and evidence requirements.
 
 # Introspection — the machine-readable view a planner / coding agent reads
 # instead of adapter source or SKILL.md prose (see the architecture guide's two-tier planning section, docs/zh/explanation/architecture.md)
@@ -165,7 +168,7 @@ own documented contracts.
 
 `jiuwensymbiosis.utils.logging` provides one choke point for all logging:
 
-- `configure_logging(level="INFO", *, log_dir=None, openjiuwen_level=None)` — idempotent setup on `jiuwensymbiosis` and `jiuwensymbiosis_gui`, sharing one stderr handler and one optional rotating `<log_dir>/jiuwensymbiosis.log` (5 MB / 3 backups). Both namespace roots have `propagate=False`; logger and handler thresholds enforce Symbiosis severity. Root level/handlers and foreign handlers remain untouched. Collectors (including pytest `caplog`) attach directly to the framework namespaces. File preparation failure preserves prior policy; old-file cleanup errors are reported after the new configuration is active and retried on the next call. An explicit upstream level also configures the plain `openjiuwen.*` namespace and its separate console fallback; omitted/null settings leave them untouched.
+- `configure_logging(level="INFO", *, log_dir=None, openjiuwen_level=None)` — idempotent setup on `jiuwensymbiosis` and `jiuwensymbiosis_gui`, sharing one stderr handler and one optional rotating `<log_dir>/jiuwensymbiosis.log` (5 MB / 3 backups). Both namespace roots have `propagate=False`; logger and handler thresholds enforce Symbiosis severity. Root level/handlers and foreign handlers remain untouched. Collectors (including pytest `caplog`) attach directly to the framework namespaces. File preparation failure preserves prior policy; old-file cleanup errors are reported after the new configuration is active and retried on the next call. An explicit upstream level configures the selected Core, including the Rust binding’s managed `openjiuwen_py.managed.*` loggers. The separate console fallback only covers the plain `openjiuwen.*` namespace; omitted/null settings leave them untouched.
 - `RobotAgentConfig.logging.configure()` applies both levels; official hosts call it before connection/planning via `prepare_session`, with builder/fast-runner fallbacks. `logging.level` defaults to INFO; `logging.openjiuwen_level` defaults to None: omission/null preserves current upstream policy, including host configuration or a prior explicit override. Importing the package does not apply an upstream logging policy. An explicit level controls upstream console and files together, after entry-point configuration; NOTSET is an explicit level, not a request to leave upstream untouched. `_openjiuwen_logging.py` forwards to `agent/logging_bridge.py`, which uses only public `get_log_config_snapshot()` / `configure_log_config()` APIs, unifying logger and sink levels while preserving backend, formats, destinations and rotation. A changed upstream configuration may reopen its files; identical settings skip the reset. Later explicit upstream configuration wins until an explicit upstream level is reapplied through Symbiosis. The former console-only `openjiuwen_console_level` field is no longer accepted.
 - `get_logger(name=None)` is a thin alias over `logging.getLogger`; new code should use it. Existing `logging.getLogger(__name__)` inside either framework namespace already reaches the shared handlers; business code must not invoke handlers directly or configure root. Standalone entry points use stable namespace names instead of `__main__`. Calibration loggers use `jiuwensymbiosis.calibration.*`, task CLI uses `jiuwensymbiosis.cli.run_task`. Context, full plans, tool parameters/results and servo ticks belong at DEBUG; INFO carries progress summaries. CLI `--debug` only changes Symbiosis verbosity. CLI checks for a missing query before initializing logging; adapter import failures still reach the configured log file. Successful fastagent results without text produce a stdout step-count summary; voice commands print/speak it once. Compatibility notes are in the [English logging guide](docs/en/how-to/configure-logging.md#compatibility-and-migration) and [Chinese logging guide](docs/zh/how-to/configure-logging.md#兼容性与迁移).
 - Piper `commands.log` has its own shared DEBUG FileHandler, released by the last owning driver on close. It restores its logger-level override without overwriting subsequent external changes; failed cleanup is retained for retry. The driver must not reconfigure root. `JIUWEN_PIPER_CMD_LOG=0` also detaches an existing command handler; directory comes from `agent.logging.motion_dir` (default `./jiuwen_motion_log`).
@@ -187,6 +190,8 @@ Planning inputs   SKILL.md, WorldState, ExecutionMemory, Reachability
 Rails respond to invocation, tool and model events. Skills feed planning through the registry in fastagent and the read-only SkillUseRail in stepagent. InProcessCodeTool and tracking servo operations have separate execution paths.
 
 The CLI calls `run_robot_task` directly. Hardware runs use an admitted session. Piper `--mock` uses an in-memory session. Workbench runs use Runtime jobs. Chat keeps a maintenance lease and a stepagent across sentences. Before asking idle chat to yield, the workbench checks the instruction, settings, Runtime availability and device binding. Submission checks availability again. A stop request signals cooperative cancellation. It cannot recall commands already sent. Wait for pending work and confirmed disconnection before reusing hardware, even after a storage fault.
+
+For single text tasks, `run_robot_task`, `run_fast_task` and `Runtime.submit_task` accept the inner `outcome` mapping. The CLI file wraps it under `outcome`. State checks require Env declarations in `final_state_tokens` and fresh `read_final_state` samples. Entity checks require authorized simulation truth and an explicit mock or simulation session. Keep `execution_ok` separate from `task_success`. Workbench hosts can pass conditions programmatically. The built-in task page has no editor for them. See [task outcomes](docs/en/how-to/check-task-outcomes.md) ([中文](docs/zh/how-to/check-task-outcomes.md)).
 
 ### Key Architectural Patterns
 
@@ -390,11 +395,17 @@ jiuwensymbiosis/          # Main package
     harness/              # Local single-robot orchestration, skill rail and result contract
     abstractions.py       # Core backend bindings
     logging_bridge.py     # Upstream logging configuration
+    outcome.py            # Collect evidence and evaluate final checks in the original session
   api/                    # BaseRobotApi, actions.py (shared ActionSpec vocabulary),
                           #   decorators.py (ActionSpec + ToolMeta), @implements,
                           #   defaults.py (generic forwarders), reachability.py (planning-time judge),
                           #   state.py (state vocabulary), memory.py (ExecutionMemory), world_state.py
+    receipts.py           # Interpret action feedback
+    receipt_log.py        # Correlate dispatch and completion for a task
+    outcome_spec.py       # Parse final conditions and check evidence support
+    outcome_result.py     # TaskOutcome and per-check results
   env/                    # BaseRobotEnv, MockArmEnv, KNOWN_CAPABILITIES, protocol.py (driver Protocols)
+    final_state.py        # State measurements and simulation truth reader
     joints.py             # Joint target validation shared by SafetyRail, Env and adapters
   tools/                  # build_robot_tools, RobotControlTool, InProcessCodeTool
     dispatch.py           # Task-local action dispatch and recovery state
@@ -456,6 +467,8 @@ tests/
   integration/            # Offline generator tests and suites requiring hardware or a GPU
 scripts/spatial/             # Capture, replay and inspect survey evidence
 tests/unit_tests/spatial_memory/  # Evidence, reconstruction and capture contracts
+scripts/benchmark_agent_core.py   # Offline StepAgent benchmark for each Core
+scripts/build_ohos_core_bundle.sh  # OpenHarmony comparison bundle
 scripts/validate_adapter.py  # Static compatibility checker for new adapters
 scripts/smoke_test_adapter.py # Runtime calls with safe arguments and a stub driver
 examples/                 # Runnable demo (run_task — generic runner)

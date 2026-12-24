@@ -74,6 +74,7 @@ def test_lift_invalidates_initial_grasp(tmp_path, monkeypatch, measurement, stat
             return FinalState()
         return _held(False if measurement == "empty" else None)
 
+    monkeypatch.setattr(session.env, "final_state_tokens", frozenset({"payload.held"}))
     monkeypatch.setattr(session.env, "read_final_state", read)
     with session:
         result = run_fast_task(session, "lift", _fast(tmp_path), outcome={"sequence_ok": True, **HELD})
@@ -116,6 +117,7 @@ def test_all_goals_pass_in_original_session(tmp_path, monkeypatch, mode, tracing
         inspect_scope()
         return query(op, params)
 
+    monkeypatch.setattr(env, "final_state_tokens", frozenset({"payload.held"}))
     monkeypatch.setattr(env, "read_final_state", Mock(side_effect=read))
     monkeypatch.setattr(env, "query_truth", Mock(side_effect=truth))
     spec = {**HELD, "entities": ENTITIES}
@@ -226,6 +228,7 @@ def _step(monkeypatch, raw):
 )
 def test_wrap_non_dict_and_reserved_key(monkeypatch, raw):
     session = robot()
+    session.env.move(200, 0, 100)  # Away from home, independent of the model's answer.
     agent = _step(monkeypatch, raw)
     cfg = RobotAgentConfig(execution={"mode": "stepagent"})
     with session:
@@ -299,6 +302,7 @@ def test_no_read_on_pending_stop_or_failure(monkeypatch, kind):
 def test_repeated_conversation_never_reuses_a_run(monkeypatch):
     session = robot()
     _step(monkeypatch, {"result_type": "answer"})
+    monkeypatch.setattr(session.env, "final_state_tokens", frozenset({"payload.held"}))
     samples = iter((_held, FinalState))
     read = Mock(side_effect=lambda *a, **kw: next(samples)())
     monkeypatch.setattr(session.env, "read_final_state", read)
@@ -313,3 +317,37 @@ def test_repeated_conversation_never_reuses_a_run(monkeypatch):
         second = run(HELD)["outcome"]
     assert first["run_id"] != second["run_id"] and first["task_success"] and not second["task_success"]
     assert read.call_count == 2
+
+
+@pytest.mark.parametrize("mode", ["stepagent", "fastagent"])
+@pytest.mark.parametrize("field", ["requires", "forbids"])
+def test_unsupported_state_rejected_in_connected_session(mode, field, monkeypatch):
+    session = robot()
+    model = Mock(side_effect=AssertionError("must not plan"))
+    monkeypatch.setattr(entry, "build_robot_agent", model)
+    monkeypatch.setattr(entry, "_run_fast_task", model)
+    cfg = RobotAgentConfig(execution={"mode": mode})
+    with session:
+        result = run_robot_task(session, "lift", cfg, outcome={field: ["payload.held"]})
+    assert result["reason"] == "final_state_unavailable"
+    verdict = result["outcome"]
+    assert verdict["execution_ok"] is None and verdict["status"] == "failed"
+    assert verdict["checks"][0]["code"] == "final_state_unavailable"
+    assert counts(session) == (0, 0, 0) and session.cleanup_report().released
+    model.assert_not_called()
+
+
+@pytest.mark.parametrize("home", [True, False])
+def test_mock_home_observed_after_last_move(tmp_path, home):
+    env = MockArmEnv()
+    session = RobotSession(env, MockApi(env), environment="mock")
+    steps = [("goto_xyzr", MOVE)]
+    if home:
+        steps.append(("home", {}))
+    script = Script(tmp_path, *steps)
+    with session:
+        result = run_robot_task(session, "test", script.config, outcome=HOME)
+    verdict = result["outcome"]
+    assert verdict["execution_ok"] is True and verdict["task_success"] is home
+    assert verdict["checks"][0]["actual"] is home
+    assert len(env._move_log) == len(steps)

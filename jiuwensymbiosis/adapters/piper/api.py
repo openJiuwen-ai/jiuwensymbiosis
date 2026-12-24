@@ -59,7 +59,7 @@ from jiuwensymbiosis.api.actions import (
     implements,
 )
 from jiuwensymbiosis.api.base import BaseRobotApi
-from jiuwensymbiosis.contracts import GraspFailure, GraspResult, MotionResult
+from jiuwensymbiosis.contracts import GraspFailure, GraspResult, MotionResult, MoveDirectionResult
 from jiuwensymbiosis.errors import InferenceServiceError
 from jiuwensymbiosis.perception.config import DetectorConfig
 from jiuwensymbiosis.perception.detector_client import (
@@ -144,7 +144,7 @@ class PiperApi(BaseRobotApi):
     # ``home`` comes from BaseRobotApi — every body owes a safe posture.
 
     @implements(MOVE_DIRECTION)
-    def move_direction(self, direction: str, distance_mm: float) -> dict:
+    def move_direction(self, direction: str, distance_mm: float) -> MoveDirectionResult:
         return defaults.move_direction(self, direction, distance_mm, flange_to_tip=self.flange_to_tip)
 
     @implements(GET_POSE)
