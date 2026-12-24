@@ -52,7 +52,7 @@ from jiuwensymbiosis.api.actions import (
 )
 from jiuwensymbiosis.api.base import BaseRobotApi
 from jiuwensymbiosis.api.reachability import Reachability
-from jiuwensymbiosis.contracts import GraspFailure, GraspResult
+from jiuwensymbiosis.contracts import GraspFailure, GraspResult, MotionResult
 from jiuwensymbiosis.errors import InferenceServiceError
 from jiuwensymbiosis.perception.config import DetectorConfig
 from jiuwensymbiosis.perception.detector_client import (
@@ -234,7 +234,7 @@ class So101Api(BaseRobotApi):
         z: float,
         r: float | None = None,
         orientation_policy: Literal["preserve", "top_down", "grasp"] | None = None,
-    ) -> None:
+    ) -> MotionResult | None:
         """Move the control frame to ``(x, y, z[, r])`` mm/deg, base frame.
 
         SO-101 is a 5-DoF underactuated arm: position is the strong constraint,
@@ -245,7 +245,8 @@ class So101Api(BaseRobotApi):
         front of the planner instead of leaving it a config-file surprise.
         """
         rx, ry, rz = self._resolve_orientation(orientation_policy, rz_override=r)
-        self.goto_pose(So101Pose(x=float(x), y=float(y), z=float(z), rx=rx, ry=ry, rz=rz))
+        target = So101Pose(x=float(x), y=float(y), z=float(z), rx=rx, ry=ry, rz=rz)
+        return cast(MotionResult | None, self.goto_pose(target))
 
     def servo_to_tip(self, pose: dict) -> bool:
         """Issue one non-blocking servo command toward a TIP-frame pose.
@@ -326,13 +327,15 @@ class So101Api(BaseRobotApi):
         )
 
     @implements(GOTO_POSE)
-    def goto_pose(self, pose: So101Pose) -> None:
+    def goto_pose(self, pose: So101Pose) -> MotionResult | None:
         """Move to an absolute Cartesian pose.
 
         Accepts a ``So101Pose`` or a dict with ``x/y/z/rx/ry/rz`` keys (the
         LLM-facing tool schema and ``RobotControlTool`` deliver a dict/JSON
         object). SafetyRail unpacks the nested ``pose`` object to read
         ``x``/``y``/``z`` for Z-floor / XY-bound checks before this runs.
+        When convergence is enabled, ``goal_reached`` confirms position only.
+        The measured orientation is reported even when it differs from the target.
         """
         if isinstance(pose, dict):
             pose = So101Pose(**pose)
@@ -345,7 +348,7 @@ class So101Api(BaseRobotApi):
             pose.ry,
             pose.rz,
         )
-        self.env.move_to_flange(pose)
+        return defaults.motion_receipt(self, self.env.move_to_flange(pose))
 
     # ============================================================  Vision
     # Desktop-fixed eye-to-hand: ``tf_base_cam`` is a CONSTANT (camera-in-base),

@@ -26,7 +26,7 @@ from typing import Any, cast
 import numpy as np
 
 from jiuwensymbiosis.env.joints import normalize_joint_targets, starting_joint_positions
-from jiuwensymbiosis.env.protocol import CartesianDriver, RobotDriver
+from jiuwensymbiosis.env.protocol import CartesianDriver, MotionSample, RobotDriver
 from jiuwensymbiosis.errors import JOINT_FEEDBACK_UNAVAILABLE, PreDispatchRefusal, pre_dispatch_feedback
 
 logger = logging.getLogger(__name__)
@@ -443,7 +443,7 @@ class BaseRobotEnv(ABC):
         return cast(CartesianDriver, self._require_driver())
 
     @abstractmethod
-    def home(self) -> None:
+    def home(self) -> MotionSample | None:
         """Return the body to its safe home posture (blocking).
 
         Abstract because HOME is the one unconditional action (``capability=None``), so a
@@ -458,9 +458,9 @@ class BaseRobotEnv(ABC):
         """Return the current flange-frame pose (vendor Pose object)."""
         return self._require_cartesian().get_pose()
 
-    def move_to_flange(self, pose: Any) -> None:
+    def move_to_flange(self, pose: Any) -> MotionSample | None:
         """Move to a FLANGE-frame target pose (blocking)."""
-        self._require_cartesian().move_to_pose_blocking(pose)
+        return self._require_cartesian().move_to_pose_blocking(pose)
 
     def move_joint(self, targets: dict[str, float]) -> Any:
         """Move the joints named in ``targets`` to their absolute positions (blocking).

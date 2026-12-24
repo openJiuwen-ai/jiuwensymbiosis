@@ -21,6 +21,7 @@ import numpy as np
 from jiuwensymbiosis.adapters.piper.config import PiperConfig
 from jiuwensymbiosis.adapters.piper.geometry import flange_pose_to_tip, normalize_flange_pose
 from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
+from jiuwensymbiosis.env.protocol import MotionSample
 
 if TYPE_CHECKING:
     from jiuwensymbiosis.adapters.piper.lowlevel import PiperLowLevel
@@ -356,11 +357,11 @@ class PiperEnv(BaseRobotEnv):
         self._inner = None
         self._connected = False
 
-    def home(self) -> None:
+    def home(self) -> MotionSample | None:
         """Move to the configured home target; home_use_init_pose selects the startup pose."""
-        self._require_cartesian().home()
+        return self._require_cartesian().home()
 
-    def move_to_flange(self, pose: Any) -> None:
+    def move_to_flange(self, pose: Any) -> MotionSample | None:
         """Normalize a complete flange pose before dispatching to the driver.
 
         Accept native FlangePose values, mappings (including read-only ones),
@@ -368,7 +369,7 @@ class PiperEnv(BaseRobotEnv):
         Missing fields are rejected rather than filled with hardware targets.
         """
         target = normalize_flange_pose(pose)
-        self._require_cartesian().move_to_pose_blocking(target)
+        return self._require_cartesian().move_to_pose_blocking(target)
 
     # -------------------------------------------------------------- observation
     def get_observation(self) -> RobotObservation:

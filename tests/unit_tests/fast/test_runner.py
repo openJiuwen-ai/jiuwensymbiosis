@@ -16,6 +16,7 @@ runner is task-agnostic, so the ops are just whatever the index provides.
 from __future__ import annotations
 
 import types
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -26,10 +27,11 @@ from jiuwensymbiosis.agent.fast.realtime.mask_tracking import MaskTargetFilter, 
 from jiuwensymbiosis.agent.fast.realtime.servo import ServoConfig, ServoResult
 from jiuwensymbiosis.agent.fast.runner import TrackingConfig, run_sequence
 from jiuwensymbiosis.agent.fast.sequence import TRACK_DETECT, ActionStep, LoopStep, parse_sequence
-from jiuwensymbiosis.api.actions import GET_GRASP_INFO_SIMPLE, implements
+from jiuwensymbiosis.api.actions import CLOSE_GRIPPER, GET_GRASP_INFO_SIMPLE, HOME, implements
 from jiuwensymbiosis.api.base import BaseRobotApi
 from jiuwensymbiosis.env.mock import MockArmEnv
 from jiuwensymbiosis.errors import error_code
+from jiuwensymbiosis.tools import robot_control_tool
 from jiuwensymbiosis.tools.robot_control_tool import record_action
 
 
@@ -123,6 +125,66 @@ def _index(api):
 _GRASP_OBJ = {"box": {"ok": True, "position": [250.0, 90.0, 70.0], "grasp_z": 50.0, "place_z": 80.0, "score": 0.9}}
 
 
+@pytest.fixture
+def interpret_spy(monkeypatch):
+    interpret = Mock(wraps=robot_control_tool.interpret_action)
+    monkeypatch.setattr(robot_control_tool, "interpret_action", interpret)
+    return interpret
+
+
+@pytest.mark.parametrize("route", ["direct", "tool", "awaitable"])
+async def test_receipt_reuses_immediate_confirmation_and_preserves_result(interpret_spy, route):
+    result = {"ok": True, "width_mm": 15}
+
+    async def completed():
+        return result
+
+    class Gripper(BaseRobotApi):
+        is_grasp_confirmed = Mock(return_value=True)
+
+        @implements(CLOSE_GRIPPER)
+        def grip(self, force_n=None, *, effector=None):
+            return completed() if route == "awaitable" else result
+
+    api = Gripper(MockArmEnv())
+    params = {"effector": "left"}
+    if route == "direct":
+        response = runner_module.direct_executor(api)("close_gripper", params)
+        assert response == {"ok": True, "result": result}
+    else:
+        output = await robot_control_tool.RobotControlTool(api).invoke({"action": "close_gripper", "params": params})
+        assert output.success and output.data == {"action": "close_gripper", "result": result}
+    api.is_grasp_confirmed.assert_called_once_with(result)
+    assert "payload.held:left" in api.memory.self_state
+    interpret_spy.assert_called_once_with("close_gripper", params, result, grasp_confirmed=True)
+    assert interpret_spy.call_args.args[2] is result
+
+
+def test_record_without_memory_never_probes_the_gripper(interpret_spy):
+    api = types.SimpleNamespace(is_grasp_confirmed=Mock())
+
+    @implements(CLOSE_GRIPPER)
+    def close(force_n=None, *, effector=None):
+        return None
+
+    record_action(api, close, {}, None)
+    api.is_grasp_confirmed.assert_not_called()
+    interpret_spy.assert_called_once_with("close_gripper", {}, None, grasp_confirmed=None)
+
+
+def test_receipt_error_cannot_replay_or_invalidate_a_successful_action(monkeypatch, interpret_spy):
+    env = MockArmEnv()
+    api = BaseRobotApi(env)
+    interpret_spy.side_effect = ValueError("bad receipt")
+    observe = Mock(wraps=api.memory.observe)
+    monkeypatch.setattr(api.memory, "observe", observe)
+    assert runner_module.direct_executor(api)("home", {}) == {"ok": True, "result": None}
+    interpret_spy.assert_called_once()
+    observe.assert_called_once()
+    assert env._move_log == [env.home_pose]
+    assert "body.home" in api.memory.self_state
+
+
 class TestPrescanRecordsWhatItDid:
     """The pre-scan homes the body and senses positions before the first step dispatches.
 
@@ -162,7 +224,20 @@ class TestPrescanRecordsWhatItDid:
         api, _ = self._prescan()
         assert "body.home" in api.memory.self_state
 
-    def test_a_failed_prescan_home_still_invalidates_what_was_sensed_before(self):
+    def test_prescan_preserves_a_returned_home_failure(self, interpret_spy):
+        result = {"ok": False, "reason": "goal_not_reached", "goal_reached": False}
+
+        class NotHome(TestPrescanRecordsWhatItDid._Api):
+            @implements(HOME)
+            def home(self):
+                return result
+
+        api = NotHome(MockArmEnv(), found=False)
+        runner_module._prescan(_session(api), [ActionStep(op=TRACK_DETECT, params={"object_name": "box"})])
+        interpret_spy.assert_called_once_with("home", {}, result, grasp_confirmed=None)
+        assert "body.home" not in api.memory.self_state
+
+    def test_a_failed_prescan_home_still_invalidates_what_was_sensed_before(self, interpret_spy):
         class HalfMovedEnv(MockArmEnv):
             def home(self) -> None:
                 raise RuntimeError("half-moved")
@@ -174,8 +249,10 @@ class TestPrescanRecordsWhatItDid:
         assert api.memory.get("box") is not None
         session = types.SimpleNamespace(api=api, env=api.env)
         steps = [ActionStep(op=TRACK_DETECT, params={"object_name": "banana"}, bind="banana")]
+        interpret_spy.reset_mock()
         runner_module._prescan(session, steps)
         assert api.memory.get("box") is None, "a half-moved home left earlier positions trusted"
+        assert [call.args[0] for call in interpret_spy.call_args_list] == ["get_grasp_info_simple"]
 
     def test_a_miss_establishes_nothing(self):
         # Same rule as every other dispatch: only a successful action tells us anything.

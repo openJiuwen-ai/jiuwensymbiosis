@@ -12,6 +12,8 @@ other way closes that loop, and the result shapes the two sides share live in
 from __future__ import annotations
 
 import ast
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -42,3 +44,23 @@ def test_no_import_of_the_api_layer(path):
         "the api layer, which composes them through api/defaults.py and the action implementations. "
         "A shape both sides need belongs in jiuwensymbiosis/contracts.py."
     )
+
+
+def test_contracts_only_imports_the_standard_library():
+    path = _ROOT / "contracts.py"
+    modules = {name.partition(".")[0] for name in _imported_modules(path)}
+    assert modules <= sys.stdlib_module_names
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    assert not any(isinstance(node, ast.ImportFrom) and node.level for node in ast.walk(tree))
+
+
+@pytest.mark.parametrize("first,second", [("env.base", "api.receipts"), ("api.receipts", "env.base")])
+def test_receipts_and_env_import_independently_of_agent(first, second):
+    probe = f"""
+import sys
+import jiuwensymbiosis.{first}
+import jiuwensymbiosis.{second}
+loaded = [m for m in sys.modules if m.startswith(("jiuwensymbiosis.agent", "openjiuwen"))]
+assert not loaded, loaded
+"""
+    subprocess.run([sys.executable, "-c", probe], cwd=_ROOT.parent, check=True, timeout=30)

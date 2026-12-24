@@ -35,6 +35,7 @@ from typing import Any
 from jiuwensymbiosis.agent.abstractions import Tool, ToolCard, ToolOutput
 from jiuwensymbiosis.api.decorators import ToolMeta, implemented_actions
 from jiuwensymbiosis.api.memory import ExecutionMemory, action_succeeded, payload_confirmation
+from jiuwensymbiosis.api.receipts import interpret_action
 from jiuwensymbiosis.env.base import env_capabilities
 from jiuwensymbiosis.errors import error_code, find_skip_recovery_exception
 from jiuwensymbiosis.tools.dispatch import ActionDispatch, current_dispatch
@@ -75,7 +76,8 @@ def action_scope(api: Any, method: Callable[..., Any], params: dict[str, Any]) -
         completed = True
     finally:
         if not completed:
-            record_action(api, method, params, {"ok": False})
+            # The synthetic failure invalidates memory only. No result was returned.
+            _record_memory(api, method, params, {"ok": False})
 
 
 async def invoke_action(api, method, args, params, state: ActionDispatch):
@@ -140,18 +142,25 @@ def read_grasp_confirmation(api: Any, result: Any, *, action: str | None = None)
 
 
 def record_action(api: Any, method: Callable[..., Any], params: dict[str, Any], result: Any) -> None:
-    """Fold one executed action into the api's ``ExecutionMemory``.
+    """Interpret a completed call once, reusing any confirmation obtained for memory."""
+    confirmed = _record_memory(api, method, params, result)
+    try:
+        meta = getattr(method, "__tool_meta__", None)
+        action = meta.name if meta is not None else getattr(method, "__name__", None)
+        if action is not None:
+            interpret_action(action, params, result, grasp_confirmed=confirmed)
+    except Exception as exc:  # noqa: BLE001 - receipt failure cannot invalidate memory or replay a call
+        logger.warning("[receipt] failed to interpret %s: %s", getattr(method, "__name__", method), exc)
 
-    Called from every dispatch path so the memory reflects what actually ran,
-    whichever tool strategy the agent was built with. Best-effort: bookkeeping
-    must never turn a successful robot action into a tool failure.
-    """
+
+def _record_memory(api: Any, method: Callable[..., Any], params: dict[str, Any], result: Any) -> bool | None:
+    """Apply the original memory and sensing-cache rules, even for interrupted calls."""
     memory = getattr(api, "memory", None)
     if not isinstance(memory, ExecutionMemory):
-        return
+        return None
     meta = getattr(method, "__tool_meta__", None)
+    confirmed = None
     try:
-        confirmed = None
         if meta is not None and "payload.held" in meta.provides and action_succeeded(result):
             confirmed = read_grasp_confirmation(api, result, action=meta.name)
         memory.observe(meta, params, result, grasp_confirmed=confirmed)
@@ -162,6 +171,7 @@ def record_action(api: Any, method: Callable[..., Any], params: dict[str, Any], 
         except Exception:  # noqa: BLE001 - neither may the fallback break dispatch
             logger.exception("[memory] fallback record also failed for %s", getattr(method, "__name__", method))
         logger.warning("[memory] failed to record %s: %s", getattr(method, "__name__", method), exc)
+    return confirmed
 
 
 def _stale_sensing_cache(api: Any, meta: ToolMeta | None, result: Any) -> None:

@@ -16,6 +16,8 @@ import numpy as np
 import pytest
 
 from jiuwensymbiosis.api import defaults
+from jiuwensymbiosis.api.base import BaseRobotApi
+from jiuwensymbiosis.env.protocol import MotionSample
 
 
 def _rec_env(**extra):
@@ -92,6 +94,66 @@ class _FakeMotionEnv:
     def move_to_flange(self, pose):
         self.moved_to = pose
         self._pose = pose
+
+
+@pytest.mark.parametrize("action", ["home", "goto_xyzr"])
+def test_optional_motion_sample_reaches_api_in_tip_frame(action):
+    env = _FakeMotionEnv()
+    env.tool_offset_mm = 25
+    sample = MotionSample(env._pose, goal_reached=True, dispatched=True)
+    env.home = Mock(return_value=sample)
+    env.move_to_flange = Mock(return_value=sample)
+    api = BaseRobotApi(env)
+    result = api.home() if action == "home" else defaults.goto_xyzr(api, 100, 0, 200, 0)
+    assert result == {
+        "ok": True,
+        "goal_reached": True,
+        "evidence": "measured",
+        "dispatched": True,
+        "actual_pose": {"x": 100, "y": pytest.approx(0), "z": 175, "rx": 180, "ry": 0, "rz": 0},
+    }
+    assert env.home.call_count + env.move_to_flange.call_count == 1
+
+
+def test_legacy_motion_verbs_keep_their_returns():
+    env = _FakeMotionEnv()
+    env.home = Mock(return_value=None)
+    api = BaseRobotApi(env)
+    assert api.home() is None
+    assert defaults.goto_xyzr(api, 100, 0, 200, 0) is None
+    assert defaults.move_direction(api, "left", 20) == {
+        "ok": True,
+        "direction": "left",
+        "distance_mm": 20,
+        "pose": {"x": 100, "y": 20, "z": 200},
+    }
+
+
+def test_relative_motion_reports_measured_tip_separately_from_target():
+    env = _FakeMotionEnv()
+    env.get_flange_pose = Mock(wraps=env.get_flange_pose)
+    sample = MotionSample(SimpleNamespace(x=100, y=13, z=202), goal_reached=False, dispatched=True)
+    env.move_to_flange = Mock(return_value=sample)
+
+    def convert(pose):
+        return {"x": pose.x, "y": pose.y, "z": pose.z - 20}
+
+    result = defaults.move_direction(SimpleNamespace(env=env), "left", 20, flange_to_tip=convert)
+    assert result["pose"] == {"x": 100, "y": 20, "z": 180}
+    assert result["actual_pose"] == {"x": 100, "y": 13, "z": 182}
+    assert result["ok"] is False and result["goal_reached"] is False
+    assert result["direction"] == "left" and result["distance_mm"] == 20
+    env.get_flange_pose.assert_called_once_with()
+    env.move_to_flange.assert_called_once()
+
+
+@pytest.mark.parametrize("pose", [{"x": 1, "y": 2}, {"x": True, "y": 2, "z": 3}, {"x": 1, "y": 2, "z": np.nan}])
+def test_invalid_post_motion_feedback_does_not_authorize_recovery(pose):
+    api = BaseRobotApi(SimpleNamespace(move_to_flange=lambda target: MotionSample(pose, True, True)))
+    result = defaults.goto_xyzr(api, 100, 0, 200, 0)
+    assert result["dispatched"] is True and result["skip_recovery"] is True
+    assert result["ok"] is False and result["goal_reached"] is None
+    assert "actual_pose" not in result
 
 
 class TestMoveDirection:

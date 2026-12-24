@@ -91,6 +91,7 @@ def _build_session(args: argparse.Namespace, raw: dict[str, Any]) -> RobotSessio
             implements,
         )
         from jiuwensymbiosis.api.base import BaseRobotApi
+        from jiuwensymbiosis.api.receipts import motion_result
         from jiuwensymbiosis.env.mock import MockArmEnv
 
         class _MockPiperApi(BaseRobotApi):
@@ -128,25 +129,14 @@ def _build_session(args: argparse.Namespace, raw: dict[str, Any]) -> RobotSessio
                     if not all(math.isfinite(value) for value in actual.values()):
                         raise ValueError("non-finite mock pose")
                 except Exception:
-                    return {
-                        "ok": False,
-                        "goal_reached": None,
-                        "evidence": "unknown",
-                        "reason": "feedback_unavailable",
-                        "dispatched": True,
-                        "skip_recovery": True,
-                    }
+                    return motion_result(goal_reached=None, evidence="unknown", dispatched=True)
                 reached = all(actual[key] == value for key, value in target.items())
-                result: MotionResult = {
-                    "ok": reached,
-                    "goal_reached": reached,
-                    "evidence": "simulated",
-                    "actual_pose": actual,
-                }
-                if not reached:
-                    result["reason"] = "goal_not_reached"
-                    result["dispatched"] = True
-                return result
+                return motion_result(
+                    goal_reached=reached,
+                    evidence="simulated",
+                    actual_pose=actual,
+                    dispatched=None if reached else True,
+                )
 
             @implements(HOME)
             def home(self) -> MotionResult:

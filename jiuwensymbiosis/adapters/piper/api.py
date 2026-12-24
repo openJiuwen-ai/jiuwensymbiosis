@@ -59,7 +59,7 @@ from jiuwensymbiosis.api.actions import (
     implements,
 )
 from jiuwensymbiosis.api.base import BaseRobotApi
-from jiuwensymbiosis.contracts import GraspFailure, GraspResult
+from jiuwensymbiosis.contracts import GraspFailure, GraspResult, MotionResult
 from jiuwensymbiosis.errors import InferenceServiceError
 from jiuwensymbiosis.perception.config import DetectorConfig
 from jiuwensymbiosis.perception.detector_client import (
@@ -176,7 +176,7 @@ class PiperApi(BaseRobotApi):
         z: float,
         r: float | None = None,
         orientation_policy: Literal["top_down"] = "top_down",
-    ) -> None:
+    ) -> MotionResult | None:
         """Move the TIP to ``(x, y, z[, r])`` mm/deg, base frame, tool pointing down.
 
         ``top_down`` is the only policy this body offers, and the ``Literal`` says so, so a
@@ -205,7 +205,7 @@ class PiperApi(BaseRobotApi):
             flange.z_mm,
             _TOOL_DOWN_RY,
         )
-        self.env.move_to_flange(flange)
+        return defaults.motion_receipt(self, self.env.move_to_flange(flange))
 
     def _command_yaw(self, r: float | None) -> float:
         if r is not None:

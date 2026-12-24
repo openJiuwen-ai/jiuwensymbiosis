@@ -146,8 +146,7 @@ class BaseRobotApi:
     @implements(HOME)
     def home(self) -> Mapping[str, Any] | None:
         """Home the body. Adapters with feedback can return a motion receipt."""
-        defaults.home(self)
-        return None
+        return defaults.home(self)
 
     @property
     def capabilities(self) -> frozenset[str]:

@@ -10,6 +10,7 @@ from jiuwensymbiosis.adapters.cruzr.geometry import (
     GraspPlan,
     LifterPlan,
 )
+from jiuwensymbiosis.api.receipts import interpret_action
 from jiuwensymbiosis.kinematics import self_collision, urdf_chain
 from jiuwensymbiosis.kinematics.ik import IKResult
 from jiuwensymbiosis.motion import dual_arm as _da_mod
@@ -408,6 +409,9 @@ def test_home_safely_skips_when_already_home(monkeypatch):
     api, env = _api(monkeypatch)  # _LL reports lifter 0; arm joints default to 0
     out = api._home_safely()
     assert out == {"ok": True, "skipped": "already_home"}
+    receipt = interpret_action("home", {}, out)
+    assert receipt.dispatched is False
+    assert receipt.goal_reached is None
     assert env.low_level.moves == []  # no arm motion
     assert not getattr(env.low_level, "lifter_calls", [])  # lifter not touched
     assert not getattr(env.low_level, "turn_calls", [])  # no waist turn
@@ -611,6 +615,21 @@ def test_home_safely_refuses_when_no_safe_path(monkeypatch):
     monkeypatch.setattr(api, "_arm_home_path_collides", lambda *a, **k: True)  # every path collides
     out = api._home_safely()
     assert out == {"ok": False, "reason": "home_path_self_collision"}
+    receipt = interpret_action("home", {}, out)
+    assert receipt.ok is False and receipt.reason == "home_path_self_collision"
+    assert receipt.dispatched is None  # The failed arm stage cannot speak for the waist or lifter.
+
+
+def test_home_arm_refusal_does_not_erase_prior_lifter_motion(monkeypatch):
+    api, env = _api(monkeypatch)
+    env.low_level.get_joint_positions = lambda: {"lifter_pitch_1_joint": 0.5}
+    failure = {"ok": False, "reason": "home_path_self_collision"}
+    monkeypatch.setattr(api, "_safe_home_arms", lambda: failure)
+    out = api.home()
+    assert out is failure and len(env.low_level.lifter_calls) == 1
+    receipt = interpret_action("home", {}, out)
+    assert receipt.ok is False and receipt.dispatched is None
+    assert interpret_action("home", {}, out, dispatched=True).dispatched is True
 
 
 def test_home_safely_refuses_on_partial_ready_ik(monkeypatch):

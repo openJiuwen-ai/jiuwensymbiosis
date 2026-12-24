@@ -246,8 +246,8 @@ def _prescan(session: Any, steps: list[ActionStep | LoopStep]) -> dict[str, dict
         # Through action_scope like any dispatch: a home that fails mid-motion may
         # already have moved the body, so the failure must invalidate too.
         with action_scope(api, api.home, {}):
-            api.home()
-        record_action(api, api.home, {}, None)
+            home_result = api.home()
+        record_action(api, api.home, {}, home_result)
     except RunCancelled:
         raise
     except Exception as exc:  # noqa: BLE001 - pre-scan home() is best-effort
@@ -720,8 +720,7 @@ def direct_executor(api_or_index: Any) -> Executor:
                 "error_code": error_code(exc),
                 "dispatched": dispatched and find_skip_recovery_exception(exc) is None,
             }
-        if api is not None:
-            record_action(api, fn, params, result)
+        record_action(api, fn, params, result)
         ok = result.get("ok", True) if isinstance(result, dict) else True
         response = {"ok": ok, "result": result}
         if not ok:
