@@ -111,8 +111,11 @@ python -m jiuwensymbiosis_gui --gui workbench
 #   「运行」 page has 回到起始位: after a run, drive the arm back to the joints it
 #   was at when that run connected.
 #   「对话」 page (ChatEngine) keeps one session connected under one maintenance
-#   lease owned by AppHost and runs each sentence as a stepagent turn (tool mode, skills
-#   off, CHAT_PROMPT_TEMPLATE, StepReachRail capped by gui.chat_max_step_mm). Ending it,
+#   lease owned by AppHost. Standard chat runs each sentence as a stepagent tool turn
+#   with skills off and StepReachRail capped by gui.chat_max_step_mm. Piper's opt-in
+#   「实时指令」 mode requires calibrated wrist RGB-D, a detector, an image-capable model,
+#   and an external Jev decision service. It uses ServoBinding for per-target safety checks
+#   and shared recovery. Configure it in the top-level live block. Ending either mode,
 #   leaving the page, an idle yield to a run or a Tools-page tool, or quitting releases the arm; a dropped
 #   browser connection does not, and a reopened page re-attaches (the last page to attach
 #   shows it; earlier pages stop taking input but, like any open page, can still end it).
@@ -222,7 +225,7 @@ Direct callers of `build_robot_agent` own the agent until `await agent.close()` 
 
 Note: `TraceRail` (see "Execution Trace & Replay" below) is another parallel rail that lives in `jiuwensymbiosis/agent/trace.py` — **not** under `rails/` — and is gated by `modules.tracing.enabled` rather than a safety flag.
 
-Note: `StepReachRail` (`rails/step_reach.py`) caps how far one `goto_xyzr` / `goto_pose` / `move_direction` call may move the tip (350 mm by default; the workbench reads `gui.chat_max_step_mm`). It is exported from `rails/` but not attached by the builder: only the workbench 「对话」 page adds it through `extra_rails`, because conversational targets come from free text while card-task targets are taught. It complements SafetyRail (is this point legal?) by asking how far it is from the current pose. Joint-space motion (`move_joint`, `move_named_joint`) has no distance cap here; SafetyRail checks it against joint soft limits only when the body declares `joint_limits`. After a refusal the rail refuses every later call in the same invocation (in the chat, one sentence) to an action that moves the robot or what it holds (`motion` / `grasp` / `manipulation` ActionSpec tags), so a refused target cannot be split into shorter moves; `before_invoke` clears it.
+Note: `StepReachRail` (`rails/step_reach.py`) caps how far one `goto_xyzr` / `goto_pose` / `move_direction` call may move the tip (350 mm by default; the workbench reads `gui.chat_max_step_mm`). It is exported from `rails/` but not attached by the builder: only standard workbench chat adds it through `extra_rails`, because conversational targets come from free text while card-task targets are taught. It complements SafetyRail (is this point legal?) by asking how far it is from the current pose. Joint-space motion (`move_joint`, `move_named_joint`) has no distance cap here; SafetyRail checks it against joint soft limits only when the body declares `joint_limits`. After a refusal the rail refuses every later call in the same invocation (in the chat, one sentence) to an action that moves the robot or what it holds (`motion` / `grasp` / `manipulation` ActionSpec tags), so a refused target cannot be split into shorter moves; `before_invoke` clears it.
 
 Rails are enabled/disabled via `RobotAgentConfig` flags and gated by session capabilities (e.g., VisualFeedbackRail requires `vision.camera`; SafetyRail attaches when **any** of `motion.cartesian` / `motion.joint` / `motion.base` / `motion.lift` / `motion.waist` is present, so joint-only arms and gripperless mobile bodies both get a pre-check).
 

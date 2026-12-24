@@ -2354,3 +2354,107 @@ def test_a_step_output_cut_to_its_bound_keeps_no_beginning_of_a_credential(tmp_p
 
     finished = [data for kind, data in engine.drain() if kind == "step_finished"]
     assert len(finished) == 1 and _SECRET[:5] not in finished[0]["output"]
+
+
+def test_live_chat_accepts_text_during_motion_under_the_existing_lease(tmp_path, monkeypatch):
+    from jiuwensymbiosis_gui.workbench import live_chat_engine
+
+    submitted = []
+    credential = "unit-secret-live"
+    config = {**_CONFIG, "model": {**_CONFIG["model"], "api_key": credential}}
+    session = _Session()
+    admission = _Admission(_Binding(session, config))
+
+    class Dialog:
+        busy = True
+
+        def __init__(self, connected, _config, model, *, emit, token):
+            assert connected is session and connected.connected
+            assert model.api_key == credential and token is session.cancel_token
+            self.emit = emit
+            self.token = token
+
+        def run(self, *, on_ready):
+            on_ready()
+            while not self.token.is_set():
+                time.sleep(0.005)
+            self.token.raise_if_set()
+
+        def submit(self, text):
+            submitted.append(text)
+            self.emit("live_status", {"text": credential})
+
+    monkeypatch.setattr(live_chat_engine, "LiveDialog", Dialog)
+    engine = live_chat_engine.LiveChatEngine("piper", config, workspace=str(tmp_path), admission=admission)
+    engine.start()
+    try:
+        assert _wait(engine, engine.is_ready)
+        assert engine.is_turn_active() and engine.accepts_text()
+        assert engine.ask("暂停") and engine.ask("继续")
+        assert submitted == ["暂停", "继续"]
+        live_events = [data for tag, data in engine.drain() if tag == "live_status"]
+        assert len(live_events) == 2 and credential not in str(live_events)
+    finally:
+        engine.request_stop()
+        engine.join(2)
+    assert not engine.is_running() and session.disconnected
+    assert admission.acquired == 1 and admission.finished[-1].released
+    assert not engine.ask("继续")
+
+
+def test_live_observation_recovery_blocks_workbench_hardware_claims(tmp_path, monkeypatch):
+    import numpy as np
+
+    from jiuwensymbiosis.agent.live import LiveDialog
+    from jiuwensymbiosis_gui.workbench import live_chat_engine
+    from jiuwensymbiosis_gui.workbench.app_state import AppState
+    from tests.unit_tests.agent.live.fakes import FakeJev, make_session
+
+    body = make_session()
+    body.env.get_observation = _Env(rgb=np.zeros((4, 4, 3), dtype=np.uint8)).get_observation
+    session = _Session(body.env)
+    session.api = body.api
+    recovering, release = threading.Event(), threading.Event()
+    open_gripper = session.api.open_gripper
+
+    def fail_observation_open():
+        session.api.open_gripper = open_gripper
+        raise RuntimeError("observation opening failed")
+
+    def recover_home():
+        recovering.set()
+        if not release.wait(5):
+            raise RuntimeError("test did not release recovery")
+        return {"ok": True}
+
+    session.api.open_gripper = fail_observation_open
+    session.api.home = recover_home
+    jev = FakeJev(ops={})
+    jev.close = lambda: None
+    cloud = SimpleNamespace(close=lambda: None)
+
+    def dialog_factory(*args, **kwargs):
+        return LiveDialog(*args, **kwargs, jev=jev, cloud=cloud)
+
+    monkeypatch.setattr(live_chat_engine, "LiveDialog", dialog_factory)
+    admission = _Admission(_Binding(session, _CONFIG))
+    engine = live_chat_engine.LiveChatEngine("piper", _CONFIG, workspace=str(tmp_path), admission=admission)
+    state = AppState()
+    state.host._chat = engine
+    engine.start()
+    try:
+        assert recovering.wait(5), engine.drain()
+        assert engine.is_turn_active()
+        notices = []
+        for operation in ("运行", "开始感知测试"):
+            assert not state.claim_hardware(operation, lambda text, **_kwargs: notices.append(text))
+        assert len(notices) == 2 and all("正在执行" in notice for notice in notices)
+        assert not engine._cancel.is_set()
+        release.set()
+        assert _wait(engine, lambda: not engine.is_turn_active())
+        assert state.hardware_refusal("运行") is None
+    finally:
+        release.set()
+        engine.request_stop()
+        engine.join(2)
+    assert not engine.is_running()

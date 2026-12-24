@@ -296,11 +296,13 @@ Rails 由配置和适用能力决定是否启用，各自在不同事件上工�
 |---|---|---|
 | `SafetyRail` | `before_tool_call`，并在 `after_tool_call` / `on_tool_exception` 清理未消费的解析目标 | 检查受监控动作的参数及已声明安全边界 |
 | `RecoveryRail` | `on_tool_exception`、`after_tool_call` | 对受监控的运动、抓取或操作机构的异常/失败尝试恢复 |
-| `StepReachRail` | `before_invoke` / `before_tool_call` | 仅工作台「对话」页挂载：限制单次 `goto_xyzr` / `goto_pose` / `move_direction` 的末端位移（`gui.chat_max_step_mm`，默认 350 mm），读不到当前位姿时不判断；关节运动没有距离上限。拒绝一次后，同一轮（agent 的一次 invoke，对话里即一句话）中之后让机器人或其所持物体运动的动作一律拒绝，`before_invoke` 时复位 |
+| `StepReachRail` | `before_invoke` / `before_tool_call` | 仅工作台「普通对话」挂载：限制单次 `goto_xyzr` / `goto_pose` / `move_direction` 的末端位移（`gui.chat_max_step_mm`，默认 350 mm），读不到当前位姿时不判断；关节运动没有距离上限。拒绝一次后，同一轮（agent 的一次 invoke，对话里即一句话）中之后让机器人或其所持物体运动的动作一律拒绝，`before_invoke` 时复位 |
 | `VisualFeedbackRail` | `after_tool_call`、`before_model_call` | 暂存动作后图像，在后续模型调用前注入 |
 | `DiagnosisRail` | 异常或工具结果事件、`before_model_call` | 收集失败证据，在后续模型调用前注入诊断 |
 | `TraceRail` | 调用与任务生命周期事件 | 记录轨迹、日志和可选图像 |
 | `SkillUseRail` | 技能上下文加载 | 列出可用技能，按需读取技能原文 |
+
+实时指令复用同一个 Runtime 会话租约。流式动作由 `ServoBinding` 对每个目标执行 `SafetyRail.validate_pose`，恢复走共享流程。参见 [实时指令配置](../reference/agent-config.md#实时指令配置)。
 
 `SafetyRail` 根据运动能力检查 Z 下限、XY 工作区、关节软限位、底盘单步位移/转角、升降范围和腰部转角。超限时 `before_tool_call` 以 openjiuwen 的 `AbortError` 中止该次调用（`cause` 为 `SafetyViolationError`，仍是 `ValueError` 子类），工具体不会执行。构造时传入 `watch_tools` 会完全替换按能力推导的监控集合；空集合表示不监控。把 `move_direction` 排除出去等于关掉它在 rail 侧的绝对包线检查。`stepagent` 可将工具异常反馈给模型；`fastagent` 按执行器的失败策略处理，不保证发生逐步模型纠错。
 
