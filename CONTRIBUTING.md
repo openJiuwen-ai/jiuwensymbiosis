@@ -313,7 +313,8 @@ git push origin <branch>
 
 | Skill | 何时用 |
 |---|---|
-| `python-patterns` | Python 惯用法：frozen dataclass、Protocol、异常层级、async、装饰器、包布局 |
+| `module-design` | 在实现前梳理公共契约、模块职责、生命周期和跨模块变更 |
+| `gitcode-pr-review` | 检视 GitCode 合并请求，核对变更和测试证据 |
 | `python-testing` | 深度 pytest：TDD、fixtures、factory fixtures、mocking、async、adapter 冒烟 |
 | `security-review` | PR 前清单：secrets、物理安全、subprocess、依赖、log/trace 卫生 |
 | `review-architecture-change` | 从架构视角审查改动：职责漂移、层次侵入、重复抽象、概念分裂 |

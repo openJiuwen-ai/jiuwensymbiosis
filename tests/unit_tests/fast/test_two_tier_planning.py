@@ -21,10 +21,12 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from jiuwensymbiosis.agent.fast import planner
+import pytest
+
+from jiuwensymbiosis.agent.fast import planner, runner
 from jiuwensymbiosis.agent.fast.runner import direct_executor, run_sequence
-from jiuwensymbiosis.agent.fast.sequence import parse_sequence
-from jiuwensymbiosis.api.actions import ActionSpec, implements
+from jiuwensymbiosis.agent.fast.sequence import ActionStep, LoopStep, SequenceError, parse_sequence
+from jiuwensymbiosis.api.actions import CLOSE_GRIPPER, OPEN_GRIPPER, ActionSpec, implements
 from jiuwensymbiosis.api.base import BaseRobotApi
 from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
 from jiuwensymbiosis.tools.robot_control_tool import _build_action_index
@@ -55,7 +57,7 @@ class _Api(BaseRobotApi):
     @implements(
         ActionSpec(name="locate", description="find an object", produces_location=True, capability="vision.detection")
     )
-    def locate(self, object_name: str) -> dict:
+    def locate(self, object_name: str, reference: str | None = None, relation: str = "on") -> dict:
         return {"ok": True, "position": [100.0, 0.0, 50.0]}
 
     @implements(
@@ -319,6 +321,214 @@ def test_a_failing_replanner_leaves_the_original_plan_alone():
 
     res, log = _drifting_run(replan)
     assert res["ok"] is True and log == ["locate", "grip"]
+
+
+def _loop(*body, limit=None):
+    detect = {"op": "locate", "params": {"object_name": "crate"}}
+    return {"loop": {"detect": detect, "body": list(body), "max_iters": limit}}
+
+
+def test_loop_requires_a_clear_gripper_on_every_possible_pass():
+    grip = {"op": "grip"}
+    release = {"op": "release"}
+    index = _index()
+    once = _loop(grip, limit=1)
+    for steps in ([grip, once], [_loop(grip)], [once, grip]):
+        with pytest.raises(SequenceError, match="payload.clear"):
+            parse_sequence(steps, allowed_ops=index, initial_state={"payload.clear"})
+    # Start with a held object, then release before the loop. Each iteration
+    # restores the required state, even if another iteration follows.
+    parse_sequence([release, _loop(grip, release), once], allowed_ops=index, initial_state={"payload.held"})
+    # The loop might never run, so it cannot supply a required fact to its tail.
+    with pytest.raises(SequenceError, match="payload.clear"):
+        parse_sequence([_loop(release), grip], allowed_ops=index, initial_state={"payload.held"})
+
+
+@pytest.mark.parametrize(("targets", "limit", "at_home"), [(0, 1, False), (1, 2, False), (1, 1, True)])
+def test_loop_exit_cannot_assume_home_after_a_final_scan(targets, limit, at_home):
+    detections = iter([{"ok": True, "position": [100.0, 0.0, 50.0]}] * targets)
+
+    class SearchApi(_Api):
+        @implements(
+            ActionSpec(name="scan", description="look around", produces_location=True, invalidates=("body.home",))
+        )
+        def scan(self):
+            return next(detections, {"ok": False, "reason": "no_detection"})
+
+        @implements(ActionSpec(name="dock", description="dock from home", requires=("body.home",)))
+        def dock(self): ...
+
+    session = _Session()
+    session.api = SearchApi(session.env)
+    index = _build_action_index(session.api, env=session.env)
+    initial = session.api.memory.self_state = frozenset({"body.home"})
+    loop = {"loop": {"detect": {"op": "scan"}, "body": [{"op": "home"}], "max_iters": limit}}
+    steps = parse_sequence([loop], allowed_ops=index, initial_state=initial)
+    result = run_sequence(session, steps, action_index=index)
+    assert result["ok"]
+    assert sum(step["op"] == "home" for step in result["steps"]) == targets
+    assert ("body.home" in session.api.memory.self_state) is at_home
+
+    # Reaching the cap leaves the body home, but the planner cannot exclude an earlier miss.
+    with pytest.raises(SequenceError, match="body.home"):
+        parse_sequence([loop, {"op": "dock"}], allowed_ops=index, initial_state=initial)
+    parse_sequence([loop, {"op": "home"}, {"op": "dock"}], allowed_ops=index, initial_state=initial)
+
+
+@pytest.mark.parametrize("detector", ["open_gripper", "close_gripper"])
+def test_loop_miss_invalidates_only_the_selected_effector_without_granting_success(detector):
+    # The parser accepts any allowed action as detect. These contracts cover
+    # explicit invalidation (open) and implicit loss of payload evidence (close).
+    @implements(OPEN_GRIPPER)
+    def release(width_mm=None, effector=None): ...
+
+    @implements(CLOSE_GRIPPER)
+    def grip(force_n=None, effector=None): ...
+
+    index = {"open_gripper": release, "close_gripper": grip}
+    left = {"effector": "left"}
+    loop = {"loop": {"detect": {"op": detector, "params": left}, "body": [{"op": "open_gripper", "params": left}]}}
+    initial = {"payload.clear:left", "payload.clear:right"}
+    tail = {"op": "close_gripper", "params": left}
+    with pytest.raises(SequenceError, match="payload.clear:left"):
+        parse_sequence([loop, tail], allowed_ops=index, initial_state=initial)
+    parse_sequence(
+        [loop, {"op": "close_gripper", "params": {"effector": "right"}}], allowed_ops=index, initial_state=initial
+    )
+    parse_sequence([loop, tail], allowed_ops=index, initial_state=None)
+
+
+def test_loop_body_keeps_the_tasks_spatial_qualifier():
+    grounding = {"carton": {"reference": "drawer", "relation": "in"}}
+    params = {"object_name": "carton"}
+    step = _loop({"op": "locate", "params": params})
+    with pytest.raises(SequenceError, match="reference='drawer'"):
+        parse_sequence([step], allowed_ops=_index(), grounding=grounding)
+    params.update(grounding["carton"])
+    parse_sequence([step], allowed_ops=_index(), grounding=grounding)
+
+
+@pytest.mark.parametrize(
+    ("detect_params", "body", "message"),
+    [
+        ({"object_name": "box", "reference": "drawer", "relation": ["in"]}, {"op": "grip"}, "relation"),
+        (False, {"op": "grip"}, "loop.detect.params"),
+        ([], {"op": "grip"}, "loop.detect.params"),
+        (None, {"op": ["grip"]}, "invalid 'op'"),
+        (None, {"op": "grip", "params": []}, "params"),
+        (None, {"op": "close_gripper", "params": {"effector": 1}}, "effector"),
+    ],
+)
+def test_invalid_loop_input_raises_sequence_error_for_planner_retries(detect_params, body, message):
+    @implements(CLOSE_GRIPPER)
+    def grip(force_n=None, effector=None): ...
+
+    step = _loop(body, limit=1)
+    step["loop"]["detect"]["params"] = detect_params
+    with pytest.raises(SequenceError, match=message):
+        parse_sequence([step], allowed_ops={**_index(), "close_gripper": grip}, initial_state={"payload.clear"})
+
+
+def test_loop_refreshes_its_target_but_invalidates_outer_bindings_across_passes_and_on_exit():
+    outer = {"op": "locate", "params": {"object_name": "table"}, "bind": "table"}
+    move = {"op": "drive"}
+    use_table = {"op": "approach", "params": {"target": "table"}}
+    use_target = {"op": "approach", "params": {"target": "target"}}
+    index = _index()
+    parse_sequence([outer, _loop(use_table, move, limit=1)], allowed_ops=index)
+    parse_sequence([_loop(use_target, move), outer, use_table], allowed_ops=index)
+    for steps in ([outer, _loop(use_table, move)], [outer, _loop(move), use_table]):
+        with pytest.raises(SequenceError, match="stale"):
+            parse_sequence(steps, allowed_ops=index)
+
+
+@pytest.mark.parametrize("at_detector", [False, True])
+def test_loop_replan_replaces_the_whole_remainder(at_detector):
+    session, log = _Session(), []
+    # The detector needs a current sensing when using approach. Otherwise
+    # locate succeeds but discovers a held payload just before grip.
+    detector = "approach" if at_detector else "locate"
+    loop = LoopStep(detector, body=[ActionStep("grip"), ActionStep("drive")], max_iters=2)
+    result = run_sequence(
+        session,
+        [loop, ActionStep("drive")],
+        executor=_executor_for(session, log),
+        action_index=_index(),
+        replan=lambda *_: [ActionStep("release")],
+    )
+    assert log == (["release"] if at_detector else ["locate", "release"])
+    assert result["ok"] and not result["env_keys"]
+    assert [s["op"] for s in result["steps"]][-2:] == ["<replan>", "release"]
+
+
+@pytest.mark.parametrize(("budget", "reply"), [(0, None), (1, []), (1, RuntimeError("offline"))])
+def test_empty_and_failed_attempts_share_a_budget_across_iterations_and_the_tail(budget, reply):
+    session, log, calls = _Session(), [], []
+
+    def replan(world, why):
+        calls.append(why)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    steps = parse_sequence([_loop({"op": "grip"}, limit=2), {"op": "grip"}], allowed_ops=_index())
+    result = run_sequence(
+        session, steps, executor=_executor_for(session, log), action_index=_index(), replan=replan, max_replans=budget
+    )
+    assert len(calls) == budget
+    assert result["ok"] and log == ["locate", "grip", "locate", "grip", "grip"]
+
+
+def test_replan_drops_abandoned_prescan_without_homing_again(monkeypatch):
+    prescans, caches = [], []
+
+    def prescan(*_):
+        prescans.append(True)
+        return {"crate": {"position": [0, 0, 50]}}
+
+    def track(session, name, cfg, cache, **kwargs):
+        caches.append(dict(cache))
+        return {"position": [1, 2, 3]}
+
+    monkeypatch.setattr(runner, "_prescan", prescan)
+    monkeypatch.setattr(runner, "_track_detect", track)
+    session = _Session()
+    session.env.holding_payload = True
+    detect = ActionStep("track_detect", {"object_name": "crate"}, "crate")
+    result = run_sequence(session, [ActionStep("grip"), detect], action_index=_index(), replan=lambda *_: [detect])
+    assert result["ok"] and caches == [{}] and len(prescans) == 1
+
+
+@pytest.mark.parametrize(
+    ("gripped", "observed", "expected"),
+    [(True, False, False), (False, True, True), (True, None, True), (False, None, False)],
+)
+def test_replanned_tracking_uses_payload_from_the_planning_snapshot(monkeypatch, gripped, observed, expected):
+    session = _Session()
+    session.env.holding_payload = observed
+    occlusions = []
+
+    def replan(world, why):
+        # The location is stale. A second payload read would no longer match this snapshot.
+        session.env.holding_payload = not expected
+        return [ActionStep("track_detect", {"object_name": "crate"}, "crate")]
+
+    def track(*args, occluded, **kwargs):
+        occlusions.append(occluded)
+        return {"position": [1, 2, 3]}
+
+    monkeypatch.setattr(runner, "_track_detect", track)
+    steps = [ActionStep("close_gripper")] if gripped else []
+    steps.append(ActionStep("approach"))  # Empty location memory triggers replanning even if payload is unknown.
+    result = run_sequence(
+        session,
+        steps,
+        action_index=_index(),
+        executor=lambda *_: {"ok": True, "result": {"grasp_confirmed": True}},
+        config=runner.TrackingConfig(settle_grip_s=0.0),
+        replan=replan,
+    )
+    assert result["ok"] and occlusions == [expected]
 
 
 # --------------------------------------------------------------------------- #

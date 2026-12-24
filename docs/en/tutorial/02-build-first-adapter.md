@@ -36,7 +36,7 @@ boundary; vendor SDK integration, calibration, and hardware acceptance belong to
 │                   │  BaseRobotApi                │  holds the env reference
 ├──────────────────────────────────────────────────┤
 │  Env Layer        │  BaseRobotEnv                │  the (single) hardware contract surface
-│  (Hardware        │  connect/disconnect/observe  │  capability declaration (env.capabilities)
+│  (Hardware        │  connect / disconnect       │  capability declaration (env.capabilities)
 │   Abstraction)    │  move_to_flange/set_end_...  │  default driver delegation; home is body-defined
 │                   │  home_pose/tool_offset_mm    │  robot constant properties
 │                   │  grab_rgb()                  │  single frame (goes through get_observation by default)
@@ -95,7 +95,7 @@ cp -r templates/xxx_adapter/ jiuwensymbiosis/adapters/my_robot/
 # 2. Edit the adapter files and replace every Xxx/xxx/build_xxx_session placeholder
 #  - config.py: define hardware connection settings
 #  - lowlevel.py: implement hardware I/O, or begin with a mock
-#  - env.py: declare capabilities and implement connect/disconnect/observe
+#  - env.py: declare capabilities and implement connect/disconnect/get_observation
 #  - api.py: bind each action with @implements(SPEC), forwarding to defaults or override geometry
 #  - session.py: keep declarative make_builder wiring, but rename classes and build_xxx_session
 #  - __init__.py: rename the exported build_xxx_session as well
@@ -338,7 +338,7 @@ python scripts/smoke_test_adapter.py --module jiuwensymbiosis.adapters.my_scara 
 ```
 
 The static validator checks structure, capability alignment, and signatures. The smoke test injects a stub driver into
-the Env without connecting real hardware, calls every generated `@implements` action, and verifies serializable output. Before replacing the mock with hardware, read the
+the Env and verifies calls and JSON serialization offline. A `pass` may include `ok=False`. Check business outcomes separately and cover actions marked `skip` with explicit inputs. Before replacing the mock with hardware, read the
 [porting guide](../how-to/port-hardware-adapter.md) for workspace limits, recovery behavior, inference service lifecycle, testing, and
 hardware acceptance.
 

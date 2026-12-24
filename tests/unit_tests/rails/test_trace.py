@@ -19,7 +19,7 @@ from jiuwensymbiosis.agent.trace import (
 )
 from tests.helpers import FakeCtx as _FakeCtx
 from tests.helpers import FakeInputs as _FakeInputs
-from tests.helpers import make_mock_session
+from tests.helpers import RecordingModelContext, make_mock_session
 
 
 @pytest.fixture
@@ -450,6 +450,35 @@ class TestSaveFrames:
         # Frames now live under a per-run subdir, so glob recursively.
         saved = list((tmp_path / "traces" / "frames").rglob("*.jpg"))
         assert len(saved) == 2  # 1 initial + 1 step (cap reached)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("visual_first", [False, True])
+    async def test_feedback_and_trace_share_each_saved_step(self, mock_session, tmp_path, visual_first):
+        from jiuwensymbiosis.agent.builder import _inject_trace_sinks
+        from jiuwensymbiosis.rails import VisualFeedbackRail
+
+        trace = TraceRail(mock_session, workspace=str(tmp_path), save_frames=True, max_frames=3)
+        feedback = VisualFeedbackRail(mock_session)
+        _inject_trace_sinks([trace, feedback], trace)
+        order = (feedback, trace) if visual_first else (trace, feedback)
+        try:
+            invoke = _FakeCtx(conversation_id="shared", context=RecordingModelContext())
+            await trace.before_invoke(invoke)
+            for _ in range(3):
+                ctx = _FakeCtx(tool_name="goto_xyzr", tool_result={"ok": True}, extra=invoke.extra)
+                for rail in order:
+                    await rail.before_tool_call(ctx)
+                for rail in order:
+                    await rail.after_tool_call(ctx)
+            await feedback.before_model_call(invoke)
+            frames = [entry.frame_path for entry in trace.trace.entries]
+            assert frames == [str(trace.frames_dir / f"step_{i:03d}.jpg") for i in (1, 2)] + [None]
+            for entry in trace.trace.entries:
+                (event,) = (e for e in entry.rail_events if e["kind"] == "inject_frame")
+                assert event["success"] and event["detail"]["frame_path"] == entry.frame_path
+            assert trace._frames_saved == len(list(trace.frames_dir.glob("*.jpg"))) == 3
+        finally:
+            trace.close()
 
     @pytest.mark.asyncio
     async def test_two_invokes_do_not_overwrite_each_others_frames(self, mock_session, tmp_path):

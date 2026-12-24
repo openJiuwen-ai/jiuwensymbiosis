@@ -15,7 +15,7 @@ flange = tip - offset
 
 This is extrinsic xyz, or SciPy `Rotation.from_euler("xyz", ..., degrees=True)`. The vendor SDK's matrix-to-RPY formulas agree with this convention; see [Piper SDK FK](https://github.com/agilexrobotics/piper_sdk/blob/master/piper_sdk/kinematics/piper_fk.py) and [SciPy's Euler convention](https://docs.scipy.org/doc/scipy/reference/generated/scipy.spatial.transform.Rotation.from_euler.html). Agreement between software conventions does not establish hardware acceptance for the installed tool and firmware.
 
-`goto_xyzr` and `servo_to_tip` fix `rx=180, ry=30`, using the requested or current yaw:
+`goto_xyzr` uses a fixed tilt of `rx=180, ry=30` and the requested or current yaw. `servo_to_tip` accepts optional `rx` and `ry`, with defaults of 180° and 30° for omitted or `None` fields. At the default tilt the offset is as follows.
 
 ```text
 offset = (-0.5*L*cos(rz), -0.5*L*sin(rz), -sqrt(3)/2*L)
@@ -28,7 +28,8 @@ For `L=95` and TIP target `(200, 20, 100)`, yaw=0 gives flange `(247.5, 20, 182.
 | Interface | Coordinates |
 |---|---|
 | `api.get_pose()` / `api.get_home_pose()` | TIP; home uses its stored target orientation |
-| `api.goto_xyzr()` / `api.servo_to_tip()` | TIP targets at the fixed tilt above |
+| `api.goto_xyzr()` | TIP targets at the fixed tilt above |
+| `api.servo_to_tip()` | TIP targets with optional `rx/ry` in degrees |
 | `api.move_direction()` | Translation along base axes, preserving full live orientation; precheck and returned `pose` use TIP; SafetyRail resolves that same TIP target for the envelope check on the rail path |
 | `env.get_observation().pose` | TIP, also used by planning state, the state CLI, and trace poses |
 | `env.get_observation().extra["flange_pose"]` | Raw FLANGE pose from the same sample |
@@ -43,7 +44,7 @@ Initialization diagnoses home against the same target bounds and command quantiz
 
 `move_direction()` derives its target from one live flange sample, preserves rx/ry/rz, then converts it to TIP for prechecking. On the SafetyRail path the rail resolves that same target, envelope-checks it, and hands it to the action. `env.move_to_flange()` and raw flange servo share pose normalization: native `FlangePose`, `Mapping` (including read-only mappings), and attribute objects are accepted. Fields are x/y/z/rx/ry/rz; `r` aliases yaw, with `rz` taking precedence when both are supplied. Blocking motion requires complete position and orientation; servo alone may fill missing orientation from one live sample. Normalizing a complete target never requires readback. Calibration still uses the separate flange read/write interfaces.
 
-`api.servo_to_tip()` requires a mapping with complete, non-None XYZ coordinates. Missing fields raise a descriptive error before readback or dispatch. TIP and FLANGE entry points share yaw-alias resolution, while each caller supplies live orientation only when needed.
+`api.servo_to_tip()` requires a mapping with complete, non-None XYZ coordinates. Missing fields raise a descriptive error before readback or dispatch. TIP and FLANGE entry points share yaw-alias resolution. TIP servo reads live yaw when both `rz` and `r` are absent or `None`. The driver checks the TIP floor and workspace for the commanded orientation.
 
 The observation's TIP `pose` and `extra["flange_pose"]` are published together from one flange sample. Read or TIP-conversion failure leaves both as `None` and logs a diagnostic; camera and joint observations are collected independently.
 
@@ -85,7 +86,7 @@ There is no reach envelope: `describe_reach()` returns `None`. The judge is a pl
 4. Raw FLANGE motion without an anchor now checks the tool endpoint, so previously accepted low targets may be rejected. Edge targets that were silently clamped now fail explicitly; choose targets satisfying both TIP and FLANGE bounds.
 5. Poses in `get_observation()`, WorldState, the state CLI, and new traces change from FLANGE to TIP. For `L=135.8, RPY=(180,30,0)`, the change relative to old observations is `(-67.9, 0, -117.60625)` mm, distinct from the old-versus-new `get_pose()` difference above. Old traces are not converted automatically; distinguish versions when analyzing historical data. New observations retain raw flange values in `extra["flange_pose"]`.
 6. `move_direction()` now normalizes its target type instead of crashing in the driver and consistently returns a TIP target. It preserves the full live orientation rather than applying `goto_xyzr()`'s fixed tilt.
-7. When `servo_to_tip()` receives both `r` and `rz`, a non-None `rz` now takes precedence, matching flange pose normalization. If `rz` is None, `r` is used; live yaw is read only when both are absent or None. Scripts supplying conflicting aliases will command a different yaw. `rz=0` remains a valid target.
+7. When `servo_to_tip()` receives both `r` and `rz`, a non-None `rz` now takes precedence, matching flange pose normalization. If `rz` is None, `r` is used; live yaw is read only when both are absent or None. Scripts supplying conflicting aliases will command a different yaw. `rz=0` remains a valid target. If a script supplies `rx/ry` in its TIP target, those angles now affect motion and safety checks. Omit them to use the default tilt.
 8. Fast-path `track_detect` emits yaw targets using the readback's field: `rz` for Piper and `r` for interfaces exposing only `r`. The entry yaw therefore participates in angular slew limiting and completion checks, preventing live `rz` from overriding target `r` when the servo merges poses.
 
 Without an anchor, the old driver applied `z_min_safe_mm` directly to flange Z, while SafetyRail already checked TIP Z. Both now enforce a TIP floor, closing the tool-height gap in raw flange motion. Existing configurations are not converted automatically: verify this value against the physical safety plane and check the TIP height of the configured or startup home.

@@ -43,8 +43,15 @@ from jiuwensymbiosis.adapters.so101.geometry import (
     position_error_mm,
 )
 from jiuwensymbiosis.agent.lifecycle import HardwareCleanupError
+from jiuwensymbiosis.env.joints import starting_joint_positions
 from jiuwensymbiosis.env.protocol import HandGuidingRecoveryError
-from jiuwensymbiosis.errors import JiuwenSymbiosisError, SafetyViolationError, error_code
+from jiuwensymbiosis.errors import (
+    JOINT_FEEDBACK_UNAVAILABLE,
+    JiuwenSymbiosisError,
+    SafetyViolationError,
+    error_code,
+    pre_dispatch_feedback,
+)
 from jiuwensymbiosis.utils import get_logger
 
 if TYPE_CHECKING:  # pragma: no cover - import-only typing helpers
@@ -153,6 +160,13 @@ class So101CartesianServoError(ValueError):
     def __init__(self, code: str, detail: str) -> None:
         self.code = str(code)
         super().__init__(f"{self.code}: {detail}")
+
+
+class _TrimFeedbackError(RuntimeError):
+    """Feedback was lost before a correction, after the original move was sent."""
+
+    code = "joint_feedback_lost_after_dispatch"
+    skip_recovery = False
 
 
 class So101PreDispatchError(JiuwenSymbiosisError, ValueError):
@@ -706,6 +720,12 @@ class So101Driver:
         self._require_connected()
         return self._read_arm_angles(self._robot)
 
+    def _read_motion_start(self) -> np.ndarray:
+        """Read a command's starting joints. Tracking and settling use raw feedback."""
+        with pre_dispatch_feedback("SO-101: cannot read starting joints", code=JOINT_FEEDBACK_UNAVAILABLE):
+            joints = starting_joint_positions(ARM_JOINT_ORDER, self.get_angles())
+            return np.asarray(joints, dtype=float)
+
     def forward_kinematics_mm(self, joints_deg: list[float] | np.ndarray) -> np.ndarray:
         """Return flange FK as a finite 4x4 transform with translation in mm."""
         self._require_connected()
@@ -994,7 +1014,7 @@ class So101Driver:
         """
         self._require_connected()
         self._reset_servo_plan()
-        start_q = np.asarray(self.get_angles(), dtype=float)
+        start_q = self._read_motion_start()
         target_q = np.asarray(self._cfg.home_joints_deg, dtype=float)
         # Homing is the escape route from a drooped-below-the-floor pose; it must
         # not be the thing the floor check blocks.
@@ -1042,7 +1062,7 @@ class So101Driver:
         except ValueError as exc:
             raise So101PreDispatchError(str(exc), code=error_code(exc)) from exc
 
-        current = np.asarray(self.get_angles(), dtype=float)
+        current = self._read_motion_start()
         target = np.asarray(q, dtype=float)
         z_floor_override = self._escape_z_floor(current)
         try:
@@ -1401,7 +1421,7 @@ class So101Driver:
         # max_relative_target is disabled.  This is separate from the encoder
         # observation: a stalled servo must not make the next over-command jump
         # by the full position error.
-        last_command = np.asarray(self.get_angles(), dtype=float)
+        last_command = self._read_motion_start()
         overcomp_integral_limit = max(2.0 * float(self._cfg.max_joint_step_deg), 4.0)
         # Intermediate waypoints form a time-parameterized command stream, not
         # a sequence of static settle targets.  Every command and every observed
@@ -1690,8 +1710,7 @@ class So101Driver:
         if last_send_t is not None and (now - last_send_t) + _SERVO_TIME_EPS_S < min_period:
             return False
 
-        q_actual = np.asarray(self.get_angles(), dtype=float)
-        self._validate_joint_vector(q_actual.tolist(), label="servo_to_pose current")
+        q_actual = self._read_motion_start()
         target_matrix = np.asarray(pose_mm_deg_to_matrix_m(target), dtype=float)
         actual_matrix = np.asarray(self._kin.forward_kinematics(q_actual), dtype=float)
         actual_pose = matrix_m_to_pose_mm_deg(actual_matrix)
@@ -2145,7 +2164,7 @@ class So101Driver:
             raise So101PreDispatchError(str(exc), code=error_code(exc)) from exc
 
         desired_matrix = np.asarray(pose_mm_deg_to_matrix_m(pose), dtype=float)
-        current_q = np.asarray(self.get_angles(), dtype=float)
+        current_q = self._read_motion_start()
         start_matrix = np.asarray(self._kin.forward_kinematics(current_q), dtype=float)
         # The commanded target was just checked against the unrelaxed floor, so
         # the path may pass through the pose the arm already occupies.
@@ -2269,6 +2288,11 @@ class So101Driver:
                 # already-safe ``So101PoseConvergenceError``.
                 raise
             except ValueError as exc:
+                if error_code(exc) == JOINT_FEEDBACK_UNAVAILABLE:
+                    # Only the trim command was refused. The original move already ran.
+                    raise _TrimFeedbackError(
+                        f"SO-101: motion already dispatched, joint feedback lost before correction ({exc})"
+                    ) from exc
                 # A compensation path can also fail its intermediate FK safety
                 # check even when the endpoint's joints are inside soft limits.
                 # Surface that as the same explicit not-reached condition.
@@ -2454,10 +2478,10 @@ class So101Driver:
             if key in obs:
                 val = obs[key]
                 if isinstance(val, np.ndarray):
-                    val = float(val.item()) if val.size == 1 else float(val.ravel()[0])
-                else:
-                    val = float(val)
-                return val
+                    val = val.item() if val.size == 1 else val.ravel()[0]
+                if isinstance(val, (bool, np.bool_)) and name in ARM_JOINT_ORDER:
+                    raise ValueError(f"SOFollower observation for {name} must be a motor position, got {val!r}.")
+                return float(val)
         raise RuntimeError(f"SOFollower observation missing motor '{name}' (tried '{name}.pos', '{name}').")
 
     def _check_joint_limits(self, q: np.ndarray, *, label: str) -> None:

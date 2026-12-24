@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1360" height="2078" viewBox="0 0 1360 2078" role="img" aria-labelledby="title desc">
   <title id="title">完整任务主线：从建立会话到执行反馈</title>
-  <desc id="desc">调用方建立 RobotSession，Session 打开客户端资源，按配置启动自有本地进程并连接 Env。任务入口准备动作、技能和状态信息，fastagent 生成序列并构建执行器。每步检查状态冲突，调度工具与 Rails，经适配器 API、Env 和 Driver 执行。成功结果按契约更新 ExecutionMemory；后续步骤读取更新后的状态。异常按执行模式处理，任务返回结果，调用方退出会话并清理资源，外部 HTTP 服务继续运行。</desc>
+  <desc id="desc">CLI 或 Runtime Worker 连接 RobotSession。fastagent 尝试解析任务和感知场景，读取世界状态后规划并构建执行器。循环内外都检查冲突，共用重规划次数上限。普通工具在调用 API 前按契约将相关状态和位置置为失效，成功后记录新效果。任务关闭 Agent 后，宿主释放硬件会话。</desc>
   <defs>
     <marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0 0 L9 4.5 L0 9 Z" fill="#334e68"/></marker>
     <marker id="input-arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0 0 L9 4.5 L0 9 Z" fill="#b45309"/></marker>
@@ -9,7 +9,7 @@
   </defs>
   <rect x="0" y="0" width="1360" height="2078" rx="24" fill="#f4f7fc"/>
   <text id="text-1" x="40" y="52" font-size="32" font-weight="700" fill="#172033" text-anchor="start" data-max-width="1280">完整任务主线：从建立会话到执行反馈</text>
-  <text id="text-2" x="40" y="91" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="1280">以默认 fastagent 的普通动作路径串联全程；stepagent 的编排差异在相应阶段标明。</text>
+  <text id="text-2" x="40" y="91" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="1280">主图展示默认 fastagent 的普通动作路径。工作台「运行」提交 Runtime 作业，「对话」另用长连接会话。</text>
   <rect x="32" y="210" width="1296" height="196" rx="16" fill="#eaf3ff" stroke="#aac9f3" stroke-width="1.5"/>
   <rect x="32" y="430" width="1296" height="350" rx="16" fill="#f3efff" stroke="#c9bbf3" stroke-width="1.5"/>
   <rect x="32" y="804" width="1296" height="884" rx="16" fill="#ecf9f4" stroke="#acd9c6" stroke-width="1.5"/>
@@ -21,7 +21,7 @@
   <rect x="30" y="156" width="172" height="18" rx="0" fill="#526174"/>
   <text id="text-3" x="116" y="155" font-size="23" font-weight="700" fill="#ffffff" text-anchor="middle" data-max-width="160">调用方</text>
   <rect x="30" y="162" width="172" height="28" rx="0" fill="#f0f4f9"/>
-  <text id="text-4" x="116" y="183" font-size="18" font-weight="400" fill="#526174" text-anchor="middle" data-max-width="160">CLI / GUI</text>
+  <text id="text-4" x="116" y="183" font-size="18" font-weight="400" fill="#526174" text-anchor="middle" data-max-width="160">CLI / Worker</text>
   <line x1="304" y1="190" x2="304" y2="2002" stroke="#9aabc0" stroke-width="1.4" stroke-dasharray="5 5"/>
   <rect x="218" y="120" width="172" height="70" rx="18" fill="#eaf3ff" stroke="#aac9f3" stroke-width="1.5"/>
   <rect x="218" y="120" width="172" height="54" rx="18" fill="#2563eb"/>
@@ -80,6 +80,10 @@
   <path d="M116 512 L492 512" fill="none" stroke="#334e68" stroke-width="2.3" marker-end="url(#arrow)"/>
   <rect x="184.5" y="483" width="239" height="24" rx="3" fill="#f4f7fc"/>
   <text id="text-22" x="304" y="503" font-size="20" font-weight="600" fill="#172033" text-anchor="middle" data-max-width="364">run_robot_task(query)</text>
+  <rect x="732" y="490" width="578" height="112" rx="10" fill="#f3efff" stroke="#c9bbf3" stroke-width="1.5"/>
+  <text id="text-68" x="752" y="520" font-size="20" font-weight="700" fill="#7c3aed" text-anchor="start" data-max-width="538">fastagent · 读取世界状态之前</text>
+  <text id="text-69" x="752" y="552" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="538">建立动作索引，尝试调用 parse_task 并感知场景。</text>
+  <text id="text-70" x="752" y="582" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="538">解析或感知不可用时，使用已有输入继续规划。</text>
   <path d="M492 562 L680 562" fill="none" stroke="#334e68" stroke-width="2.3" marker-end="url(#arrow)"/>
   <rect x="518.5" y="533" width="135" height="24" rx="3" fill="#f4f7fc"/>
   <text id="text-23" x="586" y="553" font-size="20" font-weight="600" fill="#172033" text-anchor="middle" data-max-width="176">获取规划快照</text>
@@ -87,13 +91,13 @@
   <rect x="509.5" y="583" width="153" height="24" rx="3" fill="#f4f7fc"/>
   <text id="text-24" x="586" y="603" font-size="20" font-weight="600" fill="#172033" text-anchor="middle" data-max-width="176">当前状态与位置</text>
   <rect x="402" y="624" width="908" height="68" rx="10" fill="#f3efff" stroke="#c9bbf3" stroke-width="1.5"/>
-  <text id="text-25" x="422" y="654" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="868">fastagent：动作 / 技能 + 场景 / WorldState → plan_task → 序列校验</text>
-  <text id="text-26" x="422" y="684" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="868">随后构建 Agent、工具、Rails 与执行器〔第五节能力过滤、第七节两级规划〕</text>
+  <text id="text-25" x="422" y="654" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="868">fastagent · plan_task 根据可用动作、候选技能、场景和世界状态快照生成计划。</text>
+  <text id="text-26" x="422" y="684" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="868">校验序列 → 构建 Agent、工具和 Rails → BEFORE_INVOKE → 创建执行器</text>
   <rect x="402" y="700" width="908" height="68" rx="10" fill="#f3efff" stroke="#c9bbf3" stroke-width="1.5"/>
   <text id="text-27" x="422" y="730" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="868">stepagent：构建 Agent → agent.invoke() → 模型逐步选择工具</text>
   <text id="text-28" x="422" y="760" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="868">编排差异详见第七节《任务执行时序：两种编排方式》图。</text>
   <rect x="48" y="811" width="1234" height="34" rx="3" fill="#ecf9f4"/>
-  <text id="text-29" x="52" y="838" font-size="24" font-weight="700" fill="#047857" text-anchor="start" data-max-width="1256">C. 每个普通动作：读取状态 → 检查 → 执行 → 更新记忆</text>
+  <text id="text-29" x="52" y="838" font-size="24" font-weight="700" fill="#047857" text-anchor="start" data-max-width="1256">C. 普通动作 · 检查状态 → 按契约使相关记录失效 → 调用 API → 记录结果</text>
   <rect x="416" y="864" width="528" height="28" rx="3" fill="#ecf9f4"/>
   <text id="text-30" x="426" y="886" font-size="20" font-weight="700" fill="#047857" text-anchor="start" data-max-width="850">loop  重复本框，直到任务完成或中止</text>
   <path d="M492 932 L680 932" fill="none" stroke="#334e68" stroke-width="2.3" marker-end="url(#arrow)"/>
@@ -103,11 +107,11 @@
   <rect x="518.5" y="947" width="135" height="24" rx="3" fill="#f4f7fc"/>
   <text id="text-32" x="586" y="967" font-size="20" font-weight="600" fill="#172033" text-anchor="middle" data-max-width="176">有无已知冲突</text>
   <rect x="424" y="998" width="866" height="76" rx="10" fill="#fff7e8" stroke="#efc36f" stroke-width="1.5"/>
-  <text id="text-33" x="444" y="1028" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="826">仅 fastagent：状态冲突且未达次数上限时，重新快照并规划。</text>
-  <text id="text-34" x="444" y="1058" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="826">重规划失败或返回空序列时保留原计划；未知状态不算冲突。</text>
+  <text id="text-33" x="444" y="1028" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="826">fastagent 发现冲突时可重规划。循环内外共用 max_replans 次尝试。</text>
+  <text id="text-34" x="444" y="1058" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="826">重规划抛出异常或返回空序列也计一次，保留原计划。次数耗尽后仍执行原步骤。</text>
   <path d="M492 1128 L868 1128" fill="none" stroke="#334e68" stroke-width="2.3" marker-end="url(#arrow)"/>
-  <rect x="569" y="1099" width="222" height="24" rx="3" fill="#f4f7fc"/>
-  <text id="text-35" x="680" y="1119" font-size="20" font-weight="600" fill="#172033" text-anchor="middle" data-max-width="364">调度动作（含前置检查）</text>
+  <rect x="493" y="1099" width="374" height="24" rx="3" fill="#f4f7fc"/>
+  <text id="text-35" x="680" y="1119" font-size="20" font-weight="600" fill="#172033" text-anchor="middle" data-max-width="364">前置检查 → 按契约置为失效</text>
   <path d="M868 1176 L1056 1176" fill="none" stroke="#334e68" stroke-width="2.3" marker-end="url(#arrow)"/>
   <rect x="894.5" y="1147" width="135" height="24" rx="3" fill="#f4f7fc"/>
   <text id="text-36" x="962" y="1167" font-size="20" font-weight="600" fill="#172033" text-anchor="middle" data-max-width="176">调用绑定方法</text>
@@ -127,21 +131,21 @@
   <rect x="562.5" y="1391" width="235" height="24" rx="3" fill="#f4f7fc"/>
   <text id="text-41" x="680" y="1411" font-size="20" font-weight="600" fill="#172033" text-anchor="middle" data-max-width="364">返回结果并处理相关事件</text>
   <rect x="424" y="1436" width="866" height="68" rx="10" fill="#ecf9f4" stroke="#acd9c6" stroke-width="1.5"/>
-  <text id="text-42" x="444" y="1466" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="826">成功结果更新 ExecutionMemory 的状态与位置记录；</text>
-  <text id="text-43" x="444" y="1496" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="826">下一轮再读当前状态，检查是否需要调整后续动作。</text>
+  <text id="text-42" x="444" y="1466" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="826">调用 API 前，ExecutionMemory 按动作契约将相关状态和位置置为失效。</text>
+  <text id="text-43" x="444" y="1496" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="826">成功后记录新效果。失败、异常或取消都不会恢复已失效的旧记录。</text>
   <rect x="424" y="1520" width="866" height="130" rx="10" fill="#fff7e8" stroke="#efc36f" stroke-width="1.5"/>
   <text id="text-44" x="444" y="1550" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="826">每步反馈与异常处理（按配置启用）：</text>
   <text id="text-45" x="444" y="1580" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="826">恢复组件按动作、持物状态和失败类型处理；Trace / Diagnosis 采集证据。</text>
   <text id="text-46" x="444" y="1610" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="826">fastagent 继续或停止；stepagent 将结果交给后续模型调用。</text>
-  <text id="text-47" x="444" y="1640" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="826">视觉动作与追踪复合步骤的内部流程见相应详图。</text>
+  <text id="text-47" x="444" y="1640" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="826">追踪复合步骤另走伺服路径。首步前可能尝试归位及预扫，见实时伺服图。</text>
   <rect x="52" y="916" width="318" height="292" rx="18" fill="#f0f4f9" stroke="#bac9da" stroke-width="1.5"/>
   <rect x="52" y="916" width="318" height="54" rx="18" fill="#526174"/>
   <rect x="52" y="952" width="318" height="18" rx="0" fill="#526174"/>
   <text id="text-48" x="211.0" y="951" font-size="23" font-weight="700" fill="#ffffff" text-anchor="middle" data-max-width="294">参与者与适用范围</text>
   <text id="text-49" x="72" y="1000" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="278">“工具与 Rails”合并展示</text>
   <text id="text-50" x="72" y="1031" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="278">工具调度及其前后事件。</text>
-  <text id="text-51" x="72" y="1062" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="278">状态检查 / 重规划</text>
-  <text id="text-52" x="72" y="1093" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="278">仅适用于 fastagent。</text>
+  <text id="text-51" x="72" y="1062" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="278">仅 fastagent 检查冲突。</text>
+  <text id="text-52" x="72" y="1093" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="278">状态未知本身不算冲突。</text>
   <text id="text-53" x="72" y="1124" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="278">Python 内部直接调用</text>
   <text id="text-54" x="72" y="1155" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="278">不逐条经过动作工具检查。</text>
   <rect x="52" y="1244" width="318" height="212" rx="18" fill="#f3efff" stroke="#c9bbf3" stroke-width="1.5"/>
@@ -152,8 +156,8 @@
   <text id="text-57" x="72" y="1359" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="278">生成序列 → 两级规划图</text>
   <text id="text-58" x="72" y="1390" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="278">视觉动作 → 视觉管线图</text>
   <text id="text-59" x="72" y="1421" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="278">追踪步骤 → 实时伺服图</text>
-  <rect x="48" y="1719" width="590" height="34" rx="3" fill="#eaf3ff"/>
-  <text id="text-60" x="52" y="1746" font-size="24" font-weight="700" fill="#2563eb" text-anchor="start" data-max-width="1256">D. 返回结果与退出会话</text>
+  <rect x="48" y="1719" width="840" height="34" rx="3" fill="#eaf3ff"/>
+  <text id="text-60" x="52" y="1746" font-size="24" font-weight="700" fill="#2563eb" text-anchor="start" data-max-width="1256">D. 关闭 Agent → 返回任务结果 → 宿主退出会话</text>
   <path d="M492 1796 L116 1796" fill="none" stroke="#b45309" stroke-width="2.3" stroke-dasharray="7 5" marker-end="url(#input-arrow)"/>
   <rect x="208.5" y="1767" width="191" height="24" rx="3" fill="#f4f7fc"/>
   <text id="text-61" x="304" y="1787" font-size="20" font-weight="600" fill="#172033" text-anchor="middle" data-max-width="364">任务结果 / 失败原因</text>
@@ -165,7 +169,7 @@
   <text id="text-63" x="774" y="1891" font-size="20" font-weight="600" fill="#172033" text-anchor="middle" data-max-width="928">Trace 补充收尾（启用时） → Env.disconnect() / Driver.close()</text>
   <rect x="52" y="1930" width="1256" height="66" rx="10" fill="#f0f4f9" stroke="#bac9da" stroke-width="1.5"/>
   <text id="text-64" x="72" y="1960" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="1216">Env 断开后，Session 关闭客户端与自有本地进程；外部 HTTP 服务继续运行。</text>
-  <text id="text-65" x="72" y="1990" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="1216">Trace 在任务结束时收尾，Session 断开时补充收尾；执行路径失败不代表恢复一定成功。</text>
+  <text id="text-65" x="72" y="1990" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="1216">fastagent 退出执行时触发 AFTER_INVOKE。宿主断开硬件会话前，agent.close() 释放工具和 Rails。</text>
   <path d="M908 2040 L954 2040" fill="none" stroke="#334e68" stroke-width="2.3" marker-end="url(#arrow)"/>
   <text id="text-66" x="968" y="2047" font-size="19" font-weight="400" fill="#526174" text-anchor="start" data-max-width="100">调用</text>
   <path d="M1100 2040 L1146 2040" fill="none" stroke="#b45309" stroke-width="2.3" stroke-dasharray="7 5" marker-end="url(#input-arrow)"/>

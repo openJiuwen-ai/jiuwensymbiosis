@@ -23,7 +23,7 @@ flowchart LR
     class Runtime,Launcher added;
 ```
 
-图中向下的箭头表示调用；执行进度和结果从 Runtime 返回 GUI。启动器每次选择一个 GUI；新 GUI 表示接入能力，当前产品界面仍是工作台。
+图中箭头表示普通单次任务的调用方向，执行进度和结果从 Runtime 返回 GUI。启动器每次选择一个 GUI，工作台是默认界面。对话和工具复用资源准入，各自管理执行过程。
 
 **`RunEngine` 这个名字仍在，但职责变了：以前自己启动任务线程，现在主要把工作台表单转成 Runtime 请求，再把执行事件转成界面内容。**
 
@@ -39,13 +39,13 @@ flowchart LR
 
 ## 3. 以“点击抓取盒子”为例
 
-1. **GUI 收集输入**：读取任务指令和机器人配置，向 Runtime 提交任务。
-2. **Runtime 接管任务**：检查设备是否可用，取得使用权，建立任务记录并启动后台线程。设备已被占用时，提交被拒绝。
-3. **既有核心执行**：Runtime 创建并连接 `RobotSession`，调用既有任务执行器；Agent / Planner、感知、动作工具和驱动完成任务。
-4. **GUI 展示进度**：Runtime 记录步骤、状态和结果；页面按各自的读取位置获取事件，转换成文字、进度和画面。
-5. **Runtime 协调收尾**：任务完成或用户请求取消后，由 Session / Driver 执行清理；Runtime 根据清理结果决定是否释放占用。
+1. **工作台准备请求**　运行和重跑都先由 `RunEngine.prepare()` 校验最终指令和配置，通过 `Runtime.check_new_task()` 排除已知的关闭或存储故障，再用 `prepare_binding()` 固定配置快照、来源路径、工作区和设备标识。指令不是有效文本或配置夹带宿主专属的 `agent.workspace` 时，工作台提示修改并保留空闲对话。
+2. **申请使用设备**　准备成功后，工作台协调工具释放设备和空闲对话结束。随后 `Runtime.submit_task()` 申请资源，获准后创建作业记录并启动工作线程。其他程序占用同一设备时，这一步仍会拒绝提交，此时对话可能已经结束。
+3. **执行任务**　工作线程创建并连接 `RobotSession`，调用 `run_robot_task()`。后者按配置分派给 fastagent 或 stepagent。执行器负责结束本次 Agent 调用，工作线程负责会话收尾。
+4. **展示进度**　Runtime 记录步骤、状态和结果。每个页面通过 `read_events()` 和自己的游标读取事件。启动失败提示、回到起始位和对话使用工作台本地队列。
+5. **确认释放**　工作线程等待在途操作结束，调用会话的断开逻辑。超过首次等待时限后，仍由该线程继续等待和清理。仅当清理得到确认，Runtime 才释放设备。正常情况下，页面从作业快照的 `cleanup.released` 判断本次占用是否已释放。
 
-**例如：页面 A 正在执行抓取，页面 B 或已接入的 CLI 再申请同一设备，会被拒绝。点击“停止”只是请求取消；确认在途工作结束、连接释放后，设备才能接受下一次操作。**
+**点击“停止”会请求协作取消。** 支持取消的动作可提前结束等待，已发出的硬件指令仍可能生效。对于在运行的任务，`Runtime.cancel()` 在读取任务记录前就会设置取消令牌。即使存储报错，工作线程仍负责收尾。执行侧持久化失败时，快照可能过期，需检查 `get_runtime_state()` 中的 `storage_error` 和资源记录。
 
 任务由应用进程持有。浏览器页面刷新或断开不会自动取消任务；应用退出时负责请求停止并等待收尾。
 
@@ -61,9 +61,16 @@ flowchart LR
 
 ActionSpec、能力门控和原有规划执行路径继续沿用。Session / Driver 补充清理结果，让 Runtime 有依据判断何时能释放资源。
 
-**工具与 CLI 的接法：** 感知测试、标定和硬件控制仍由工作台工具组织流程；已接入的官方 CLI 也保留自己的执行与输出。它们与普通任务共享的是“资源使用权管理”，不统一改成 Runtime 任务。任务中的检测、定位等感知能力仍在既有核心执行链中。
+以下入口共享资源准入，执行方式和会话持有者各有不同。
 
-**对话页是受控例外：** 工作台「对话」页在多条指令间保持一个会话，由 `AppHost` 在维护租约下持有，复用 Runtime 的日志脱敏与收尾协议，但每一轮不是 Runtime job。约束见[添加 GUI](../how-to/add-gui.md)。
+| 入口 | 执行和会话管理 | 进度与结果 |
+| --- | --- | --- |
+| 工作台「运行」 | `AppHost` 持有 Runtime。每个单次任务由工作线程连接和清理会话，执行 `run_robot_task()`。 | 作业记录与事件游标 |
+| 工作台「对话」 | `AppHost` 持有 `ChatEngine`。它在 `chat_session` 维护租约下保持一次连接，复用同一个 stepagent，每轮调用 `agent.stream()`。 | 对话事件队列。每轮不创建 Runtime 作业，刷新页面后可接回会话，无法重放此前消息。 |
+| 工作台「工具」 | 工作台组织感知测试、标定和硬件控制，在维护操作内管理连接。 | 各工具自己的状态和输出 |
+| 任务 CLI（真实设备路径） | `prepare_binding()` → `admitted_session()` → `run_robot_task()`。CLI 通过上下文管理器负责准入、连接和收尾。 | 命令行输出，不写 Runtime 作业记录 |
+
+对话复用 Runtime 的日志脱敏与收尾协议。该例外只适用于内置工作台，插件接入方式见[添加 GUI](../how-to/add-gui.md)。
 
 **当前范围：** GUI 与 Runtime 在同一 Python 进程；一个进程最多执行一个硬件任务或维护操作。跨进程互斥适用于同机、同用户、共用锁目录并遵守协议的入口。此次仍由同一个发行包提供核心与工作台；独立后端服务和多机调度不属于本次变化。持续硬件连接只出现在上面所说的对话页受控例外中，插件接口不提供。
 
@@ -74,13 +81,21 @@ ActionSpec、能力门控和原有规划执行路径继续沿用。Session / Dri
 jiuwensymbiosis_gui/          界面层：启动器、插件契约、工作台
   launcher.py / plugin.py    选择并启动 GUI
   workbench/                页面、交互、显示和维护工具
-    app_host.py             应用级 Runtime 和工具的持有者
-    run_engine.py           工作台请求与显示的转换
+    app_host.py             持有应用级 Runtime、工具和对话
+    run_engine.py           准备运行请求，提交任务，按游标读取事件
+    chat_engine.py          管理跨轮会话、流式调用、停止和收尾
+
+jiuwensymbiosis/gui/         旧模块启动命令的兼容转发入口
 
 jiuwensymbiosis/runtime/     公共层：任务管理和资源使用权
   jobs.py / worker.py        提交、取消、执行协调与收尾
+  bindings.py               配置快照、工作区和设备绑定
+  admission.py              CLI 等入口的会话准入与收尾
   events.py / store.py       执行事实、状态和事件读取
+  artifacts.py              实时预览与追踪文件引用
   resources.py              资源占用与释放判定
+  log_capture.py            工作线程和对话共用的日志捕获
+  session_cleanup.py        等待在途操作、断开和延后收尾
 
 jiuwensymbiosis/agent/       既有规划、任务执行和 Session
 jiuwensymbiosis/api/         既有动作契约与能力门控相关接口
@@ -88,10 +103,12 @@ jiuwensymbiosis/env/         既有硬件环境契约
 jiuwensymbiosis/adapters/    各机器人实现
 ```
 
-代码入口：[GUI 启动器](../../../jiuwensymbiosis_gui/launcher.py)、[RunEngine](../../../jiuwensymbiosis_gui/workbench/run_engine.py)、[AppHost](../../../jiuwensymbiosis_gui/workbench/app_host.py)、[Runtime](../../../jiuwensymbiosis/runtime/jobs.py)、[资源管理](../../../jiuwensymbiosis/runtime/resources.py)。
+Runtime 默认工作区为 `~/.jiuwensymbiosis/gui_workspace`。工作区下的 `runtime/jobs.sqlite3` 保存作业和事件，`runtime/frames/` 保存实时预览。启用执行追踪后，追踪 JSON 默认写入 `traces/`。历史页只扫描该目录，回放中的相机画面还需要启用 `save_frames` 并实际采集到帧。
+
+代码入口：[GUI 启动器](../../../jiuwensymbiosis_gui/launcher.py)、[RunEngine](../../../jiuwensymbiosis_gui/workbench/run_engine.py)、[AppHost](../../../jiuwensymbiosis_gui/workbench/app_host.py)、[ChatEngine](../../../jiuwensymbiosis_gui/workbench/chat_engine.py)、[Runtime](../../../jiuwensymbiosis/runtime/jobs.py)、[工作线程](../../../jiuwensymbiosis/runtime/worker.py)、[资源管理](../../../jiuwensymbiosis/runtime/resources.py)。
 
 继续阅读：[接入一个 GUI 插件](../how-to/add-gui.md) · [完整迁移设计](../../../design/pluggable-gui.md)。
 
 </details>
 
-本文依据 2026-09-21 的本地代码：对比迁移前 `6fba072` 与当前 `504c56c`，用于说明已实现的架构变化。
+历史对比采用 2026-09-21 记录的迁移前版本 `6fba072` 和迁移后版本 `504c56c`。当前入口和职责见上文的执行流程与代码链接。

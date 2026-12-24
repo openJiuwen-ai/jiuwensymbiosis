@@ -25,7 +25,7 @@
   <rect x="678" y="222" width="456" height="138" rx="11" fill="#ffffff" stroke="#acd9c6" stroke-width="1.5" filter="url(#shadow)"/>
   <text id="text-8" x="906.0" y="256" font-size="23" font-weight="700" fill="#172033" text-anchor="middle" data-max-width="424">GroundingDINO + SAM2</text>
   <text id="text-9" x="906.0" y="288" font-size="20" font-weight="400" fill="#526174" text-anchor="middle" data-max-width="424">接收 RGB 图像与目标文本</text>
-  <text id="text-10" x="906.0" y="317" font-size="20" font-weight="400" fill="#526174" text-anchor="middle" data-max-width="424">POST /segment</text>
+  <text id="text-10" x="906.0" y="317" font-size="20" font-weight="400" fill="#526174" text-anchor="middle" data-max-width="424">POST /v1/segment · schema_version = 1</text>
   <rect x="66" y="524" width="474" height="150" rx="11" fill="#ffffff" stroke="#aac9f3" stroke-width="1.5" filter="url(#shadow)"/>
   <text id="text-11" x="303.0" y="558" font-size="23" font-weight="700" fill="#172033" text-anchor="middle" data-max-width="442">三维几何计算</text>
   <text id="text-12" x="303.0" y="590" font-size="20" font-weight="400" fill="#526174" text-anchor="middle" data-max-width="442">scene3d + 共享几何函数</text>
@@ -33,7 +33,7 @@
   <text id="text-14" x="303.0" y="648" font-size="20" font-weight="400" fill="#526174" text-anchor="middle" data-max-width="442">输出基座坐标系下的几何信息</text>
   <rect x="678" y="524" width="456" height="150" rx="11" fill="#ffffff" stroke="#acd9c6" stroke-width="1.5" filter="url(#shadow)"/>
   <text id="text-15" x="906.0" y="558" font-size="23" font-weight="700" fill="#172033" text-anchor="middle" data-max-width="424">二维检测结果</text>
-  <text id="text-16" x="906.0" y="590" font-size="20" font-weight="400" fill="#526174" text-anchor="middle" data-max-width="424">mask · box · score</text>
+  <text id="text-16" x="906.0" y="590" font-size="20" font-weight="400" fill="#526174" text-anchor="middle" data-max-width="424">PNG 掩码 · box · score · label</text>
   <text id="text-17" x="906.0" y="619" font-size="20" font-weight="400" fill="#526174" text-anchor="middle" data-max-width="424">通过 HTTP 返回主进程</text>
   <path d="M540 291 L678 291" fill="none" stroke="#334e68" stroke-width="2.3" marker-end="url(#arrow)"/>
   <text id="text-18" x="609" y="272" font-size="19" font-weight="400" fill="#526174" text-anchor="middle" data-max-width="128">HTTP 请求</text>

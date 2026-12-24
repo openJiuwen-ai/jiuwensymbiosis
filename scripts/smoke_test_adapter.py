@@ -19,7 +19,8 @@ Env** 配一个桩驱动（见 ``_StubDriver``）驱动它的 Api，逐个调用
 泛型冒烟无法构造每个工具的合法参数（例如 ``goto_xyzr`` 的可达坐标依赖具体
 机器人），只保证：
   * 能枚举出所有有效工具；
-  * 能用启发式默认值调用的工具不崩、返回可序列化；
+  * 能用启发式默认值调用的工具不崩、返回可序列化（允许 NumPy 数组和标量转换）；
+  * PASS 仅检查调用和序列化，业务结果仍可能是 ok=False；
   * 无法构造参数的工具被明确 SKIP（而不是假装通过）。
 
 桩驱动只兑现 ``env/protocol.py`` 里的**契约**。一个动作若要用契约之外的驱动
@@ -72,9 +73,6 @@ _DEFAULTS_BY_NAME = {
     "width_mm": 70.0,
     "force_n": None,
     "q": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    # Filled from the body's own joint names below when it states any; an empty mapping
-    # would only be refused, and a guessed name would only be refused differently.
-    "targets": {},
 }
 
 
@@ -106,8 +104,7 @@ class _StubDriver:
 
     def __init__(self, joint_dim: int = 6, joint_names: list[str] | None = None) -> None:
         self._joint_dim = joint_dim
-        # The body's own joint names when it states them (env.joint_limits is name-keyed on
-        # every adapter), so a named read answers with keys the Api will recognise.
+        # Synthetic names are for stub observations only. Commands use declared names.
         names = joint_names or [f"joint{i + 1}" for i in range(joint_dim)]
         self._joint_names = dict.fromkeys(names, 0.0)
 
@@ -275,6 +272,15 @@ class _StubDriver:
         return False
 
 
+def _env_joint_names(env: Any) -> list[str]:
+    """Named drivers can declare joints per arm without a URDF or a single chain order."""
+    names = getattr(env, "joint_names", None)
+    if names:
+        return list(names)
+    arms = getattr(env, "arm_joints", None) or {}
+    return [name for arm in arms.values() for name in arm]
+
+
 def _attach_stub_driver(env: Any) -> bool:
     """Bind a ``_StubDriver`` to ``env`` so its tools run without hardware.
 
@@ -282,11 +288,11 @@ def _attach_stub_driver(env: Any) -> bool:
     bound yet. Returns False when the env refuses (already bound, or no setter at all), so the
     caller reports that rather than silently smoke-testing a disconnected env.
     """
-    limits = getattr(env, "joint_limits", None)
+    names = _env_joint_names(env)
     try:
         env.low_level = _StubDriver(
-            joint_dim=_env_joint_dim(env) or 6,
-            joint_names=list(limits) if limits else None,
+            joint_dim=len(names) or _env_joint_dim(env) or 6,
+            joint_names=names,
         )
     except (AttributeError, TypeError) as exc:
         logger.debug("%s refused a stub driver: %s", type(env).__name__, exc)
@@ -294,7 +300,7 @@ def _attach_stub_driver(env: Any) -> bool:
     return True
 
 
-def _build_args(func: Any) -> tuple[dict[str, Any], str | None]:
+def _build_args(func: Any, joint_names: list[str]) -> tuple[dict[str, Any], str | None]:
     """Heuristically build call kwargs for a bound tool function.
 
     Returns ``(kwargs, skip_reason)``. ``skip_reason`` is non-None when a
@@ -309,7 +315,9 @@ def _build_args(func: Any) -> tuple[dict[str, Any], str | None]:
             continue
         if param.default is not inspect.Parameter.empty:
             continue  # leave it to the function's default
-        if name in _DEFAULTS_BY_NAME:
+        if name == "targets" and joint_names:
+            kwargs[name] = {joint_names[0]: 0.0}
+        elif name in _DEFAULTS_BY_NAME:
             kwargs[name] = _DEFAULTS_BY_NAME[name]
         else:
             return kwargs, f"required param {name!r} has no safe default — skipping"
@@ -317,12 +325,10 @@ def _build_args(func: Any) -> tuple[dict[str, Any], str | None]:
 
 
 def _env_joint_dim(env: Any) -> int | None:
-    """Arm-joint count the env exposes, for sizing a generic ``move_joint`` ``q``.
+    """Estimate a stub vector size when the body does not expose joint names.
 
-    The fixed ``q = [0]*6`` default is wrong for arms whose joint count differs
-    (e.g. a 5-joint arm with a real length check in its driver). Prefer
-    ``joint_limits`` (SafetyRail keys its length off it); fall back to a connected
-    observation's ``joints``. ``None`` when neither is available (leave the default).
+    Limit counts and observation lengths are hints for synthetic stub data.
+    Only declared names are used for ``move_joint(targets)`` commands.
     """
     if env is None:
         return None
@@ -350,8 +356,8 @@ def smoke_test_api(api: Any, *, env: Any = None) -> list[dict[str, Any]]:
     """
     from jiuwensymbiosis.tools.builder import list_tool_meta
 
-    joint_dim = _env_joint_dim(env)
-    joint_names = list(getattr(env, "joint_names", None) or ())
+    joint_names = _env_joint_names(env)
+    joint_dim = len(joint_names) or _env_joint_dim(env)
     results: list[dict[str, Any]] = []
     for meta in list_tool_meta(api, env=env):
         name = meta["name"]
@@ -359,18 +365,19 @@ def smoke_test_api(api: Any, *, env: Any = None) -> list[dict[str, Any]]:
         if func is None:
             results.append({"name": name, "status": "skip", "reason": "method not bound on api"})
             continue
-        kwargs, skip_reason = _build_args(func)
+        kwargs, skip_reason = _build_args(func, joint_names)
         if skip_reason is not None:
             results.append({"name": name, "status": "skip", "reason": skip_reason})
             continue
         if joint_dim is not None and "q" in kwargs:
             kwargs["q"] = [0.0] * joint_dim
-        if "targets" in kwargs and joint_names:
-            # One real joint at 0.0: enough to drive the name→vector conversion and the
-            # hold-the-rest path without commanding a body-specific angle.
-            kwargs["targets"] = {joint_names[0]: 0.0}
         try:
             ret = func(**kwargs)
+            # Keep the report JSON-safe without hiding broken action results
+            # behind a string representation. A business failure can still
+            # be a well-formed response to the stub inputs.
+            if ret is not None:
+                ret = json.loads(json.dumps(ret, default=_numpy_to_json, allow_nan=False))
         except Exception as exc:
             results.append({"name": name, "status": "fail", "error": f"{type(exc).__name__}: {exc}"})
             continue
@@ -378,31 +385,20 @@ def smoke_test_api(api: Any, *, env: Any = None) -> list[dict[str, Any]]:
         if ret is None:
             entry["returns_none"] = True
         else:
-            entry["return"] = _jsonable(ret)
+            entry["return"] = ret
         results.append(entry)
     return results
 
 
-def _jsonable(obj: Any) -> Any:
-    """Coerce a tool return value into something json.dumps accepts.
+def _numpy_to_json(obj: Any) -> Any:
+    """Convert NumPy values wherever they occur in an action response."""
+    import numpy as np
 
-    numpy arrays/scalars → lists/floats; everything else is best-effort.
-    Falls back to ``repr`` so a non-serializable return never crashes the report.
-    """
-    try:
-        import numpy as np
-
-        if isinstance(obj, np.ndarray):
-            return obj.tolist()
-        if isinstance(obj, np.generic):
-            return obj.item()
-    except ImportError:
-        pass
-    try:
-        json.dumps(obj)
-        return obj
-    except (TypeError, ValueError):
-        return repr(obj)
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    if isinstance(obj, np.generic):
+        return obj.item()
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
 
 
 # ---------------------------------------------------------------------------
@@ -502,7 +498,7 @@ def _configure_logging() -> None:
 def main() -> int:
     _configure_logging()
     parser = argparse.ArgumentParser(
-        description="jiuwensymbiosis 适配器运行时冒烟测试 (用 MockEnv 驱动每个动作)",
+        description="jiuwensymbiosis 适配器冒烟测试（使用适配器自身的 Env 和桩驱动）",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
@@ -513,7 +509,7 @@ def main() -> int:
         "-c",
         type=str,
         default=None,
-        help="配置 YAML；缺省先试空配置，再回退到 configs/<name>/<name>.yaml",
+        help="指定配置 YAML。省略时优先读取 configs/<name>/<name>.yaml，文件不存在时使用空配置。",
     )
     parser.add_argument("--json", action="store_true", help="输出 JSON 而非格式化报告")
     args = parser.parse_args()

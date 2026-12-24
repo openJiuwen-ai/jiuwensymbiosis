@@ -11,16 +11,44 @@ The factory still owns defaults, validation and environment overrides.
 from __future__ import annotations
 
 import copy
+import math
 import os
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
 
 import yaml
 
-__all__ = ["parse_config", "load_yaml_config"]
+__all__ = ["parse_config", "load_yaml_config", "parse_joint_limits"]
 
 ConfigT = TypeVar("ConfigT", covariant=True)
+
+
+def parse_joint_limits(
+    raw: Any, joint_names: Collection[str], *, lowercase: bool = False
+) -> dict[str, tuple[float, float]] | None:
+    """Validate optional per-joint bounds without silently disabling an invalid limit."""
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("joint_limits must map joint names to [lower, upper] pairs")
+    limits: dict[str, tuple[float, float]] = {}
+    for key, pair in raw.items():
+        name = key.lower() if lowercase and isinstance(key, str) else key
+        if name not in joint_names:
+            raise ValueError(f"joint_limits: unknown joint {key!r}, expected one of {list(joint_names)}")
+        if name in limits:
+            raise ValueError(f"joint_limits: duplicate joint {key!r}")
+        if not isinstance(pair, (tuple, list)) or len(pair) != 2 or any(isinstance(v, bool) for v in pair):
+            raise ValueError(f"joint_limits[{key!r}] must be a numeric [lower, upper] pair")
+        try:
+            lo, hi = float(pair[0]), float(pair[1])
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"joint_limits[{key!r}] contains a non-numeric bound") from exc
+        if not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi):
+            raise ValueError(f"joint_limits[{key!r}] requires finite bounds with lower <= upper")
+        limits[name] = (lo, hi)
+    return limits or None
 
 
 class _ConfigParser(Protocol[ConfigT]):

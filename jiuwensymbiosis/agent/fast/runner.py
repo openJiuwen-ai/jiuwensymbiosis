@@ -869,7 +869,44 @@ class _RunContext:
     cache: dict
     out: list[dict]
     state: dict
+    pending: list[ActionStep | LoopStep]
+    metas: Mapping[str, ToolMeta]
+    replan: Replanner | None
+    max_replans: int
+    attempts: int = 0
     recovery_enabled: bool = True
+
+    def replace_if_drift(self, step: ActionStep) -> bool:
+        """True means abandon this step and any enclosing loop for a new remainder."""
+        token = getattr(self.session, "cancel_token", None)
+        if token is not None:
+            token.raise_if_set()
+        if self.replan is None:
+            return False
+        why = _drift(step, self.metas, self.session, self.env)
+        if why is None:
+            return False
+        if self.attempts >= self.max_replans:
+            logger.warning("[runner] %s; re-plan budget (%d) spent — dispatching anyway", why, self.max_replans)
+            return False
+        self.attempts += 1
+        world = WorldState.snapshot(self.session)
+        fresh = _request_replan(self.replan, world, why, self.out, self.state)
+        if fresh is None:
+            return False
+        self.pending = fresh
+        # The replacement was validated standalone. No coordinates, pre-scan
+        # fallback or retry target from the abandoned plan may drive it.
+        self.env.clear()
+        self.cache.clear()
+        self.state["tracked_grasp"] = None
+        # Use the planner's own snapshot for wrist-camera occlusion. An unknown
+        # payload leaves the last confirmed grip or release in force.
+        if "payload.held" in world.tokens:
+            self.state["holding"] = True
+        elif "payload.clear" in world.tokens:
+            self.state["holding"] = False
+        return True
 
     def recover_failure(
         self, exc: Exception, op: str, *, motion: _TrackingMotion | None = None, detection_failed: bool = False
@@ -1033,9 +1070,10 @@ def _run_loop(loop: LoopStep, ctx: _RunContext) -> bool:
     env, run_op, session, out, state = ctx.env, ctx.run_op, ctx.session, ctx.out, ctx.state
     token = getattr(session, "cancel_token", None)
     cap = loop.max_iters if loop.max_iters else _LOOP_HARD_CAP
+    detector = ActionStep(loop.detect_op, loop.detect_params, loop.bind)
     for _ in range(cap):
-        if token is not None:
-            token.raise_if_set()
+        if ctx.replace_if_drift(detector):
+            return True
         i = state["i"]
         # Only a successful observation explicitly reporting no detection ends the loop.
         try:
@@ -1094,6 +1132,8 @@ def _run_loop(loop: LoopStep, ctx: _RunContext) -> bool:
         state["i"] = i + 1
         # 2. process this one target: run the body once
         for bstep in loop.body:
+            if ctx.replace_if_drift(bstep):
+                return True
             if not _run_action(bstep, ctx):
                 return False
     logger.warning("[runner] loop hit max_iters cap %d; stopping", cap)
@@ -1175,7 +1215,7 @@ def _location_drift(step: ActionStep, meta: ToolMeta, session: Any, env: Mapping
     return f"{step.op} acts on a sensed position, but every earlier sensing has been invalidated"
 
 
-def _request_replan(replan: Replanner, session: Any, why: str, out: list[dict], state: dict) -> list | None:
+def _request_replan(replan: Replanner, world: WorldState, why: str, out: list[dict], state: dict) -> list | None:
     """Ask for a replacement remainder and record the event; ``None`` = keep the plan.
 
     Falling back to the original plan when re-planning is unavailable or comes back
@@ -1184,7 +1224,6 @@ def _request_replan(replan: Replanner, session: Any, why: str, out: list[dict], 
     that would otherwise have run.
     """
     logger.warning("[runner] the plan no longer fits the world: %s — re-planning", why)
-    world = WorldState.snapshot(session)
     try:
         fresh = replan(world, why)
     except RunCancelled:
@@ -1227,8 +1266,8 @@ def run_sequence(
             its ``requires`` measurably false, or the sensing it acts on invalidated
             since the plan was written; returns a replacement remainder. Omit it and
             the drift check is skipped entirely (no cost, today's behaviour).
-        max_replans: cap on re-plans per run. Past it, drift is logged and the
-            step dispatched anyway — a plan we cannot improve still beats none.
+        max_replans: cap on attempts across all steps and loop iterations,
+            including failed and empty replies. On exhaustion the step still runs.
 
     Returns:
         ``{ok, steps_done, steps:[{i, op, ok, result|reason}], env_keys}``.
@@ -1259,33 +1298,19 @@ def run_sequence(
         cache=cache,
         out=out,
         state=state,
+        pending=list(steps),
+        metas=_op_contracts(session, action_index) if replan is not None else {},
+        replan=replan,
+        max_replans=max_replans,
         recovery_enabled=recovery_enabled,
     )
-    # Empty without a replanner, which makes _drift a dict lookup that always misses.
-    metas = _op_contracts(session, action_index) if replan is not None else {}
-    pending: list[ActionStep | LoopStep] = list(steps)
-    replans = 0
     ok_all = True
-    while pending:
-        if token is not None:
-            token.raise_if_set()
-        step = pending[0]
-        why = _drift(step, metas, session, env) if isinstance(step, ActionStep) else None
-        if why is not None and replans < max_replans:
-            # replan is set whenever metas is
-            fresh = _request_replan(replan, session, why, out, state)  # type: ignore[arg-type]
-            if fresh is not None:
-                replans += 1
-                pending = list(fresh)
-                # The replacement was validated standalone, so it re-establishes every
-                # binding it reads; dropping the old ones keeps stale coordinates out.
-                env.clear()
-                continue
-        elif why is not None:
-            logger.warning("[runner] %s; re-plan budget (%d) spent — dispatching anyway", why, max_replans)
-        pending.pop(0)
+    while ctx.pending:
+        step = ctx.pending.pop(0)
         if isinstance(step, LoopStep):
             ok_all = _run_loop(step, ctx)
+        elif ctx.replace_if_drift(step):
+            continue
         else:
             ok_all = _run_action(step, ctx)
         if not ok_all:

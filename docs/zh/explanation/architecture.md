@@ -41,11 +41,19 @@ API、Env 和 Driver 是职责分组，具体本体的 `api.py`、`env.py`、`lo
 
 下面把各模块放回一次任务的执行过程中：调用方建立会话，准备规划输入，调度动作，再根据结果决定后续步骤，最后退出会话。主图以默认 `fastagent` 的普通动作路径展开；`stepagent` 的差异在规划与反馈处标明，具体编排方式见第七节的[《任务执行时序：两种编排方式》图](#execution-modes)。
 
+| 入口 | 执行与资源归属 |
+|---|---|
+| 命令行直接任务 | `examples/run_task.py` 通过 `prepare_binding`、`admitted_session` 取得设备使用权，直接调用 `run_robot_task`。Piper 的 `--mock` 使用内存会话。 |
+| 工作台「运行」 | `RunEngine → Runtime.submit_task → Worker → run_robot_task`。应用持有作业，页面按游标读事件。 |
+| 工作台「对话」 | `AppHost` 持有 `ChatEngine`。维护租约下连接一次，复用 Agent，每句话调用 `agent.stream`。整段对话结束时才收尾。 |
+
+前两条路径在已连接的硬件会话内按模式分派。任务结束时先关闭 Agent，宿主负责断开硬件会话。在途动作结束并确认清理后才能释放设备。详见[工作台与 Runtime](gui-architecture.md)。
+
 ![完整任务主线：建立会话、准备规划、执行动作、更新记忆、处理反馈并退出会话](../../images/architecture-task-lifecycle.zh.svg)
 
 图中的“编排与执行”汇总任务入口、规划器和执行器；“工具与 Rails”表示工具调度及其前后事件，不表示 Rails 是独立的串行调用层；“Env / Driver”合并展示硬件接入。Session 负责资源生命周期，动作顺序由编排与执行逻辑决定。
 
-**执行反馈通过两种方式影响后续行为**：动作工具把成功结果按契约记入 `ExecutionMemory`，`fastagent` 在后续步骤前读取当前状态并检查冲突；`stepagent` 则将工具结果用于后续模型调用。状态检查不等于每步重新感知整个环境，重新规划和异常恢复也有各自的触发条件。
+动作工具在调用前按契约使旧状态和位置失效，成功后把新证据写入 `ExecutionMemory`。`fastagent` 在步骤前检查冲突，`stepagent` 让模型根据工具结果决定下一步。重新规划与异常恢复有各自的触发条件。
 
 | 主图位置 | 需要把握的关系 | 局部展开 |
 |---|---|---|
@@ -69,9 +77,12 @@ capabilities = frozenset(
         "grasp.parallel",
         "vision.camera",
         "vision.detection",
+        "manipulation.access",
     }
 )
 ```
+
+如果场景提供 `objects`，对应的 Mock 实例还会增加 `simulation.truth`。
 
 `BaseRobotEnv` 提供运动、末端控制和图像读取等接口；部分接口有委托驱动的默认实现，`home()` 等接口由适配器实现。Driver 按硬件能力实现 `env/protocol.py` 中对应的协议，如 `CartesianDriver`、`JointDriver`、`BaseDriver`、`CameraDriver`；移动底盘不需要实现机械臂的笛卡尔运动接口。
 
@@ -160,7 +171,7 @@ class CruzrApi(BaseRobotApi):
 
 ### 执行记忆：记录结果并清除失效位置
 
-`BaseRobotApi.memory` 持有 `ExecutionMemory`。经过动作工具分派的调用由 `record_action` 记账；成功结果按契约更新状态，产生的位置按目标记录时间戳，声明失效的位置被清除。需要失效且没有生成新位置时，同时调用 `invalidate_sensing_cache()` 清除 API 的感知缓存。
+`BaseRobotApi.memory` 持有 `ExecutionMemory`。工具分派用 `action_scope` 在调用前按契约清除可能失效的状态和位置。动作失败、抛错或取消时不会恢复旧值。`record_action` 在成功后记录状态效果与带时间戳的位置，持物需要确认。动作导致位置失效且不生成新位置时，同时调用 `invalidate_sensing_cache()` 清除 API 缓存。
 
 记账失败会记录日志，不把已成功的硬件动作改判为失败。直接调用 API/Env 的代码不能假定自动经过这条记账路径。位置有效性依赖动作声明，也不能自动发现外部物体自行移动；需要重新感知的场景仍应安排感知动作。
 
@@ -229,6 +240,8 @@ Fast path 还要求显式提供 `RobotAgentConfig.model_spec`，用于 HTTP 任�
 
 两条路径通过同一套 Agent 装配获得 Rails。`fastagent` 显式初始化相应生命周期；实时追踪复合步骤使用本节后面的伺服路径。
 
+`fastagent` 先构建可规划动作索引，用 `parse_task` 提取任务目标，按需尝试场景感知，再读取 `WorldState.snapshot` 交给规划器。解析或感知不可用时可以缺少场景信息继续规划。规划和序列校验成功后才初始化 Agent、开启 Core 任务会话并触发 `BEFORE_INVOKE`。普通动作经 `AbilityManager.execute` 触发工具回调。结束时依次收尾调用、Core 任务会话和 Agent。
+
 <a id="two-tier-planning"></a>
 
 ### 两级规划：先尝试技能，再组合动作
@@ -249,15 +262,21 @@ Fast path 还要求显式提供 `RobotAgentConfig.model_spec`，用于 HTTP 任�
 
 ### 状态检查与重新规划
 
-执行器在步骤前检查可观测状态是否与动作要求冲突，以及隐式读取的位置缓存是否已失效。它读取轻量的 `current_tokens` 和执行记忆，不会在每步重新感知整个场景。
+`loop.detect` 由普通动作执行器调用，需要使用能报告无目标的单目标感知动作。已授权的 `track_detect` 和 `track_grasp` 可在顶层或循环体中使用。
 
-触发重新规划时才生成新的 `WorldState.snapshot`，并受 `max_replans` 限制。交给模型的任务文本会带上执行中断说明；召回只对原始任务打分，因此仅仅拼上这段说明不会改变短名单。未报告的状态视为未知，不据此判定冲突。当前实现中，重规划抛错或返回空序列时保留原计划；因此这是一种计划修正机制，不能替代动作安全检查。
+校验循环时，检测动作与循环体继承进入循环时的状态、位置有效性和任务中的空间限定。循环可能一次也不执行，退出后只依赖各条路径都成立的事实。技能金丝雀检查也按此规则推导 `provides`。可重复执行时还要检查下一轮的前置条件。检测返回无目标时，循环体不会执行，检测动作已使其失效的状态和位置不能继续使用。达到迭代上限时直接退出，不追加检测。
+
+执行器在顶层动作、每轮检测及循环体动作前，通过 `current_tokens` 和执行记忆检查可观测冲突与隐式位置缓存失效。未报告的状态视为未知。触发重规划时才重新读取世界状态并尝试更新场景。重规划和最终校验使用同一轮的阻挡信息，并沿用原任务 `grounding` 中的参照物（`reference`）和空间关系（`relation`）约束。模型查询包含中断说明，技能召回仍按原始任务打分。
+
+`max_replans` 限制整次运行的尝试次数。失败和空结果也计数，此时以及预算耗尽时保留原计划。成功时替换整个剩余计划，退出当前循环，清除原计划绑定、预扫描缓存和追踪重试目标。执行器同时根据本次重规划快照中的 `payload.held` 或 `payload.clear` 更新腕部相机遮挡判断。持物状态未知时保留原判断。动作安全检查仍然生效。
 
 <a id="realtime-servo"></a>
 
 ### 实时追踪伺服：边感知边执行
 
 `fastagent` 支持 `TRACK_DETECT` / `TRACK_GRASP` 追踪复合步骤，将检测和控制分开运行。这是[完整任务主线 C 阶段](#task-lifecycle)的专用执行分支：检测产生目标，控制器经位姿检查下发伺服命令。图中只画数据交接，不展开线程内部的循环。
+
+**注意首步前的运动。** 初始序列顶层只要有带目标名的 `track_detect`，即使它排在后面，执行器也会在第一步前尝试一次 `api.home()`，按名称去重后逐个调用 `api.get_grasp_info_simple`。预扫描为腕部相机遮挡或首次实时检测未命中提供备用位置。它直接调用 API 并维护执行记忆，工具轨迹不逐条记录。单独使用 `track_grasp` 不触发预扫描。
 
 ![追踪伺服：后台检测更新目标，控制循环读取目标并经检查下发命令](../../images/architecture-realtime.zh.svg)
 
@@ -276,12 +295,14 @@ Rails 由配置和适用能力决定是否启用，各自在不同事件上工�
 | Rail | 主要触发点 | 作用 |
 |---|---|---|
 | `SafetyRail` | `before_tool_call`，并在 `after_tool_call` / `on_tool_exception` 清理未消费的解析目标 | 检查受监控动作的参数及已声明安全边界 |
-| `RecoveryRail` | `on_tool_exception`、`after_tool_call` | 对受监控的运动或抓取异常/失败尝试恢复 |
-| `StepReachRail` | `before_invoke` / `before_tool_call` | 仅工作台「对话」页挂载：限制单次 `goto_xyzr` / `goto_pose` / `move_direction` 的末端位移（`gui.chat_max_step_mm`，默认 350 mm），读不到当前位姿时不判断；关节运动没有距离上限。拒绝一次后，同一轮（agent 的一次 invoke，对话里即一句话）中之后让机器人或其所持物体运动的动作一律拒绝，`before_invoke` 时复位 |
+| `RecoveryRail` | `on_tool_exception`、`after_tool_call` | 对受监控的运动、抓取或操作机构的异常/失败尝试恢复 |
+| `StepReachRail` | `before_invoke` / `before_tool_call` | 仅工作台「普通对话」挂载：限制单次 `goto_xyzr` / `goto_pose` / `move_direction` 的末端位移（`gui.chat_max_step_mm`，默认 350 mm），读不到当前位姿时不判断；关节运动没有距离上限。拒绝一次后，同一轮（agent 的一次 invoke，对话里即一句话）中之后让机器人或其所持物体运动的动作一律拒绝，`before_invoke` 时复位 |
 | `VisualFeedbackRail` | `after_tool_call`、`before_model_call` | 暂存动作后图像，在后续模型调用前注入 |
 | `DiagnosisRail` | 异常或工具结果事件、`before_model_call` | 收集失败证据，在后续模型调用前注入诊断 |
 | `TraceRail` | 调用与任务生命周期事件 | 记录轨迹、日志和可选图像 |
 | `SkillUseRail` | 技能上下文加载 | 列出可用技能，按需读取技能原文 |
+
+实时指令复用同一个 Runtime 会话租约。流式动作由 `ServoBinding` 对每个目标执行 `SafetyRail.validate_pose`，恢复走共享流程。参见 [实时指令配置](../reference/agent-config.md#实时指令配置)。
 
 `SafetyRail` 根据运动能力检查 Z 下限、XY 工作区、关节软限位、底盘单步位移/转角、升降范围和腰部转角。超限时 `before_tool_call` 以 openjiuwen 的 `AbortError` 中止该次调用（`cause` 为 `SafetyViolationError`，仍是 `ValueError` 子类），工具体不会执行。构造时传入 `watch_tools` 会完全替换按能力推导的监控集合；空集合表示不监控。把 `move_direction` 排除出去等于关掉它在 rail 侧的绝对包线检查。`stepagent` 可将工具异常反馈给模型；`fastagent` 按执行器的失败策略处理，不保证发生逐步模型纠错。
 
@@ -293,7 +314,7 @@ fastagent 在一次跟踪尝试中累计已下发的运动。若首条指令被�
 
 `VisualFeedbackRail` 需要相机能力，图像在下一次模型调用前注入；没有逐步模型调用的 `fastagent` 不会因此自动获得逐步 VLM 核验。`DiagnosisRail` 依赖启用 Trace，详见 [Trace Feedback Loop](../how-to/use-trace-feedback.md)。
 
-`parallel_tool_calls` 默认关闭。构建器在 Env 声明任一 `motion.*` 或 `grasp.*` 能力时拒绝开启，包括底盘、升降、腰、伺服、目标点、双臂、工具位姿，以及吸盘、平行夹爪和桨式夹持。`planning.reachability`、视觉、语音、`simulation.truth` 和分拣指令不在此列。同时启用 Trace 也会被拒绝。软件边界检查不替代设备急停与硬件保护。
+`parallel_tool_calls` 默认关闭。构建器在 Env 声明任一 `motion.*`、`grasp.*` 或 `manipulation.*` 能力时拒绝开启，包括底盘、升降、腰、伺服、目标点、双臂、工具位姿，以及吸盘、平行夹爪和桨式夹持。`planning.reachability`、视觉、语音、`simulation.truth` 和分拣指令不在此列。同时启用 Trace 也会被拒绝。软件边界检查不替代设备急停与硬件保护。
 
 <a id="execution-trace"></a>
 
@@ -357,7 +378,7 @@ flowchart LR
 `perception/config.py` 为全部适配器解析 `detector.mode`：`remote` 连接外部管理的 HTTP 服务，`local` 显式启动本地托管子进程（sidecar），`disabled` 关闭检测且是缺省模式。
 本机手动启动的服务也使用 `remote`；即使地址是 `127.0.0.1`，它的进程仍由部署者管理。
 本地端口冲突明确失败；使用已有 localhost 服务时也选择 `remote`。启动检查使用应用健康接口，不能仅以端口开放判断模型就绪。
-旧 `api_servers` 和 Python `DetectorServerConfig` 保留一个迁移版本，显式 `spawn: false` 映射为远程旧协议。
+旧 `api_servers` 和 Python `DetectorServerConfig` 保留一个迁移版本。显式 `spawn: false` 映射为 `remote`，迁移后的请求也使用 `/v1/segment`。
 
 成功的空检测与服务故障分别处理：网络、协议和超时错误保留 `inference_*` 错误码，不能被解释为场景已清空或可容忍遮挡。
 过期结果不写入定位缓存；跟踪错误中止控制，正在执行的底盘逼近会停止驱动。采集年龄上限不替代机器人动作引起的位置失效规则。

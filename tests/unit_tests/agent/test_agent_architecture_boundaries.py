@@ -31,7 +31,7 @@ EXTENSIONS = {
 }
 DEVICE = {"session", "cancel", "lifecycle"}
 PUBLIC = {
-    "cli": {"agent", "config", "session", "lifecycle", "trace_html", "abstractions"},
+    "cli": {"agent", "config", "session", "lifecycle", "trace_html", "abstractions", "live"},
     "runtime": {"agent", "cancel", "lifecycle", "session", "observation", "abstractions"},
     "tools": {"abstractions"},
     "rails": {"abstractions", "trace", "observation"},
@@ -102,6 +102,9 @@ def violations(path, source):
             continue
         if owner == "agent" or not (target == AGENT or target.startswith(AGENT + ".")):
             continue
+        if path.as_posix() == "jiuwensymbiosis/rails/recovery" and module == AGENT + ".cancel":
+            if name in {"bind_cancel_token", "current_cancel_token"}:
+                continue  # PR3 binds the session token when invoking driver recovery hooks.
         if module == AGENT and name in ENTRIES:
             sub = "agent"
         elif (

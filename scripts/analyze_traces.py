@@ -11,10 +11,10 @@
 
     # 分析整个 trace 目录
     python scripts/analyze_traces.py --trace-dir ~/.jiuwensymbiosis/piper_workspace/traces \
-        --out reports/trace_feedback/latest --min-cluster-size 3
+        --out outputs/trace_feedback/latest --min-cluster-size 3
 
     # 分析单条 trace（调试用）
-    python scripts/analyze_traces.py --trace path/to/one_trace.json
+    python scripts/analyze_traces.py --trace path/to/one_trace.json --out outputs/trace_feedback/one
 
 输出文件（``--out`` 目录下）:
 
@@ -25,8 +25,8 @@
 退出码:
 
   - 0: 正常完成。包括「有合法 trace 但没有失败 step」——输出空报告，不是错误。
-  - 1: 输入错误——路径不存在、未给 trace 来源、或加载后无合法 trace
-    （含目录里有 json 但全部损坏的情况，比输出空报告诚实）。
+  - 1: 路径不存在或未加载到合法 trace，包括目录内的 JSON 全部损坏。
+  - 2: 参数错误，例如未给来源或同时指定 ``--trace`` 和 ``--trace-dir``。
 """
 
 from __future__ import annotations

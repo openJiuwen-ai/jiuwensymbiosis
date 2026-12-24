@@ -9,6 +9,7 @@ httpx==0.28.1
 numpy==2.4.4
 opencv-python==4.13.0.92
 openjiuwen==0.1.17
+opentelemetry-sdk==1.46.1
 pillow==13.0.0
 pydantic==2.13.3
 pyrealsense2==2.57.7.10387

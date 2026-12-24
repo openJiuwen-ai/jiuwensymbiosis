@@ -52,6 +52,8 @@ from jiuwensymbiosis.adapters._common.kinematics import (
     plan_joint_move,
     solve_ik_checked,
 )
+from jiuwensymbiosis.env.joints import starting_joint_positions
+from jiuwensymbiosis.errors import JOINT_FEEDBACK_UNAVAILABLE, pre_dispatch_feedback
 from jiuwensymbiosis.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -319,7 +321,7 @@ class KinematicArmDriver:
     def move_joint_blocking(self, q: list[float], *, timeout_s: float | None = None) -> None:
         """Move the arm joints to ``q`` (blocking). Rejects invalid ``q`` first."""
         self._require_connected()
-        waypoints = plan_joint_move(self._read_arm_joints(), [float(v) for v in q], self._limits)
+        waypoints = plan_joint_move(self._read_motion_start(), [float(v) for v in q], self._limits)
         self._run_trajectory(waypoints, timeout_s)
 
     def move_to_pose_blocking(self, pose: Any, *args: Any, timeout_s: float | None = None, **kwargs: Any) -> None:
@@ -332,7 +334,7 @@ class KinematicArmDriver:
         _, _, z, *_ = read_pose_xyzrpy(pose)
         self._check_flange_z(z)
         target_matrix = pose_to_matrix(pose, euler_axes=self._spec.euler_axes)
-        plan = plan_cartesian_move(self._backend, self._read_arm_joints(), target_matrix, self._limits)
+        plan = plan_cartesian_move(self._backend, self._read_motion_start(), target_matrix, self._limits)
         self._run_trajectory([wp.q for wp in plan], timeout_s)
 
     def servo_to_pose(self, pose: Any) -> None:
@@ -366,7 +368,7 @@ class KinematicArmDriver:
         if not math.isfinite(max_step) or max_step <= 0.0:
             raise ValueError(f"{self._name}: servo joint step cap is invalid ({max_step!r}).")
 
-        current = self._read_arm_joints()
+        current = self._read_motion_start()
         _check_limits(current, self._limits)
         target_matrix = pose_to_matrix(pose, euler_axes=self._spec.euler_axes)
         current_matrix = self._backend.forward_kinematics(current)
@@ -616,6 +618,11 @@ class KinematicArmDriver:
     # ----------------------------------------------------------- internals
     def _read_arm_joints(self) -> list[float]:
         return [float(v) for v in self._transport.read_arm_joints()]
+
+    def _read_motion_start(self) -> list[float]:
+        """Validate the starting sample only. A failed settle read still needs recovery."""
+        with pre_dispatch_feedback(f"{self._name}: cannot read starting joints", code=JOINT_FEEDBACK_UNAVAILABLE):
+            return starting_joint_positions(self._spec.arm_joint_names, self._transport.read_arm_joints())
 
     def _require_connected(self) -> None:
         if not self._connected:

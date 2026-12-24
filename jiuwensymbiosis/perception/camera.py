@@ -26,6 +26,9 @@ from jiuwensymbiosis.agent.lifecycle import HardwareCleanupError
 
 logger = logging.getLogger(__name__)
 
+# Maximum wait for one frame from the configured device.
+FRAME_TIMEOUT_MS = 2000
+
 # Start-up warm-up: at least this many frames (the historical fixed warm-up), then until the depth
 # fill rate rises by no more than _SETTLE_EPS over _SETTLE_WINDOW_S, for at most _SETTLE_MAX_S.
 _SETTLE_MIN_FRAMES = 10
@@ -211,7 +214,7 @@ class RealSenseCamera:
         while True:
             count += 1
             try:
-                frames = pipeline.wait_for_frames(timeout_ms=2000)
+                frames = pipeline.wait_for_frames(timeout_ms=FRAME_TIMEOUT_MS)
             except Exception as exc:
                 # Transient timeouts are expected while the sensor warms up.
                 logger.debug("%s warm-up frame grab failed (ignored): %s", self._log_prefix, exc)
@@ -251,7 +254,7 @@ class RealSenseCamera:
         if self._pipeline is None:
             return None
         try:
-            frames = self._pipeline.wait_for_frames(timeout_ms=2000)
+            frames = self._pipeline.wait_for_frames(timeout_ms=FRAME_TIMEOUT_MS)
             if self._align is not None:
                 frames = self._align.process(frames)
             color = frames.get_color_frame()

@@ -102,7 +102,7 @@ class TestPiperEnvSafetyContract:
     def test_joint_limits_from_config(self):
         from jiuwensymbiosis.adapters.piper.env import PiperEnv
 
-        limits = {"J1": (-360.0, 360.0), "J2": (-135.0, 135.0)}
+        limits = {"j1": (-360.0, 360.0), "j2": (-135.0, 135.0)}
         env = PiperEnv(PiperConfig(joint_limits=limits))
         assert env.joint_limits == limits
 

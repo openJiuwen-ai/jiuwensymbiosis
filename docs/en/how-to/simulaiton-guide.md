@@ -230,7 +230,7 @@ fingerprints; `probe` additionally validates URDF references and material hashes
 `preview_mode` describes the catalog candidate; available workbench controls depend on the selected backend and runtime.
 USD probing reports units, axes and unresolved dependencies. Neither indexing
 nor probing establishes rendering quality, collision validity or robot control.
-USD-to-URDF conversion is not provided. Scanning never downloads assets or executes asset scripts; only explicit `register-robot --fetch` downloads the pinned robot assets.
+USD-to-URDF conversion is unavailable. Scanning never downloads assets or executes asset scripts. For `jumper` and `microduck`, `register-robot --fetch` downloads pinned assets and `register-robot --complete` downloads missing policies.
 
 ## Workbench controls
 

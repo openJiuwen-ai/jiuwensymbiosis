@@ -25,7 +25,10 @@ from typing import Any
 import numpy as np
 
 from jiuwensymbiosis.adapters.cruzr.config import CruzrConfig
+from jiuwensymbiosis.adapters.cruzr.geometry import ARM_JOINTS, LIFTER_JOINTS
 from jiuwensymbiosis.agent.lifecycle import HardwareCleanupError
+from jiuwensymbiosis.env.joints import joint_position, normalize_joint_targets
+from jiuwensymbiosis.errors import JOINT_FEEDBACK_UNAVAILABLE, PreDispatchRefusal, pre_dispatch_feedback
 from jiuwensymbiosis.perception.frame import CameraFrame
 from jiuwensymbiosis.ros2 import worker as ros2_worker
 from jiuwensymbiosis.ros2.image_decode import decode_image_msg as decode_image_msg  # re-export
@@ -35,6 +38,10 @@ logger = logging.getLogger(__name__)
 
 class CruzrLowLevel:
     """ROS 2 wrapper for Cruzr joint commands."""
+
+    # Zero until the first ROS message. Even an unusable frame means this
+    # connection has a feedback channel and must not fall back to open loop.
+    _joint_frame = 0
 
     def __init__(self, cfg: CruzrConfig) -> None:
         """Create the ROS 2 node, command publisher, and state subscriber."""
@@ -114,8 +121,8 @@ class CruzrLowLevel:
             raise
 
     def _await_first_state(self, timeout_s: float) -> None:
-        """Block until the first joint-state frame arrives, so DDS discovery completes
-        before any move (else early moves run open-loop) and the TF buffer has time to
+        """Wait for joint readings so DDS discovery completes
+        before any move and the TF buffer has time to
         warm. Logs whether the state stream came up — a quick health check on connect.
         """
         deadline = time.monotonic() + float(timeout_s)
@@ -125,8 +132,8 @@ class CruzrLowLevel:
                 return
             time.sleep(0.05)
         logger.warning(
-            "[Cruzr] no joint state within %.1fs of connect; DDS reception may be "
-            "misconfigured (moves will run open-loop, detect may report no_live_tf)",
+            "[Cruzr] no usable joint state within %.1fs of connect. Check DDS reception. "
+            "Known joints can run open-loop only if no state frame has arrived.",
             timeout_s,
         )
 
@@ -416,18 +423,27 @@ class CruzrLowLevel:
     def _on_robot_state(self, msg: Any) -> None:
         names = list(getattr(msg.joint_states, "name", []) or [])
         positions = list(getattr(msg.joint_states, "position", []) or [])
+        # Never combine mismatched arrays or let duplicate names overwrite a reading.
+        valid = len(names) == len(positions) and len(set(names)) == len(names)
         with self._lock:
-            self._latest_joints = {str(name): float(pos) for name, pos in zip(names, positions, strict=False)}
+            self._latest_joints = dict(zip(names, positions, strict=True)) if valid else {}
+            self._joint_frame += 1
 
     # ------------------------------------------------------------------- state
     def get_joint_positions(self) -> dict[str, float]:
         """Return the latest joint positions keyed by joint name.
 
-        Reads the cached ``/mc/sdk/robot_state`` snapshot; empty until the first
-        frame arrives.
+        Reads the cached ``/mc/sdk/robot_state`` snapshot. An absent or
+        structurally invalid frame yields an empty mapping.
         """
         with self._lock:
             return dict(self._latest_joints)
+
+    def _feedback_after(self, frame: int) -> dict[str, float]:
+        """Ignore a cached pre-target frame until the subscription supplies a newer one."""
+        if frame and self._joint_frame == frame:
+            return {}
+        return self.get_joint_positions()
 
     def get_angles(self) -> list[float]:
         """Return latest joint positions as a list, in message order when known."""
@@ -468,29 +484,53 @@ class CruzrLowLevel:
         """Smoothstep-ramp from the measured joint angles to ``targets`` so the arm
         eases into motion instead of snapping to the raw target. Dense duration-based
         setpoints (``ramp_duration_s`` @ ``control_rate_hz``) eased in/out with
-        ``t^2(3-2t)``. Joints with no live state hold at their target (never a
-        ramp-from-zero, which would itself be a jump). Returns True when every target
-        joint had a live start.
+        ``t^2(3-2t)``. Without a state stream, known joints hold at their target
+        (never ramp from an invented zero). Partial state cannot establish the
+        starting pose and must not be used for a mixed open/closed-loop move.
 
         ``ramp_duration_s`` overrides ``cfg.ramp_duration_s`` for this one move — the
         light head uses a short ramp (``cfg.head_ramp_duration_s``) so a "look" is quick,
         while the box-carrying arms keep the gentle default.
         """
+        targets = normalize_joint_targets(targets)
         rate = max(float(self.cfg.control_rate_hz), 1.0)
         period = 1.0 / rate
         dur = self.cfg.ramp_duration_s if ramp_duration_s is None else ramp_duration_s
         steps = max(2, int(float(dur) * rate))
-        measured = self.get_joint_positions()
-        missing = [k for k in targets if k not in measured]
+        with pre_dispatch_feedback("[Cruzr] cannot read joint feedback", code=JOINT_FEEDBACK_UNAVAILABLE):
+            measured = self.get_joint_positions()
+            missing = targets.keys() - measured.keys()
         if missing:
-            logger.warning("[Cruzr] native move: no live state for %s; holding at target (no ramp)", missing)
-        start = {k: float(measured.get(k, targets[k])) for k in targets}
+            declared = {
+                *ARM_JOINTS["left"],
+                *ARM_JOINTS["right"],
+                *LIFTER_JOINTS,
+                self.cfg.left_shoulder_pitch_joint,
+                self.cfg.right_shoulder_pitch_joint,
+                self.cfg.waist_yaw_joint,
+                self.cfg.head_yaw_joint,
+                self.cfg.head_pitch_joint,
+            }
+            unknown = missing - declared
+            if unknown:
+                raise PreDispatchRefusal(f"[Cruzr] unknown joint(s): {sorted(unknown)}")
+            if measured or self._joint_frame:
+                raise PreDispatchRefusal(
+                    f"[Cruzr] missing joint feedback for {sorted(missing)}", code=JOINT_FEEDBACK_UNAVAILABLE
+                )
+            logger.warning("[Cruzr] native move: no live state for %s; holding at target (no ramp)", sorted(missing))
+        start = targets
+        if measured:
+            start = {
+                k: joint_position(f"[Cruzr] joint feedback for {k}", measured[k], code=JOINT_FEEDBACK_UNAVAILABLE)
+                for k in targets
+            }
         for i in range(1, steps + 1):
             t = i / steps
             a = t * t * (3.0 - 2.0 * t)
             self.publish_joint_positions({k: start[k] + a * (targets[k] - start[k]) for k in targets})
             time.sleep(period)
-        return not missing
+        return bool(measured)
 
     def move_joints_blocking(
         self, targets: dict[str, float], *, timeout_s: float = 10.0, ramp_duration_s: float | None = None
@@ -500,28 +540,38 @@ class CruzrLowLevel:
         ``ramp_duration_s`` overrides the global ``cfg.ramp_duration_s`` for this move only
         (e.g. ``set_head`` passes the shorter ``cfg.head_ramp_duration_s``).
         """
-        targets = {str(k): float(v) for k, v in targets.items()}
+        targets = normalize_joint_targets(targets)
         ramp_ok = self._ramp_to_targets_native(targets, ramp_duration_s=ramp_duration_s)
+        # Use one baseline for the entire hold. Republishing faster than the
+        # state stream must not keep moving the required frame forward.
+        ramp_frame = self._joint_frame
         deadline = time.monotonic() + float(timeout_s)
         period = 1.0 / max(float(self.cfg.control_rate_hz), 1.0)
         open_loop_deadline = time.monotonic() + max(float(self.cfg.open_loop_hold_s), period)
-        saw_state = bool(self.get_joint_positions())
+        saw_state = ramp_ok or bool(ramp_frame)
         while time.monotonic() < deadline:
             self.publish_joint_positions(targets)
-            if self._targets_reached(targets):
+            state = self._feedback_after(ramp_frame)
+            saw_state = saw_state or bool(state) or bool(self._joint_frame)
+            if self._targets_reached(targets, state):
                 break
-            if not saw_state:
-                saw_state = bool(self.get_joint_positions())
-                if not saw_state and time.monotonic() >= open_loop_deadline:
-                    break
+            if not saw_state and time.monotonic() >= open_loop_deadline:
+                break
             time.sleep(period)
         time.sleep(max(float(self.cfg.settle_s), 0.0))
-        readback = self.get_joint_positions()
+        readback = self._feedback_after(ramp_frame)
+        open_loop = not saw_state and not readback and not self._joint_frame
+        # Propagate failure even to compound operations that ignore the return value.
+        if not open_loop and not self._targets_reached(targets, readback):
+            missing = targets.keys() - readback.keys()
+            if missing:
+                raise RuntimeError(f"[Cruzr] missing final joint feedback for {sorted(missing)}")
+            raise TimeoutError(f"[Cruzr] joint target not reached: {targets}")
         return {
             "ok": True,
             "targets": targets,
             "readback": readback,
-            "open_loop": not bool(readback),
+            "open_loop": open_loop,
             "ramp_from_state": ramp_ok,
         }
 
@@ -624,17 +674,19 @@ class CruzrLowLevel:
             time.sleep(period)
         time.sleep(max(float(self.cfg.settle_s), 0.0))
 
-    def _targets_reached(self, targets: dict[str, float]) -> bool:
-        state = self.get_joint_positions()
-        if not state:
-            return False
+    def _targets_reached(self, targets: dict[str, float], state: dict[str, float] | None = None) -> bool:
+        if state is None:
+            state = self.get_joint_positions()
         tol = float(self.cfg.reach_tolerance_rad)
-        for name, target in targets.items():
-            if name not in state:
-                return False
-            if abs(float(state[name]) - float(target)) > tol:
-                return False
-        return True
+        try:
+            return all(
+                name in state and abs(joint_position(name, state[name]) - target) <= tol
+                for name, target in targets.items()
+            )
+        except PreDispatchRefusal:
+            # Commands have already been sent. A bad sample is no evidence
+            # of arrival and must never suppress recovery as a refusal.
+            return False
 
 
 class CruzrCamera:

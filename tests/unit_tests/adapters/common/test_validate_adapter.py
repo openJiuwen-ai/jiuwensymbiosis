@@ -25,8 +25,9 @@ class _CartesianApi(BaseRobotApi):
     """The two Cartesian actions the checks below need: one gated, one ungated (`home`)."""
 
     @implements(GOTO_XYZR)
-    def goto_xyzr(self, x: float, y: float, z: float, r: float | None = None,
-                  orientation_policy: str = "top_down") -> None:
+    def goto_xyzr(
+        self, x: float, y: float, z: float, r: float | None = None, orientation_policy: str = "top_down"
+    ) -> None:
         return defaults.goto_xyzr(self, x, y, z, r)
 
     @implements(GET_HOME_POSE)
@@ -35,16 +36,21 @@ class _CartesianApi(BaseRobotApi):
 
 
 class _ApiWithBadCapability(_CartesianApi):
-
-    @implements(ActionSpec(name="do_special", description="a tool that claims a capability the env lacks",
-                           capability="grasp.suction"))
+    @implements(
+        ActionSpec(
+            name="do_special", description="a tool that claims a capability the env lacks", capability="grasp.suction"
+        )
+    )
     def do_special(self) -> None:
         return None
 
 
 class _ApiWithAlignedCapability(_CartesianApi):
-    @implements(ActionSpec(name="do_aligned", description="a tool whose capability matches the env",
-                           capability="motion.cartesian"))
+    @implements(
+        ActionSpec(
+            name="do_aligned", description="a tool whose capability matches the env", capability="motion.cartesian"
+        )
+    )
     def do_aligned(self) -> None:
         return None
 
@@ -80,6 +86,30 @@ def test_missing_admission_metadata_is_reported(attribute, monkeypatch):
     monkeypatch.setattr(build_piper_session, attribute, None)
     results = va.run_checks("jiuwensymbiosis.adapters.piper")
     assert any(code == "S-17" and severity == "ERROR" for code, severity, _ in results)
+
+
+@pytest.mark.parametrize(
+    ("writer", "readback"),
+    [
+        ("move_joint_blocking", "get_angles"),
+        ("move_joints_blocking", "get_joint_positions"),
+        ("send_arm_joints", "read_arm_joints"),
+    ],
+)
+def test_joint_driver_needs_readback_matching_its_encoding(monkeypatch, writer, readback):
+    module = "jiuwensymbiosis.adapters.piper"
+    name = module + ".lowlevel"
+    other = "get_angles" if readback == "get_joint_positions" else "get_joint_positions"
+    driver = type("JointOnly", (), {"__module__": name, writer: lambda *_: None, other: lambda *_: None})
+    lowlevel = SimpleNamespace(__name__=name, Driver=driver)
+    original = va._import_or_none
+    monkeypatch.setattr(va, "_import_or_none", lambda mod: lowlevel if mod == name else original(mod))
+    results = va.run_checks(module)
+    assert any(c == "D-14" and s == "ERROR" and readback in msg for c, s, msg in results)
+
+    setattr(driver, readback, lambda *_: None)
+    contract = va.CAPABILITY_TRANSPORT_MEMBERS if writer == "send_arm_joints" else va.CAPABILITY_DRIVER_MEMBERS
+    assert va._missing_members(driver, {"motion.joint"}, contract) == []
 
 
 class TestKnownCapabilitiesSingleSource:

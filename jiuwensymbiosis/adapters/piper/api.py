@@ -24,7 +24,7 @@ from __future__ import annotations
 import logging
 import math
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
@@ -68,10 +68,19 @@ from jiuwensymbiosis.perception.detector_client import (
     init_detector,
     segment_image,
 )
+from jiuwensymbiosis.perception.inventory import (
+    RegionHint,
+    associate_regions,
+    box_bounds,
+    coarse_position,
+    detector_caption,
+)
+from jiuwensymbiosis.perception.object_geometry import object_geometry_from_mask
 from jiuwensymbiosis.perception.vision import (
     apply_xy_correction,
     detect_and_centroid,
     dump_grasp_debug,
+    nearest_object_depth,
 )
 
 logger = logging.getLogger(__name__)
@@ -183,9 +192,8 @@ class PiperApi(BaseRobotApi):
             raise ValueError(
                 f"PiperApi.goto_xyzr: this body only offers orientation_policy='top_down', got {orientation_policy!r}."
             )
-        if r is None:
-            r = self.env.get_flange_pose().rz
-        flange = self._tip_to_flange(x, y, z, float(r))
+        r = self._command_yaw(r)
+        flange = self._tip_to_flange(x, y, z, r)
         logger.info(
             "[PiperApi] goto_xyzr TIP=(%.2f, %.2f, %.2f, rz=%.2f) -> flange=(%.2f, %.2f, %.2f, ry=%.1f)",
             x,
@@ -199,14 +207,21 @@ class PiperApi(BaseRobotApi):
         )
         self.env.move_to_flange(flange)
 
-    def _tip_to_flange(self, x: float, y: float, z: float, r: float) -> FlangePose:
-        offset = tip_offset_in_base(_TOOL_DOWN_RX, _TOOL_DOWN_RY, r, self.env.tool_offset_mm)
+    def _command_yaw(self, r: float | None) -> float:
+        if r is not None:
+            return float(r)
+        return defaults.pose_value(defaults.read_flange_pose(self.env), "rz")
+
+    def _tip_to_flange(
+        self, x: float, y: float, z: float, r: float, *, rx: float = _TOOL_DOWN_RX, ry: float = _TOOL_DOWN_RY
+    ) -> FlangePose:
+        offset = tip_offset_in_base(rx, ry, r, self.env.tool_offset_mm)
         return FlangePose(
             float(x - offset[0]),
             float(y - offset[1]),
             float(z - offset[2]),
-            _TOOL_DOWN_RX,
-            _TOOL_DOWN_RY,
+            rx,
+            ry,
             r,
         )
 
@@ -218,23 +233,13 @@ class PiperApi(BaseRobotApi):
         ``servo_to_flange`` instead of the blocking ``move_to_flange``. The
         real-time ``ServoController`` calls this each tick; ``get_pose`` (also
         TIP frame) is its matching pose reader, so the loop stays frame-
-        consistent. ``pose`` keys: ``x/y/z`` (mm) + optional ``r``/``rz`` (deg).
+        consistent. ``pose`` keys: ``x/y/z`` (mm) plus optional ``rx/ry`` and ``r``/``rz`` (deg).
+        Omitted roll and pitch use the calibrated tool-down defaults.
         A non-None ``rz`` takes precedence over ``r``; when both are missing
         or None, preserve the live flange yaw. XYZ is required; missing or
         None coordinates are rejected before readback or dispatch.
         """
-        if not isinstance(pose, Mapping):
-            raise TypeError("Piper TIP pose must be a mapping with x/y/z fields.")
-        missing = [key for key in ("x", "y", "z") if pose.get(key) is None]
-        if missing:
-            raise TypeError(f"Piper TIP pose missing required fields: {', '.join(missing)}.")
-        x = float(pose["x"])
-        y = float(pose["y"])
-        z = float(pose["z"])
-        r = resolve_yaw(pose)
-        if r is None:
-            r = self.env.get_flange_pose().rz
-        flange = self._tip_to_flange(x, y, z, float(r))
+        flange = self._servo_flange_target(pose)
         self.env.servo_to_flange(
             {
                 "x": flange.x_mm,
@@ -244,6 +249,26 @@ class PiperApi(BaseRobotApi):
                 "ry": flange.ry_deg,
                 "rz": flange.rz_deg,
             }
+        )
+
+    def _servo_flange_target(self, pose: Mapping[str, Any]) -> FlangePose:
+        if not isinstance(pose, Mapping):
+            raise TypeError("Piper TIP pose must be a mapping with x/y/z fields.")
+        missing = [key for key in ("x", "y", "z") if pose.get(key) is None]
+        if missing:
+            raise TypeError(f"Piper TIP pose missing required fields: {', '.join(missing)}.")
+        x = float(pose["x"])
+        y = float(pose["y"])
+        z = float(pose["z"])
+        r = self._command_yaw(resolve_yaw(pose))
+        rx, ry = pose.get("rx"), pose.get("ry")
+        return self._tip_to_flange(
+            x,
+            y,
+            z,
+            r,
+            rx=_TOOL_DOWN_RX if rx is None else float(rx),
+            ry=_TOOL_DOWN_RY if ry is None else float(ry),
         )
 
     # No flange-frame read/write here. "Where the flange is" depends on how long this
@@ -414,25 +439,18 @@ class PiperApi(BaseRobotApi):
             tcp_at_proj.ry,
             tcp_at_proj.rz,
         )
-        xyz_raw = pixel_and_depth_to_base_xyz(
-            (u, v),
+        xy_transform = calib.get("xy_transform") if calib is not None else None
+        xy_corr = calib.get("xy_correction_mm") if (calib is not None and xy_transform is None) else None
+        xyz_raw, xyz_final, corr_desc = self._project_grasp_point(
+            u,
+            v,
             depth_m,
             flange_pose,
             ll.tf_flange_cam,
             intrinsics,
+            xy_transform,
+            xy_corr,
         )
-
-        xy_transform = calib.get("xy_transform") if calib is not None else None
-        xy_corr = calib.get("xy_correction_mm") if (calib is not None and xy_transform is None) else None
-        xyz_final, corr_desc = apply_xy_correction(
-            xyz_raw,
-            xy_transform=xy_transform,
-            xy_correction_mm=xy_corr,
-        )
-        if self._z_correction_mm:
-            xyz_final = np.asarray(xyz_final, dtype=np.float64).copy()
-            xyz_final[2] += self._z_correction_mm
-            corr_desc = f"{corr_desc}+z{self._z_correction_mm:+.0f}"
 
         intrinsics_flat = np.asarray(intrinsics, dtype=float).reshape(-1)
         logger.debug(
@@ -475,6 +493,29 @@ class PiperApi(BaseRobotApi):
         except Exception as exc:  # noqa: BLE001 - debug dump must never break a grasp
             logger.debug("[grasp-debug] dump failed: %s", exc)
 
+        result = self._grasp_result(
+            object_name,
+            u,
+            v,
+            depth_m,
+            float(best["score"]),
+            xyz_final,
+            orientation=(_TOOL_DOWN_RX, _TOOL_DOWN_RY, flange_pose.rz_deg),
+        )
+        check_detection_completion(self._seg_fn, captured_monotonic_s, invalidate=self.invalidate_sensing_cache)
+        return result
+
+    def _grasp_result(
+        self,
+        object_name: str,
+        u: float,
+        v: float,
+        depth_m: float,
+        score: float,
+        xyz_final: np.ndarray,
+        *,
+        orientation: tuple[float, float, float],
+    ) -> GraspResult:
         # Deterministic grasp + stack-place geometry, computed HERE (perception side)
         # so the agent never does z math:
         #   grasp_z = top + grasp_z_offset_mm  (descend HERE to grasp the body);
@@ -484,8 +525,8 @@ class PiperApi(BaseRobotApi):
         #   releases the held object higher than planned, so the result says from where.
         top_z = float(xyz_final[2])
         x_f, y_f = float(xyz_final[0]), float(xyz_final[1])
-        yaw_deg = flange_pose.rz_deg
-        z_floor = self.env.tip_z_floor(x_f, y_f, _TOOL_DOWN_RX, _TOOL_DOWN_RY, yaw_deg)
+        roll_deg, pitch_deg, yaw_deg = orientation
+        z_floor = self.env.tip_z_floor(x_f, y_f, roll_deg, pitch_deg, yaw_deg)
         grasp_z = top_z + self._grasp_z_offset_mm
         place_z = top_z + self._place_z_offset_mm
         place_z_below_floor = None
@@ -509,9 +550,8 @@ class PiperApi(BaseRobotApi):
             top_z,
             grasp_z,
             place_z,
-            best["score"],
+            score,
         )
-        check_detection_completion(self._seg_fn, captured_monotonic_s, invalidate=self.invalidate_sensing_cache)
         result: GraspResult = {
             "ok": True,
             "object": object_name,
@@ -521,13 +561,152 @@ class PiperApi(BaseRobotApi):
             "place_z": place_z,
             "place_position": [x_f, y_f, place_z],
             "tip_floor_yaw_deg": yaw_deg,
-            "score": float(best["score"]),
+            "score": score,
             "pixel_uv": [u, v],
             "depth_m": depth_m,
         }
         if place_z_below_floor is not None:
             result["place_z_clamped_from_mm"] = place_z_below_floor
         return result
+
+    def read_startup_holding_payload(self) -> bool | None:
+        """Read the startup payload state without moving the jaws."""
+        read = getattr(self.env.low_level, "read_startup_holding_payload", None)
+        return read() if callable(read) else None
+
+    def locate_inventory(self, describe: Callable[[np.ndarray], Sequence[RegionHint]]) -> list[dict[str, Any]]:
+        """Locate the describer's objects with segmentation and depth from one calibrated wrist frame."""
+        ll = self._ll()
+        self._ensure_detector()
+        if self._seg_fn is None:
+            raise InferenceServiceError("Detection is disabled; configure detector.mode", service="vision")
+        captured = time.monotonic()
+        frames = ll.grab_frames()
+        if frames is None:
+            raise InferenceServiceError("No wrist camera frame for inventory", service="vision")
+        rgb, depth = frames
+        flange = self.env.get_flange_pose()
+        home = self.get_home_pose()
+        hints = list(describe(rgb))
+        if not hints:
+            return []
+        detections = segment_image(self._seg_fn, rgb, detector_caption(hints), captured_monotonic_s=captured)
+        matched = associate_regions(hints, detections)
+        height, width = rgb.shape[:2]
+        records = []
+        for hint in hints:
+            box = hint["box"]
+            record: dict[str, Any] = {
+                "id": hint["id"],
+                "name": hint["name"],
+                "color": hint["color"],
+                "image_position": hint["position"],
+                "box": box,
+                "source": "vlm_box",
+                "ok": False,
+                "reason": "no_detection",
+            }
+            match = matched.get(hint["id"])
+            if match is not None:
+                det = detections[match.detection_index]
+                box = match.box
+                record.update(
+                    source="detector",
+                    reason="no_valid_depth",
+                    box=box,
+                    image_position=coarse_position(box, width, height),
+                )
+                mask = np.asarray(det["mask"], dtype=bool)
+                if mask.shape != depth.shape:
+                    logger.warning("[PiperApi] inventory mask and depth have different frame dimensions")
+                else:
+                    ys, xs = mask.nonzero()
+                    if xs.size:
+                        u, v = float(np.median(xs)), float(np.median(ys))
+                        depth_m = nearest_object_depth(mask, depth, u, v)
+                        if depth_m is not None:
+                            point, extent = self._inventory_geometry(ll, flange, mask, depth, (u, v, depth_m))
+                            result = self._grasp_result(
+                                hint["name"],
+                                u,
+                                v,
+                                depth_m,
+                                float(det["score"]),
+                                point,
+                                orientation=(home["rx"], home["ry"], home["rz"]),
+                            )
+                            record.pop("reason")
+                            record.update(result)
+                            if extent is not None:
+                                record["extent_mm"] = extent
+                box = box_bounds(box, det["box"])
+            else:
+                alternative = hint.get("alternate_box")
+                if alternative is not None:
+                    # The detector supplied no evidence for either coordinate convention.
+                    record["box"] = None
+                    if coarse_position(alternative, width, height) != record["image_position"]:
+                        record["image_position"] = "unknown"
+                    box = box_bounds(box, alternative)
+            edge_distances = {
+                "left": box[0],
+                "top": box[1],
+                "right": width - 1 - box[2],
+                "bottom": height - 1 - box[3],
+            }
+            record["cut_edges"] = [edge for edge, distance in edge_distances.items() if distance <= 2]
+            records.append(record)
+        check_detection_completion(self._seg_fn, captured, invalidate=self.invalidate_sensing_cache)
+        return records
+
+    def _inventory_geometry(
+        self, ll: PiperFullDriver, flange: Any, mask: np.ndarray, depth: np.ndarray, sample: tuple[float, float, float]
+    ) -> tuple[np.ndarray, list[float] | None]:
+        tf_flange_cam = ll.tf_flange_cam
+        if tf_flange_cam is None:
+            raise RuntimeError("locate_inventory needs a loaded calibration (set calib_path in YAML).")
+        calib = ll.calibration or {}
+        intrinsics = calib.get("intrinsics")
+        if intrinsics is None:
+            intrinsics = ll.intrinsics
+        if intrinsics is None:
+            raise RuntimeError("camera intrinsics unavailable (no calibration, no live camera)")
+        xy_transform = calib.get("xy_transform")
+        xy_corr = calib.get("xy_correction_mm") if xy_transform is None else None
+        flange_pose = FlangePose(*flange.as_tuple())
+        _, xyz, _ = self._project_grasp_point(
+            *sample,
+            flange_pose,
+            tf_flange_cam,
+            intrinsics,
+            xy_transform,
+            xy_corr,
+        )
+        tf_base_cam = flange_pose.to_tf_base_flange() @ tf_flange_cam
+        geometry = object_geometry_from_mask(mask, depth, np.asarray(intrinsics), tf_base_cam)
+        extent = [geometry.long_mm, geometry.short_mm, geometry.height_mm]
+        if geometry.ok and min(extent[:2]) > 0 and all(math.isfinite(size) for size in extent):
+            return xyz, extent
+        return xyz, None
+
+    def _project_grasp_point(
+        self,
+        u: float,
+        v: float,
+        depth_m: float,
+        flange: FlangePose,
+        tf_flange_cam: np.ndarray,
+        intrinsics: np.ndarray,
+        xy_transform: Any,
+        xy_corr: Any,
+    ) -> tuple[np.ndarray, np.ndarray, str]:
+        xyz_raw = pixel_and_depth_to_base_xyz((u, v), depth_m, flange, tf_flange_cam, intrinsics)
+        xyz_final, desc = apply_xy_correction(xyz_raw, xy_transform=xy_transform, xy_correction_mm=xy_corr)
+        if self._z_correction_mm:
+            xyz_final = np.array(xyz_final, dtype=np.float64, copy=True)
+            xyz_final[2] += self._z_correction_mm
+            desc = f"{desc}+z{self._z_correction_mm:+.0f}"
+        return xyz_raw, xyz_final, desc
 
     @implements(GET_IMAGE)
     def get_image(self):
@@ -612,6 +791,35 @@ class PiperApi(BaseRobotApi):
         except Exception as exc:
             logger.debug("[PiperApi] reachability of %s unknown: %s", xyz, exc)
             return None
+
+    def tip_reachable(self, poses: Sequence[Mapping[str, float]]) -> list[bool | None]:
+        """Judge exact servo poses with the driver's envelope and PR3's optional URDF IK."""
+        model = self._reach_model()
+        seed = None
+        if model is not None:
+            try:
+                seed = np.radians(np.asarray(self.env.get_angles().as_tuple(), dtype=np.float64))
+            except Exception as exc:
+                logger.debug("[PiperApi] live IK seed unavailable: %s", exc)
+        yaw = self.env.get_flange_pose().rz if any(resolve_yaw(pose) is None for pose in poses) else None
+        results: list[bool | None] = []
+        for pose in poses:
+            flange = self._servo_flange_target({**pose, "rz": yaw} if resolve_yaw(pose) is None else pose)
+            if self.env.flange_target_refusal(flange) is not None:
+                results.append(False)
+                continue
+            target = flange.to_tf_base_flange()
+            if model is not None and model.reach_ball_mm is not None:
+                centre, radius = model.reach_ball_mm
+                if np.linalg.norm(target[:3, 3] - centre) > radius:
+                    results.append(False)
+                    continue
+            try:
+                results.append(model.reaches(target, seed) if model is not None and seed is not None else None)
+            except Exception as exc:
+                logger.debug("[PiperApi] live IK verdict unavailable: %s", exc)
+                results.append(None)
+        return results
 
     def describe_reach(self) -> dict | None:
         """No reach envelope: Piper's judge answers per target (:meth:`check_reachable`) only."""

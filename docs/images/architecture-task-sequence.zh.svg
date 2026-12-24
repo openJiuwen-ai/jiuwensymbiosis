@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1188" viewBox="0 0 1200 1188" role="img" aria-labelledby="title desc">
   <title id="title">任务执行时序：两种编排方式</title>
-  <desc id="desc">已连接 Session 中，调用方调用 run_robot_task。fastagent 先规划序列，再通过执行器逐步调用动作工具；stepagent 调用 agent.invoke，由模型选择工具并读取结果。普通动作由 Rails 事件及 API、Env、Driver 完成。</desc>
+  <desc id="desc">CLI 或 Runtime Worker 在已连接的会话中调用 run_robot_task。fastagent 通过执行器运行已校验的计划，stepagent 调用 agent.invoke。工作台对话另持长连接会话，逐轮调用 agent.stream。普通动作工具在调用 API 前使相关记录失效，成功后记录新效果。</desc>
   <defs>
     <marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0 0 L9 4.5 L0 9 Z" fill="#334e68"/></marker>
     <marker id="input-arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0 0 L9 4.5 L0 9 Z" fill="#b45309"/></marker>
@@ -9,7 +9,7 @@
   </defs>
   <rect x="0" y="0" width="1200" height="1188" rx="24" fill="#f4f7fc"/>
   <text id="text-1" x="40" y="52" font-size="32" font-weight="700" fill="#172033" text-anchor="start" data-max-width="1120">任务执行时序：两种编排方式</text>
-  <text id="text-2" x="40" y="91" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="1120">调用方管理会话；fastagent 与 stepagent 二选一。图中仅保留关键调用与返回。</text>
+  <text id="text-2" x="40" y="91" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="1120">CLI 直接执行任务。工作台「运行」经 Runtime 提交作业，「对话」另持长连接会话，逐轮调用 agent.stream()。</text>
   <rect x="32" y="204" width="1136" height="124" rx="16" fill="#eaf3ff" stroke="#aac9f3" stroke-width="1.5"/>
   <rect x="32" y="348" width="1136" height="514" rx="16" fill="#ecf9f4" stroke="#acd9c6" stroke-width="1.5"/>
   <rect x="50" y="404" width="1100" height="220" rx="10" fill="none" stroke="#c9bbf3" stroke-width="1.5" stroke-dasharray="7 5"/>
@@ -20,7 +20,7 @@
   <rect x="36" y="154" width="208" height="18" rx="0" fill="#526174"/>
   <text id="text-3" x="140.0" y="153" font-size="23" font-weight="700" fill="#ffffff" text-anchor="middle" data-max-width="184">调用方</text>
   <rect x="36" y="161" width="208" height="23" rx="0" fill="#f0f4f9"/>
-  <text id="text-4" x="140" y="179" font-size="18" font-weight="400" fill="#526174" text-anchor="middle" data-max-width="196">CLI / GUI / Python</text>
+  <text id="text-4" x="140" y="179" font-size="18" font-weight="400" fill="#526174" text-anchor="middle" data-max-width="196">CLI / Worker / Python</text>
   <line x1="440" y1="184" x2="440" y2="862" stroke="#9aabc0" stroke-width="1.4" stroke-dasharray="5 5"/>
   <rect x="336" y="118" width="208" height="66" rx="18" fill="#eaf3ff" stroke="#aac9f3" stroke-width="1.5"/>
   <rect x="336" y="118" width="208" height="54" rx="18" fill="#2563eb"/>
@@ -54,15 +54,15 @@
   <rect x="145.0" y="257" width="290" height="24" rx="3" fill="#f4f7fc"/>
   <text id="text-15" x="290.0" y="277" font-size="20" font-weight="600" fill="#172033" text-anchor="middle" data-max-width="288">run_robot_task</text>
   <rect x="610" y="252" width="508" height="54" rx="10" fill="#f0f4f9" stroke="#bac9da" stroke-width="1.5"/>
-  <text id="text-16" x="630" y="282" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="468">Session 负责连接，不负责动作编排。</text>
+  <text id="text-16" x="630" y="282" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="468">宿主管理硬件会话。</text>
   <rect x="260" y="452" width="492" height="54" rx="10" fill="#f3efff" stroke="#c9bbf3" stroke-width="1.5"/>
-  <text id="text-17" x="280" y="482" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="452">plan_task：生成并校验动作序列</text>
+  <text id="text-17" x="280" y="482" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="452">parse_task → 感知场景 → plan_task → 校验</text>
   <path d="M440 552 L740 552" fill="none" stroke="#334e68" stroke-width="2.3" marker-end="url(#arrow)"/>
   <rect x="441.0" y="523" width="298" height="24" rx="3" fill="#f4f7fc"/>
   <text id="text-18" x="590.0" y="543" font-size="20" font-weight="600" fill="#172033" text-anchor="middle" data-max-width="288">run_sequence → 执行器</text>
   <path d="M740 600 L1060 600" fill="none" stroke="#334e68" stroke-width="2.3" marker-end="url(#arrow)"/>
-  <rect x="835.0" y="571" width="130" height="24" rx="3" fill="#f4f7fc"/>
-  <text id="text-19" x="900.0" y="591" font-size="20" font-weight="600" fill="#172033" text-anchor="middle" data-max-width="308">robot_control 分派动作</text>
+  <rect x="749" y="571" width="302" height="24" rx="3" fill="#f4f7fc"/>
+  <text id="text-19" x="900.0" y="591" font-size="18" font-weight="600" fill="#172033" text-anchor="middle" data-max-width="308">AbilityManager → robot_control</text>
   <path d="M440 724 L740 724" fill="none" stroke="#334e68" stroke-width="2.3" marker-end="url(#arrow)"/>
   <rect x="441.0" y="695" width="298" height="24" rx="3" fill="#f4f7fc"/>
   <text id="text-20" x="590.0" y="715" font-size="20" font-weight="600" fill="#172033" text-anchor="middle" data-max-width="288">agent.invoke(query)</text>
@@ -77,11 +77,11 @@
   <rect x="184" y="892" width="16" height="120" rx="0" fill="#047857"/>
   <text id="text-23" x="116.0" y="945.0" font-size="23" font-weight="700" fill="#ffffff" text-anchor="middle" data-max-width="144">普通动作</text>
   <text id="text-24" x="116.0" y="975.0" font-size="23" font-weight="700" fill="#ffffff" text-anchor="middle" data-max-width="144">执行机制</text>
-  <text id="text-25" x="228" y="930" font-size="23" font-weight="700" fill="#172033" text-anchor="start" data-max-width="910">前置检查 → 绑定的 API 方法 → 结果与事件处理</text>
+  <text id="text-25" x="228" y="930" font-size="23" font-weight="700" fill="#172033" text-anchor="start" data-max-width="910">前置检查 → 按契约使相关记录失效 → 调用 API → 成功后记录新效果</text>
   <text id="text-26" x="228" y="970" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="910">API 按动作需要调用共享算法、Env 和 Driver；Rails 按事件触发。</text>
   <rect x="32" y="1036" width="1136" height="84" rx="10" fill="#f0f4f9" stroke="#bac9da" stroke-width="1.5"/>
   <text id="text-27" x="52" y="1066" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="1096">实时追踪使用专用伺服路径；Python 内部直接调用不逐条经过动作工具检查。</text>
-  <text id="text-28" x="52" y="1096" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="1096">退出会话：Trace 收尾 → Env / Driver 释放 → 自有资源清理。</text>
+  <text id="text-28" x="52" y="1096" font-size="20" font-weight="400" fill="#526174" text-anchor="start" data-max-width="1096">任务先关闭 Agent。宿主随后断开 Env / Driver 并清理硬件会话持有的资源。</text>
   <path d="M696 1152 L744 1152" fill="none" stroke="#334e68" stroke-width="2.3" marker-end="url(#arrow)"/>
   <text id="text-29" x="756" y="1159" font-size="19" font-weight="400" fill="#526174" text-anchor="start" data-max-width="100">调用</text>
   <path d="M900 1152 L948 1152" fill="none" stroke="#b45309" stroke-width="2.3" stroke-dasharray="7 5" marker-end="url(#input-arrow)"/>

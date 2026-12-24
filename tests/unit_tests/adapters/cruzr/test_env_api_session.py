@@ -11,6 +11,7 @@ from jiuwensymbiosis.adapters.cruzr.api import CruzrApi
 from jiuwensymbiosis.adapters.cruzr.config import CruzrConfig
 from jiuwensymbiosis.adapters.cruzr.env import CruzrEnv
 from jiuwensymbiosis.adapters.cruzr.session import build_cruzr_session
+from jiuwensymbiosis.errors import PreDispatchRefusal
 from jiuwensymbiosis.tools.builder import list_tool_meta
 
 
@@ -66,6 +67,19 @@ class TestCruzrEnv:
 
 
 class TestCruzrApi:
+    @pytest.mark.parametrize(
+        "bad", [True, "0.1", None, float("nan"), float("inf"), pytest.param(10**400, id="overflow")]
+    )
+    def test_joint_actions_refuse_invalid_raw_positions(self, bad):
+        env = _connected_env()
+        api = CruzrApi(env)
+        joint = "L_shoulder_pitch_joint"
+        with pytest.raises(PreDispatchRefusal):
+            api.move_joint({joint: bad})
+        with pytest.raises(PreDispatchRefusal):
+            api.move_named_joint(joint, bad)
+        assert env.low_level.calls == []
+
     def test_tool_methods_are_exposed(self):
         api = CruzrApi(_connected_env())
         names = {m["name"] for m in list_tool_meta(api)}
@@ -76,7 +90,7 @@ class TestCruzrApi:
         assert "move_named_joint" in names
 
     def test_raising_an_arm_is_move_named_joint_not_a_cruzr_only_tool(self):
-        """"抬左臂"就是把一个具名关节开到某个角度——共享词表已经能说这件事，
+        """“抬左臂”就是把一个具名关节开到某个角度——共享词表已经能说这件事，
         本体专有工具说的是同一件事，却只在这台机器人上成立。"""
         names = {m["name"] for m in list_tool_meta(CruzrApi(_connected_env()))}
         assert not {"raise_left_arm", "raise_right_arm", "lower_left_arm", "lower_right_arm", "raise_arm"} & names

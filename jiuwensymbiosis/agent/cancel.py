@@ -3,12 +3,13 @@
 
 """Run cancellation primitives for synchronous and asynchronous tasks.
 
-Framework-only, stdlib-only (no ``jiuwensymbiosis`` / ``openjiuwen`` imports, so
-it is a leaf module safe to import from ``agent`` / ``gui`` without a cycle). A
-host or task can bind a ``CancelToken`` to the session. Framework enforcement points
+The execution context is shared with recovery and device polling through
+``_cancel_context``, which depends only on the standard library. A host or task
+can bind a ``CancelToken`` to the session. Framework enforcement points
 poll it with ``raise_if_set``, wrap blocking calls with ``cancellable_call``, or
 use ``cancellable_await`` to cancel an asyncio task on its owning loop.
-Cooperative operations can read their own run's token with ``current_cancel_token``.
+Cooperative operations use ``current_cancel_token()`` to read a ``CancellationSignal``
+or ``None``. Only the owner needs the full ``CancelToken`` to request cancellation.
 
 Without a token, the helpers call, await or sleep directly.
 """
@@ -19,10 +20,11 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar, copy_context
+from collections.abc import Awaitable, Callable
+from contextvars import copy_context
 from typing import Any, TypeVar
+
+from jiuwensymbiosis._cancel_context import CancellationSignal, bind_cancel_token, current_cancel_token
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -30,28 +32,13 @@ _T = TypeVar("_T")
 __all__ = [
     "RunCancelled",
     "CancelToken",
+    "CancellationSignal",
     "bind_cancel_token",
     "current_cancel_token",
     "cancellable_call",
     "cancellable_await",
     "sleep_cancellable",
 ]
-_current_token: ContextVar[CancelToken | None] = ContextVar("robot_run_cancel_token", default=None)
-
-
-def current_cancel_token() -> CancelToken | None:
-    """Return the token bound to this execution context."""
-    return _current_token.get()
-
-
-@contextmanager
-def bind_cancel_token(token: CancelToken | None) -> Iterator[None]:
-    """Bind a run's token to its execution context for the duration of its work."""
-    binding = _current_token.set(token)
-    try:
-        yield
-    finally:
-        _current_token.reset(binding)
 
 
 class RunCancelled(Exception):

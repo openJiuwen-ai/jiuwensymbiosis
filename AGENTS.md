@@ -10,7 +10,7 @@ Claude-specific pointers only.
 
 ## Project Overview
 
-JiuwenSymbiosis is an embodied agent framework built on `openjiuwen` for robotics. It provides hardware-agnostic tools and safety policies for single-robot tasks. Multi-robot delegation is pending. The core design principle is **a shared action vocabulary (ActionSpec) + capability gating**: a single codebase adapts to different robot form factors (6-DoF arm, mobile dual-arm, suction cup, gripper) through one contract per action and per-body `@implements` bindings — new hardware only needs a YAML config + 6 adapter files.
+JiuwenSymbiosis is an embodied agent framework built on `openjiuwen` for robotics. It provides hardware-agnostic tools and safety policies for single-robot tasks. Multi-robot delegation is pending. The core design principle is **a shared action vocabulary (ActionSpec) + capability gating**: a single codebase adapts to different robot form factors (6-DoF arm, mobile dual-arm, suction cup, gripper) through one contract per action and per-body `@implements` bindings — the generator starts a new adapter with six Python files and one YAML config.
 
 The verified backend is Python Core (`openjiuwen==0.1.17`). Set `SYMBIOSIS_CORE_BACKEND=python` before import or leave it unset. The `rust` branch is reserved for S5 integration. This project does not install the Rust bindings or silently fall back to Python.
 
@@ -53,7 +53,7 @@ pytest -k "test_capabilities"                              # filter by test name
 python scripts/validate_adapter.py --module jiuwensymbiosis.adapters.my_robot
 
 # Run a task (generic runner; robot = --config's adapter: field, task = --query).
-# mock mode: no hardware, no real LLM (piper only; implies --stepagent).
+# Piper --mock uses stepagent without hardware or a real LLM. Other adapters exit 2 before binding.
 python examples/run_task.py --config configs/piper/piper.yaml --mock --query "<任务>"
 # CLI entry point (after pip install)
 jiuwensymbiosis-run --config configs/piper/piper.yaml --mock --query "<任务>"
@@ -82,9 +82,14 @@ jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--speci
 #   only use track_grasp, which also adds vision.eye_to_hand and requires grasp.parallel or
 #   grasp.suction. The caps gate is necessary only: servo binding and the tracking switch
 #   cannot be inferred from capabilities.
-#   --special-ops authorizes track_detect / track_grasp. A workflow of only those ops skips
-#   the four-field contract comparison and reparse schema-checks only. Ordinary steps in a
-#   mixed workflow are still compared on requires / provides / invalidates /
+#   loop.detect must use an ordinary action. Capabilities and preconditions cover both
+#   the detector and the body. Only effects guaranteed on every exit count as provides.
+#   Payload preconditions apply to the effectors that need them. Canary rejects
+#   payload.clear together with payload.held or payload.stowed on the same effector.
+#   --special-ops authorizes track_detect / track_grasp at the top level and in loop bodies.
+#   A workflow using only those ops skips the four-field contract comparison.
+#   Reparse checks its schema only. Ordinary steps in a mixed workflow
+#   are still compared on requires / provides / invalidates /
 #   invalidates_locations. Without the flag, special ops fail both gates. An unknown
 #   --special-ops value is a usage error.
 #   --json prints {"ok", "checks"} on stdout; usage errors go to stderr.
@@ -106,8 +111,11 @@ python -m jiuwensymbiosis_gui --gui workbench
 #   「运行」 page has 回到起始位: after a run, drive the arm back to the joints it
 #   was at when that run connected.
 #   「对话」 page (ChatEngine) keeps one session connected under one maintenance
-#   lease owned by AppHost and runs each sentence as a stepagent turn (tool mode, skills
-#   off, CHAT_PROMPT_TEMPLATE, StepReachRail capped by gui.chat_max_step_mm). Ending it,
+#   lease owned by AppHost. Standard chat runs each sentence as a stepagent tool turn
+#   with skills off and StepReachRail capped by gui.chat_max_step_mm. Piper's opt-in
+#   「实时指令」 mode requires calibrated wrist RGB-D, a detector, an image-capable model,
+#   and an external Jev decision service. It uses ServoBinding for per-target safety checks
+#   and shared recovery. Configure it in the top-level live block. Ending either mode,
 #   leaving the page, an idle yield to a run or a Tools-page tool, or quitting releases the arm; a dropped
 #   browser connection does not, and a reopened page re-attaches (the last page to attach
 #   shows it; earlier pages stop taking input but, like any open page, can still end it).
@@ -158,17 +166,20 @@ own documented contracts.
 
 ## Architecture: Layered Capability-Gated Design
 
-The framework has 7 layers, with data flowing top-down for commands and bottom-up for observations:
+The [architecture guide](docs/en/explanation/architecture.md) groups the code by responsibility.
 
 ```
-Agent Layer       RobotSession + build_robot_agent() + RobotAgentConfig
-Safety Rails      SafetyRail / RecoveryRail / VisualFeedbackRail / SkillUseRail (tool-call / model-call hooks); TraceRail (parallel, optional)
-Tool Layer        build_robot_tools(api) | RobotControlTool(api) | InProcessCodeTool
-Skill Layer       SKILL.md docs (visual_pick, visual_place, transport) — SkillUseRail (tool path) / plan_task (fast path)
-API Layer         ActionSpec vocabulary (api/actions.py) + mixins implementing it (@implements)
-Env Layer         BaseRobotEnv — the SINGLE hardware contract (connect/disconnect/observe)
-Hardware Layer    XxxDriver — adapter author's main work (serial/CAN/socket)
+Orchestration     run_robot_task, Agent, plan_task, run_sequence
+Lifecycle         RobotSession owns connections, clients and optional local processes
+Action tools      build_robot_tools(api), RobotControlTool(api)
+Implementation    ActionSpec, explicit @implements methods, api/defaults.py
+Hardware          BaseRobotEnv (connect, disconnect, home, get_observation) and drivers
+Planning inputs   SKILL.md, WorldState, ExecutionMemory, Reachability
 ```
+
+Rails respond to invocation, tool and model events. Skills feed planning through the registry in fastagent and the read-only SkillUseRail in stepagent. InProcessCodeTool and tracking servo operations have separate execution paths.
+
+The CLI calls `run_robot_task` directly. Hardware runs use an admitted session. Piper `--mock` uses an in-memory session. Workbench runs use Runtime jobs. Chat keeps a maintenance lease and a stepagent across sentences. Before asking idle chat to yield, the workbench checks the instruction, settings, Runtime availability and device binding. Submission checks availability again. A stop request signals cooperative cancellation. It cannot recall commands already sent. Wait for pending work and confirmed disconnection before reusing hardware, even after a storage fault.
 
 ### Key Architectural Patterns
 
@@ -180,11 +191,11 @@ Hardware Layer    XxxDriver — adapter author's main work (serial/CAN/socket)
 
 **One contract, one carrier, one decorator**: `ActionSpec` (declared in `api/decorators.py`, next to the carrier) is what an action IS; `ToolMeta` is what `@implements(SPEC)` pins to a method — that spec plus `input_params`, the call schema derived from *this body's* signature. `ToolMeta` **holds** its spec instead of copying it, so the contract fields exist in one place and a planner cannot read a different answer from the vocabulary. `build_robot_tools` walks the MRO, finds the decorated methods, binds them, and wraps them as openjiuwen `LocalFunction` tools.
 
-There is no second decorator for "a tool only this body has". Both agent paths build their tool list with `planner_only=True`, so such a tool was never reachable by anything but a hand-written script — which is what bring-up, calibration and debug views should be (a plain method plus something under `scripts/`). If a body genuinely needs one, decide first **how it becomes reachable**.
+The fastagent planning index and stepagent standalone action tools use `planner_only=True`. `RobotControlTool` indexes the broader capability-gated set, including actions with `planner_visible=False`. Keep script-only calibration and debug routines outside the action vocabulary.
 
 **Planning Contract** (what makes a body plannable, not just callable): beyond the call schema, every action carries `returns` (result-field JSON Schema, auto-derived from a `TypedDict` return annotation), `requires` / `provides` / `invalidates` (robot self-state, over the closed vocabulary in `api/state.py:KNOWN_STATE_TOKENS`), and `produces_location` / `consumes_location` / `invalidates_locations` (per-referent location freshness — an action that moves the base stales every prior sensed position). `SkillSpec` + SKILL.md frontmatter carry the same fields, because **a skill is a compound action** and both planning tiers share one reasoning machine. The contract never encodes an order; it states pre-conditions and effects so a planner can *derive* one, and `parse_sequence` accepts any permutation whose pre-conditions hold. `WorldState.snapshot(session)` reports the same vocabulary at runtime (observation overrides belief; an absent token means *unknown*, never *false*). Full manual: the architecture guide's two-tier planning section (`docs/zh/explanation/architecture.md`).
 
-**Two Tool Strategies** (can coexist):
+**Tool strategies**
 - `build_robot_tools(api)` — each `@implements` method becomes a separate LLM tool (good for few tools)
 - `RobotControlTool(api)` — single `robot_control` entry point with `action`/`params` dispatch (good for SKILL.md workflows); always registered for fastagent, and registered for stepagent when `modules.skills.enabled=True`. Disabling skills in fastagent selects action composition without removing its action dispatcher.
 - `InProcessCodeTool` — in-process Python execution (available in "code" and "hybrid" modes)
@@ -204,8 +215,8 @@ There is no second decorator for "a tool only this body has". Both agent paths b
 
 ### Safety & Auxiliary Rails
 
-1. **SafetyRail** — Pre-motion boundary check, with the watch set **derived from declared capabilities** (plus a small always-watched set) rather than only hard-coded tool names: `motion.cartesian` → Z floor (`z_min_safe`) + XY workspace bounds on `goto_xyzr`/`goto_pose`/`move_direction` (relative `move_direction` is resolved to one absolute target from a single flange sample and `api.flange_to_tip`, then checked against the same envelope; that same target is handed to the action only through `defaults.move_direction` (or an explicit `resolved_target=`); an unreadable pose (including a converter or shape error) is refused; `flange_to_tip` defaults to an orientation-aware conversion of `tool_offset_mm` (local +Z into the base frame; a hanging tool with rx=180/ry=0 is still `z - tool_offset_mm`). `watch_tools`, when given, replaces the derived set entirely — an empty set watches nothing, and leaving `move_direction` out disables its rail-side absolute envelope check); `motion.joint` → joint soft limits on `move_joint(q)` (`joint_limits`, unit = env's `move_joint` convention); `motion.base` → per-command translation/turn caps (`base_step_limits`) on `navigate_relative`/`rotate_base`/`drive_arc`; `motion.lift` → `lift_limits` on `set_lift_pose`; `motion.waist` → `waist_step_limit_rad` on `turn_waist`. Every envelope property defaults to `None` = **no range check** (type/finite checks still run); a non-`None` but malformed or non-finite value is refused (fail-closed), not degraded to a skip. Declaring a capability never invents a limit the hardware never stated. A present `joint_limits` mapping still skips any joint whose key is missing (URDF-derived maps only include joints that declared `<limit>`). When dispatched through the callback chain (`before_tool_call`), rejects with openjiuwen's `AbortError` (cause `SafetyViolationError`, still a `ValueError` subclass; per-failure message: missing q / wrong type / length mismatch / non-finite / out of range) so the tool body is skipped and the LLM can self-correct; direct `validate_motion`/`validate_pose` callers receive the `SafetyViolationError` itself.
-2. **RecoveryRail** — On a motion, grasp, or manipulation failure, auto-homes + releases the end-effector to return to a safe state. The release step goes through a generic `release_effector()` hook; a confirmed payload suppresses only the release, and homing still runs (preferring the payload-aware `recovery_home()` hook when the body provides one). A confirmed payload is preserved only for a `motion` tag.
+1. **SafetyRail** — Pre-motion boundary check, with the watch set **derived from declared capabilities** (plus a small always-watched set) rather than only hard-coded tool names: `motion.cartesian` → Z floor (`z_min_safe`) + XY workspace bounds on `goto_xyzr`/`goto_pose`/`move_direction` (relative `move_direction` is resolved to one absolute target from a single flange sample and `api.flange_to_tip`, then checked against the same envelope; that same target is handed to the action only through `defaults.move_direction` (or an explicit `resolved_target=`); an unreadable pose (including a converter or shape error) is refused; `flange_to_tip` defaults to an orientation-aware conversion of `tool_offset_mm` (local +Z into the base frame; a hanging tool with rx=180/ry=0 is still `z - tool_offset_mm`). `watch_tools`, when given, replaces the derived set entirely — an empty set watches nothing, and leaving `move_direction` out disables its rail-side absolute envelope check); `motion.joint` → joint soft limits on `move_joint(targets)` in the body’s `joint_units` and `move_named_joint(joint_name, position_rad)` in radians; `motion.base` → per-command translation/turn caps (`base_step_limits`) on `navigate_relative`/`rotate_base`/`drive_arc`; `motion.lift` → `lift_limits` on `set_lift_pose`; `motion.waist` → `waist_step_limit_rad` on `turn_waist`. Every envelope property defaults to `None` = **no range check** (type/finite checks still run); a non-`None` but malformed or non-finite value is refused (fail-closed), not degraded to a skip. Declaring a capability never invents a limit the hardware never stated. A present `joint_limits` mapping still skips any joint whose key is missing (URDF-derived maps only include joints that declared `<limit>`). When dispatched through the callback chain (`before_tool_call`), rejects with openjiuwen's `AbortError` (cause `SafetyViolationError`, still a `ValueError` subclass; per-failure message: missing or empty targets / wrong type / invalid name / non-finite / out of range) so the tool body is skipped and the LLM can self-correct; direct `validate_motion`/`validate_pose` callers receive the `SafetyViolationError` itself.
+2. **RecoveryRail** — Checks failed motion, grasp and manipulation actions for recovery eligibility. Cancellation and pre-dispatch refusals skip recovery. When enabled, recovery can release the effector and home the body. A confirmed payload suppresses release for a `motion` failure. Homing still runs unless home itself failed. Fastagent also has a failure retreat governed by the recovery switch.
 3. **VisualFeedbackRail** — Captures a camera frame after every motion, grasp, or manipulation action, and injects it into agent context for VLM result verification.
 4. **DiagnosisRail** — Online failure-feedback (Trace Feedback Loop P1): after a failed step, stages a compact diagnosis (current params + relevant recent history + system state) and flushes it into the next LLM turn via `before_model_call`; gated by `modules.diagnosis.enabled` (requires `modules.tracing.enabled`). Lives in `jiuwensymbiosis/rails/diagnosis.py`.
 5. **SkillUseRail** — `agent/harness/skill_rail.py` provides read-only `list_skill` and `skill_tool` for stepagent with skills enabled. The builder registers `RobotControlTool` separately. The catalogue lists all eligible skills, and the model reads Markdown on demand. Fastagent reads the shared registry directly.
@@ -214,7 +225,7 @@ Direct callers of `build_robot_agent` own the agent until `await agent.close()` 
 
 Note: `TraceRail` (see "Execution Trace & Replay" below) is another parallel rail that lives in `jiuwensymbiosis/agent/trace.py` — **not** under `rails/` — and is gated by `modules.tracing.enabled` rather than a safety flag.
 
-Note: `StepReachRail` (`rails/step_reach.py`) caps how far one `goto_xyzr` / `goto_pose` / `move_direction` call may move the tip (350 mm by default; the workbench reads `gui.chat_max_step_mm`). It is exported from `rails/` but not attached by the builder: only the workbench 「对话」 page adds it through `extra_rails`, because conversational targets come from free text while card-task targets are taught. It complements SafetyRail (is this point legal?) by asking how far it is from the current pose. Joint-space motion (`move_joint`, `move_named_joint`) has no distance cap here; SafetyRail checks it against joint soft limits only when the body declares `joint_limits`. After a refusal the rail refuses every later call in the same invocation (in the chat, one sentence) to an action that moves the robot or what it holds (`motion` / `grasp` / `manipulation` ActionSpec tags), so a refused target cannot be split into shorter moves; `before_invoke` clears it.
+Note: `StepReachRail` (`rails/step_reach.py`) caps how far one `goto_xyzr` / `goto_pose` / `move_direction` call may move the tip (350 mm by default; the workbench reads `gui.chat_max_step_mm`). It is exported from `rails/` but not attached by the builder: only standard workbench chat adds it through `extra_rails`, because conversational targets come from free text while card-task targets are taught. It complements SafetyRail (is this point legal?) by asking how far it is from the current pose. Joint-space motion (`move_joint`, `move_named_joint`) has no distance cap here; SafetyRail checks it against joint soft limits only when the body declares `joint_limits`. After a refusal the rail refuses every later call in the same invocation (in the chat, one sentence) to an action that moves the robot or what it holds (`motion` / `grasp` / `manipulation` ActionSpec tags), so a refused target cannot be split into shorter moves; `before_invoke` clears it.
 
 Rails are enabled/disabled via `RobotAgentConfig` flags and gated by session capabilities (e.g., VisualFeedbackRail requires `vision.camera`; SafetyRail attaches when **any** of `motion.cartesian` / `motion.joint` / `motion.base` / `motion.lift` / `motion.waist` is present, so joint-only arms and gripperless mobile bodies both get a pre-check).
 
@@ -235,41 +246,47 @@ Full fields and mode restrictions: [Agent configuration](docs/zh/reference/agent
 
 ### Two-Tier Autonomous Planning (`execution.mode: fastagent`)
 
-`agent/fast/planner.py:plan_task` turns a task into one flat action sequence, then `run_sequence` executes it with **no per-step LLM call**:
+`run_fast_task` tries `parse_task` and scene perception before `plan_task`. Failure to extract targets or perceive a scene can leave planning without scene information. `run_sequence` executes validated actions and loops without a model call per step.
 
-- **Tier 1 — skill composition** (`compile_sequence`): given the world state and the capability-filtered skill library, pick the skills *and* expand their workflows into a flat sequence in **one** inference. The happy path therefore costs exactly one LLM round trip. Recall (`skills/recall.py`, one `RecallPolicy`) runs after the capability gate. The score is best-field skill-side coverage `|Q ∩ F| / |F|`, with default floor `min_score` 0.005 (not a percentage of the query). When more skills survive the gate than `execution.fastagent.recall.k` (default 8), `plan_task` keeps that lexical shortlist. A smaller gated library is passed through whole, including skills under the floor. `recall.enabled: false` disables the cut.
+- **Tier 1 — skill composition** (`compile_sequence`): given the world state and the capability-filtered skill library, pick the skills *and* expand their workflows in one successful compilation call. Intent parsing, corrections and re-planning can add model calls. Recall (`skills/recall.py`, one `RecallPolicy`) runs after the capability gate. The score is best-field skill-side coverage `|Q ∩ F| / |F|`, with default floor `min_score` 0.005 (not a percentage of the query). When more skills survive the gate than `execution.fastagent.recall.k` (default 8), `plan_task` keeps that lexical shortlist. A smaller gated library is passed through whole, including skills under the floor. `recall.enabled: false` disables the cut.
 - **Tier 2 — action composition** (`compose_actions`): no SKILL.md at all — derive a sequence from the action contracts (`requires`/`provides`/location freshness) alone. It takes over on decidable conditions, never on the model's say-so: (1) nothing is offered to Tier 1 — the library is empty, the capability gate removed every skill, or recall kept nothing (those three reasons stay distinct), (2) Tier 1 returns an explicit empty array (it is instructed to when nothing fits), (3) Tier 1 exhausts its correction retries — which subsumes "the chosen skills' pre-conditions cannot hold from the current state", since `parse_sequence` rejects that expansion and feeds the reason back.
-- **`parse_sequence`** (`agent/fast/sequence.py`) is the safety net between them: it simulates the state forward, checks `requires ⊆ state`, validates every `<bind>.field` against the producing op's `returns`, and names *which action would produce* a missing pre-condition so the compiler's retry loop can self-correct. It rejects unmet pre-conditions, **not** orderings — any permutation that type-checks is accepted.
-- **Runtime re-planning** (`runner.py`): before each step the runner re-measures `WorldState` and re-plans (capped by `max_replans`) when the world *contradicts* the next step's pre-conditions. Contradiction, not absence — a body that cannot report a token is ignorant, not falsified, and treating ignorance as falsehood would re-plan forever. The model query includes the interruption note; recall scores the original task text only.
+- **Sequence checks** (`agent/fast/sequence.py`) apply to ordinary actions and loop bodies. They check state, binding fields, location freshness and spatial qualifiers at entry and across iterations. A possibly empty loop cannot guarantee effects of its body.
+- **Before the first step**, a named top-level `track_detect` can trigger one home attempt and a scan per distinct target to cache fallback positions. A standalone `track_grasp` does not trigger this scan. Ordinary dispatch invalidates stale locations before the call and records effects on success.
+- **Runtime re-planning** checks for observations contradicting preconditions, including within loops. Unknown state alone does not trigger it. Each callback attempt consumes one unit of `max_replans`, including failures and empty results. Those retain the existing plan. Success replaces the remaining plan and clears old bindings, scan results and tracking retry targets. The planner and access checks use the refreshed scene. Replacement plans must still satisfy the original task's spatial `grounding` (`reference` and `relation`). Recall still scores the original request.
 
 Distilling a successful Tier 2 sequence back into a SKILL.md is **not implemented**; today a new skill is authored by hand (see the architecture guide's two-tier planning section).
 
 ### Execution Trace & Replay
 
-`TraceRail` (`jiuwensymbiosis/agent/trace.py`) is an optional parallel rail (enabled via `RobotAgentConfig.modules.tracing.enabled`, default **off** for zero overhead) that records each `agent.invoke()` as a structured `ExecutionTrace`:
+`TraceRail` (`jiuwensymbiosis/agent/trace.py`) records an `ExecutionTrace` when `modules.tracing.enabled` is set (default off). Stepagent emits invocation events through `agent.invoke()`. Fastagent opens the invocation after planning and validation, then closes the invocation, Core task session and Agent. The host owns hardware cleanup.
 
 - Per tool-call step: `tool_name`, `input_params`, `output_summary`, `success`/`error`, `duration_s`, an `observation` snapshot (pose/joints/extra, no raw arrays), and an optional saved `frame_path`.
 - Rail events pushed via the `TraceEventSink` interface: SafetyRail rejections, RecoveryRail recovery (with real `home_ok`/`released_ok`), VisualFeedbackRail frame injections.
 - `WARNING`+ log lines from `modules.tracing.capture_loggers` (default `["jiuwensymbiosis"]`) captured via `TraceLogHandler` — no business-code changes.
 
-The trace JSON is persisted to `<workspace>/traces/{conversation_id}_{timestamp}_{pid}.json` on invoke completion (one write per run); JPEG frames go to `<workspace>/traces/frames/{run_token}/` (one subdir per invoke, so `step_NNN.jpg` never collides across runs) when `modules.tracing.save_frames=True`. Override the output dir with `modules.tracing.dir` (default `<workspace>/traces`). Cap with `modules.tracing.max_entries` / `modules.tracing.max_frames`. Full config: `modules.tracing.enabled` / `modules.tracing.max_entries` / `modules.tracing.max_frames` / `modules.tracing.save_frames` / `modules.tracing.console` / `modules.tracing.dir` / `modules.tracing.capture_loggers`.
+On invoke completion, TraceRail writes `{run_token}.json` under `modules.tracing.dir` (default `<workspace>/traces`). The token includes the sanitized conversation ID, timestamp, microseconds and process ID. With `modules.tracing.save_frames=True`, the same token identifies the `frames/{run_token}/` subdirectory. The initial frame and saved step frames share `modules.tracing.max_frames`. The separate `modules.tracing.max_entries` limit caps the number of recorded steps.
 
-`jiuwensymbiosis-replay <trace.json>` prints a text timeline of steps, rail events, log events, and frame paths. Set `modules.tracing.console=True` for a live one-line-per-step dashboard during the run.
+`jiuwensymbiosis-replay <trace.json>` produces HTML by default. Add `--open` for a browser or `--text` for a terminal timeline. Visual feedback and tracing share the saved frame for a step. Set `modules.tracing.console=True` for live progress.
 
-### Hardware Adapter Pattern (7 files)
+### Hardware Adapter Pattern
 
-New robot types follow this pattern under `jiuwensymbiosis/adapters/<name>/`:
+`scripts/new_adapter` generates six Python files under `jiuwensymbiosis/adapters/<name>/` and a separate `configs/<name>/default.yaml`.
+
 1. `config.py` — `@dataclass` with `from_yaml()`/`from_dict()`
-2. `lowlevel.py` — Driver implementing the **capability-sliced** Protocols in `env/protocol.py`: `RobotDriver` is only `close()`, and a body implements the slices matching what it declares — `CartesianDriver` / `JointDriver` / `ServoDriver` / `BaseDriver` / `ContinuousBaseDriver` / `LifterDriver` / `WaistDriver` / `DualArmDriver` / `CameraDriver` / `SuctionDriver` / `GripperDriver` / `VisionDriver`. A mobile dual-arm body owes nothing to the single-arm Cartesian contract.
-3. `env.py` — `BaseRobotEnv` subclass: `capabilities` frozenset, `connect`/`disconnect`/`get_observation`, expose `home_pose`/`tool_offset_mm` plus whichever SafetyRail envelopes the hardware can actually state (`z_min_safe`/`workspace_bounds`/`joint_limits`/`base_step_limits`/`lift_limits`/`waist_step_limit_rad`; each defaults to `None` = unchecked, a present `joint_limits` mapping also skips joints whose keys are missing, and a non-`None` but malformed or non-finite value is refused fail-closed rather than skipped), and `holding_payload` if the body can carry something
+2. `lowlevel.py` — Driver implementing the **capability-sliced** Protocols in `env/protocol.py`: `RobotDriver` is only `close()`, and a body implements the slices matching what it declares — `CartesianDriver` / `JointDriver` / `NamedJointDriver` / `ServoDriver` / `BaseDriver` / `ContinuousBaseDriver` / `LifterDriver` / `WaistDriver` / `DualArmDriver` / `CameraDriver` / `SuctionDriver` / `GripperDriver` / `VisionDriver`. A mobile dual-arm body owes nothing to the single-arm Cartesian contract.
+3. `env.py` — `BaseRobotEnv` subclass: `capabilities` frozenset, `connect`/`disconnect`/`home`/`get_observation`, expose `home_pose`/`tool_offset_mm` plus whichever SafetyRail envelopes the hardware can actually state (`z_min_safe`/`workspace_bounds`/`joint_limits`/`base_step_limits`/`lift_limits`/`waist_step_limit_rad`; each defaults to `None` = unchecked, a present `joint_limits` mapping also skips joints whose keys are missing, and a non-`None` but malformed or non-finite value is refused fail-closed rather than skipped), and `holding_payload` if the body can carry something
 4. `api.py` — Subclasses `BaseRobotApi` (the mixin layer is gone); every action is an explicit `@implements(SPEC)` method, forwarding to `api/defaults.py` where the body adds nothing; overrides geometry-specific methods, implements vision methods. A body whose end effector has no measured grasp channel must declare `trust_command_grasp = True` here — under fastagent a close command alone does not establish `payload.held` and unknown evidence fails closed (grasp-evidence section of the adapter reference)
-5. `calibration.py` — Optional hand-eye calibration wrapper exposing `CALIBRATION_ADAPTER_SPEC` (see the calibration section)
+5. `__init__.py` — package exports
 6. `session.py` — `make_builder(cfg_cls, env_cls, api_cls, ...)` one-liner; `api_kwargs_from_cfg` accepts a declarative list (`["cfg_attr"` or `"cfg_attr:api_kwarg"`, dotted paths OK) so same/near-named cfg→Api field mapping needs no hand-written extractor. `managed_detector=True` injects a Session-owned HTTP client; `make_detector_sidecar()` provides a managed local model subprocess only for `detector.mode: local`.
    For Runtime/official CLI admission, pass `resource_keys(cfg)` identifying the physical command endpoint. The builder exposes `.config_factory` and `.resource_keys`; common admission adds cameras and spawned detectors. An explicit `physical_device_id` supplements derived identities. Builders do not acquire locks themselves. Drivers/Env must propagate cleanup errors and retain failed handles; constructors with unconfirmed rollback raise `HardwareCleanupError` (`agent.lifecycle`).
-7. `config_template.yaml` — YAML template with Chinese annotations
 
-Template at `templates/xxx_adapter/`. Validate statically with `scripts/validate_adapter.py`; smoke-test runtime behavior (every action callable + JSON-serializable, driven by a stub driver) with
-`scripts/smoke_test_adapter.py --module <adapter>`.
+Joint targets must be finite real numbers. Booleans and numeric strings are rejected before dispatch.
+Indexed joint drivers pair `get_angles()` with `move_joint_blocking(q)`. Declare every joint once in `joint_names` in driver order. Partial commands and the legacy fallback to `joint_limits` keys both require complete finite readback.
+Named drivers pair `get_joint_positions()` with `move_joints_blocking(targets)`. Cruzr requires fresh feedback to confirm arrival once a state stream has been observed. An open-loop result cannot confirm arrival. The `joint_ik` transport uses `read_arm_joints()` and `send_arm_joints()`.
+
+The manual template includes `templates/xxx_adapter/config_template.yaml`. Optional calibration support belongs in `jiuwensymbiosis/calibration/adapters/<name>.py` with `CALIBRATION_ADAPTER_SPEC`.
+
+Run `scripts/validate_adapter.py` for structural checks and `scripts/smoke_test_adapter.py --module <adapter>` for stub calls and JSON serialization. Actions without safe defaults can be skipped. Serializable business failures such as `ok=False` can pass smoke checks. Test the generator with `python -m pytest tests/integration/test_new_adapter.py`.
 
 ### Hand Guiding (release torque so a human can pose the arm)
 
@@ -350,7 +367,9 @@ optional SO-101 LeRobot dependency still does. See
 
 ### Workspace Resolution
 
-Priority: explicit `workspace` arg > `$JIUWENSYMBIOSIS_WORKSPACE` env var > `~/.jiuwensymbiosis/settings.json` > `~/.jiuwensymbiosis/{session.name}_workspace/`
+Direct Agent builds resolve the workspace in this order — explicit `workspace` arg > `$JIUWENSYMBIOSIS_WORKSPACE` env var > `~/.jiuwensymbiosis/settings.json` > `~/.jiuwensymbiosis/{session.name}_workspace/`
+
+Runtime bindings and the workbench default to `~/.jiuwensymbiosis/gui_workspace/`. Each workspace stores jobs in `runtime/jobs.sqlite3` and previews in `runtime/frames/`. Optional execution traces use `traces/` unless overridden.
 
 Spatial evidence CLI: `jiuwensymbiosis-memory --help` (scripts/spatial). Run `pytest tests/unit_tests/spatial_memory` for the evidence contracts and Genesis capture adapter.
 
@@ -369,6 +388,7 @@ jiuwensymbiosis/          # Main package
                           #   defaults.py (generic forwarders), reachability.py (planning-time judge),
                           #   state.py (state vocabulary), memory.py (ExecutionMemory), world_state.py
   env/                    # BaseRobotEnv, MockArmEnv, KNOWN_CAPABILITIES, protocol.py (driver Protocols)
+    joints.py             # Joint target validation shared by SafetyRail, Env and adapters
   tools/                  # build_robot_tools, RobotControlTool, InProcessCodeTool
     dispatch.py           # Task-local action dispatch and recovery state
   rails/                  # SafetyRail, RecoveryRail, VisualFeedbackRail, DiagnosisRail, StepReachRail
@@ -376,7 +396,11 @@ jiuwensymbiosis/          # Main package
   spatial/                # Immutable survey evidence, offline reconstruction and inspection
   perception/             # Body-agnostic vision: frame, calibration, object_geometry, scene3d
   motion/                 # Body-agnostic motion: base_goal, approach, diff_drive, dual_arm, lift
-  simulators/             # Genesis/Nyx simulator: assets index, scene runtime + worker,
+  kinematics/             # URDF chains, forward/inverse kinematics, reachability and self-collision
+  ros2/                   # One-shot and persistent ROS 2 worker communication
+  trace_feedback/         # Offline trace clustering, failure reports and skill patch proposals
+  gui/                    # Legacy command shim forwarding to jiuwensymbiosis_gui
+  simulators/             # MuJoCo OpenGL, Genesis Rasterizer and Nyx previews, assets, runtime and workers,
                           #   material repair/baking (rules declared per root in assets.yaml), occupancy export,
                           #   generic robot-model preparation and loaded-collision admission
     genesis/exploration/  # Head-camera RGB-D evidence capture
@@ -384,6 +408,7 @@ jiuwensymbiosis/          # Main package
     common/reconfigurator.py  # One preview switch: precheck, replace, commit or roll back
   adapters/
     piper/                # Piper 6-DoF reference adapter (6-DoF + gripper + wrist vision)
+      arm_model.py        # Piper kinematics model
     so101/                # SO-101 5-DoF arm (gripper + eye-to-hand camera)
     cruzr/                # Cruzr mobile dual-arm (base + lifter + waist + paddle grasp)
     _common/              # Shared adapter building blocks (builder, capability_spec, geometry,
@@ -391,34 +416,38 @@ jiuwensymbiosis/          # Main package
   calibration/            # Body-agnostic hand-eye calibration subsystem (see above)
   runtime/
     bindings.py           # Immutable source-aware config and adapter resource identities
+    admission.py          # Session admission and ownership checks
     jobs.py / worker.py   # Headless single-task submission, cancellation and cleanup
     session_cleanup.py    # Teardown protocol (wait for in-flight work, disconnect, retry) shared with the GUI chat
     log_capture.py        # Credential-redacting log capture with a bounded tail, shared with the GUI chat
     resources.py          # Local process/file-lock admission and conservative recovery records
     events.py / store.py / artifacts.py  # Facts, durable cursor reads and bounded previews
-  serving/                # Visual perception server subprocess (GroundingDINO + SAM2)
+  serving/                # Vision and speech inference servers
   voice/                  # Voice loop: wake word, ASR, TTS (--voice in run_task)
   contracts.py            # Action result shapes + the spatial-relation set. Owned by no layer
                           #   (api/ promises them, perception/ + motion/ build them) and imports
                           #   nothing, so neither side depends on the other. Keep it dependency-free.
   limits.py               # Defaults a rail and a host form share (DEFAULT_MAX_STEP_MM), so reading one
                           #   loads no rail or openjiuwen. Dependency-free like contracts.py.
+  _cancel_context.py      # Task-local cancellation signal shared by execution and recovery
   introspect.py           # Machine-readable actions / skills / state views (the CLI's backend)
   utils/                  # proxy hygiene (proxy.py), centralised logging (logging.py), geometry
 jiuwensymbiosis_gui/      # GUI launcher, plugin contract, and existing workbench
   __main__.py / launcher.py / plugin.py / startup.py
   workbench/              # NiceGUI application, pages, engines, data, and assets
+    chat_engine.py        # Conversation turns under a maintenance lease
+    run_engine.py         # Runtime bindings, job submission and event polling
 configs/{piper,so101,cruzr}/  # Per-body YAML; the top-level `adapter:` key picks the session builder
 templates/xxx_adapter/    # Adapter skeleton for new hardware
 tests/
   unit_tests/             # Core/domain tests; mirrors jiuwensymbiosis package structure
   gui/                    # Launcher and workbench GUI tests (requires .[gui] for page collection)
   mocks/                  # API, dual-arm, detector and scene test doubles
-  integration/            # Hardware/GPU-dependent tests
+  integration/            # Offline generator tests and suites requiring hardware or a GPU
 scripts/spatial/             # Capture, replay and inspect survey evidence
 tests/unit_tests/spatial_memory/  # Evidence, reconstruction and capture contracts
 scripts/validate_adapter.py  # Static compatibility checker for new adapters
-scripts/smoke_test_adapter.py # Runtime smoke test: drive each action with a stub driver
+scripts/smoke_test_adapter.py # Runtime calls with safe arguments and a stub driver
 examples/                 # Runnable demo (run_task — generic runner)
 docs/                     # Diátaxis docs: zh/en tutorial, how-to, reference, explanation
 design/                   # Internal design and migration records

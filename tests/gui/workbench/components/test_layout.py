@@ -786,6 +786,37 @@ class TestChatPage:
 
         assert chat.shutdowns == [] and state.engine is None
 
+    @pytest.mark.parametrize("entry", ["run", "rerun"])
+    @pytest.mark.parametrize(
+        "path, value",
+        [("agent.workspace", None), ("env.cfg.prompt", "   "), ("env.cfg.prompt", False), ("env.cfg.prompt", ["go"])],
+    )
+    def test_local_submission_errors_leave_the_chat_and_tools_alone(self, layout, entry, path, value):
+        state = layout._state
+        _select_task(state)
+        started = []
+        layout._run.attach = started.append
+        layout._tools.release_hardware = lambda: True
+        if entry == "rerun":
+            layout._start_run(state.current_task)
+            assert state.engine is not None
+        started.clear()
+        chat = state.host._chat = HostChat()
+        state.config_for(state.current_body, state.current_task).set(path, value)
+        layout._tools.release_hardware = lambda: pytest.fail("the run failed preflight")
+
+        if entry == "run":
+            layout._start_run(state.current_task)
+        else:
+            layout._rerun()
+
+        assert chat.shutdowns == [] and chat.is_ready()
+        if path == "agent.workspace":
+            assert not started  # The configuration form rejects host-owned fields before making an engine.
+        else:
+            # The run page shows why the prepared engine cannot start.
+            assert len(started) == 1 and not started[0].prepare()
+
     def test_a_tool_that_will_not_let_go_does_not_end_an_idle_chat_for_a_run(self, layout):
         """The tools page is released before the conversation yields: the run would not start anyway."""
         state = layout._state
@@ -822,10 +853,9 @@ class TestChatPage:
         assert len(notes) == 1 and "application is closing" in notes[0]
 
     @pytest.mark.parametrize("entry", ["run", "rerun"])
-    def test_a_run_whose_binding_cannot_be_frozen_shows_why_and_leaves_an_idle_chat_alone(
-        self, layout, monkeypatch, entry
-    ):
-        """Freezing the binding touches no hardware: it fails on the run page before the conversation yields."""
+    @pytest.mark.parametrize("failure", ["binding", "storage"])
+    def test_runtime_or_binding_error_preserves_idle_chat(self, layout, monkeypatch, entry, failure):
+        """Check the Runtime and binding before the conversation yields or a tool releases hardware."""
         state = layout._state
         _select_task(state)
         layout._tools.release_hardware = lambda **kw: True
@@ -838,7 +868,12 @@ class TestChatPage:
         def unbindable(*_args, **_kwargs):
             raise ValueError("adapter 配置无法解析")
 
-        monkeypatch.setattr(state.host.runtime(state.workspace), "prepare_binding", unbindable)
+        runtime = state.host.runtime(state.workspace)
+        if failure == "storage":
+            runtime.storage_failed(OSError("disk full"))
+        else:
+            monkeypatch.setattr(runtime, "prepare_binding", unbindable)
+        layout._tools.release_hardware = lambda: pytest.fail("the run failed preflight")
 
         if entry == "run":
             layout._start_run(state.current_task)
@@ -849,7 +884,9 @@ class TestChatPage:
         engine = started[-1]
         assert state.engine is engine
         engine.start()
-        assert [(kind, data["ok"]) for kind, data in engine.drain()] == [("run_finished", False)]
+        [(kind, data)] = engine.drain()
+        assert kind == "run_finished" and not data["ok"]
+        assert ("disk full" if failure == "storage" else "adapter 配置无法解析") in data["error"]
 
     def test_a_rerun_that_cannot_be_prepared_does_not_end_an_idle_chat(self, layout, monkeypatch):
         state = layout._state
@@ -963,6 +1000,17 @@ class TestChatPage:
 
         assert len(owned) == 1 and attached == owned
         assert state.host._chat is owned[0]
+
+    def test_live_steps_keep_the_motion_status_and_do_not_wait_for_a_model(self, layout):
+        view = layout._chat
+        view._on_live_status({"text": "正在看桌面…"})
+        info = {"index": 1, "tool": "locate_inventory", "label": "观察", "live": True}
+        view._on_step_started(info)
+        view._on_step_finished({**info, "ok": True})
+        assert view._pending is None
+        assert view._narration.text != "思考中…"
+        view._dispatch["live_done"]({})
+        assert view._narration.text == "已完成，等待指令"
 
     def test_an_idle_chat_yields_to_a_rerun_too(self, layout):
         """「重新执行」与「运行」同一道门:空闲对话的租约不能让重跑静默失效。"""

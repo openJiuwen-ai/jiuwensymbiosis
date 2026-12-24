@@ -5,11 +5,14 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from jiuwensymbiosis.adapters._common.kinematic_driver import KinematicArmDriver, KinematicSpec
+from jiuwensymbiosis.errors import JOINT_FEEDBACK_UNAVAILABLE, PreDispatchRefusal
 
 from ._kinematic_fakes import FakeJointTransport, GantryBackend, advancing_clock
 
@@ -138,6 +141,36 @@ class TestReads:
 
 
 class TestMotion:
+    @pytest.mark.parametrize(
+        ("method", "reading"),
+        [
+            ("move_joint_blocking", OSError("encoder offline")),
+            ("move_joint_blocking", [False, 0.0, 150.0]),
+            ("move_to_pose_blocking", [0.0, 0.0]),
+            ("servo_to_pose", [0.0, float("nan"), 150.0]),
+        ],
+    )
+    def test_unusable_starting_joints_refuse_only_this_command(self, monkeypatch, method, reading):
+        t = FakeJointTransport([0.0, 0.0, 150.0])
+        d = _driver(t)
+        d.connect()
+        monkeypatch.setattr(t, "read_arm_joints", Mock(side_effect=[reading]))
+        target = [10.0, 20.0, 30.0] if method == "move_joint_blocking" else d.home_pose
+        with pytest.raises(PreDispatchRefusal) as refused:
+            getattr(d, method)(target)
+        assert refused.value.code == JOINT_FEEDBACK_UNAVAILABLE
+        assert refused.value.skip_recovery and refused.value.pre_dispatch_only
+        assert not t.sent_arm
+
+    def test_feedback_lost_while_settling_remains_a_motion_failure(self, monkeypatch):
+        t = FakeJointTransport([0.0, 0.0, 150.0])
+        d = _driver(t)
+        d.connect()
+        monkeypatch.setattr(t, "read_arm_joints", Mock(side_effect=[t.read_arm_joints(), OSError("encoder offline")]))
+        with pytest.raises(OSError, match="encoder offline"):
+            d.move_joint_blocking([10.0, 20.0, 30.0])
+        assert t.sent_arm
+
     def test_move_joint_reaches_target(self):
         t = FakeJointTransport([0.0, 0.0, 150.0])
         d = _driver(t)
@@ -224,8 +257,8 @@ class TestSettleOvercompensate:
         d = _driver(t, spec)
         d.connect()
         d.move_joint_blocking([120.0, 0.0, 150.0])  # jx 0->120 needs 6 steps of 20
-        for a, b in zip(t.sent_arm, t.sent_arm[1:]):
-            step = max(abs(x - y) for x, y in zip(a, b))
+        for a, b in pairwise(t.sent_arm):
+            step = max(abs(x - y) for x, y in zip(a, b, strict=False))
             assert step <= 20.0 + 1e-9, (a, b)
 
 

@@ -19,7 +19,7 @@ from jiuwensymbiosis.runtime import default_workspace as runtime_default_workspa
 from jiuwensymbiosis.utils.logging import get_logger
 from jiuwensymbiosis_gui.workbench import humanize, imaging
 from jiuwensymbiosis_gui.workbench.app_host import AppHost
-from jiuwensymbiosis_gui.workbench.config_model import ConfigModel
+from jiuwensymbiosis_gui.workbench.config_model import ConfigModel, hardware_settings
 from jiuwensymbiosis_gui.workbench.maintenance import failure_reason
 from jiuwensymbiosis_gui.workbench.registry import TaskDef, get_body
 
@@ -36,8 +36,7 @@ def default_workspace() -> str:
 def strip_vision_services(config_data: dict[str, Any]) -> dict[str, Any]:
     """返回去掉全部视觉服务的配置副本(供「禁用视觉服务」开关用)。
 
-    剥掉顶层 ``api_servers``(检测器 sidecar 不再 spawn)与 ``env.cfg.low_level.camera_serial``
-    (env 不再声明 ``vision.*`` 能力、相机不打开)。本体无关:piper / so101 都是这套键。
+    关闭检测器，并在原有配置层级显式禁用相机，避免环境变量重新启用相机。
     深拷贝,不改界面在用的那份配置。
     """
     data = copy.deepcopy(config_data)
@@ -48,10 +47,12 @@ def strip_vision_services(config_data: dict[str, Any]) -> dict[str, Any]:
     if isinstance(cfg, dict):
         cfg.pop("api_servers", None)
         cfg.pop("detector", None)
-    low_level = cfg.get("low_level") if isinstance(cfg, dict) else None
-    if isinstance(low_level, dict):
-        low_level.pop("camera_serial", None)
-    data.pop("camera_serial", None)  # 兼容极少数把 camera_serial 放平铺顶层的配置
+    hardware = hardware_settings(data)
+    data.pop("camera_serial", None)
+    hardware["camera_serial"] = None
+    camera = hardware.get("camera")
+    if isinstance(camera, dict):
+        camera.pop("serial", None)  # SO-101 also accepts camera.serial as an alias.
     return data
 
 
@@ -129,6 +130,7 @@ class RunEngine:
         self._started = False
         self._start_failure = None
         self._binding = None
+        self._query = ""
         self._cursor = 0
         self._request_id = uuid.uuid4().hex
         self._local_events: queue.Queue = queue.Queue()
@@ -185,6 +187,13 @@ class RunEngine:
         """
         if self._binding is None and self._start_failure is None:
             try:
+                self._config.validate_agent()
+                prompt = self._config.get("env.cfg.prompt")
+                query = self._task.default_query if prompt in (None, "") else prompt
+                if not isinstance(query, str) or not query.strip():
+                    raise ValueError("请填写非空的文本任务指令。")
+                self._query = query
+                self._runtime.check_new_task()
                 self._binding = self._runtime.prepare_binding(self._source, config_snapshot=self._real_session_config())
             except Exception as exc:
                 self._start_failure = {"ok": False, "error": failure_reason(exc)}
@@ -198,8 +207,7 @@ class RunEngine:
             self._local_events.put(("run_finished", self._start_failure))
             return
         try:
-            query = self._config.get("env.cfg.prompt") or self._task.default_query
-            job = self._runtime.submit_task(self._binding.binding_id, self._request_id, str(query))
+            job = self._runtime.submit_task(self._binding.binding_id, self._request_id, self._query)
             self._job_id = job["job_id"]
         except Exception as exc:
             self._start_failure = {"ok": False, "error": failure_reason(exc)}

@@ -487,6 +487,10 @@ def run_checks(module_str: str) -> list[CheckResult]:
         env_caps = set(getattr(env_cls, "capabilities", frozenset()))
         driver_cls = _find_driver_class(module_str)
         transport_cls = _find_transport_class(module_str) if driver_cls is None else None
+        if driver_cls is None and transport_cls is None and "motion.joint" in env_caps:
+            # A non-Cartesian body may delegate just the joint protocol to this class.
+            driver_cls = _find_driver_class(module_str, joint_only=True)
+            env_caps = {"motion.joint"}
         if driver_cls is not None:
             missing = _missing_members(driver_cls, env_caps, CAPABILITY_DRIVER_MEMBERS)
             if missing:
@@ -500,7 +504,7 @@ def run_checks(module_str: str) -> list[CheckResult]:
                 )
             else:
                 results.append(
-                    ("D-14", _SEVERITY_INFO, f"[OK] 驱动类 {driver_cls.__name__} 满足已声明 capability 的驱动接口")
+                    ("D-14", _SEVERITY_INFO, f"[OK] 驱动类 {driver_cls.__name__} 满足驱动接口检查 {sorted(env_caps)}")
                 )
         elif transport_cls is not None:
             # joint_ik: the RobotDriver is the shared KinematicArmDriver; validate
@@ -528,7 +532,7 @@ def run_checks(module_str: str) -> list[CheckResult]:
                 (
                     "D-14",
                     _SEVERITY_INFO,
-                    "未找到 lowlevel 驱动类 (含 get_pose/move_to_pose_blocking) 或 JointTransport，跳过驱动接口校验",
+                    "未找到 lowlevel 笛卡尔驱动、关节驱动或 JointTransport，跳过驱动接口校验",
                 )
             )
 
@@ -636,12 +640,11 @@ def _check_calibration_integration(module_str: str) -> list[CheckResult]:
     return results
 
 
-def _find_driver_class(module_str: str) -> type | None:
+def _find_driver_class(module_str: str, *, joint_only: bool = False) -> type | None:
     """Best-effort locate the low-level driver class in ``<module>.lowlevel``.
 
-    Anchors on the structural signature ``get_pose`` + ``move_to_pose_blocking``
-    (the RobotDriver core) to avoid picking helper classes. Returns None when
-    no lowlevel module / candidate is found (D-14 then degrades to INFO).
+    Look for the Cartesian driver first. On a body without one, a joint writer
+    identifies the driver even if its required readback method is missing.
     """
     ll_mod = _import_or_none(module_str + ".lowlevel")
     if ll_mod is None:
@@ -649,7 +652,10 @@ def _find_driver_class(module_str: str) -> type | None:
     for _, obj in inspect.getmembers(ll_mod, inspect.isclass):
         if getattr(obj, "__module__", None) != ll_mod.__name__:
             continue
-        if hasattr(obj, "get_pose") and hasattr(obj, "move_to_pose_blocking"):
+        if joint_only:
+            if hasattr(obj, "move_joints_blocking") or hasattr(obj, "move_joint_blocking"):
+                return obj
+        elif hasattr(obj, "get_pose") and hasattr(obj, "move_to_pose_blocking"):
             return obj
     return None
 
@@ -657,8 +663,8 @@ def _find_driver_class(module_str: str) -> type | None:
 def _find_transport_class(module_str: str) -> type | None:
     """Best-effort locate a ``JointTransport`` seam in ``<module>.lowlevel``.
 
-    Anchors on ``read_arm_joints`` + ``send_arm_joints`` (the JointTransport
-    core). joint_ik adapters have no per-adapter RobotDriver — they bind the
+    Either half of the transport is enough to check for the other.
+    joint_ik adapters have no per-adapter RobotDriver — they bind the
     shared ``KinematicArmDriver`` — so D-14 validates this seam instead.
     """
     ll_mod = _import_or_none(module_str + ".lowlevel")
@@ -667,7 +673,7 @@ def _find_transport_class(module_str: str) -> type | None:
     for _, obj in inspect.getmembers(ll_mod, inspect.isclass):
         if getattr(obj, "__module__", None) != ll_mod.__name__:
             continue
-        if hasattr(obj, "read_arm_joints") and hasattr(obj, "send_arm_joints"):
+        if hasattr(obj, "read_arm_joints") or hasattr(obj, "send_arm_joints"):
             return obj
     return None
 
@@ -675,18 +681,21 @@ def _find_transport_class(module_str: str) -> type | None:
 def _missing_members(cls: type, caps: set[str], contract: dict[str, Any]) -> list[str]:
     """Members required by ``caps`` (via ``contract``) that ``cls`` does not expose.
 
-    A tuple entry means "any ONE of these satisfies the capability" — see
-    ``CAPABILITY_DRIVER_MEMBERS`` for why ``motion.joint`` has two encodings.
+    Match the first available writer's column so a named read cannot accidentally
+    satisfy the readback requirement of an indexed writer (or vice versa).
     """
     missing: list[str] = []
     for cap in sorted(caps):
+        encoding = None
         for member in contract.get(cap, []):
-            alternatives = member if isinstance(member, tuple) else (member,)
-            if any(hasattr(cls, name) for name in alternatives):
+            if isinstance(member, tuple):
+                if encoding is None:
+                    encoding = next((i for i, name in enumerate(member) if hasattr(cls, name)), None)
+                member = member[encoding] if encoding is not None else " | ".join(member)
+            if callable(getattr(cls, member, None)):
                 continue
-            label = " | ".join(alternatives)
-            if label not in missing:
-                missing.append(label)
+            if member not in missing:
+                missing.append(member)
     return missing
 
 
@@ -736,22 +745,6 @@ def _check_capability_actions(api_cls: type) -> list[tuple[str, str, str]]:
         if not any(a in implemented for a in actions):
             results.append((cap, "", f"未实现其下任何动作（该能力的动作有: {', '.join(actions)}）"))
     return results
-
-
-def _api_declared_capabilities(api_cls: type) -> set[str]:
-    """Capabilities the Api advertises: every action's gate, plus any marker attr."""
-    caps: set[str] = set()
-    for cls in api_cls.__mro__:
-        cap = cls.__dict__.get("capability")
-        if isinstance(cap, str):
-            caps.add(cap)
-        elif isinstance(cap, (set, frozenset, list, tuple)):
-            caps.update(cap)
-        for value in cls.__dict__.values():
-            meta = getattr(value, "__tool_meta__", None)
-            if meta is not None and meta.capability:
-                caps.add(meta.capability)
-    return caps
 
 
 def _api_declared_capabilities(api_cls: type) -> set[str]:

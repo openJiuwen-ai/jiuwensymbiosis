@@ -218,7 +218,7 @@ flowchart LR
 | 感知测试/标定/硬件控制工具引擎 | 保留工作台流程，接统一准入、应用级所有权和清理报告 |
 | `board_print.py` 等纯文件操作 | 随工作台迁移，不无故申请硬件资源 |
 
-`runtime` 与 [MCP 集成草案](jiuwenswarm-symbiosis-integration.md) 的任务/资源职责
+`runtime` 与早期 MCP 集成草案（`jiuwenswarm-symbiosis-integration.md`）的任务和资源职责
 保持一致，复用 `RobotJob`、`TaskEvent`、`physical_device_id` 的术语。
 本轮独立完成迁移，不等待 MCP 服务，也不引入其未实现的部署或调度能力。
 

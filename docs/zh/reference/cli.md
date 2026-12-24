@@ -23,7 +23,7 @@ jiuwensymbiosis-run --config configs/piper/piper.yaml   --query "把瓶子放到
 | `--server-url` / `--model` / `--api-key` | 覆盖 LLM 端点/模型/key |
 | `--max-iter` / `--workspace` / `--debug` | 迭代上限、工作区、日志级别 |
 
-`--mock` 使用离线模型和 Mock 环境；`--control-hz`/`--servo-step-mm` 调 fastagent 实时伺服。
+`--mock` 仅支持 Piper。按 `--robot` 优先于配置文件的规则选定本体，其他本体在绑定设备前以退出码 2 拒绝执行。`--control-hz` 和 `--servo-step-mm` 调整 fastagent 实时伺服。
 
 Agent 字段与默认值见 [全量配置参考](agent-config.md)。fastagent 默认开启技能规划；`--no-skill` 改为直接组合动作，动作分派器始终保留。
 CLI 从顶层 `model:` 和显式 LLM 参数构造 `ModelSpec`；Python 调用者需自行提供 `model_spec`。
@@ -106,7 +106,11 @@ jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--speci
 
 **契约。** 四个字段是 `requires`、`provides`、`invalidates`、`invalidates_locations`。有 workflow 且其中不只是特殊动作时，canary 用与 `parse_sequence` 相同的效果模拟其中的普通步骤，这四个字段必须一致。只含特殊动作的 workflow 跳过这次比较。工作流是按顺序扫描到的第一段能解析成 JSON 列表的 `json` 围栏，或 `sequence` 为列表的对象。解析失败的围栏，以及不是列表、也没有 `sequence` 列表的 JSON，会在后面还有围栏能给出该工作流时被跳过。找不到工作流、且至少有一段 JSON 围栏解析失败时，契约和重解析都失败。找不到工作流、且没有围栏解析失败时，契约和重解析两门都通过，不做模拟。
 
-**重解析。** 同一序列从声明的前置条件再交给 `parse_sequence`。工作流里出现的每个 effector，载荷 token 还会以 `payload.*:effector` 的形式种进初始状态，与 `parse_sequence` 的查找方式一致。已知特殊动作（`track_detect`、`track_grasp`）默认不授权。不传 `--special-ops` 时，契约和重解析都失败，不会被当成一份空契约通过。workflow 里只有这些特殊动作、且每一个都列在 `--special-ops` 中时，四个字段的契约比较被跳过，重解析只做 schema 检查。混合 workflow 里，特殊步骤不参与这四个字段，但 `home` 这类普通步骤仍会派生 `requires`、`provides`、`invalidates`、`invalidates_locations`，并必须与声明一致。普通 workflow 即使带了 `--special-ops` 也仍然做契约比较。`--special-ops` 里出现 `track_detect` 和 `track_grasp` 以外的名称是用法错误（退出码 1），即使当前 workflow 没有调用它。派生或重解析抛出的 `ValueError`、`TypeError`、`AttributeError`、`KeyError` 记为这两门失败，不打印 traceback。
+**循环。** `loop.detect` 只能使用普通动作。`--special-ops` 可授权顶层步骤和循环体中的 `track_detect`、`track_grasp`。能力和前置条件检查覆盖检测动作与循环体。首次检测可能就没有目标，因此 `provides` 只保留所有退出路径都能保证的状态。例如，检测到目标才执行一次 `close_gripper` 的循环，不能保证退出时持有物体。
+
+**重解析。** Canary 根据工作流实际需要，把声明的载荷前置条件分配给对应的末端执行器，再将同一序列交给 `parse_sequence`。例如，左手空闲、右手持物时，初始状态使用 `payload.clear:left` 和 `payload.held:right`。同一执行器的 `payload.clear` 与 `payload.held` 或 `payload.stowed` 互斥。Python 调用方显式提供的 `initial_tokens` 不会自动补全，也必须满足互斥约束。
+
+已知特殊动作（`track_detect`、`track_grasp`）默认不授权。不传 `--special-ops` 时，契约和重解析都失败，不会被当成一份空契约通过。workflow 里只有这些特殊动作、且每一个都列在 `--special-ops` 中时，四个字段的契约比较被跳过，重解析只做 schema 检查。混合 workflow 里，特殊步骤不参与这四个字段，但 `home` 这类普通步骤仍会派生 `requires`、`provides`、`invalidates`、`invalidates_locations`，并必须与声明一致。普通 workflow 即使带了 `--special-ops` 也仍然做契约比较。`--special-ops` 里出现 `track_detect` 和 `track_grasp` 以外的名称是用法错误（退出码 1），即使当前 workflow 没有调用它。派生或重解析抛出的 `ValueError`、`TypeError`、`AttributeError`、`KeyError` 记为这两门失败，不打印 traceback。
 
 **能力。** frontmatter 声明的 `capabilities` 是独立的 requires-any 门，有没有工作流都生效：机器人至少要具备其中一项。声明为空表示通用。工作流不会替换这组声明。工作流另外加一道 all-of 门，读的是它实际调用的动作能力：每一项都必须在机器人上，失败时列出缺的那些。`track_detect` 往这道 all-of 里加上 `motion.servo` 和 `vision.detection`；机器人带 `vision.eye_to_hand` 时这个动作不可用。eye-to-hand 只能走 `track_grasp`。`track_grasp` 的 all-of 是 `motion.servo`、`vision.detection`、`vision.eye_to_hand`，并且还要具备 `grasp.parallel` 或 `grasp.suction` 之一。能力门是必要条件：caps 过了，不表示技能一定能执行。伺服绑定（`get_pose` 再加一个 servo sink）和 tracking 开关无法从 caps 推出，runner 在同一条能力规则上再判断这两项。空的 frontmatter 列表不能让只具备 `vision.detection` 的机器人通过 `close_gripper`。工作流和机器人只有部分交集时，也不能放过声明能力里缺项的技能。两道规则都要通过。省略 `--capabilities` 则不做机器人过滤。
 

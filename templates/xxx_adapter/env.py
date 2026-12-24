@@ -55,6 +55,8 @@ class XxxEnv(BaseRobotEnv):
     def __init__(self, cfg) -> None:
         """Store config reference; do NOT connect yet (deferred to connect())."""
         self._cfg = cfg
+        if "motion.joint" in self.capabilities:
+            self.joint_names = list(cfg.joint_names)
         self.low_level: XxxDriver | None = None  # ← driver delegate
 
     # ---------------------------------------------------------------- lifecycle

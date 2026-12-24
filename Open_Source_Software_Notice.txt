@@ -43,6 +43,13 @@ You may add Your own copyright statement to Your modifications and may provide a
 8. Limitation of Liability. In no event and under no legal theory, whether in tort (including negligence), contract, or otherwise, unless required by applicable law (such as deliberate and grossly negligent acts) or agreed to in writing, shall any Contributor be liable to You for damages, including any direct, indirect, special, incidental, or consequential damages of any character arising as a result of this License or out of the use or inability to use the Work (including but not limited to damages for loss of goodwill, work stoppage, computer failure or malfunction, or any and all other commercial damages or losses), even if such Contributor has been advised of the possibility of such damages.
 9. Accepting Warranty or Additional Liability. While redistributing the Work or Derivative Works thereof, You may choose to offer, and charge a fee for, acceptance of support, warranty, indemnity, or other liability obligations and/or rights consistent with this License. However, in accepting such obligations, You may act only on Your own behalf and on Your sole responsibility, not on behalf of any other Contributor, and only if You agree to indemnify, defend, and hold each Contributor harmless for any liability incurred by, or claims asserted against, such Contributor by reason of your accepting any such warranty or additional liability.
 END OF TERMS AND CONDITIONS
+Software: opentelemetry-sdk 1.46.1 (pinned runtime version)
+Copyright notice:
+Copyright The OpenTelemetry Authors
+
+License: Apache License V2.0
+See the Apache license above and the accompanying LICENSE file.
+Source: https://pypi.org/project/opentelemetry-sdk/1.46.1/
 Software: GroundingDINO
 Copyright notice:
 Copyright (c) 2024 IDEA Research
@@ -55,6 +62,23 @@ Copyright (c) 2024 Meta Platforms, Inc.
 
 License: Apache License V2.0
 Please see above
+Software: OpenJev Flash 9B v1 decision helper (optional, externally deployed)
+Copyright notice:
+Copyright the OpenJev project (upstream attribution).
+Source: https://huggingface.co/openjev/OpenJev-Flash-9B
+Release reference: v1; helper/shim.py SHA-256 81a22f1b1b8912a465059207ef9f60b7c6c16b4de6372305d867efbe38a1987a.
+License: Apache License V2.0 (helper/ and serve/)
+Upstream license and attribution: https://huggingface.co/openjev/OpenJev-Flash-9B/blob/v1/LICENSE-APACHE-2.0
+
+Software: OpenJev Flash 9B v1 model weights (optional, externally deployed)
+Copyright notice:
+Copyright the OpenJev project (upstream attribution). Derived from Qwen/Qwen3.5-9B,
+revision c202236235762e1c871ad0ccb60c8ee5ba337b9a (Apache License V2.0).
+Source and upstream attribution: https://huggingface.co/openjev/OpenJev-Flash-9B/blob/v1/NOTICE
+License: Creative Commons Attribution-NonCommercial 4.0 International
+https://creativecommons.org/licenses/by-nc/4.0/legalcode.en
+Commercial use of these weights requires separate authorization from the rights holder.
+
 Software: genesis-world 1.4.4
 Copyright notice:
 No project-specific copyright notice is provided in the distribution's root LICENSE.

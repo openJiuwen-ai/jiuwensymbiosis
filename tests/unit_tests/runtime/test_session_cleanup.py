@@ -35,7 +35,7 @@ def test_an_idle_session_is_disconnected_and_released():
 
 def test_a_session_never_built_is_released_unless_errors_say_otherwise():
     assert settle_session(None, CancelToken(), 0.1).released
-    blocked = settle_session(None, CancelToken(), 0.1, errors=("rollback unconfirmed",))
+    blocked = settle_session(None, CancelToken(), 0.1, errors=("rollback unconfirmed",) * 2)
     assert not blocked.released and blocked.errors == ("rollback unconfirmed",)
 
 
@@ -66,6 +66,15 @@ def test_with_cleanup_errors_keeps_the_report_when_there_is_nothing_to_add():
     assert with_cleanup_errors(report, ()) is report
     merged = with_cleanup_errors(report, ["late"])
     assert merged.pending_work == ("x",) and merged.connected and merged.errors == ("late",)
+
+
+def test_with_cleanup_errors_appends_only_new_evidence_in_order():
+    report = CleanupReport(pending_work=("driver",), errors=("rollback", "disconnect"), connected=True)
+    extra = ["disconnect", "timeout", "rollback", "timeout", "sidecar"]
+    merged = with_cleanup_errors(report, extra)
+    assert merged.errors == ("rollback", "disconnect", "timeout", "sidecar")
+    assert merged.pending_work == report.pending_work and merged.connected
+    assert with_cleanup_errors(merged, extra) is merged
 
 
 class _SkippingSession:

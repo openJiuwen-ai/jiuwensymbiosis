@@ -119,15 +119,16 @@ try:
     start_ui_event_loop(submit, read_job, cancel)  # plugin-specific; handlers return promptly
 finally:
     closing = runtime.close(timeout=5.0)
+    while not closing["closed"] and not closing["blocked"]:
+        closing = runtime.close(timeout=5.0)
     if not closing["closed"]:
-        raise RuntimeError("cleanup is unconfirmed; keep this host stopped and disable automatic restart")
+        raise RuntimeError("Cleanup is unconfirmed. Disable automatic restart and inspect the host.")
 ```
 
-`submit()`, `read_job()`, and `cancel()` are short operations for UI handlers. Do not call blocking
-`wait_for_job()` from an event-loop handler; it is suitable for command-line scripts and tests. The example waits
-again if work is still running during shutdown. If Runtime ultimately returns `closed=false`, it reports an error
-and requires the host to disable automatic restart. A `close()` timeout does not release resources, and an
-operation with unconfirmed cleanup is not a clean shutdown.
+`submit()`, `read_job()`, and `cancel()` are short operations for UI handlers. Reserve the blocking
+`wait_for_job()` for command-line scripts and tests. After the UI event loop exits, the example keeps waiting
+for cleanup. A single `close()` timeout does not release resources. If `closed=false` and `blocked=true`,
+the example raises an error. Disable automatic restart and investigate the blockage.
 
 `prepare_binding()` validates and freezes configuration without connecting hardware. Runtime performs resource
 admission on each task submission, and only creates a session after admission succeeds. A binding fixes the
@@ -135,13 +136,19 @@ effective configuration, source paths, workspace, and device identity so a later
 cannot silently switch the target device. GUIs should use the same standard robot configuration and workspace
 semantics.
 
-When no workspace is supplied, Runtime and bindings share `runtime.default_workspace()`. Plugins that display
-the default directory should call this API instead of copying the path literal.
+When no workspace is supplied, Runtime and bindings share `runtime.default_workspace()`, currently
+`~/.jiuwensymbiosis/gui_workspace`. Plugins that display the default directory should call this API. Within
+the workspace, `runtime/jobs.sqlite3` stores jobs and events, and `runtime/frames/` holds previews. Optional
+execution traces go to `traces/` by default.
 
 For a rerun or an edited configuration, pass both the snapshot and its current source path to
 `prepare_binding()`; do not reuse another configuration's source directory. Device-related environment values
 are captured when building the effective configuration, and drivers and subprocesses must use those captured
 values. For example, Cruzr's `ros_domain_id` defaults to `ROS_DOMAIN_ID` at that time, or 0 when unset.
+
+Before asking another session to release hardware for a new job, a host can call `Runtime.check_new_task()`
+to detect shutdown or a known storage failure. This check reserves no devices. `submit_task()` checks again
+for new jobs after resolving retries.
 
 `request_id` makes network retries idempotent; reusing an ID with different content is a conflict. Distinguish
 `ResourceBusyError` (a resource is in use) from `ResourceBlockedError` (cleanup from a previous operation has not
@@ -152,10 +159,16 @@ for plugins to catch. A blocked state requires checking and confirming real clea
 force another operation. Cancellation is cooperative, and the application must wait for cleanup after requesting
 it.
 
-A terminal phase or `run_finished` describes the execution result. Resource reuse is confirmed separately by
-`cleanup.released=true` in the job snapshot. Runtime registers artifacts, saves the result, and removes its task
-log handler before releasing admission. A cancelled startup with confirmed cleanup can release normally;
-unconfirmed child-process exit or torque recovery stays blocked with the specific reason and operator guidance.
+A terminal phase or `run_finished` describes the execution result. Normally, Runtime registers artifacts, saves
+the result and removes its task log handler before releasing admission. Check the job snapshot for
+`cleanup.released=true` to confirm release. A cancelled startup with confirmed cleanup can release normally.
+Unconfirmed child-process exit or torque recovery stays blocked with the specific reason and operator guidance.
+
+For a running job, `cancel()` signals the worker before reading or updating the job record. A storage error
+can make the call raise. The worker still waits for in-flight operations to finish and checks disconnection.
+If the worker cannot persist the result or cleanup, `get_runtime_state()` reports a `storage_error` and that
+Runtime refuses new job submissions. Job snapshots may be stale. Inspect storage errors and resource records
+even if `closed=true`.
 
 Read events with `read_events(job_id, after_seq, limit)` and continue from `next_seq`. Runtime retains at most the
 latest 10,000 events per job; `gap=true` means earlier events have expired, so reload the current job snapshot.
@@ -201,19 +214,22 @@ Browser clients should submit Runtime-managed single tasks and read snapshots, e
 connected across many commands instead of submitting single tasks. It is limited to the trusted built-in
 workbench and is not part of the plugin API:
 
-- The application host (`AppHost`), not a page, owns the conversation under a Runtime maintenance lease named
-  `chat_session`, together with the detector sidecars a task run would start. Browser clients receive no lease,
-  callback, or maintenance handle; a page only sends sentences and reads the conversation's events.
+- The application host (`AppHost`) owns the conversation under a Runtime maintenance lease named
+  `chat_session` and enables detection as configured. Browser clients receive no lease, callback or maintenance
+  handle. A page only sends sentences and reads the conversation's events.
+- Run and Rerun validate the final instruction, configuration and device binding before asking an idle
+  conversation to yield. Whitespace-only input or host-owned fields such as `workspace` inside the YAML `agent`
+  block leave the conversation intact. See the [workbench guide](configure-gui.md).
 - A dropped browser connection neither ends it nor releases hardware; a reopened page attaches to it again. One page
   shows it at a time: the page that attached last takes it over; the earlier page keeps what it already shows but no
   longer receives or shows new events and no longer accepts input. "■ 结束对话" (End chat) on any open page's Chat tab ends the conversation the host owns, whether or
   not that page shows it. It ends on "■ 结束对话", when the page showing it leaves the Chat tab, when a run, rerun,
   return-to-start or a Tools-page tool (perception test, hand-eye calibration, hardware control) needs the hardware
   while it is idle, or when the application quits (`AppHost.close` stops it and reports whether it has released the
-  hardware). A turn that fails unexpectedly (anything but an error answer of the agent's own, which fails only that
+  hardware). In standard chat, a turn that fails unexpectedly (anything but an error answer of the agent's own, which fails only that
   turn) ends it too, as "■ 结束对话" does: the agent may still be running part of that turn, and nothing public tells
   which part, so every task on the conversation's loop is cancelled, the arm is released, and the page shows why.
-  Its agent runs the tool calls of one model reply one at a time (`parallel_tool_calls` off): the stop and the
+  In standard chat, the agent runs the tool calls of one model reply one at a time (`parallel_tool_calls` off): the stop and the
   reach cap judge each call before it runs, which holds back the reply's later moves only while they wait for the
   current one. The engine checks the agent it builds before it opens the input, and lets go of everything if that
   agent runs them together.
@@ -227,6 +243,7 @@ workbench and is not part of the plugin API:
   operation of this application takes the hardware after the gate and before the admission, the page says so.
   Since the gate counts only this process, an idle conversation yields first; if another program then holds another
   device the operation needs, the admission still refuses it, and the conversation has already ended.
+- Piper live instructions use the same host and lease. The page accepts input during motion, and a Jev-compatible service interprets operator instructions. The executor streams through `ServoBinding` with per-target safety validation and uses shared recovery. The stepagent tool-call cap, tracing and diagnosis are standard-chat mechanisms. See [Live instruction configuration](../reference/agent-config.md#live-instruction-configuration).
 - It reuses the Runtime's log capture and redaction (`runtime/log_capture.py`; the same redaction covers the steps,
   replies, safety events and errors the page shows, camera frames aside; model text and the operator's sentence are
   not cut short, a log record keeps the Runtime's bound on one text, and a step's output is the Runtime's summary;

@@ -15,7 +15,7 @@
 #   * disable_torque_on_disconnect: false —— 标定中可能断连后保持力矩。
 #
 # 用法（统一 CLI eye_to_hand_calib.py，三种互斥模式）：
-#   1) 填好下面的 camera_serial（或导出环境变量）。
+#   1) 在配置中填好下面的 camera_serial。
 #   2) 先示教 waypoint，再自动采集，最后可离线重解：
 #
 #   # 手动示教收集 waypoint（SO-101 ManualGuidance）

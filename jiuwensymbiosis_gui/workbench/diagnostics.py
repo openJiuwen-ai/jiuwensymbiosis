@@ -116,13 +116,37 @@ _OUT_OF_REACH = Diagnosis(
 # 各写各的,让用户以为是两件事。
 _CHECK_PERCEPTION = "检查感知与标定是否有偏差;必要时到「工具 → 手眼标定」重做标定。"
 
-# 下面两张卡只由 code 命中(失败点自己写下的机器码),所以原因是确定的、不用"可能"。
+# 以下诊断由失败点提供的错误码确定。
 _SAFETY_REJECTED = Diagnosis(
     title="动作被安全护栏拦下",
     cause="目标位置超出了设定的安全范围(低于安全高度、越过工作区边界,或关节超出软限位),动作在执行前被拦下,机械臂停在原地。",
     steps=(
         "照错误信息里越界的那一项,到「配置」核对安全高度 / 工作区边界 / 关节软限位。",
         _CHECK_PERCEPTION,
+    ),
+)
+_JOINT_FEEDBACK_UNAVAILABLE = Diagnosis(
+    title="关节反馈不可用",
+    cause="无法确认关节的当前位置，本次运动指令未下发。",
+    steps=(
+        "检查机器人与驱动的连接，确认能持续读到关节状态。",
+        "核对反馈中的关节名称、数量和角度读数，恢复正常后再重试。",
+    ),
+)
+_JOINT_FEEDBACK_LOST_AFTER_DISPATCH = Diagnosis(
+    title="运动指令下发后关节反馈丢失",
+    cause="原运动指令已下发，但在位置补偿前无法确认关节的当前位置。",
+    steps=(
+        "先确认机械臂的实际位置和运行状态，避免重复下发运动指令。",
+        "检查驱动连接和关节读数，确认反馈稳定后再重试。",
+    ),
+)
+_POSE_FEEDBACK_UNAVAILABLE = Diagnosis(
+    title="位姿反馈不可用",
+    cause="无法确认机械臂当前的位置或朝向，本次运动指令未下发。",
+    steps=(
+        "检查机器人与驱动的连接，确认能读到当前位姿。",
+        "核对位置和姿态读数，以及法兰到工具末端的坐标转换，恢复正常后再重试。",
     ),
 )
 _GRASP_NOT_CONFIRMED = Diagnosis(
@@ -287,6 +311,9 @@ _CODE_TABLE: dict[str, Diagnosis] = {
     "detector_unavailable": _MODEL_NOT_READY,
     "detector_start_timeout": _DETECTOR_TIMEOUT,
     "safety_rejected": _SAFETY_REJECTED,
+    "joint_feedback_unavailable": _JOINT_FEEDBACK_UNAVAILABLE,
+    "joint_feedback_lost_after_dispatch": _JOINT_FEEDBACK_LOST_AFTER_DISPATCH,
+    "pose_feedback_unavailable": _POSE_FEEDBACK_UNAVAILABLE,
     "grasp_not_confirmed": _GRASP_NOT_CONFIRMED,
     "grasp_unconfirmed": _GRASP_UNCONFIRMED,
     # 适配器自带的码(见 adapters/_common/kinematic_driver.py):servo 下发前的笛卡尔

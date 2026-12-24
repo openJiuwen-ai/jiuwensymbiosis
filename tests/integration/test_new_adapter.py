@@ -181,6 +181,8 @@ def test_driver_methods_marked_pending(spec, generated_presets):
     assert "lowlevel.py" in pending
     for method in ("connect", "disconnect", "get_pose", "home", "move_to_pose_blocking"):
         assert method in pending["lowlevel.py"], f"{method} not flagged pending"
+    if spec.joint:
+        assert {"get_angles", "move_joint_blocking"} <= set(pending["lowlevel.py"])
 
 
 def test_generated_adapter_is_black_clean(generated_presets):
@@ -254,8 +256,6 @@ def test_joint_limits_emitted_when_joint_enabled(cleanup):
     env_text = (adapter_dir / "env.py").read_text(encoding="utf-8")
 
     assert "joint_limits:" in config_text
-    assert "isinstance(_raw, dict)" in config_text
-    assert "len(_v) != 2" in config_text
     assert "def joint_limits(self)" in env_text
     assert 'getattr(self._cfg, "joint_limits", None)' in env_text
     assert "raise AttributeError" in env_text
@@ -283,8 +283,15 @@ def test_no_joint_limits_when_joint_disabled(cleanup):
     assert "joint_limits" not in yaml_text
 
 
-def test_generated_from_dict_handles_malformed_joint_limits(cleanup):
-    spec = Spec(name="gentest_malformed", dof=6, joint=True, end_effector="parallel").normalized()
+@pytest.mark.parametrize(
+    "spec",
+    [
+        Spec(name="gentest_malformed", dof=6, joint=True, end_effector="parallel").normalized(),
+        Spec(name="gentest_ik_limits", motion_backend="joint_ik", joint_count=5, end_effector="parallel").normalized(),
+    ],
+    ids=lambda spec: spec.name,
+)
+def test_generated_from_dict_handles_malformed_joint_limits(spec, cleanup):
     cleanup.append(spec.name)
     assert _run_generator(spec).returncode == 0
 
@@ -292,13 +299,20 @@ def test_generated_from_dict_handles_malformed_joint_limits(cleanup):
 
     mod = importlib.import_module(f"jiuwensymbiosis.adapters.{spec.name}.config")
     cfg_cls = getattr(mod, f"{spec.prefix}Config")
-    # Each of these must not raise:
-    assert cfg_cls.from_dict({"joint_limits": [-360.0, 360.0]}).joint_limits is None  # list, not dict
-    assert cfg_cls.from_dict({"joint_limits": {"J1": [1, 2, 3]}}).joint_limits is None  # 3 elements
-    assert cfg_cls.from_dict({"joint_limits": {"J1": ["a", "b"]}}).joint_limits is None  # non-float
-    # Mixed: keep good, drop bad.
-    cfg = cfg_cls.from_dict({"joint_limits": {"J1": [-360.0, 360.0], "J2": "bad"}})
-    assert cfg.joint_limits == {"J1": (-360.0, 360.0)}
+    names = spec.arm_joint_names if spec.is_joint_ik else cfg_cls.joint_names
+    good = {names[0]: [-180.0, 180.0]}
+    assert cfg_cls.from_dict({"joint_limits": good}).joint_limits == {names[0]: (-180.0, 180.0)}
+    for bad in ([], {names[0]: [1, 2, 3]}, {names[0]: ["a", "b"]}, {**good, names[1]: "bad"}):
+        with pytest.raises(ValueError, match="joint_limits"):
+            cfg_cls.from_dict({"joint_limits": bad})
+    if not spec.is_joint_ik:
+        ll = importlib.import_module(f"jiuwensymbiosis.adapters.{spec.name}.lowlevel")
+        env = importlib.import_module(f"jiuwensymbiosis.adapters.{spec.name}.env")
+        body = getattr(env, spec.env_cls)(cfg_cls())
+        driver = body.low_level = getattr(ll, spec.driver_cls)()
+        driver.move_joint_blocking([1, 2, 3, 4, 5, 6])
+        body.move_joint({"J2": 20.0})
+        assert driver.get_angles() == [1, 20, 3, 4, 5, 6]
 
 
 JOINT_IK_PRESETS = [
