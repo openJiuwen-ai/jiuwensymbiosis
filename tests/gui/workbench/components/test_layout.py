@@ -1001,6 +1001,17 @@ class TestChatPage:
         assert len(owned) == 1 and attached == owned
         assert state.host._chat is owned[0]
 
+    def test_live_steps_keep_the_motion_status_and_do_not_wait_for_a_model(self, layout):
+        view = layout._chat
+        view._on_live_status({"text": "正在看桌面…"})
+        info = {"index": 1, "tool": "locate_inventory", "label": "观察", "live": True}
+        view._on_step_started(info)
+        view._on_step_finished({**info, "ok": True})
+        assert view._pending is None
+        assert view._narration.text != "思考中…"
+        view._dispatch["live_done"]({})
+        assert view._narration.text == "已完成，等待指令"
+
     def test_an_idle_chat_yields_to_a_rerun_too(self, layout):
         """「重新执行」与「运行」同一道门:空闲对话的租约不能让重跑静默失效。"""
         state = layout._state

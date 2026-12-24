@@ -226,10 +226,10 @@ workbench and is not part of the plugin API:
   not that page shows it. It ends on "■ 结束对话", when the page showing it leaves the Chat tab, when a run, rerun,
   return-to-start or a Tools-page tool (perception test, hand-eye calibration, hardware control) needs the hardware
   while it is idle, or when the application quits (`AppHost.close` stops it and reports whether it has released the
-  hardware). A turn that fails unexpectedly (anything but an error answer of the agent's own, which fails only that
+  hardware). In standard chat, a turn that fails unexpectedly (anything but an error answer of the agent's own, which fails only that
   turn) ends it too, as "■ 结束对话" does: the agent may still be running part of that turn, and nothing public tells
   which part, so every task on the conversation's loop is cancelled, the arm is released, and the page shows why.
-  Its agent runs the tool calls of one model reply one at a time (`parallel_tool_calls` off): the stop and the
+  In standard chat, the agent runs the tool calls of one model reply one at a time (`parallel_tool_calls` off): the stop and the
   reach cap judge each call before it runs, which holds back the reply's later moves only while they wait for the
   current one. The engine checks the agent it builds before it opens the input, and lets go of everything if that
   agent runs them together.
@@ -243,6 +243,7 @@ workbench and is not part of the plugin API:
   operation of this application takes the hardware after the gate and before the admission, the page says so.
   Since the gate counts only this process, an idle conversation yields first; if another program then holds another
   device the operation needs, the admission still refuses it, and the conversation has already ended.
+- Piper live instructions use the same host and lease. The page accepts input during motion, and a Jev-compatible service interprets operator instructions. The executor streams through `ServoBinding` with per-target safety validation and uses shared recovery. The stepagent tool-call cap, tracing and diagnosis are standard-chat mechanisms. See [Live instruction configuration](../reference/agent-config.md#live-instruction-configuration).
 - It reuses the Runtime's log capture and redaction (`runtime/log_capture.py`; the same redaction covers the steps,
   replies, safety events and errors the page shows, camera frames aside; model text and the operator's sentence are
   not cut short, a log record keeps the Runtime's bound on one text, and a step's output is the Runtime's summary;

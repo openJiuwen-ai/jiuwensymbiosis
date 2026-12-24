@@ -33,6 +33,7 @@ from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled, bind_cancel_
 from jiuwensymbiosis.agent.fast import runner
 from jiuwensymbiosis.agent.fast.runner import TrackingConfig, run_sequence
 from jiuwensymbiosis.agent.fast.sequence import ActionStep
+from jiuwensymbiosis.agent.live import LiveConfig, LiveExecutor, TaskBelief, require_live_support
 from jiuwensymbiosis.agent.session import RobotSession
 from jiuwensymbiosis.api.actions import CLOSE_GRIPPER
 from jiuwensymbiosis.api.world_state import WorldState
@@ -376,6 +377,98 @@ def test_after_connect_the_command_in_force_is_the_enable_commands_zero(gripper_
     assert fingers.commands[1:] == [0.0]  # never wider than the 0 in force: the hold is not loosened
     assert min(efforts) == pressed
     assert result["contact"] is True
+
+
+@pytest.mark.parametrize(
+    ("width", "object_mm", "effort_field", "expected"),
+    [(0.0, None, True, False), (30.0, 30.0, True, True), (30.0, None, True, None), (0.0, None, False, None)],
+)
+def test_live_startup_reads_empty_gripper_without_sending_a_command(
+    gripper_robot, width, object_mm, effort_field, expected
+):
+    robot, fingers = gripper_robot(opened=False)
+    fingers.width = fingers.target = width
+    fingers.object_mm, fingers.effort_field = object_mm, effort_field
+    if object_mm is not None:
+        fingers.target = 0.0  # still holding against the startup command
+    assert robot.env.holding_payload is None
+    assert robot.api.read_startup_holding_payload() is expected
+    assert robot.env.holding_payload is expected
+    assert not fingers.commands
+
+
+@pytest.mark.parametrize("feedback", ["missing", "timeout"])
+def test_live_startup_leaves_payload_unknown_without_stationary_feedback(gripper_robot, monkeypatch, feedback):
+    robot, fingers = gripper_robot(opened=False, frame_s=2.0)
+    fingers.width = fingers.target = 0.0
+    if feedback == "missing":
+        monkeypatch.setattr(robot.arm, "GetArmGripperMsgs", None)
+
+    assert robot.api.read_startup_holding_payload() is None
+    assert robot.env.holding_payload is None and not fingers.commands
+
+
+def test_live_startup_does_not_replace_payload_state_after_a_gripper_command(gripper_robot):
+    robot, fingers = gripper_robot(opened=False)
+    fingers.width = fingers.target = 0.0
+    assert robot.env.set_gripper_width(0.0) is True
+    assert robot.env.holding_payload is None
+    fingers.clear()
+
+    assert robot.api.read_startup_holding_payload() is None
+    assert robot.env.holding_payload is None and not fingers.commands
+
+
+def test_live_startup_read_drops_verdict_if_superseded_before_recording(gripper_robot, monkeypatch):
+    robot, fingers = gripper_robot(opened=False)
+    fingers.width = fingers.target = 0.0
+    driver = robot.env.low_level
+    measured_close = driver._measured_close
+
+    def measure_as_another_command_takes_over(frame):
+        assert robot.env.set_gripper_width(0.0) is True
+        return measured_close(frame)
+
+    monkeypatch.setattr(driver, "_measured_close", measure_as_another_command_takes_over)
+
+    assert robot.api.read_startup_holding_payload() is None
+    assert robot.env.holding_payload is None and fingers.commands == [0.0]
+
+
+def test_live_startup_empty_gripper_allows_recovery_after_first_observation_move_fails(gripper_robot, monkeypatch):
+    robot, fingers = gripper_robot(opened=False, config={"home_use_init_pose": True})
+    fingers.width = fingers.target = 0.0
+    token, belief = CancelToken(), TaskBelief()
+    errors, recoveries = [], []
+
+    def fail_observation_move(*_args, **_kwargs):
+        assert not fingers.commands
+        raise RuntimeError("observation pose refused")
+
+    def recover_home():
+        recoveries.append("home")
+        return {"ok": True}
+
+    def emit(tag, payload):
+        if tag == "live_error":
+            errors.append(payload)
+            token.set()
+
+    session = RobotSession(env=robot.env, api=robot.api, name="piper")
+    executor = LiveExecutor(
+        session, belief, LiveConfig(), body=require_live_support(session), emit=emit, perceive=lambda: None, token=token
+    )
+    monkeypatch.setattr(executor, "_at_home", lambda: False)
+    monkeypatch.setattr(executor, "_move", fail_observation_move)
+    monkeypatch.setattr(robot.api, "home", recover_home)
+
+    assert robot.env.holding_payload is None
+    with pytest.raises(RunCancelled):
+        executor.run()
+
+    assert [(event["released"], event["homed"]) for event in errors] == [(True, True)]
+    assert recoveries == ["home"] and fingers.commands == [_OPEN_MM]
+    assert not belief.view.perception_needed and not executor.busy
 
 
 def test_a_close_taking_over_an_opening_starts_from_the_command_in_force(gripper_robot):

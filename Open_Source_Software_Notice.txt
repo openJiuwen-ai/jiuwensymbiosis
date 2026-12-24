@@ -62,6 +62,23 @@ Copyright (c) 2024 Meta Platforms, Inc.
 
 License: Apache License V2.0
 Please see above
+Software: OpenJev Flash 9B v1 decision helper (optional, externally deployed)
+Copyright notice:
+Copyright the OpenJev project (upstream attribution).
+Source: https://huggingface.co/openjev/OpenJev-Flash-9B
+Release reference: v1; helper/shim.py SHA-256 81a22f1b1b8912a465059207ef9f60b7c6c16b4de6372305d867efbe38a1987a.
+License: Apache License V2.0 (helper/ and serve/)
+Upstream license and attribution: https://huggingface.co/openjev/OpenJev-Flash-9B/blob/v1/LICENSE-APACHE-2.0
+
+Software: OpenJev Flash 9B v1 model weights (optional, externally deployed)
+Copyright notice:
+Copyright the OpenJev project (upstream attribution). Derived from Qwen/Qwen3.5-9B,
+revision c202236235762e1c871ad0ccb60c8ee5ba337b9a (Apache License V2.0).
+Source and upstream attribution: https://huggingface.co/openjev/OpenJev-Flash-9B/blob/v1/NOTICE
+License: Creative Commons Attribution-NonCommercial 4.0 International
+https://creativecommons.org/licenses/by-nc/4.0/legalcode.en
+Commercial use of these weights requires separate authorization from the rights holder.
+
 Software: genesis-world 1.4.4
 Copyright notice:
 No project-specific copyright notice is provided in the distribution's root LICENSE.

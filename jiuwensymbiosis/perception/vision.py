@@ -273,7 +273,7 @@ def _on_mask(mask: np.ndarray, u: float, v: float) -> bool:
     return 0 <= cu < w and 0 <= cv < h and bool(mask[cv, cu])
 
 
-def _nearest_object_depth(mask: np.ndarray, depth_img_m: np.ndarray, u: float, v: float) -> float | None:
+def nearest_object_depth(mask: np.ndarray, depth_img_m: np.ndarray, u: float, v: float) -> float | None:
     """Depth (m) of the object's own surface nearest pixel (u, v), for a centre that is off the object.
 
     A silhouette's median pixel can fall off the object (the hole of a ring, the inside of a
@@ -439,7 +439,7 @@ def detect_and_centroid(
     else:
         # The centre is off the object, so its depth would be whatever lies behind it.
         on_depth_grid = _resize_mask_nearest(mask, dep_h, dep_w)
-        depth_m = _nearest_object_depth(on_depth_grid, depth_img_m, centroid["u"], centroid["v"])
+        depth_m = nearest_object_depth(on_depth_grid, depth_img_m, centroid["u"], centroid["v"])
     if depth_m is None:
         return {"ok": False, "reason": "no_valid_depth"}
 

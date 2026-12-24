@@ -15,7 +15,7 @@ flange = tip - offset
 
 这是 extrinsic xyz 约定，即 SciPy `Rotation.from_euler("xyz", ..., degrees=True)`。厂商 SDK 的矩阵转 RPY 公式与此一致，参见 [Piper SDK FK](https://github.com/agilexrobotics/piper_sdk/blob/master/piper_sdk/kinematics/piper_fk.py) 和 [SciPy 欧拉角约定](https://docs.scipy.org/doc/scipy/reference/generated/scipy.spatial.transform.Rotation.from_euler.html)。软件约定的一致性不等于安装工具及具体固件已经通过真机验收。
 
-`goto_xyzr`、`servo_to_tip` 固定 `rx=180, ry=30`，保留指定或当前的 yaw。此时：
+`goto_xyzr` 固定 `rx=180, ry=30`，使用指定或当前的 yaw。`servo_to_tip` 接受可选 `rx` 和 `ry`，各自缺省或为 `None` 时使用对应的默认值 180° 和 30°。采用默认倾角时的偏移如下。
 
 ```text
 offset = (-0.5*L*cos(rz), -0.5*L*sin(rz), -sqrt(3)/2*L)
@@ -28,7 +28,8 @@ offset = (-0.5*L*cos(rz), -0.5*L*sin(rz), -sqrt(3)/2*L)
 | 接口 | 坐标语义 |
 |---|---|
 | `api.get_pose()` / `api.get_home_pose()` | TIP；home 使用存储目标的姿态进行变换 |
-| `api.goto_xyzr()` / `api.servo_to_tip()` | TIP 目标；固定上述工具倾角 |
+| `api.goto_xyzr()` | TIP 目标，使用上述固定倾角 |
+| `api.servo_to_tip()` | TIP 目标，接受可选 `rx/ry`，角度为度 |
 | `api.move_direction()` | 保持当前完整姿态进行基座轴向平移；预检和返回的 `pose` 均为 TIP；SafetyRail 在 rail 路径上解析同一 TIP 目标并做包线检查 |
 | `env.get_observation().pose` | TIP，与规划状态、状态 CLI 和 trace 中的位姿一致 |
 | `env.get_observation().extra["flange_pose"]` | 同一次采样的原始 FLANGE 位姿 |
@@ -43,7 +44,7 @@ offset = (-0.5*L*cos(rz), -0.5*L*sin(rz), -sqrt(3)/2*L)
 
 `move_direction()` 从一次实时法兰采样推导目标，保留 rx/ry/rz，再换算 TIP 进行预检；走 SafetyRail 时由 rail 解析同一目标并做包线检查，再交给动作。`env.move_to_flange()` 与原始法兰伺服共用位姿归一化：接受原生 `FlangePose`、`Mapping`（含只读映射）及属性对象；字段为 `x/y/z/rx/ry/rz`，`r` 是 yaw 别名，同时提供时 `rz` 优先。阻塞运动要求完整位置和朝向；伺服只允许缺失朝向从一次实时读数补齐。完整目标的归一化不依赖回读。标定仍使用独立的法兰读写接口。
 
-`api.servo_to_tip()` 要求映射中包含完整且非 `None` 的 XYZ；缺失字段会在回读和下发前明确报错。TIP 和 FLANGE 入口共用偏航别名解析，实时朝向的补齐仍由各入口按需执行。
+`api.servo_to_tip()` 要求映射中包含完整且非 `None` 的 XYZ；缺失字段会在回读和下发前明确报错。两种入口共用偏航别名解析。TIP 伺服在 `rz` 和 `r` 都缺失或为 `None` 时读取实时偏航。驱动按实际下发的姿态检查 TIP 地板和工作空间。
 
 观测中的 TIP `pose` 与 `extra["flange_pose"]` 成对发布，来自同一次法兰采样。读取或 TIP 转换失败时，两者均为 `None` 并记录诊断日志；相机和关节观测独立采集。
 
@@ -85,7 +86,7 @@ offset = (-0.5*L*cos(rz), -0.5*L*sin(rz), -sqrt(3)/2*L)
 4. 无锚点的原始 FLANGE 运动现在也检查工具尖端；以前通过的低位目标可能被拒绝。边缘目标以前会被驱动钳位，现在报错，需要重新选择同时满足 TIP/FLANGE 边界的目标。
 5. `get_observation().pose`、WorldState、状态 CLI 和新 trace 中的位姿从 FLANGE 改为 TIP。在 `L=135.8、RPY=(180,30,0)` 时，相对旧观测变化为 `(-67.9, 0, -117.60625)` mm；这与上面新旧 `get_pose()` 的差值不同。旧 trace 不自动转换，分析历史数据时须区分版本；新观测的原始法兰值可从 `extra["flange_pose"]` 获取。
 6. `move_direction()` 修复了传参类型导致的驱动崩溃，并统一返回 TIP 目标；它保留当前完整姿态，不采用 `goto_xyzr()` 的固定倾角。
-7. `servo_to_tip()` 同时收到 `r` 和 `rz` 时，改为优先使用非 `None` 的 `rz`，与法兰位姿归一化一致；`rz=None` 时使用 `r`，两者都缺失或为 `None` 时才回读当前 yaw。旧脚本若携带相互冲突的两个值，实际偏航目标会变化；`rz=0` 是有效目标。
+7. `servo_to_tip()` 同时收到 `r` 和 `rz` 时，改为优先使用非 `None` 的 `rz`，与法兰位姿归一化一致；`rz=None` 时使用 `r`，两者都缺失或为 `None` 时才回读当前 yaw。旧脚本若携带相互冲突的两个值，实际偏航目标会变化；`rz=0` 是有效目标。若脚本构造的 TIP 字典携带 `rx/ry`，这两个值现在参与目标姿态与边界计算。需要原默认倾角时省略它们。
 8. fast 跟踪的 `track_detect` 按回读格式生成偏航目标：Piper 使用 `rz`，仅回读 `r` 的接口继续使用 `r`。这样入场偏航会参与角度限速和到位判断，避免伺服合并位姿时 live `rz` 覆盖目标 `r`。
 
 无锚点时，旧驱动实际把 `z_min_safe_mm` 直接用于法兰 Z；SafetyRail 原本按 TIP 检查。现在两层统一为 TIP 下限，这修复了原始法兰运动绕过工具高度检查的问题。没有自动换算旧配置：升级时应按实际安全平面核对该值，同时检查配置 home 或启动 home 的 TIP 高度。
