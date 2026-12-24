@@ -110,9 +110,9 @@ class PiperBusReport:
     feedback_offsets: tuple[int, ...] = ()
     # Status frames per second on the busiest status id heard; one arm sends 200.
     status_hz: float | None = None
-    # Frames the kernel dropped from this host's full receive queue during the listen. When any were,
-    # nothing below is decoded: the lost frames hide whether one arm or two sent the rest.
-    frames_dropped: int = 0
+    # Receive-queue drops reported by the kernel, or None if the counter is unavailable.
+    # Reported drops prevent state decoding because they can hide a second sender.
+    frames_dropped: int | None = 0
     # Why the traffic comes from more than one sender. When set, nothing below is decoded: the latest
     # frames of two arms would read as one arm that does not exist.
     more_than_one_sender: str | None = None
@@ -234,6 +234,7 @@ def report(sample: BusSample) -> PiperBusReport:
         present=True,
         feedback_offsets=(offset,),
         status_hz=status_hz,
+        frames_dropped=sample.dropped,
         ctrl_mode=_CTRL_MODES.get(status[0], f"UNKNOWN_0x{status[0]:02X}"),
         arm_status=_ARM_STATUS.get(status[1], f"UNKNOWN_0x{status[1]:02X}"),
         joints_comm_lost=tuple(j + 1 for j in range(6) if err_code & (1 << j)),
@@ -261,6 +262,8 @@ def _enable_text(arm: PiperBusReport) -> str:
 def describe(arm: PiperBusReport) -> str:
     """One line on what :func:`report` found, for the scan listing."""
     dropped = f", {arm.frames_dropped} dropped by this host" if arm.frames_dropped else ""
+    if arm.frames_dropped is None:
+        dropped = ", receive-queue drop count unavailable"
     if not arm.present:
         return f"no Piper heard in {arm.listen_s:.2f} s ({arm.frames} frames{dropped})"
     if arm.more_than_one_sender is not None:
@@ -284,4 +287,6 @@ def describe(arm: PiperBusReport) -> str:
     problems += [f"J{joint} at limit" for joint in arm.joints_at_limit]
     problems += [f"J{joint} driver not heard" for joint in arm.drivers_unheard]
     text = f"{head} {arm.ctrl_mode}/{arm.arm_status}, {_enable_text(arm)}, {voltage}, joints [{joints}]"
+    if arm.frames_dropped is None:
+        problems.append("receive-queue drop count unavailable")
     return text + (f"; {'; '.join(problems)}" if problems else "")

@@ -107,7 +107,17 @@ A Piper's main controller sends its status and joint feedback at a fixed 200 Hz 
 
 Outside what `scan` supports: a Piper sharing its bus with an AgileX chassis or with a teach (master) arm, whose frames may use the same IDs, so the result is not reliable. A master and a slave arm on one bus send two feedback groups and are reported as more than one sender, not decoded.
 
-`scan` sends no CAN frame, changes no link and does not take the arm, so it can run while another process drives the arm. It loads only the Piper frame decoder, not the adapter or the agent stack. Text the device or the link's namer chose (serial, product, link name) that is not printable ASCII is shown escaped. With `--json`, stdout holds only an ASCII JSON array whose items have `link` (including `is_up`), `decoded` (the Piper report including `enabled` and `frames_dropped`, or `null` when the link was not listened to) and `listen_error`. The exit code is 0, or 2 for a usage error.
+`scan` sends no CAN frame, changes no link and can run while another process drives the arm.
+Listing links reads host metadata without elevated privileges. Passive listening additionally needs the host or container
+policy to allow a raw SocketCAN socket (`AF_CAN`, `SOCK_RAW`). If listening is denied, check that policy or run on a
+host where SocketCAN is available.
+
+With `--json`, stdout contains an ASCII array. Each row includes `link` (with `is_up`), `decoded`, and `listen_error`.
+A skipped link or a failed read has `decoded: null`; `listen_error` explains the skip or the socket error.
+After a successful listen, `listen_error` is `null`. The decoded report includes `enabled` and `frames_dropped`;
+an unavailable drop counter is reported as `frames_dropped: null` without stopping reception.
+A failure on one link still leaves the other rows available and the command exits 0. Usage errors exit 2.
+Device and link labels outside printable ASCII are escaped. The command loads only the Piper frame decoder.
 
 A kernel default name (`can0`, `can1`) follows plug order, and a name set by hand with `ip link set … name` is lost on every replug or USB hub reset. `rules` writes one udev rule per link that already has a hand-given name: it matches the adapter's whole USB serial and its channel (`dev_port`), names the link with its current name, and brings it up at `--bitrate`. The bitrate must be a standard CAN bitrate (10000, 20000, 50000, 100000, 125000, 250000, 500000, 800000 or 1000000; default 1000000, the Piper's rate), because a rate the controller cannot set fails on every plug and leaves the link down. `rules` makes no `ip` query. These links stay out of the rule, with the reason printed as a `#` comment: a link whose name has the kernel's form `canN`, including one given by hand such as `can5` (the comment gives the rename command); a name other than 1–15 ASCII letters, digits, `_` or `-`; a link whose USB serial or channel is unreadable; a serial with a character other than ASCII letters, digits and `._:-`, whitespace included, or longer than 126 characters (udev compares values as globs, and the serial is taken exactly as the device reports it, less the kernel's trailing newline); and links that report the same serial and channel. Such duplicates are found only among adapters plugged in at the same time. A two-channel adapter whose driver does not set `dev_port` per channel (older gs_usb drivers) reports the same channel for both links: both stay out with that reason, and `rules` falls back to no other attribute.
 

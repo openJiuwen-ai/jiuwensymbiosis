@@ -75,11 +75,14 @@ _CAN_FRAME = struct.Struct("=IB3x8s")
 # (29-bit), remote or error frame, not the 11-bit data frame its low bits would read as.
 _CAN_SKIP_FLAGS = 0x80000000 | 0x40000000 | 0x20000000
 _CAN_SFF_MASK = 0x7FF
-# SO_RXQ_OVFL (asm-generic/socket.h, used by x86 and ARM; Python does not export it): once set, a
-# received frame carries as ancillary data a u32 count of the frames the kernel has dropped so far
-# because this socket's receive queue was full.
-_SO_RXQ_OVFL = getattr(socket, "SO_RXQ_OVFL", 40)
-_DROP_COUNT_SPACE = socket.CMSG_SPACE(4)
+# Python may omit SO_RXQ_OVFL. Use the verified asm-generic Linux ABI value on x86 and ARM only.
+_SO_RXQ_OVFL: int | None = getattr(socket, "SO_RXQ_OVFL", None)
+_LINUX_GENERIC_SOCKET_ARCHES = frozenset(
+    {"x86_64", "i386", "i486", "i586", "i686", "aarch64", "armv6l", "armv7l", "armv8l"}
+)
+if _SO_RXQ_OVFL is None and sys.platform == "linux" and os.uname().machine in _LINUX_GENERIC_SOCKET_ARCHES:
+    _SO_RXQ_OVFL = 40
+_DROP_COUNT_SPACE = socket.CMSG_SPACE(4)  # the cumulative count arrives as a u32
 _DECIMAL = re.compile(r"[0-9]{1,9}")
 # A kernel default name follows plug order, so a rule must never pin it.
 _KERNEL_NAME = re.compile(r"can[0-9]+")
@@ -160,8 +163,8 @@ class BusSample:
     ored: dict[int, bytes] = field(default_factory=dict)
     lengths: dict[int, frozenset[int]] = field(default_factory=dict)
     # Frames the kernel dropped because the receive queue was full (SO_RXQ_OVFL), as reported with the
-    # frames read: drops after the last frame read are not seen. Counts and rates miss these frames.
-    dropped: int = 0
+    # frames read. None if the option is unavailable. Drops after the last read are not seen.
+    dropped: int | None = 0
 
     @property
     def total(self) -> int:
@@ -198,7 +201,7 @@ class ScanRow(Generic[T]):
     """One CAN link: what the host knows about it, and what the injected decoder made of its traffic."""
 
     link: CanInterface
-    # None when the link was not listened to or could not be opened (``listen_error`` says why).
+    # None when the link was not listened to or listening failed (``listen_error`` says why).
     decoded: T | None
     listen_error: str | None
 
@@ -334,22 +337,29 @@ def _standard_data_frame(raw: bytes) -> tuple[int, bytes] | None:
 class _Receiver:
     """The standard data frames a bound raw CAN socket receives until ``deadline``; counts kernel drops."""
 
-    def __init__(self, sock: socket.socket, deadline: float, clock: Callable[[], float]) -> None:
+    def __init__(
+        self, sock: socket.socket, deadline: float, clock: Callable[[], float], *, drop_option: int | None
+    ) -> None:
         self._sock = sock
         self._deadline = deadline
         self._clock = clock
-        self.dropped = 0
+        self._drop_option = drop_option
+        self.dropped: int | None = 0 if drop_option is not None else None
 
     def __iter__(self) -> Iterator[tuple[int, bytes]]:
         poller = select.poll()
         poller.register(self._sock, select.POLLIN)
         # Wait only for the time left, so a quiet bus ends the listen at its deadline.
-        while (remaining := self._deadline - self._clock()) > 0:
+        ancillary_space = _DROP_COUNT_SPACE if self._drop_option is not None else 0
+        while True:
+            remaining = self._deadline - self._clock()
+            if remaining <= 0:
+                break
             if not poller.poll(remaining * 1000.0):
                 continue
-            raw, ancillary, _flags, _address = self._sock.recvmsg(_CAN_FRAME.size, _DROP_COUNT_SPACE)
+            raw, ancillary, _flags, _address = self._sock.recvmsg(_CAN_FRAME.size, ancillary_space)
             for level, kind, data in ancillary:
-                if level == socket.SOL_SOCKET and kind == _SO_RXQ_OVFL and len(data) >= 4:
+                if level == socket.SOL_SOCKET and kind == self._drop_option and len(data) >= 4:
                     self.dropped = int.from_bytes(data[:4], sys.byteorder)
             frame = _standard_data_frame(raw)
             if frame is not None:
@@ -370,7 +380,7 @@ def listen(
     """Receive standard data frames on ``name`` for ``duration_s``; never transmits.
 
     Extended-id, remote and error frames are skipped. The sample records how long it actually
-    listened and how many frames the kernel dropped from a full receive queue. ``open_socket``
+    listened and any available kernel receive-queue drop count. ``open_socket``
     (a raw CAN socket by default) and ``clock`` (``time.monotonic``) are seams for tests. Raises
     ``ValueError`` for a duration that is negative or not finite, and ``OSError`` when the link
     cannot be opened (absent, no SocketCAN support) or fails while listening (taken down).
@@ -379,10 +389,16 @@ def listen(
         raise ValueError(f"listen duration must be a finite number of seconds >= 0, got {duration_s!r}")
     now = time.monotonic if clock is None else clock
     with (_open_raw_can_socket if open_socket is None else open_socket)() as sock:
-        sock.setsockopt(socket.SOL_SOCKET, _SO_RXQ_OVFL, 1)
+        drop_option = _SO_RXQ_OVFL
+        if drop_option is not None:
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, drop_option, 1)
+            except OSError as exc:
+                logger.debug("receive-queue drop counter unavailable on %s: %s", shown(name), exc)
+                drop_option = None
         sock.bind((name,))
         started = now()
-        receiver = _Receiver(sock, started + duration_s, now)
+        receiver = _Receiver(sock, started + duration_s, now, drop_option=drop_option)
         sample = BusSample.from_frames(name, 0.0, receiver)
         elapsed = now() - started
     return dataclasses.replace(sample, duration_s=elapsed, dropped=receiver.dropped)
@@ -418,6 +434,8 @@ def scan(
                 sample = receive(link.name, listen_s)
             except OSError as exc:
                 error = f"{type(exc).__name__}: {exc}"
+                if isinstance(exc, PermissionError):
+                    error += "; check whether the host or container allows raw SocketCAN listening"
             else:
                 decoded = decode(sample)
         rows.append(ScanRow(link=link, decoded=decoded, listen_error=error))
@@ -513,12 +531,12 @@ def rule_links(
     for link in links:
         key = _channel_key(link)
         result = _link_entry(link, bitrate)
-        if isinstance(result, RuleEntry) and shared[key] > 1:
+        if isinstance(result, RuleEntry) and shared.get(key, 0) > 1:
             # Two links on one USB device and one dev_port: its driver does not set dev_port per channel
             # (older gs_usb). There is no fallback to another attribute: no rule is safer than a wrong one.
             result = (
                 "another link of the same adapter reports the same channel (dev_port), so a rule cannot tell them apart"
-                if len(ports[key]) == 1
+                if len(ports.get(key, set())) == 1
                 else "another adapter plugged in now reports the same serial and channel"
             )
         if isinstance(result, RuleEntry):

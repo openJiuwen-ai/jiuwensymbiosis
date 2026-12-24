@@ -186,6 +186,16 @@ def test_two_arms_that_lost_a_third_of_their_status_frames_are_still_two():
     assert arm.joints_deg is None
 
 
+def test_an_unavailable_drop_counter_is_reported_and_does_not_prevent_decoding():
+    sample = dataclasses.replace(_sample(_OBSERVING), dropped=None)
+
+    arm = can_probe.report(sample)
+
+    assert arm.present and arm.joints_deg is not None
+    assert arm.frames_dropped is None
+    assert "receive-queue drop count unavailable" in can_probe.describe(arm)
+
+
 def test_frames_dropped_by_the_host_leave_the_state_undecoded():
     """Lost frames hide whether one arm or two sent the rest, so nothing is decoded."""
     arm = can_probe.report(dataclasses.replace(_sample(_OBSERVING), dropped=7))

@@ -433,7 +433,14 @@ def can_main(argv: list[str] | None = None) -> int:
         "that names the links by USB adapter serial. Sends no CAN frame, changes no link, runs no sudo.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
-    scan_p = sub.add_parser("scan", help="List CAN links, their USB adapters and the Piper status heard on each.")
+    scan_p = sub.add_parser(
+        "scan",
+        help="List CAN links, their USB adapters and the Piper status heard on each.",
+        description=(
+            "List CAN links and listen passively with a raw SocketCAN socket. "
+            "If host or container policy blocks listening, the link is still listed with a listen error."
+        ),
+    )
     scan_p.add_argument(
         "--listen-s", type=float, default=0.3, help="Seconds to listen on each link, 0.05 to 60 (default 0.3)."
     )
@@ -615,9 +622,12 @@ def _check_existing(target: Path, *, force: bool, header: str) -> None:
         return
     expected = header.encode("utf-8") + b"\n"
     # O_NONBLOCK: should the file have become a FIFO since lstat, opening it does not wait for a writer.
-    fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY)
-    with os.fdopen(fd, "rb") as handle:
-        first_line = handle.readline(len(expected))
+    fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY, mode=0o600)
+    try:
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            first_line = handle.readline(len(expected))
+    finally:
+        os.close(fd)
     if first_line != expected:
         raise ValueError(f"{target} was not written by jiuwensymbiosis-can; pass --force to replace it")
 
@@ -639,12 +649,15 @@ def _write_rules_file(path: str, text: str, *, force: bool, header: str) -> Path
         raise ValueError(f"{problem}: another user could swap the file before it is installed; use a private directory")
     _check_existing(target, force=force, header=header)
     temporary = directory / f".{requested.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp"
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode=0o644)
     try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(text.encode("utf-8"))
-            handle.flush()
-            os.fsync(handle.fileno())
+        try:
+            with os.fdopen(fd, "wb", closefd=False) as handle:
+                handle.write(text.encode("utf-8"))
+                handle.flush()
+                os.fsync(fd)
+        finally:
+            os.close(fd)
         os.replace(temporary, target)
     except BaseException:
         with contextlib.suppress(OSError):

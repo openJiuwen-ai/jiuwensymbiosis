@@ -66,7 +66,7 @@ jiuwensymbiosis-skills  [--json]                                    # skill libr
 jiuwensymbiosis-skills  --recall "task" [--recall-k N] [--config YAML] [--json]  # lexical shortlist; k defaults to execution.fastagent.recall.k
 jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world state (connects!)
 
-# CAN links: scan is read-only (adapters, serials, bus state, decoded Piper status; sends no frame);
+# CAN links: scan lists links read-only; Piper decoding requires raw SocketCAN access.
 # rules writes only its --output FILE and prints the sudo install command, never runs it
 jiuwensymbiosis-can scan [--json]
 jiuwensymbiosis-can rules --output FILE     # udev rule keeping hand-given link names by adapter serial

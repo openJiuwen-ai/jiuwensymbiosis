@@ -515,6 +515,32 @@ def test_rules_leave_the_old_file_whole_when_writing_the_new_one_fails(tmp_path,
     assert sorted(path.name for path in tmp_path.iterdir()) == ["70-test.rules", "etc", "sbin"]  # no temporary left
 
 
+@pytest.mark.parametrize("existing", [False, True], ids=["new-rule", "existing-rule"])
+def test_rules_close_the_descriptor_when_the_file_wrapper_fails(tmp_path, monkeypatch, no_commands, existing):
+    _links(monkeypatch, _link("can_left", _SERIAL_A))
+    out = tmp_path / "70-test.rules"
+    if existing:
+        out.write_text(_HEADER)
+    opened = []
+
+    def fail_fdopen(fd, *_args, **_options):
+        opened.append(fd)
+        raise OSError(errno.EIO, "cannot wrap descriptor")
+
+    monkeypatch.setattr(os, "fdopen", fail_fdopen)
+
+    assert _rules("--output", str(out)) == 1
+
+    (descriptor,) = opened
+    with pytest.raises(OSError) as raised:
+        os.fstat(descriptor)
+    assert raised.value.errno == errno.EBADF
+    assert not list(tmp_path.glob(".70-test.rules.*.tmp"))
+    assert out.exists() is existing
+    if existing:
+        assert out.read_text() == _HEADER
+
+
 def test_rules_sync_the_new_file_before_it_replaces_the_old_one(tmp_path, monkeypatch, no_commands):
     _links(monkeypatch, _link("can_left", _SERIAL_A))
     out = tmp_path / "70-test.rules"
@@ -571,6 +597,25 @@ def test_scan_json_is_ascii_and_carries_the_derived_states(monkeypatch, capsys, 
     assert row["link"]["is_up"] is True and row["listen_error"] is None
     assert row["decoded"]["present"] is False and row["decoded"]["enabled"] is None
     assert row["decoded"]["frames_dropped"] == 0
+
+
+def test_scan_reports_permission_denied_per_link_and_keeps_successful_rows(monkeypatch, capsys, no_commands):
+    _links(monkeypatch, _link("can_left", _SERIAL_A), _link("can_right", _SERIAL_B))
+
+    def listen(name, duration_s):
+        if name == "can_left":
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        return BusSample(interface=name, duration_s=duration_s, dropped=None)
+
+    monkeypatch.setattr(socketcan, "listen", listen)
+
+    assert cli.can_main(["scan", "--json"]) == 0
+
+    locked, heard = json.loads(capsys.readouterr().out)
+    assert locked["link"]["name"] == "can_left" and locked["decoded"] is None
+    assert "PermissionError" in locked["listen_error"] and "raw SocketCAN" in locked["listen_error"]
+    assert heard["link"]["name"] == "can_right" and heard["listen_error"] is None
+    assert heard["decoded"]["present"] is False and heard["decoded"]["frames_dropped"] is None
 
 
 def test_scan_loads_no_agent_stack_and_writes_nothing_in_the_working_directory(tmp_path):

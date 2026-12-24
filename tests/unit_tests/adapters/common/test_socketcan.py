@@ -739,11 +739,12 @@ class _FakeCanSocket:
     close, and has no send method, so any transmit attempt raises.
     """
 
-    def __init__(self, frames=(), *, ancillary=(), bind_error=None, recv_error=None):
+    def __init__(self, frames=(), *, ancillary=(), option_error=None, bind_error=None, recv_error=None):
         self._near, self._far = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         for frame in frames:
             self._far.send(frame)
         self._ancillary = list(ancillary)
+        self._option_error = option_error
         self._bind_error = bind_error
         self._recv_error = recv_error
         self.options = []
@@ -764,6 +765,8 @@ class _FakeCanSocket:
 
     def setsockopt(self, level, option, value):
         self.options.append((level, option, value))
+        if self._option_error is not None:
+            raise self._option_error
 
     def bind(self, address):
         if self._bind_error is not None:
@@ -774,7 +777,8 @@ class _FakeCanSocket:
         if self._recv_error is not None:
             raise self._recv_error
         data = self._near.recv(bufsize)
-        return data, (self._ancillary.pop(0) if self._ancillary else []), 0, None
+        ancillary = self._ancillary.pop(0) if self._ancillary else []
+        return data, (ancillary if ancbufsize >= socket.CMSG_SPACE(4) else []), 0, None
 
 
 def _raw_frame(can_id: int, data: bytes) -> bytes:
@@ -830,15 +834,32 @@ def test_listen_on_a_quiet_bus_returns_at_its_deadline():
     assert 0.05 <= done[0].duration_s < 0.5 and done[0].total == 0
 
 
-def test_listen_counts_the_frames_the_kernel_dropped():
-    drops = (socket.SOL_SOCKET, _SO_RXQ_OVFL, (5).to_bytes(4, sys.byteorder))
+def test_listen_counts_the_frames_the_kernel_dropped(monkeypatch):
+    monkeypatch.setattr(socketcan, "_SO_RXQ_OVFL", _SO_RXQ_OVFL)
+    first = (socket.SOL_SOCKET, _SO_RXQ_OVFL, (2).to_bytes(4, sys.byteorder))
+    last = (socket.SOL_SOCKET, _SO_RXQ_OVFL, (5).to_bytes(4, sys.byteorder))
     other = (socket.SOL_SOCKET, 29, bytes(16))  # a timestamp, say: not a drop count
-    fake = _FakeCanSocket([_raw_frame(0x2A1, bytes(8))] * 3, ancillary=[[], [other, drops], [other]])
+    fake = _FakeCanSocket([_raw_frame(0x2A1, bytes(8))] * 3, ancillary=[[first], [last], [other]])
 
     sample = socketcan.listen("can_left", 0.05, open_socket=lambda: fake, clock=advancing_clock(0.01))
 
     assert fake.options == [(socket.SOL_SOCKET, _SO_RXQ_OVFL, 1)]
     assert sample.dropped == 5 and sample.total == 3
+
+
+@pytest.mark.parametrize("supported_option", [False, True], ids=["option-unavailable", "option-rejected"])
+def test_listen_receives_frames_when_the_drop_counter_cannot_be_enabled(monkeypatch, supported_option):
+    option = _SO_RXQ_OVFL if supported_option else None
+    monkeypatch.setattr(socketcan, "_SO_RXQ_OVFL", option)
+    error = OSError(errno.EINVAL, "unsupported socket option")
+    fake = _FakeCanSocket([_raw_frame(0x2A1, bytes(8))], option_error=error)
+
+    sample = socketcan.listen("can_left", 0.05, open_socket=lambda: fake, clock=advancing_clock(0.01))
+
+    assert fake.bound == ("can_left",) and fake.closed
+    assert fake.options == ([(socket.SOL_SOCKET, option, 1)] if supported_option else [])
+    assert sample.counts == {0x2A1: 1}
+    assert sample.dropped is None
 
 
 @pytest.mark.parametrize("duration_s", [math.nan, math.inf, -1.0])
