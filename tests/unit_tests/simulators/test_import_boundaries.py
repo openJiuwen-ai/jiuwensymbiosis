@@ -86,6 +86,7 @@ def test_common_modules_import_while_engine_sdks_are_unavailable(tmp_path):
     the source-level checks below. Reaching a blocked SDK is always a failure.
     """
     root = Path(__file__).resolve().parents[3]
+    report_path = tmp_path / "import_report.json"
     probe = """
 import importlib, json, pkgutil, pathlib, sys
 
@@ -143,13 +144,20 @@ for info in pkgutil.walk_packages(common.__path__, common.__name__ + "."):
     else:
         report["imported"].append(info.name)
 report["loaded"] = sorted(module for module in sys.modules if module.split(".")[0] in blocked)
-print(json.dumps(report))
+pathlib.Path(sys.argv[2]).write_text(json.dumps(report), encoding="utf-8")
 """
     result = subprocess.run(
-        [sys.executable, "-c", probe, str(root)], cwd=tmp_path, capture_output=True, text=True, check=False
+        [sys.executable, "-c", probe, str(root), str(report_path)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=600,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    report = json.loads(result.stdout)
+    # The report travels in a file: importing a module may write anything to stdout.
+    assert report_path.is_file(), result.stdout + result.stderr
+    report = json.loads(report_path.read_text(encoding="utf-8"))
     # The probe exercises this checkout, never an installed copy of the package.
     assert Path(report["package"]).parent == root / "jiuwensymbiosis" / "simulators" / "common"
     assert report["failures"] == {}
