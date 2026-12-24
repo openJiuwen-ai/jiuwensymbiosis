@@ -216,6 +216,7 @@ def make_builder(
             env=env,
             api=api,
             name=getattr(cfg, "name", "robot"),
+            environment="hardware",
             sidecar_starters=sidecar_starters,
         )
         if decorate is not None:

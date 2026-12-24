@@ -101,6 +101,10 @@ class MockArmEnv(BaseRobotEnv):
         if self._truth is not None:
             self._truth.invalidate()
 
+    @property
+    def truth_authorized(self) -> bool:
+        return self._truth is not None
+
     def query_truth(self, operation: str, params: dict | None = None) -> dict:
         """Read simulator ground truth. Requires a scene that exposes ``objects``."""
         if self._truth is None:

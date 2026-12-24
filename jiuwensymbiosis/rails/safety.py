@@ -68,6 +68,7 @@ from jiuwensymbiosis.errors import (
 )
 from jiuwensymbiosis.kinematics.urdf_chain import MalformedJointLimit
 from jiuwensymbiosis.rails.tool_args import coerce_tool_args, dispatched_action
+from jiuwensymbiosis.tools.dispatch import reject_call
 
 logger = logging.getLogger(__name__)
 
@@ -213,20 +214,24 @@ class SafetyRail(AgentRail):
                 ctx.extra[SAFETY_ERROR_CODE_KEY] = exc.code
             except (AttributeError, TypeError):
                 pass
+            reject_call(tool_name, args, exc.code, ctx=ctx)
             raise AbortError(str(exc), cause=exc) from exc
-        except AbortError:
+        except AbortError as exc:
+            reject_call(tool_name, args, type(exc).__name__, ctx=ctx)
             raise
         except Exception as exc:
             # The framework only propagates AbortError; any other exception
             # would be logged and the tool body would still run.
             self._cleanup_move_direction_sample()
             if find_skip_recovery_exception(exc) is not None:
+                reject_call(tool_name, args, type(exc).__name__, ctx=ctx)
                 raise AbortError(str(exc), cause=exc) from exc
             violation = self._reject(tool_name, f"precheck failed ({exc})")
             try:
                 ctx.extra[SAFETY_ERROR_CODE_KEY] = violation.code
             except (AttributeError, TypeError):
                 pass
+            reject_call(tool_name, args, violation.code, ctx=ctx)
             raise AbortError(str(violation), cause=violation) from exc
 
     async def after_tool_call(self, ctx: Any) -> None:

@@ -56,6 +56,7 @@ from jiuwensymbiosis.api.actions import MOVING_TAGS
 from jiuwensymbiosis.errors import SafetyViolationError
 from jiuwensymbiosis.limits import DEFAULT_MAX_STEP_MM
 from jiuwensymbiosis.rails.tool_args import action_tags, coerce_tool_args, dispatched_action
+from jiuwensymbiosis.tools.dispatch import reject_call
 from jiuwensymbiosis.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -128,25 +129,31 @@ class StepReachRail(AgentRail):
         name, params = dispatched_action(name, coerce_tool_args(getattr(inputs, "tool_args", None)))
         if self._refused is not None and not MOVING_TAGS.isdisjoint(action_tags(self.session, name)):
             raise self._reject(
-                name, f"本轮已拒绝过一次运动（{self._refused}），操作员确认前本轮不再执行 {name}。" + _ASK_OPERATOR
+                ctx,
+                name,
+                params,
+                f"本轮已拒绝过一次运动（{self._refused}），操作员确认前本轮不再执行 {name}。" + _ASK_OPERATOR,
             )
         try:
             distance = self._displacement(name, params)
         except Exception as exc:  # an ordinary exception here would let the call run unchecked
             detail = f"无法判断 {name} 这次调用的末端位移({type(exc).__name__}: {exc})，已拒绝。"
-            raise self._reject(name, detail + _ASK_OPERATOR) from exc
+            raise self._reject(ctx, name, params, detail + _ASK_OPERATOR) from exc
         if distance is None or distance <= self.max_step_mm:
             return
         raise self._reject(
+            ctx,
             name,
+            params,
             f"{name} 要把末端挪 {distance:.0f}mm，超过单次运动上限 {self.max_step_mm:.0f}mm，已拒绝。" + _ASK_OPERATOR,
         )
 
-    def _reject(self, tool_name: str, detail: str) -> AbortError:
+    def _reject(self, ctx: Any, tool_name: str, params: dict, detail: str) -> AbortError:
         """Latch the refusal, log, report to the trace and build the abort; the cause keeps ``SafetyViolationError``."""
         if self._refused is None:
             self._refused = tool_name
         reason = f"{RAIL_NAME}: {detail}"
+        reject_call(tool_name, params, "step_reach_rejected", ctx=ctx)
         logger.warning("拦下一次运动:%s", reason)
         sink = self.trace_sink
         if sink is not None:

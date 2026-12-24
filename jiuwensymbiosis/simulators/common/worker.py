@@ -69,6 +69,15 @@ from .startup_diagnostics import StartupDiagnostics
 logger = logging.getLogger("jiuwensymbiosis.simulators.common.worker")
 
 
+def _effector_status(runtime: Any) -> dict[str, Any]:
+    effectors = getattr(getattr(runtime, "arm_motion", None), "effectors", None)
+    status = {"effectors": effectors.report() if effectors is not None else {}}
+    samples = getattr(effectors, "final_samples", None)
+    if callable(samples):
+        status["final_effector_samples"] = samples()
+    return status
+
+
 def _message_id(value: Any) -> Any:
     """Read a request id for an in-band rejection without requiring an object."""
     return value.get("id") if isinstance(value, dict) else None
@@ -693,9 +702,7 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                             if runtime.motion is not None
                             else {}
                         ),
-                        "effectors": runtime.arm_motion.effectors.report()
-                        if getattr(runtime, "arm_motion", None) is not None
-                        else {},
+                        **_effector_status(runtime),
                         "base_observation": (measure(runtime.robot) if runtime.motion is not None else None),
                         "streaming": streaming,
                         "object_positions": [body.get_pos()[0].cpu().tolist() for body in runtime.bodies],

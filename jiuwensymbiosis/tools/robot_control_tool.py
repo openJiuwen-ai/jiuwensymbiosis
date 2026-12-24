@@ -32,13 +32,21 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from jiuwensymbiosis._cancel_context import current_cancel_token
 from jiuwensymbiosis.agent.abstractions import Tool, ToolCard, ToolOutput
 from jiuwensymbiosis.api.decorators import ToolMeta, implemented_actions
 from jiuwensymbiosis.api.memory import ExecutionMemory, action_succeeded, payload_confirmation
-from jiuwensymbiosis.api.receipts import interpret_action
+from jiuwensymbiosis.api.receipt_log import complete_call, confirm_call, record_call, reserve_call, save_result
+from jiuwensymbiosis.api.receipts import CallStatus, interpret_action
 from jiuwensymbiosis.env.base import env_capabilities
 from jiuwensymbiosis.errors import error_code, find_skip_recovery_exception
-from jiuwensymbiosis.tools.dispatch import ActionDispatch, current_dispatch
+from jiuwensymbiosis.tools.dispatch import (
+    ActionDispatch,
+    current_dispatch,
+    invalidate_action,
+    is_cancelled_error,
+    reject_call,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -80,34 +88,67 @@ def action_scope(api: Any, method: Callable[..., Any], params: dict[str, Any]) -
             _record_memory(api, method, params, {"ok": False})
 
 
-async def invoke_action(api, method, args, params, state: ActionDispatch):
+async def invoke_action(api, method, args, params, state: ActionDispatch, *, action: str | None = None):
     """Call a bound adapter exactly once. Only the adapter body proves a failure."""
+    name = action if action is not None else getattr(method, "__name__", "unknown")
+    if action is None and (meta := getattr(method, "__tool_meta__", None)) is not None:
+        name = meta.name
+    if state.call_id is None:
+        state.call_id = reserve_call(name)
+    call_id = state.call_id
 
     def call():
         state.started = True
+        awaiting = False
         try:
-            return method(*args, **params)
+            invalidate_action(call_id, name, params)
+            result = method(*args, **params)
+            awaiting = inspect.isawaitable(result)
+            return result
         except Exception:
             state.failed = True
             raise
         finally:
             state.finished = True
+            # Only the helper knows when abandoned synchronous work actually ended.
+            if not awaiting:
+                complete_call(call_id)
 
-    with action_scope(api, method, params):
-        if state.run_sync is not None and not inspect.iscoroutinefunction(method):
-            result = await state.run_sync(call)
-        else:
-            result = call()
-        if inspect.isawaitable(result):
-            state.finished = False
-            try:
-                result = await result
-            except Exception:
-                state.failed = True
-                raise
-            finally:
-                state.finished = True
-    record_action(api, method, params, result)
+    try:
+        with action_scope(api, method, params):
+            if state.run_sync is not None and not inspect.iscoroutinefunction(method):
+                result = await state.run_sync(call)
+            else:
+                result = call()
+            if inspect.isawaitable(result):
+                state.finished = False
+                try:
+                    result = await result
+                except Exception:
+                    state.failed = True
+                    raise
+                finally:
+                    state.finished = True
+                    complete_call(call_id)
+    except BaseException as exc:
+        if call_id is not None:
+            token = current_cancel_token()
+            status: CallStatus = "raised" if isinstance(exc, Exception) else "interrupted"
+            if is_cancelled_error(exc) or (token is not None and token.is_set()):
+                status = "cancelled"
+            record_call(
+                call_id,
+                name,
+                params,
+                None,
+                status=status,
+                reason=type(exc).__name__,
+                dispatched=False if not state.started else None,
+            )
+            if not state.started:
+                complete_call(call_id)
+        raise
+    record_action(api, method, params, result, action=name, call_id=call_id)
     return result
 
 
@@ -141,19 +182,34 @@ def read_grasp_confirmation(api: Any, result: Any, *, action: str | None = None)
     return None
 
 
-def record_action(api: Any, method: Callable[..., Any], params: dict[str, Any], result: Any) -> None:
+def record_action(
+    api: Any,
+    method: Callable[..., Any],
+    params: dict[str, Any],
+    result: Any,
+    *,
+    action: str | None = None,
+    call_id: int | None = None,
+) -> None:
     """Interpret a completed call once, reusing any confirmation obtained for memory."""
-    confirmed = _record_memory(api, method, params, result)
+    confirmed = _record_memory(api, method, params, result, call_id=call_id)
     try:
         meta = getattr(method, "__tool_meta__", None)
-        action = meta.name if meta is not None else getattr(method, "__name__", None)
+        action = action or (meta.name if meta is not None else getattr(method, "__name__", None))
         if action is not None:
-            interpret_action(action, params, result, grasp_confirmed=confirmed)
+            save_result(call_id, interpret_action(action, params, result, grasp_confirmed=confirmed))
     except Exception as exc:  # noqa: BLE001 - receipt failure cannot invalidate memory or replay a call
         logger.warning("[receipt] failed to interpret %s: %s", getattr(method, "__name__", method), exc)
 
 
-def _record_memory(api: Any, method: Callable[..., Any], params: dict[str, Any], result: Any) -> bool | None:
+def _record_memory(
+    api: Any,
+    method: Callable[..., Any],
+    params: dict[str, Any],
+    result: Any,
+    *,
+    call_id: int | None = None,
+) -> bool | None:
     """Apply the original memory and sensing-cache rules, even for interrupted calls."""
     memory = getattr(api, "memory", None)
     if not isinstance(memory, ExecutionMemory):
@@ -162,7 +218,10 @@ def _record_memory(api: Any, method: Callable[..., Any], params: dict[str, Any],
     confirmed = None
     try:
         if meta is not None and "payload.held" in meta.provides and action_succeeded(result):
-            confirmed = read_grasp_confirmation(api, result, action=meta.name)
+            try:
+                confirmed = read_grasp_confirmation(api, result, action=meta.name)
+            finally:
+                confirm_call(call_id, "immediate", confirmed)
         memory.observe(meta, params, result, grasp_confirmed=confirmed)
         _stale_sensing_cache(api, meta, result)
     except Exception as exc:  # noqa: BLE001 - state bookkeeping must not break dispatch
@@ -305,22 +364,19 @@ class RobotControlTool(Tool):
         payload = inputs or {}
         action = payload.get("action")
         params = payload.get("params") or {}
+
+        def reject(reason: str, error: str) -> ToolOutput:
+            name = action if isinstance(action, str) and action else self.card.name
+            reject_call(name, params if isinstance(params, dict) else {}, reason)
+            return ToolOutput(success=False, error=error)
+
         if not isinstance(action, str) or not action:
-            return ToolOutput(
-                success=False,
-                error="action is required and must be a non-empty string",
-            )
+            return reject("invalid_action", "action is required and must be a non-empty string")
         if not isinstance(params, dict):
-            return ToolOutput(
-                success=False,
-                error=f"params must be an object, got {type(params).__name__}",
-            )
+            return reject("invalid_params", f"params must be an object, got {type(params).__name__}")
         method = self._action_index.get(action)
         if method is None:
-            return ToolOutput(
-                success=False,
-                error=(f"unknown action '{action}'; available={self.available_actions}"),
-            )
+            return reject("unknown_action", f"unknown action '{action}'; available={self.available_actions}")
         # Validate the call shape BEFORE dispatch so a TypeError can only mean
         # "bad params" (nothing ran) and is not confused with a TypeError raised
         # by the adapter body after the motion started. ``inspect.signature``
@@ -335,13 +391,10 @@ class RobotControlTool(Tool):
             try:
                 signature.bind(**params)
             except TypeError as exc:
-                return ToolOutput(
-                    success=False,
-                    error=f"bad params for '{action}': {exc}",
-                )
+                return reject("invalid_action_parameters", f"bad params for '{action}': {exc}")
         state = current_dispatch()
         try:
-            result = await invoke_action(self._api, method, (), params, state)
+            result = await invoke_action(self._api, method, (), params, state, action=action)
             return ToolOutput(
                 success=True,
                 data={"action": action, "result": result},

@@ -25,6 +25,7 @@ from typing import Any, cast
 
 import numpy as np
 
+from jiuwensymbiosis.env.final_state import FinalState
 from jiuwensymbiosis.env.joints import normalize_joint_targets, starting_joint_positions
 from jiuwensymbiosis.env.protocol import CartesianDriver, MotionSample, RobotDriver
 from jiuwensymbiosis.errors import JOINT_FEEDBACK_UNAVAILABLE, PreDispatchRefusal, pre_dispatch_feedback
@@ -169,6 +170,15 @@ class BaseRobotEnv(ABC):
     @abstractmethod
     def get_observation(self) -> RobotObservation:
         """Best-effort snapshot. Should not raise on transient sensor gaps."""
+
+    @property
+    def truth_authorized(self) -> bool:
+        """Whether the current observation policy explicitly permits simulation truth."""
+        return False
+
+    def read_final_state(self, tokens: frozenset[str], *, effector: str | None = None, deadline: float) -> FinalState:
+        """Supply measured evidence by a monotonic deadline. Recovery flags are not measurements."""
+        return FinalState()
 
     def reset(self) -> None:
         """Optional: bring the robot back to a safe pose. Default: no-op."""

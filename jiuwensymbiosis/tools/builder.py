@@ -20,11 +20,11 @@ from typing import Any
 
 from jiuwensymbiosis.agent.abstractions import LocalFunction, ToolCard
 from jiuwensymbiosis.api.decorators import implemented_actions
-from jiuwensymbiosis.tools.dispatch import current_dispatch
+from jiuwensymbiosis.tools.dispatch import current_dispatch, reject_call
 from jiuwensymbiosis.tools.robot_control_tool import _effective_capabilities, invoke_action
 
 
-def _recording(api: Any, bound: Callable[..., Any]) -> Callable[..., Any]:
+def _recording(api: Any, bound: Callable[..., Any], *, action: str | None = None) -> Callable[..., Any]:
     """Wrap a bound action so its outcome reaches the api's ``ExecutionMemory``.
 
     ``RobotControlTool`` records at its own dispatch point; this covers the
@@ -39,11 +39,16 @@ def _recording(api: Any, bound: Callable[..., Any]) -> Callable[..., Any]:
     """
 
     signature = inspect.signature(bound)
+    name = action if action is not None else getattr(getattr(bound, "__tool_meta__", None), "name", bound.__name__)
 
     @functools.wraps(bound)
     async def run(*args: Any, **kwargs: Any) -> Any:
-        signature.bind(*args, **kwargs)
-        return await invoke_action(api, bound, args, kwargs, current_dispatch())
+        try:
+            signature.bind(*args, **kwargs)
+        except TypeError:
+            reject_call(name, kwargs, "invalid_action_parameters")
+            raise
+        return await invoke_action(api, bound, args, kwargs, current_dispatch(), action=name)
 
     # wraps can copy a decorator's unbound __signature__ (including self).
     # Expose the same bound parameters that run() validates above.
@@ -99,7 +104,7 @@ def build_robot_tools(
             description=meta.full_description(),
             input_params=meta.input_params,
         )
-        tools.append(LocalFunction(card=card, func=_recording(api, bound)))
+        tools.append(LocalFunction(card=card, func=_recording(api, bound, action=meta.name)))
 
     return tools
 

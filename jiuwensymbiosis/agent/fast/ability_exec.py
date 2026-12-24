@@ -27,6 +27,7 @@ from typing import Any
 
 from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled, cancellable_await
 from jiuwensymbiosis.agent.harness.types import unwrap_tool_output
+from jiuwensymbiosis.api.receipt_log import bind_log, current_log, record_call
 from jiuwensymbiosis.errors import SAFETY_ERROR_CODE_KEY, error_code
 from jiuwensymbiosis.rails.recovery import RECOVERY_PERFORMED_KEY
 from jiuwensymbiosis.tools.dispatch import dispatch_scope, recovery_allowed, recovery_vetoed
@@ -61,6 +62,17 @@ def _failure_code(output: Any, extra: Any = None) -> str:
     return str(code) if code else ""
 
 
+def _execution_failure(op: str, params: dict[str, Any], exc: Exception) -> dict[str, Any]:
+    logger.warning("[ability_exec] %s(%s) raised: %s", op, params, exc)
+    # Infrastructure or conversion errors never authorize a second physical operation.
+    return {
+        "ok": False,
+        "reason": f"{type(exc).__name__}: {exc}",
+        "error_code": error_code(exc),
+        "recovery_managed": True,
+    }
+
+
 @dataclass(frozen=True)
 class AbilityExecutor:
     """Drive Core on the calling thread. Only the synchronous adapter may be abandoned."""
@@ -69,22 +81,21 @@ class AbilityExecutor:
     runner: asyncio.Runner | None
 
     def __call__(self, op: str, params: dict[str, Any], *, token: CancelToken | None = None) -> dict[str, Any]:
+        # A shared Runner keeps the context from its first use. Bind only the caller's
+        # recorder (including None), preserving Core's other task-local context.
+        log = current_log()
+
+        async def invoke() -> dict[str, Any]:
+            with bind_log(log):
+                return await self.execute(op, params)
+
         try:
             run = self.runner.run if self.runner is not None else asyncio.run
-            return run(cancellable_await(lambda: self.execute(op, params), token))
+            return run(cancellable_await(invoke, token))
         except RunCancelled:
             raise
         except Exception as exc:  # noqa: BLE001 - surface as structured failure
-            logger.warning("[ability_exec] %s(%s) raised: %s", op, params, exc)
-            failure: dict[str, Any] = {
-                "ok": False,
-                "reason": f"{type(exc).__name__}: {exc}",
-                "error_code": error_code(exc),
-            }
-            # Infrastructure or result conversion failed. No confirmed adapter
-            # failure is available to authorize a second physical operation.
-            failure["recovery_managed"] = True
-            return failure
+            return _execution_failure(op, params, exc)
 
 
 def build_ability_executor(agent: Any, *, session: Any, runner: asyncio.Runner | None = None) -> AbilityExecutor:
@@ -118,8 +129,23 @@ def build_ability_executor(agent: Any, *, session: Any, runner: asyncio.Runner |
         ctx = AgentCallbackContext(agent=react_agent, session=session)
         # Core skips AFTER_TOOL_CALL on CancelledError; keep the task-local
         # dispatch binding scoped to this execute call.
-        with dispatch_scope():
-            results = await ability_manager.execute(ctx, [tc], session)
+        with dispatch_scope(action=op) as call_id:
+            try:
+                results = await ability_manager.execute(ctx, [tc], session)
+                response = _response(op, ctx, results)
+            except (RunCancelled, asyncio.CancelledError):
+                record_call(call_id, op, params, None, status="cancelled")
+                raise
+            except Exception as exc:
+                if call_id is None:
+                    raise
+                # Keep the reservation for an interrupted call even when Core gives us no result.
+                response = _execution_failure(op, params, exc)
+        if call_id is not None:
+            response["call_id"] = call_id
+        return response
+
+    def _response(op: str, ctx: Any, results: Any) -> dict[str, Any]:
         output = unwrap_tool_output(results[0][0])  # ToolOutput, or None when the call never produced one
         if output is None:
             # A rail aborted the call before the tool produced a ToolOutput, so

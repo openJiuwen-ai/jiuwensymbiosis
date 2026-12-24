@@ -16,12 +16,12 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Literal, cast
+from typing import Any, Literal, TypeGuard, cast
 
 from jiuwensymbiosis.agent import build_robot_agent
 from jiuwensymbiosis.agent.abstractions import LocalFunction, ToolCard
 from jiuwensymbiosis.agent.config import ModelSpec, RobotAgentConfig, build_model
-from jiuwensymbiosis.agent.session import RobotSession
+from jiuwensymbiosis.agent.session import RobotSession, RunCancelled
 from jiuwensymbiosis.api import defaults
 from jiuwensymbiosis.api.actions import (
     ACTIONS,
@@ -50,6 +50,7 @@ from jiuwensymbiosis.contracts import (
     SimulationSnapshotResult,
 )
 from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
+from jiuwensymbiosis.env.final_state import FinalState, StateSample
 from jiuwensymbiosis.perception.config import DetectorConfig
 from jiuwensymbiosis.perception.frame import CameraFrame
 from jiuwensymbiosis.simulators._paths import simulator_root
@@ -127,6 +128,9 @@ class SimulationDriver:
         self._stop_unconfirmed = True
         self._abort_motion("无法从最新仿真测量确认机器人停稳，本轮已中止。")
 
+    def matches_truth_binding(self, binding: tuple[str, int]) -> bool:
+        return self._truth_binding is None or binding == self._truth_binding
+
     def query_truth(self, operation: str, params: dict) -> dict:
         if self.observation_mode != "ground_truth":
             raise RuntimeError("Simulation truth is disabled in visual mode")
@@ -134,7 +138,7 @@ class SimulationDriver:
             raise RuntimeError("任务已取消。")
         result = self.preview.query_scene(operation, params, cancelled=self.cancelled)
         binding = (result["scene_instance_id"], result["reset_generation"])
-        if self._truth_binding is not None and binding != self._truth_binding:
+        if not self.matches_truth_binding(binding):
             self._abort_motion("仿真场景已切换或重置，本轮已中止。")
             raise RuntimeError("Scene reset or changed during the Agent turn")
         self._truth_binding = binding
@@ -260,6 +264,30 @@ class SimulationDriver:
         }
 
 
+def _fresh_stamp(stamp: object, now: float) -> TypeGuard[float]:
+    return isinstance(stamp, (float, int)) and not isinstance(stamp, bool) and max(0.0, now - 2.0) <= stamp <= now
+
+
+def _effector_scene(state: dict) -> tuple[str, int] | None:
+    scene = state.get("scene")
+    if not isinstance(scene, dict):
+        return None
+    instance = scene.get("instance_id")
+    generation = state.get("cycle", scene.get("reset_generation"))
+    if (
+        state.get("state") != "ready"
+        or scene.get("arm_planning_ready") is not True
+        or scene.get("effectors_ready") is not True
+        or not isinstance(instance, str)
+        or not instance
+        or type(generation) is not int
+        or generation < 0
+        or scene.get("reset_generation", generation) != generation
+    ):
+        return None
+    return instance, generation
+
+
 class SimulationEnv(BaseRobotEnv):
     low_level: SimulationDriver
     name = "symbiosis_sim"
@@ -268,15 +296,19 @@ class SimulationEnv(BaseRobotEnv):
     cameras = ("head_cam",)
     _base_step_limits = (1.0, 3.141592653589793)
 
-    def __init__(self, driver: SimulationDriver):
+    def __init__(self, driver: SimulationDriver, *, initial_state: dict | None = None):
         self.driver = driver
         self.low_level = driver
         self._last_frame: CameraFrame | None = None
         self.on_rgbd_frame: Callable | None = None
         self.on_detection: Callable | None = None
         self.capabilities = type(self).capabilities if driver.actions_enabled else frozenset()
+        self._effector_scene: tuple[str, int] | None = None
+        self._effectors: frozenset[str] = frozenset()
         if driver.observation_mode == "ground_truth":
             self.capabilities |= {"simulation.truth"}
+            # Reuse the existing capability check or the host's read-only snapshot.
+            state = initial_state or {}
             if driver.actions_enabled:
                 self.capabilities |= {"motion.goal"}
                 read_status = getattr(driver.preview, "status", None)
@@ -286,12 +318,83 @@ class SimulationEnv(BaseRobotEnv):
                     self.joint_units = "rad"
                     if state.get("scene", {}).get("effectors_ready"):
                         self.capabilities |= {"grasp.parallel"}
+            self._effector_scene = _effector_scene(state)
+            if isinstance(state.get("effectors"), dict):
+                self._effectors = frozenset(state["effectors"])
 
     def connect(self) -> None:
         self.driver.connect()
 
     def disconnect(self) -> None:
         self.driver.close()
+
+    @property
+    def truth_authorized(self) -> bool:
+        return self.driver.observation_mode == "ground_truth"
+
+    def query_truth(self, operation: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Read entity snapshots without acknowledging a pending motion recovery."""
+        if operation not in {"list_entities", "entity_state"}:
+            raise ValueError("Only entity queries are allowed for task evidence")
+        try:
+            result = self.low_level.query_truth(operation, params)
+        except Exception as exc:
+            if self.driver.cancelled.is_set():
+                raise RunCancelled("仿真任务已取消。") from exc
+            raise
+        if self.driver.cancelled.is_set():
+            raise RunCancelled("仿真任务已取消。")
+        return result
+
+    def read_final_state(self, tokens: frozenset[str], *, effector: str | None = None, deadline: float) -> FinalState:
+        requested = tokens & {"payload.held", "payload.clear"}
+        if not requested or not self.truth_authorized or self._effector_scene is None or time.monotonic() >= deadline:
+            return FinalState()
+        if self.driver.cancelled.is_set():
+            raise RunCancelled("仿真任务已取消。")
+        state = self.driver.preview.status()
+        now = time.monotonic()
+        if self.driver.cancelled.is_set():
+            raise RunCancelled("仿真任务已取消。")
+        binding = _effector_scene(state)
+        reports = state.get("effectors")
+        measurements = state.get("final_effector_samples")
+        published = state.get("measured_at")
+        if (
+            now >= deadline
+            or binding != self._effector_scene
+            or not self.driver.matches_truth_binding(self._effector_scene)
+            or not _fresh_stamp(published, now)
+            or not isinstance(reports, dict)
+            or not reports
+            or reports.keys() != self._effectors
+            or not all(isinstance(name, str) and name for name in reports)
+            or not isinstance(measurements, dict)
+            or not measurements.keys() <= reports.keys()
+        ):
+            return FinalState()
+        samples = []
+        for name, report in reports.items():
+            if effector is not None and name != effector:
+                continue
+            sample = measurements.get(name)
+            if not isinstance(sample, dict) or not isinstance(report, dict):
+                continue
+            held, at, sequence = sample.get("holding_payload"), sample.get("sampled_at"), sample.get("sequence")
+            if (
+                type(held) is not bool
+                or held is not report.get("holding_payload")
+                or not _fresh_stamp(at, now)
+                or at > published
+                or type(sequence) is not int
+                or sequence < 1
+            ):
+                continue
+            basis = "simulation.grasp_contact" if held else "simulation.supported_release"
+            for token in sorted(requested):
+                value = held if token == "payload.held" else not held
+                samples.append(StateSample(token, name, value, basis, at, at + 2.0, sequence))
+        return FinalState(tuple(samples), tuple(reports))
 
     def navigate_relative(self, dx_m: float, dy_m: float = 0.0, dyaw_rad: float = 0.0) -> dict:
         from jiuwensymbiosis.simulators.common.base_motion import validate_move
@@ -731,7 +834,8 @@ def make_session(
         raise ValueError("Jumper/Microduck 当前支持 RGB 相机观察；RGB-D 感知和真值导航尚未接入。")
     if observation_mode == "perception" and state.get("runtime_backend") == "genesis_raster":
         raise ValueError("Mac Genesis 仅支持动态演示，RGB-D 机器人感知尚未接入；请使用 Linux / NVIDIA。")
-    env = JumperEnv(driver) if {"jump", "set_gripper"} <= set(policy_actions) else SimulationEnv(driver)
+    env_type = JumperEnv if {"jump", "set_gripper"} <= set(policy_actions) else SimulationEnv
+    env = env_type(driver, initial_state=state)
     if native:
         driver.policy_actions = tuple(policy_actions)
         if (state.get("robot") or {}).get("relative_navigation") is False:
@@ -774,7 +878,7 @@ def make_session(
     else:
         # Policy-only bodies use the same motion lease through simulation_tools.
         api = BaseRobotApi(env)
-    return RobotSession(env=env, api=api, name=env.name, sidecar_starters=starters)
+    return RobotSession(env=env, api=api, name=env.name, sidecar_starters=starters, environment="simulation")
 
 
 def _simulation_model(spec: ModelSpec, cancelled: threading.Event):

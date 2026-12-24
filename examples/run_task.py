@@ -187,7 +187,7 @@ def _build_session(args: argparse.Namespace, raw: dict[str, Any]) -> RobotSessio
 
         env = MockArmEnv()
         api = _MockPiperApi(env)
-        return RobotSession(env=env, api=api, name="piper_mock")
+        return RobotSession(env=env, api=api, name="piper_mock", environment="mock")
 
     builders = _robot_session_builders()
     build = builders.get(robot)
