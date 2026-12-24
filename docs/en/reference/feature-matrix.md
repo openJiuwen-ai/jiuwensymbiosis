@@ -195,6 +195,7 @@ Built-in skills include `visual_pick`, `visual_place`, and `transport`. See the 
 | Voice front end | ◐ | Remote uses `.[remote,voice-io]`; ASR defaults to disabled, TTS to null; local FunASR/ChatTTS are explicit options |
 | Hand-eye calibration | ◐ | `pip install -e ".[calib,piper]"` or `.[calib,so101]` |
 | Actions/skills/state introspection | ✅ | `jiuwensymbiosis-actions` / `-skills` / `-state` |
+| CAN link scan and naming rule | ◐ | Linux SocketCAN + USB-CAN adapter. `jiuwensymbiosis-can scan` is read-only. Piper decoding requires raw SocketCAN access ([permission checks](cli.md#can-link-scan-and-naming-jiuwensymbiosis-can), including `CAP_NET_RAW` where required). `rules` prints a udev rule. With `--output` it writes the rule to that file and prints the sudo install command, which it does not run. |
 | Skill canary | ✅ | `jiuwensymbiosis-canary` |
 | Trace replay | ✅ | `jiuwensymbiosis-replay` |
 | Core tests | ✅ | `pip install -e ".[dev]"`; `make test-core` |

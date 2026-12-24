@@ -69,7 +69,7 @@ def test_importing_core_and_adapters_does_not_load_calibration() -> None:
     probe = """
 import sys
 import jiuwensymbiosis
-import jiuwensymbiosis.adapters.piper
+from jiuwensymbiosis.adapters.piper import *  # its public names load on first access
 import jiuwensymbiosis.adapters.so101
 offenders = sorted(name for name in sys.modules if name == 'jiuwensymbiosis.calibration' or name.startswith('jiuwensymbiosis.calibration.'))
 assert not offenders, offenders
