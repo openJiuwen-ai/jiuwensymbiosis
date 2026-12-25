@@ -35,7 +35,9 @@ API, Env, and Driver are responsibility groups; each robot's `api.py`, `env.py`,
 
 See [section 5](#capability-gating) for action-tool capability gating and [section 6](#tool-strategies) for the boundaries of direct calls within in-process Python. The [feature matrix](../reference/feature-matrix.md) lists each adapter's current capabilities.
 
-`api/receipts.py` interprets action feedback and `api/receipt_log.py` associates calls with completions per task. For [final checks](../how-to/check-task-outcomes.md), `api/outcome_spec.py` validates conditions and capabilities. Before session release, `agent/outcome.py` reads and evaluates evidence under the contracts in `env/final_state.py`. The result types in `api/outcome_result.py` report execution and goal attainment separately. See [offline Core comparison](../how-to/compare-agent-core.md) for `scripts/benchmark_agent_core.py` and `scripts/build_ohos_core_bundle.sh`.
+`api/receipts.py` interprets action feedback and `api/receipt_log.py` associates calls with completions per task. For [final checks](../how-to/check-task-outcomes.md), `api/outcome_spec.py` validates conditions and capabilities. Before session release, `agent/outcome.py` reads and evaluates evidence under the contracts in `env/final_state.py`. The result types in `api/outcome_result.py` report execution and goal attainment separately.
+
+`agent/abstractions.py` selects the Core backend at import time. See [Switch between Python Core and Rust Core](../how-to/switch-agent-core.md).
 
 <a id="task-lifecycle"></a>
 

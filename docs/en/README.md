@@ -21,7 +21,7 @@ pages follow the same paths and user tasks.
 ## How-to Guides
 
 - [Check the Final State of a Task](how-to/check-task-outcomes.md)
-- [Compare Agent Core Backends](how-to/compare-agent-core.md)
+- [Switch between Python Core and Rust Core](how-to/switch-agent-core.md)
 - [Calibrate Hand-Eye Geometry](how-to/calibrate-hand-eye.md)
 - [Calibrate an SO-101 with a Fixed Camera](how-to/calibrate-so101-eye-to-hand.md)
 - [Configure the GUI](how-to/configure-gui.md)

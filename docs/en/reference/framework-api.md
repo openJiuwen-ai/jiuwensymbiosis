@@ -24,7 +24,7 @@ from jiuwensymbiosis.agent import RobotAgentConfig
 
 The root package re-exports Core’s `AgentRail`, `Tool`, `ToolCard`, and `LocalFunction` alongside the local `ToolOutput` contract.
 `jiuwensymbiosis.agent.abstractions` also exports `force_finish_requested`, `is_streaming_invocation`, `model_response_text`, `write_stream_chunk` and `tool_calls_run_one_at_a_time`. These helpers are reserved for trusted in-process hosts such as the workbench conversation. See [Add a GUI plugin](../how-to/add-gui.md#execute-tasks-through-the-shared-runtime).
-Python Core (`openjiuwen==0.1.17`) is the default. To use Rust Core, install the `openjiuwen-py` wheel built from `agent-core-rust/crates/ffi/py` for your Python and platform, then set `SYMBIOSIS_CORE_BACKEND=rust` before import. See [Compare Agent Core backends](../how-to/compare-agent-core.md).
+Python Core (`openjiuwen==0.1.17`) is the default. To use Rust Core, install the `openjiuwen-py` wheel built from `agent-core-rust/crates/ffi/py` for your Python and platform, then set `SYMBIOSIS_CORE_BACKEND=rust` before import. See [Switch between Python Core and Rust Core](../how-to/switch-agent-core.md).
 
 ## Single-robot calls and compatibility
 

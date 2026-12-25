@@ -12,9 +12,11 @@ Claude-specific pointers only.
 
 JiuwenSymbiosis is an embodied agent framework built on `openjiuwen` for robotics. It provides hardware-agnostic tools and safety policies for single-robot tasks. Multi-robot delegation is pending. The core design principle is **a shared action vocabulary (ActionSpec) + capability gating**: a single codebase adapts to different robot form factors (6-DoF arm, mobile dual-arm, suction cup, gripper) through one contract per action and per-body `@implements` bindings — the generator starts a new adapter with six Python files and one YAML config.
 
-Python Core (`openjiuwen==0.1.17`) is the default. To run Rust Core, install compatible `openjiuwen-py` bindings from `agent-core-rust/crates/ffi/py` separately and set `SYMBIOSIS_CORE_BACKEND=rust` before import. Each process loads one backend and fails if it is unavailable. Run the shared behavior tests once per backend. See [Core comparison](docs/en/how-to/compare-agent-core.md) ([中文](docs/zh/how-to/compare-agent-core.md)) for the offline workload and OpenHarmony bundle.
+Python Core (`openjiuwen==0.1.17`) is the default. To run Rust Core, install compatible `openjiuwen-py` bindings from `agent-core-rust/crates/ffi/py` separately and set `SYMBIOSIS_CORE_BACKEND=rust` before import. Each process loads one backend and fails if it is unavailable. Run the shared behavior tests once per backend. See [Switch between Python Core and Rust Core](docs/en/how-to/switch-agent-core.md) ([中文](docs/zh/how-to/switch-agent-core.md)).
 
 ## Build & Test Commands
+
+For offline measurements, see [the Core benchmark](scripts/benchmark_agent_core.py). Before sharing an [OHOS bundle](scripts/build_ohos_core_bundle.sh), follow the [notice and archive checks](scripts/ohos-bundle-notices.md).
 
 ```bash
 # One-stop entry points (see Makefile); defaults to conda env "jiuwensymbiosis",
@@ -48,6 +50,17 @@ pytest tests/gui/                                          # GUI tests (install 
 pytest -m integration                                      # integration tests (needs hardware/GPU)
 pytest tests/unit_tests/agent/test_builder.py              # single test file
 pytest -k "test_capabilities"                              # filter by test name
+
+# Run the shared Core behavior tests in fresh processes with both backends installed.
+(
+    set -e
+    for backend in python rust; do
+        SYMBIOSIS_CORE_BACKEND="$backend" python -m pytest -q \
+            tests/unit_tests/agent/test_core_behavior_contracts.py \
+            tests/unit_tests/agent/test_abstractions.py \
+            tests/unit_tests/scripts/test_mock_piper_motion.py
+    done
+)
 
 # Validate a hardware adapter
 python scripts/validate_adapter.py --module jiuwensymbiosis.adapters.my_robot
@@ -467,8 +480,6 @@ tests/
   integration/            # Offline generator tests and suites requiring hardware or a GPU
 scripts/spatial/             # Capture, replay and inspect survey evidence
 tests/unit_tests/spatial_memory/  # Evidence, reconstruction and capture contracts
-scripts/benchmark_agent_core.py   # Offline StepAgent benchmark for each Core
-scripts/build_ohos_core_bundle.sh  # OpenHarmony comparison bundle
 scripts/validate_adapter.py  # Static compatibility checker for new adapters
 scripts/smoke_test_adapter.py # Runtime calls with safe arguments and a stub driver
 examples/                 # Runnable demo (run_task — generic runner)
