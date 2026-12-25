@@ -12,8 +12,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from jiuwensymbiosis.agent.abstractions import CORE_BACKEND
+from jiuwensymbiosis.agent.abstractions import CORE_BACKEND, ModelClientConfig
 from scripts import benchmark_agent_core as benchmark
+
+
+def test_offline_provider_defaults_to_no_credentials_or_endpoint():
+    from jiuwensymbiosis.agent.mock_model import MockModelClient
+
+    # As in _measure, the offline client must be registered before constructing its config.
+    config = ModelClientConfig(client_provider=MockModelClient.__client_name__)
+    assert config.api_key == ""
+    assert config.api_base == ""
 
 
 def test_current_backend_runs_in_a_fresh_process(tmp_path, monkeypatch, capsys):

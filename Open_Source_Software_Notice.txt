@@ -50,8 +50,9 @@ Copyright (c) 2026 Huawei Technologies Co., Ltd.
 License: Apache License V2.0
 See the Apache license above and the accompanying LICENSE file.
 Source: https://gitcode.com/openJiuwen/agent-core-rust (crates/ffi/py)
-Tested source: 3bf6bb87befa90e7c1822940d85c2ee850386a85 with local changes.
-Source file manifest SHA-256: 9be43540fecda6a7e8830c9ec073841d8b828f905e62ec8153b68cfa1a2617f3
+Tested source: e1b3c911638cf2e655a4d4ea0f16258ccd228a38
+Source file manifest SHA-256: 35d6c5108b6f3643b7fa8bfefbbfc0ef2ef7f9e149861044ce89f3cb69b46fb4
+This manifest includes the Rust project's Open_Source_Software_Notice.txt.
 The binding is built separately for the Python ABI and platform. The version
 alone does not identify a compatible build. The OHOS bundle also includes
 the Rust project's LICENSE, Open_Source_Software_Notice.txt and a target
@@ -852,7 +853,7 @@ PyPI release: https://pypi.org/project/pin/4.1.0/
 
 Additional notices for the OHOS Rust extension
 
-The following crate archives omit standalone license files. Their entries
+The following crates.io archives omit standalone license files. Their entries
 refer to the Apache or MIT license texts above. See rust/CARGO-LICENSES.json
 in the bundle for the actual list of compiled target packages.
 

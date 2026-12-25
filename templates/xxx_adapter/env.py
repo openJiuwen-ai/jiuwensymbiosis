@@ -53,6 +53,12 @@ class XxxEnv(BaseRobotEnv):
     name: str = "xxx"
     # For planning.reachability, expose urdf_path and arm_chains and implement Api.check_reachable.
 
+    # Only advertise measurements implemented by read_final_state. For a fixed setup:
+    # final_state_tokens = frozenset({"payload.held"})
+    # final_state_effectors = frozenset({"hand"})
+    # For a configurable setup, override the read-only properties using self._cfg.
+    # See docs/en/reference/adapter-reference.md.
+
     def __init__(self, cfg) -> None:
         """Store config reference; do NOT connect yet (deferred to connect())."""
         self._cfg = cfg
@@ -125,9 +131,6 @@ class XxxEnv(BaseRobotEnv):
         (straighten a torso, square a waist, then fold the arms) writes that sequence here.
         """
         return self._require_cartesian().home()
-
-    # Only declare final_state_tokens when read_final_state can supply fresh
-    # measurements. See docs/en/reference/adapter-reference.md.
 
     # ----------------------------------------------------------- optional overrides
 

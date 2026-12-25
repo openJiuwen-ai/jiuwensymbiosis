@@ -21,15 +21,15 @@ from jiuwensymbiosis.api.outcome_spec import load_outcome as load_outcome
 from jiuwensymbiosis.api.outcome_spec import parse_outcome as parse_outcome
 from jiuwensymbiosis.api.receipt_log import Receipt
 from jiuwensymbiosis.api.state import EXCLUDES, PAYLOAD_TOKENS, ruled_out_by, scoped_payload
-from jiuwensymbiosis.contracts import (
+from jiuwensymbiosis.contracts import SimulationSnapshotResult
+from jiuwensymbiosis.env.final_state import Environment, FinalState, StateSample, TruthReader
+from jiuwensymbiosis.simulators.truth_protocol import (
     TRUTH_EXPIRED_SNAPSHOT,
     TRUTH_LENGTH_UNIT,
     TRUTH_SOURCE,
     TRUTH_UNKNOWN_ENTITY,
     TRUTH_WORLD_FRAME,
-    SimulationSnapshotResult,
 )
-from jiuwensymbiosis.env.final_state import Environment, FinalState, StateSample, TruthReader
 
 DEFAULT_READ_TIMEOUT_S = 2.0
 _T = TypeVar("_T")
@@ -400,15 +400,22 @@ def collect_evidence(
         samples = tuple(s for s in run.reusable_samples if _valid(s, tokens, spec.effector, run, now))
         missing = frozenset(t for t in requested if not any(_covered(t, s, spec.effector) for s in samples))
         if missing:
-            try:
-                observed = budget.read(
-                    lambda: session.env.read_final_state(
-                        _tokens(missing),
-                        effector=spec.effector,
-                        deadline=budget.deadline,
-                        sampled_after=_sampled_after(run, spec.effector),
-                    )
+
+            def read_state() -> FinalState:
+                # Exclusions are optional supporting evidence. A reader only
+                # accepts measurements it declared during admission.
+                declared = session.env.final_state_tokens
+                if not missing <= declared:
+                    return FinalState()
+                return session.env.read_final_state(
+                    _tokens(missing) & declared,
+                    effector=spec.effector,
+                    deadline=budget.deadline,
+                    sampled_after=_sampled_after(run, spec.effector),
                 )
+
+            try:
+                observed = budget.read(read_state)
                 if not isinstance(observed, FinalState) or not isinstance(observed.samples, tuple):
                     raise EvidenceUnavailable("invalid_state")
                 state = observed

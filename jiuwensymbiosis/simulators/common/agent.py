@@ -266,6 +266,7 @@ class SimulationDriver:
 
 
 _EFFECTOR_FRESHNESS_S = 2.0
+_EFFECTOR_POLL_S = 0.05
 
 
 def _fresh_stamp(stamp: object, now: float) -> TypeGuard[float]:
@@ -380,34 +381,39 @@ class SimulationEnv(BaseRobotEnv):
         token = current_cancel_token()
         now = time.monotonic()
         deadline = min(deadline, now + _EFFECTOR_FRESHNESS_S)
-        while now < deadline:
+        for _ in range(math.ceil(_EFFECTOR_FRESHNESS_S / _EFFECTOR_POLL_S)):
             if token is not None:
                 token.raise_if_set()
             if self.driver.cancelled.is_set():
                 raise RunCancelled("仿真任务已取消。")
+            if now >= deadline:
+                break
             state = self.driver.preview.status()
             now = time.monotonic()
+            if token is not None:
+                token.raise_if_set()
             if self.driver.cancelled.is_set():
                 raise RunCancelled("仿真任务已取消。")
             if now >= deadline:
                 break
-            frame = self._effector_frame(state, requested, effector, now)
-            if sampled_after is None or frame.effectors is None:
+            # Losing the original scene is terminal. An incomplete publication in
+            # that same scene can be replaced by a fresh sample on the next tick.
+            binding = _effector_scene(state)
+            if binding is None or binding != self._effector_scene or not self.driver.matches_truth_binding(binding):
+                return FinalState()
+            frame = self._effector_frame(state, requested, effector, now, sampled_after)
+            if sampled_after is None or frame.samples:
                 return frame
-            # A new publication can contain old measurements or none during a contact transition.
-            if frame.samples and all(s.sampled_at > sampled_after for s in frame.samples):
-                return frame
-            self.driver.cancelled.wait(min(0.05, deadline - now))
+            self.driver.cancelled.wait(min(_EFFECTOR_POLL_S, deadline - now))
             now = time.monotonic()
         return FinalState()
 
-    def _effector_frame(self, state: dict, requested: frozenset[str], effector: str | None, now: float) -> FinalState:
-        binding = _effector_scene(state)
+    def _effector_frame(
+        self, state: dict, requested: frozenset[str], effector: str | None, now: float, sampled_after: float | None
+    ) -> FinalState:
         reports = state.get("effectors")
         measurements = state.get("final_effector_samples")
         published = state.get("measured_at")
-        if binding is None or binding != self._effector_scene or not self.driver.matches_truth_binding(binding):
-            return FinalState()
         if not _fresh_stamp(published, now) or not isinstance(reports, dict):
             return FinalState()
         if reports.keys() != self._effectors or not all(isinstance(name, str) and name for name in reports):
@@ -415,6 +421,8 @@ class SimulationEnv(BaseRobotEnv):
         if not isinstance(measurements, dict) or not measurements.keys() <= reports.keys():
             return FinalState()
         samples = []
+        observed = 0
+        any_held = False
         for name, report in reports.items():
             if effector is not None and name != effector:
                 continue
@@ -426,12 +434,22 @@ class SimulationEnv(BaseRobotEnv):
                 continue
             if not _fresh_stamp(at, now) or at > published:
                 continue
+            if sampled_after is not None and at <= sampled_after:
+                continue
             if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 1:
                 continue
+            observed += 1
+            if held:
+                any_held = True
             basis = "simulation.grasp_contact" if held else "simulation.supported_release"
             for token in sorted(requested):
                 value = held if token == "payload.held" else not held
                 samples.append(StateSample(token, name, value, basis, at, at + _EFFECTOR_FRESHNESS_S, sequence))
+        # One fresh grasp settles both payload predicates. Empty requires every
+        # hand in scope, while a single snapshot may still report partial evidence.
+        expected = len(reports) if effector is None else 1
+        if sampled_after is not None and not any_held and observed < expected:
+            return FinalState()
         return FinalState(tuple(samples), tuple(reports))
 
     def navigate_relative(self, dx_m: float, dy_m: float = 0.0, dyaw_rad: float = 0.0) -> dict:

@@ -13,15 +13,22 @@ mkdir -p "$work/src" "$stage"/{sym,rust,python,home,tmp,outputs} "$out"
 
 # Read the working tree, including new source files. Do not build in the developer's
 # checkout or copy an old native module left by maturin develop.
-git -C "$core" ls-files -cz --others --exclude-standard -- Cargo.toml Cargo.lock crates plugins tests scripts LICENSE |
+git -C "$core" ls-files -cz --others --exclude-standard -- \
+    Cargo.toml Cargo.lock crates plugins tests scripts LICENSE Open_Source_Software_Notice.txt |
     tar -C "$core" --null -T - -cf - | tar -C "$work/src" -xf -
 (
     cd "$work/src"
+    for file in LICENSE Open_Source_Software_Notice.txt; do
+        if [[ ! -f "$file" || -L "$file" ]]; then
+            echo "Missing regular Rust snapshot file: $file" >&2
+            exit 1
+        fi
+    done
     find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
 ) > "$stage/rust-source.sha256"
 git -C "$core" rev-parse HEAD > "$stage/rust-head"
 git rev-parse HEAD > "$stage/symbiosis-head"
-cp "$core/Open_Source_Software_Notice.txt" "$stage/rust/"
+cp "$work/src/"{LICENSE,Open_Source_Software_Notice.txt} "$stage/rust/"
 
 (
     cd "$work/src"
@@ -31,11 +38,20 @@ cp "$core/Open_Source_Software_Notice.txt" "$stage/rust/"
     export CXX_aarch64_unknown_linux_ohos=aarch64-unknown-linux-ohos-clang++
     export AR_aarch64_unknown_linux_ohos=llvm-ar
     export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER=aarch64-unknown-linux-ohos-clang
-    export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_RUSTFLAGS="-C panic=abort"
+    # Keep builder-specific paths out of source locations embedded in the shipped extension.
+    # Cargo's encoded form also preserves spaces in the directory names.
+    flags=(
+        -Cpanic=abort
+        "--remap-path-prefix=$PWD=/rust-src"
+        "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+        "--remap-path-prefix=$(rustc --print sysroot)=/rust-toolchain"
+    )
+    export CARGO_ENCODED_RUSTFLAGS
+    CARGO_ENCODED_RUSTFLAGS=$(IFS=$'\x1f'; printf '%s' "${flags[*]}")
     cargo metadata --locked --format-version 1 --filter-platform aarch64-unknown-linux-ohos > "$work/metadata.json"
     cargo build --locked --release --target-dir target --target aarch64-unknown-linux-ohos -p openjiuwen-py \
         --message-format=json-render-diagnostics > "$work/build.jsonl"
-    cp -r crates/ffi/py/python/openjiuwen_py crates/ffi/py/pyproject.toml LICENSE "$stage/rust/"
+    cp -r crates/ffi/py/python/openjiuwen_py crates/ffi/py/pyproject.toml "$stage/rust/"
     cp target/aarch64-unknown-linux-ohos/release/libopenjiuwen_py.so \
         "$stage/rust/openjiuwen_py/_rust.cpython-312-aarch64-linux-ohos.so"
 )
@@ -63,9 +79,13 @@ exec /data/jiuwen/venv/bin/python "$@"
 SH
 (
     cd "$stage"
+    if [[ -n $(find . ! -type f ! -type d -print -quit) ]]; then
+        echo "OHOS bundle must contain only regular files and directories" >&2
+        exit 1
+    fi
     find sym rust python run.sh rust-head symbiosis-head rust-source.sha256 -type f -print0 |
         LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
 )
-tar -C "$stage" -czf "$work/core-ohos.tar.gz" .
+tar --numeric-owner --owner=0 --group=0 -C "$stage" -czf "$work/core-ohos.tar.gz" .
 mv "$work/core-ohos.tar.gz" "$out/"
 (cd "$out" && sha256sum core-ohos.tar.gz | tee core-ohos.tar.gz.sha256)

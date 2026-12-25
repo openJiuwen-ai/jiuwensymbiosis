@@ -189,8 +189,25 @@ Cruzr's `move_joints_blocking` permits open-loop motion only for known joints wh
 
 [Task outcomes](../how-to/check-task-outcomes.md) use the original session and two evidence interfaces in `jiuwensymbiosis.env.final_state`.
 
-- Declare **state measurements** in the Env's `final_state_tokens: frozenset[str]`, empty by default. If the full set of measurable effectors is known before connection, expose it as `final_state_effectors` so preflight can reject unknown names. Otherwise keep the default `None`. Implement `read_final_state(tokens, *, effector=None, deadline, sampled_after=None) -> FinalState`. Return `FinalState(samples, effectors)` for the requested state. Provide a complete effector roster in `effectors` or `None` if unknown. Never resend an action to obtain a reading.
+Declare measurements before connecting. The base properties `final_state_tokens` and `final_state_effectors` are read-only. Assigning either directly on `self` in `__init__` raises `AttributeError`. Use a class attribute for a fixed value or override the property for a value derived from configuration. This excerpt declares a fixed measurement and a configurable effector roster.
+
+```python
+class MyEnv(BaseRobotEnv):
+    final_state_tokens = frozenset({"payload.held"})
+
+    def __init__(self, cfg):
+        self._cfg = cfg
+
+    @property
+    def final_state_effectors(self) -> frozenset[str] | None:
+        names = self._cfg.effector_names
+        return frozenset(names) if names is not None else None
+```
+
+- **State measurements** default to an empty `final_state_tokens` set. Declare only states that `read_final_state` can measure. If the complete roster of measurable effectors is known before connection, preflight rejects names outside it. Otherwise leave `final_state_effectors` at its default of `None`.
+- Implement `read_final_state(tokens, *, effector=None, deadline, sampled_after=None) -> FinalState`. The evaluator can request mutually exclusive states as supporting evidence, limited to the tokens the Env declares. Return `FinalState(samples, effectors)` with the complete effector roster in `effectors` or `None` if unknown. Never resend an action to obtain a reading.
 - Each `StateSample` supplies a `token`, `effector`, boolean or unknown `value`, measurement `basis`, `sampled_at` and `valid_until`, optionally a `sequence`. The `source` is `device_observation` or `action_feedback`. Use the same monotonic clock in seconds as `deadline`. When `sampled_after` is given, measurements must be strictly newer. Respect the shared deadline while waiting for a fresh frame. Never re-stamp a cached frame. Return empty samples or an unknown value for missing readings.
+- For task acceptance the simulator waits for fresh measurements in the same scene. A scene or reset generation change ends the read immediately. If a mock pose shares the action completion timestamp, the mock retries once within the remaining budget. Discard readings at or beyond the deadline or after cancellation.
 - For **entity truth**, the session must explicitly set `environment="simulation"` or `"mock"`. The Env must also provide `simulation.truth`, `truth_authorized=True` and `TruthReader.query_truth`. Pin the final snapshot to the same scene and reset generation. The response uses `simulation_ground_truth`, the world frame and lengths in metres. Checks use millimetres. Hardware cannot supply entity evidence through this interface.
 
 `query_truth(operation, params) -> SimulationSnapshotResult` reuses `list_entities` and `entity_state`. Bind `scene_instance_id` and `reset_generation` before execution. Final queries share `snapshot_id`, `step` and `captured_at`, with `frame="world"` and `units.length="m"`. A lone `unknown_entity_id` cannot establish absence. Check the complete inventory. On `snapshot_expired_or_scene_reset`, never combine evidence across scenes or snapshots.

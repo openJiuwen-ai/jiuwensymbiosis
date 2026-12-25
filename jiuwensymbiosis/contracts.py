@@ -59,21 +59,8 @@ __all__ = [
     # Frame projection
     "BasePoint",
     "SimulationSnapshotResult",
-    "TRUTH_SOURCE",
-    "TRUTH_WORLD_FRAME",
-    "TRUTH_LENGTH_UNIT",
-    "TRUTH_UNKNOWN_ENTITY",
-    "TRUTH_EXPIRED_SNAPSHOT",
     "NavigationResult",
 ]
-
-
-# Shared wire contract for simulation.truth providers and task evidence readers.
-TRUTH_SOURCE: Literal["simulation_ground_truth"] = "simulation_ground_truth"
-TRUTH_WORLD_FRAME = "world"
-TRUTH_LENGTH_UNIT = "m"
-TRUTH_UNKNOWN_ENTITY = "unknown_entity_id"
-TRUTH_EXPIRED_SNAPSHOT = "snapshot_expired_or_scene_reset"
 
 
 class SimulationSnapshotResult(TypedDict):

@@ -6,7 +6,7 @@ Symbiosis runs in Python with either Core. The default uses `openjiuwen==0.1.17`
 
 Build `openjiuwen-py` separately from `crates/ffi/py` in [agent-core-rust](https://gitcode.com/openJiuwen/agent-core-rust) for the target platform and Python ABI. Symbiosis omits this optional binding from its package-index dependencies in `pyproject.toml` because version `0.1.0` alone cannot identify the required FFI implementation.
 
-The board run used `3bf6bb87befa90e7c1822940d85c2ee850386a85` with local changes. The bundle script recorded `9be43540fecda6a7e8830c9ec073841d8b828f905e62ec8153b68cfa1a2617f3` in `rust-source.sha256`. Checking out the commit alone cannot reproduce that snapshot. Retain the source snapshot and wheel for repeat runs. For other builds, run the contract checks below on both backends before comparing them.
+The board comparison used `e1b3c911638cf2e655a4d4ea0f16258ccd228a38`. The original `rust-source.sha256` covered 1,742 files (`dfb349221192c8aecccca538d84eed95c84bd2fa99b87e9723eab9485706def3`). The current script also snapshots the Rust project's `Open_Source_Software_Notice.txt`. For the same checkout this gives 1,743 files and digest `35d6c5108b6f3643b7fa8bfefbbfc0ef2ef7f9e149861044ce89f3cb69b46fb4`. Retain the snapshot and wheel. For other builds, run the contract tests below on both backends.
 
 In a Symbiosis development environment with maturin, run the following from the repository root to install the bindings in an isolated directory.
 
@@ -33,14 +33,48 @@ The bundle targets a Linux build host and an OpenHarmony ARM64 board with CPytho
 
 Set `OHOS_NDK` to the SDK's `openharmony/native` directory. The build script snapshots the Rust working tree, including uncommitted source, and builds a release extension with `panic=abort`. A native panic can end the process. The archive contains Symbiosis, both Core implementations, json-repair, offline tests and file checksums. Building it does not access the board.
 
-The bundle records installed Python Core and json-repair versions and license files in `python/WHEELS.json`. Packaging verifies wheel checksums and stops on missing license files. The `rust/CARGO-LICENSES.json` inventory uses locked Cargo metadata and OHOS target build records to list package names, versions, licenses and paths relative to the archive root. It excludes host-only build tools. The Rust project's original LICENSE and third-party notice are in `rust/`. For crates without separate license files, verify the specific upstream release and supplement the repository's `Open_Source_Software_Notice.txt` before rebuilding.
+### License inventory
+
+`python/WHEELS.json` records the installed Python Core and json-repair versions and license files. Packaging checks the wheel RECORD hashes and rejects linked files and missing licenses. `rust/CARGO-LICENSES.json` lists each Cargo package compiled for OHOS, its version, license, source identifier digest and paths relative to the archive root. The inventory excludes host-only build tools.
+
+If an archive lacks a license file, verify the exact upstream version and origin. Add the required copyright, license text or reference to the included text, and notices to Symbiosis's `Open_Source_Software_Notice.txt`. Start a new paragraph with the exact heading printed in the build error. Include non-empty `Source:` and `License:` fields in that paragraph. A heading alone is insufficient.
+
+- For crates.io, use `Software: <name> <version> (<license>)`.
+- For Git, another registry or a local crate, append ` [cargo-source-sha256=<digest>]` on that line. The lowercase hex digest hashes the UTF-8 Cargo metadata `source` including the locked Git revision, with no trailing newline. For a local crate it hashes `path+` followed by the crate directory relative to the Rust snapshot, for example `path+crates/example`. Use credential-free source identifiers. This digest identifies the origin, not the file contents.
+- Only the local Apache-2.0 `openjiuwen-py` crate at `crates/ffi/py` automatically uses the Rust root LICENSE. A missing declaration or unmatched supplement stops the build.
+
+### Check the archive before sharing it
+
+Build the archive and verify the generated files on the host.
 
 ```bash
 rustup target add aarch64-unknown-linux-ohos
 bash scripts/build_ohos_core_bundle.sh ../agent-core-rust
+out=outputs/rust-agent-core/board
+(
+    set -eu
+    cd "$out"
+    sha256sum -c core-ohos.tar.gz.sha256
+    review=$(mktemp -d ./review-XXXXXXXX)
+    tar -xzf core-ohos.tar.gz -C "$review"
+    cd "$review"
+    sha256sum --quiet -c SHA256SUMS
+    for file in sym/{LICENSE,Open_Source_Software_Notice.txt} \
+                rust/{LICENSE,Open_Source_Software_Notice.txt,CARGO-LICENSES.json} python/WHEELS.json
+    do
+        test -s "$file"
+    done
+    pwd
+)
+```
+
+Before providing `core-ohos.tar.gz` to users or partners, review the directory printed above. Check that every listed license and notice is present, nonempty and covers the exact component. Wheel paths start under `python/`. Inspect the contents for local configuration or credentials. Keep both LICENSE files, both notices, the inventories and their referenced files in the archive. Share the archive checksum alongside it. Automated checks establish file integrity only. Resolve any outstanding distribution conditions before delivery.
+
+### Deploy to a board
+
+```bash
 hdc list targets -v
 export TARGET='replace-with-board-serial'
-out=outputs/rust-agent-core/board
 dir="/data/local/tmp/jiuwen-core-$(date +%Y%m%d-%H%M%S)"
 hdc -t "$TARGET" shell "umask 077 && mkdir '$dir'"
 hdc -t "$TARGET" file send "$out/core-ohos.tar.gz" "$dir/core-ohos.tar.gz"

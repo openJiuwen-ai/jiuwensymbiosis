@@ -873,6 +873,8 @@ def render_env(spec: Spec) -> str:
                 }}
             )
             name: str = "{spec.name}"
+            # With read_final_state, declare final_state_tokens and final_state_effectors
+            # as class attributes or override their read-only properties.
 
             def __init__(self, cfg) -> None:
                 self._cfg = cfg
@@ -1746,6 +1748,8 @@ def render_env_joint_ik(spec: Spec) -> str:
                 }}
             )
             name: str = "{spec.name}"
+            # With read_final_state, declare final_state_tokens and final_state_effectors
+            # as class attributes or override their read-only properties.
 
             def __init__(self, cfg: Any) -> None:
                 self._cfg = cfg

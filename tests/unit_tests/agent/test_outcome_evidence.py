@@ -14,7 +14,7 @@ import pytest
 from jiuwensymbiosis.agent import outcome
 from jiuwensymbiosis.agent.outcome import EvidenceUnavailable, RunEvidence, bind_scene, collect_evidence
 from jiuwensymbiosis.agent.session import CancelToken, RobotSession, RunCancelled
-from jiuwensymbiosis.api.outcome_spec import EntitySpec, OutcomeSpec, preflight_error
+from jiuwensymbiosis.api.outcome_spec import EntitySpec, OutcomeSpec, env_preflight_error, preflight_error
 from jiuwensymbiosis.api.receipt_log import Receipt
 from jiuwensymbiosis.api.receipts import interpret_action
 from jiuwensymbiosis.env.final_state import FinalState, StateSample
@@ -204,6 +204,37 @@ def _state_run(*samples: StateSample) -> RunEvidence:
     return RunEvidence("run", "mock", None, (change,), 1.0, samples)
 
 
+@pytest.mark.parametrize("available", [("payload.held",), ("payload.held", "payload.clear")])
+def test_read_expands_only_to_declared_exclusions_with_unknown_effector_roster(monkeypatch, available):
+    session = _session()
+    env = session.env
+    spec = OutcomeSpec(requires=("payload.held",), effector="left")
+    sample = StateSample("payload.held", "left", True, "contact", 7, 11)
+    read = Mock(return_value=FinalState((sample,)))
+    monkeypatch.setattr(outcome, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(env, "final_state_tokens", frozenset(available))
+    monkeypatch.setattr(env, "read_final_state", read)
+    assert env.final_state_effectors is None
+    assert env_preflight_error(spec, environment="mock", env=env) is None
+    read.assert_not_called()
+    evidence = collect_evidence(session, spec, _state_run(), None)
+    read.assert_called_once_with(frozenset(available), effector="left", deadline=12, sampled_after=6)
+    assert evidence.state.samples == (sample,)
+
+
+def test_withdrawn_measurement_does_not_turn_exclusions_into_a_substitute(monkeypatch):
+    session = _session()
+    spec = OutcomeSpec(forbids=("payload.held",))
+    monkeypatch.setattr(session.env, "final_state_tokens", frozenset({"payload.held"}))
+    run = _run(session, spec)
+    monkeypatch.setattr(session.env, "final_state_tokens", frozenset({"payload.clear"}))
+    read = Mock()
+    monkeypatch.setattr(session.env, "read_final_state", read)
+    final = collect_evidence(session, spec, run, None)
+    assert final.codes == ("missing_state",)
+    read.assert_not_called()
+
+
 def test_reuse_only_measured_samples_after_related_changes(monkeypatch):
     session = _session()
     monkeypatch.setattr(outcome, "monotonic", lambda: 10.0)
@@ -212,6 +243,9 @@ def test_reuse_only_measured_samples_after_related_changes(monkeypatch):
     home = StateSample("body.home", None, False, "joint_tolerance", 8.0, 11.0)
     clear = StateSample("payload.clear", "left", True, "contact", 7.0, 11.0)
     read = Mock(return_value=FinalState((right, home, clear), ("left", "right")))
+    monkeypatch.setattr(
+        session.env, "final_state_tokens", frozenset({"payload.held", "payload.clear", "payload.stowed", "body.home"})
+    )
     monkeypatch.setattr(session.env, "read_final_state", read)
     spec = OutcomeSpec(requires=("payload.held",), effector="right")
     run = _state_run(right, left)
@@ -238,6 +272,7 @@ def test_other_effector_does_not_delay_evidence_read(monkeypatch):
     sample = StateSample("payload.held", "right", True, "contact", 5, 11)
     read = Mock(return_value=FinalState((sample,), ("left", "right")))
     monkeypatch.setattr(outcome, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(session.env, "final_state_tokens", frozenset({"payload.held"}))
     monkeypatch.setattr(session.env, "read_final_state", read)
     spec = OutcomeSpec(requires=("payload.held",), effector="right")
     evidence = collect_evidence(session, spec, _state_run(), None)
@@ -258,6 +293,7 @@ def test_stale_or_incomparable_measurements_are_unknown(monkeypatch):
         replace(held, valid_until=float("inf")),
     )
     read = Mock(return_value=FinalState(bad))
+    monkeypatch.setattr(session.env, "final_state_tokens", frozenset({"payload.held"}))
     monkeypatch.setattr(session.env, "read_final_state", read)
     spec = OutcomeSpec(requires=("payload.held",), effector="left")
     assert not collect_evidence(session, spec, _state_run(*bad), None).state.samples

@@ -6,7 +6,7 @@ Symbiosis 仍在 Python 进程中运行。默认后端使用 `openjiuwen==0.1.17
 
 从 [agent-core-rust](https://gitcode.com/openJiuwen/agent-core-rust) 的 `crates/ffi/py` 为目标平台和 Python ABI 单独构建 `openjiuwen-py`。Symbiosis 的 `pyproject.toml` 不从包索引安装该可选绑定，因为版本号 `0.1.0` 无法唯一标识所需的 FFI 实现。
 
-板测使用 `3bf6bb87befa90e7c1822940d85c2ee850386a85` 加本地改动，打包脚本生成的 `rust-source.sha256` 为 `9be43540fecda6a7e8830c9ec073841d8b828f905e62ec8153b68cfa1a2617f3`。仅检出该提交不能复现这份工作树。复测时保留快照和 wheel，其他构建应先运行下方两组契约测试。
+板测使用 `e1b3c911638cf2e655a4d4ea0f16258ccd228a38`。当时 `rust-source.sha256` 覆盖 1,742 个文件，摘要为 `dfb349221192c8aecccca538d84eed95c84bd2fa99b87e9723eab9485706def3`。当前脚本还把 Rust 仓的 `Open_Source_Software_Notice.txt` 纳入快照，同一份源码按新口径共 1,743 个文件，摘要为 `35d6c5108b6f3643b7fa8bfefbbfc0ef2ef7f9e149861044ce89f3cb69b46fb4`。复测时保留快照和 wheel，其他构建应先运行下方两组契约测试。
 
 在安装了 Symbiosis 测试依赖和 maturin 的环境中，从仓库根目录执行。下面的命令将绑定安装到独立目录。
 
@@ -33,14 +33,48 @@ python scripts/benchmark_agent_core.py --warmup 5 --iterations 50 --output "$out
 
 在主机设置 `OHOS_NDK` 指向 SDK 的 `openharmony/native`。脚本在临时目录构建 Rust 工作树快照，包含未提交的源码。使用 release 和 `panic=abort`，原生 panic 可终止当前进程。部署包包含 Symbiosis 源码、模拟任务、两个 Core、json-repair 和文件校验清单。其余依赖由开发板提供。脚本只生成压缩包，不访问板端。
 
-随包的 `python/WHEELS.json` 记录实际 Python Core 和 json-repair 版本及许可文件。脚本核对 wheel 文件摘要，缺少许可证时停止打包。`rust/CARGO-LICENSES.json` 按锁定的 Cargo 元数据和 OHOS 目标编译记录列出包名、版本、许可和相对压缩包根目录的文件路径。仅在主机运行的构建工具不计入。Rust 仓原始 LICENSE 和第三方声明保存在 `rust/`。若 crate 没有独立许可文件，应先核对对应版本的上游许可，在仓库的 `Open_Source_Software_Notice.txt` 补充声明后重新打包。
+### 许可清单
+
+`python/WHEELS.json` 记录实际 Python Core 和 json-repair 版本及许可文件。脚本校验 wheel 的 RECORD 摘要，遇到符号链接或缺失许可文件时停止打包。`rust/CARGO-LICENSES.json` 列出为 OHOS 编译的 Cargo 包名、版本、许可、来源标识摘要和相对压缩包根目录的文件路径。仅在主机运行的构建工具不计入。
+
+若 crate 没有独立许可文件，先核对对应版本和来源的上游许可。在 Symbiosis 的 `Open_Source_Software_Notice.txt` 中补充版权信息、许可全文或随包许可全文的引用，以及必要的声明。新段落以打包报错中给出的完整标题行开头，随后在同段写明非空的 `Source:` 和 `License:` 字段。只有标题的条目不能作为许可依据。
+
+- crates.io 包使用 `Software: <name> <version> (<license>)`。
+- Git、自定义 registry 或本地路径包需在同一行追加 ` [cargo-source-sha256=<digest>]`。摘要按 Cargo 元数据中完整的 `source` 值（含 Git 锁定版本）计算，使用 UTF-8 编码、不带末尾换行，结果为小写十六进制。路径包使用 `path+` 加包目录相对 Rust 快照根的路径，例如 `path+crates/example`。请使用不含凭据的来源标识。此摘要只用于区分来源，文件内容另行校验。
+- 只有位于 `crates/ffi/py` 且声明 Apache-2.0 的本地 `openjiuwen-py` 自动沿用 Rust 根 LICENSE。缺少许可声明或无法匹配补充条目时停止打包。
+
+### 对外提供前检查压缩包
+
+在主机构建并检查生成的文件。
 
 ```bash
 rustup target add aarch64-unknown-linux-ohos
 bash scripts/build_ohos_core_bundle.sh ../agent-core-rust
+out=outputs/rust-agent-core/board
+(
+    set -eu
+    cd "$out"
+    sha256sum -c core-ohos.tar.gz.sha256
+    review=$(mktemp -d ./review-XXXXXXXX)
+    tar -xzf core-ohos.tar.gz -C "$review"
+    cd "$review"
+    sha256sum --quiet -c SHA256SUMS
+    for file in sym/{LICENSE,Open_Source_Software_Notice.txt} \
+                rust/{LICENSE,Open_Source_Software_Notice.txt,CARGO-LICENSES.json} python/WHEELS.json
+    do
+        test -s "$file"
+    done
+    pwd
+)
+```
+
+向用户或合作方提供 `core-ohos.tar.gz` 前，检查上面输出的目录。逐项核对清单中引用的许可文件和声明存在、内容非空且覆盖对应版本。wheel 文件路径相对 `python/`。检查包内是否含有本地配置或凭据。压缩包应完整保留两份 LICENSE、两份第三方声明、清单及其引用文件，并随包提供压缩包校验和。自动检查只能核对文件完整性，对外提供前仍需确认适用的分发条件。
+
+### 上板运行
+
+```bash
 hdc list targets -v
 export TARGET='替换为开发板序列号'
-out=outputs/rust-agent-core/board
 dir="/data/local/tmp/jiuwen-core-$(date +%Y%m%d-%H%M%S)"
 hdc -t "$TARGET" shell "umask 077 && mkdir '$dir'"
 hdc -t "$TARGET" file send "$out/core-ohos.tar.gz" "$dir/core-ohos.tar.gz"

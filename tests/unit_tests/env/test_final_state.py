@@ -8,8 +8,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from jiuwensymbiosis.agent.session import RunCancelled
+from jiuwensymbiosis._cancel_context import bind_cancel_token
+from jiuwensymbiosis.agent.session import CancelToken, RunCancelled
 from jiuwensymbiosis.api.outcome_spec import OutcomeSpec, env_preflight_error
+from jiuwensymbiosis.env import mock
 from jiuwensymbiosis.env.final_state import FinalState, StateSample
 from jiuwensymbiosis.env.mock import MockArmEnv
 from jiuwensymbiosis.simulators.common import agent
@@ -29,6 +31,41 @@ def test_mock_requires_object_provider_and_never_synthesizes_payload_measurement
             assert env.read_final_state(TOKENS - {"body.home"}, deadline=float("inf")) == FinalState()
         finally:
             env.disconnect()
+
+
+def test_mock_rereads_the_pose_after_equal_timestamp(monkeypatch):
+    env = MockArmEnv()
+    with env:
+        monkeypatch.setattr(mock, "monotonic", Mock(side_effect=[10, 10, 10.001, 10.001]))
+        pause = Mock(side_effect=lambda _: env.move(200, 0, 200))
+        monkeypatch.setattr(mock, "sleep", pause)
+        result = env.read_final_state(TOKENS, deadline=11, sampled_after=10)
+        pause.assert_called_once()
+        assert result.samples == (StateSample("body.home", None, False, "mock_pose", 10.001, 11),)
+
+
+@pytest.mark.parametrize("next_time", [10, 10.0005])
+def test_mock_equal_timestamp_cannot_outlive_the_deadline_or_spin(monkeypatch, next_time):
+    env = MockArmEnv()
+    with env:
+        monkeypatch.setattr(mock, "monotonic", Mock(side_effect=[10, 10, next_time, next_time]))
+        pause = Mock()
+        monkeypatch.setattr(mock, "sleep", pause)
+        assert env.read_final_state(TOKENS, deadline=10.0005, sampled_after=10) == FinalState()
+        pause.assert_called_once_with(pytest.approx(0.0005))
+
+
+def test_mock_cancel_during_retry_prevents_a_second_read(monkeypatch):
+    token = CancelToken()
+    env = MockArmEnv()
+    with env, bind_cancel_token(token):
+        pose = Mock(wraps=env.get_flange_pose)
+        monkeypatch.setattr(env, "get_flange_pose", pose)
+        monkeypatch.setattr(mock, "monotonic", lambda: 10)
+        monkeypatch.setattr(mock, "sleep", lambda _: token.set())
+        with pytest.raises(RunCancelled):
+            env.read_final_state(TOKENS, deadline=11, sampled_after=10)
+        pose.assert_called_once_with()
 
 
 @pytest.fixture
@@ -156,9 +193,38 @@ def test_scoped_read_does_not_wait_for_the_other_hand(simulation):
     preview.status.assert_called_once_with()
 
 
-def test_new_publication_without_a_measurement_waits_for_the_next_sample(simulation, monkeypatch):
+@pytest.mark.parametrize("left_holds", [True, False])
+def test_one_empty_hand_waits_for_the_other_measurement(simulation, monkeypatch, left_holds):
     env, preview, state = simulation
-    preview.status.side_effect = [{**state, "final_effector_samples": {}}, state]
+    samples = state["final_effector_samples"]
+    samples["left"]["holding_payload"] = state["effectors"]["left"]["holding_payload"] = left_holds
+    preview.status.side_effect = [{**state, "final_effector_samples": {"right": samples["right"]}}, state]
+    wait = Mock()
+    monkeypatch.setattr(env.driver.cancelled, "wait", wait)
+    result = env.read_final_state(frozenset({"payload.held"}), deadline=11, sampled_after=8.9)
+    assert {s.effector: s.value for s in result.samples} == {"left": left_holds, "right": False}
+    wait.assert_called_once_with(0.05)
+
+
+@pytest.mark.parametrize("token", ["payload.held", "payload.clear"])
+def test_one_fresh_grasp_is_decisive_even_with_another_stale_hand(simulation, monkeypatch, token):
+    env, preview, state = simulation
+    state["final_effector_samples"]["left"]["sampled_at"] = 9.8
+    wait = Mock()
+    monkeypatch.setattr(env.driver.cancelled, "wait", wait)
+    result = env.read_final_state(frozenset({token}), deadline=11, sampled_after=9.5)
+    assert [(s.effector, s.value) for s in result.samples] == [("left", token == "payload.held")]
+    preview.status.assert_called_once_with()
+    wait.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "transient",
+    [{"final_effector_samples": {}}, {"measured_at": 7.9}, {"effectors": {}}, {"final_effector_samples": None}],
+)
+def test_incomplete_publication_waits_for_the_next_sample(simulation, monkeypatch, transient):
+    env, preview, state = simulation
+    preview.status.side_effect = [{**state, **transient}, state]
     wait = Mock()
     monkeypatch.setattr(env.driver.cancelled, "wait", wait)
     observed = env.read_final_state(TOKENS, effector="left", deadline=11, sampled_after=8.9)
@@ -174,6 +240,27 @@ def test_cached_observation_equal_to_completion_cannot_outlive_read_budget(simul
     monkeypatch.setattr(env.driver.cancelled, "wait", wait)
     assert env.read_final_state(TOKENS, deadline=10.01, sampled_after=9.0) == FinalState()
     wait.assert_called_once_with(pytest.approx(0.01))
+    preview.status.assert_called_once_with()
+
+
+def test_sample_returned_at_the_deadline_is_too_late(simulation, monkeypatch):
+    env, preview, _ = simulation
+    monkeypatch.setattr(agent, "time", SimpleNamespace(monotonic=Mock(side_effect=[10.0, 10.1])))
+    assert env.read_final_state(TOKENS, deadline=10.1, sampled_after=8.9) == FinalState()
+    preview.status.assert_called_once_with()
+
+
+def test_cancel_during_status_read_rejects_the_frame(simulation):
+    env, preview, state = simulation
+    token = CancelToken()
+
+    def cancelled():
+        token.set()
+        return state
+
+    preview.status.side_effect = cancelled
+    with bind_cancel_token(token), pytest.raises(RunCancelled):
+        env.read_final_state(TOKENS, deadline=11, sampled_after=8.9)
     preview.status.assert_called_once_with()
 
 

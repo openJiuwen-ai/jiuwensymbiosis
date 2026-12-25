@@ -357,7 +357,11 @@ def test_generated_motion_receipts_use_driver_feedback(backend, cleanup, monkeyp
     cfg = getattr(importlib.import_module(f"{package}.config"), spec.config_cls)()
     env = getattr(importlib.import_module(f"{package}.env"), spec.env_cls)(cfg)
     api = getattr(importlib.import_module(f"{package}.api"), spec.api_cls)(env)
-    driver = SimpleNamespace(home=lambda: None, move_to_pose_blocking=lambda pose: None)
+    driver = SimpleNamespace(
+        get_pose=lambda: SimpleNamespace(x=100, y=0, z=190, rx=180, ry=0, rz=0),
+        home=lambda: None,
+        move_to_pose_blocking=lambda pose: None,
+    )
     monkeypatch.setattr(env, "_require_cartesian", lambda: driver)
     assert api.home() is None
     assert api.goto_xyzr(100, 0, 200, r=0) is None
@@ -365,8 +369,13 @@ def test_generated_motion_receipts_use_driver_feedback(backend, cleanup, monkeyp
     sample = MotionSample(flange=SimpleNamespace(x=95, y=0, z=199), goal_reached=False, dispatched=True)
     driver.home = lambda: sample
     driver.move_to_pose_blocking = lambda pose: sample
-    for receipt in (api.home(), api.goto_xyzr(100, 0, 200, r=0)):
+    relative = api.move_direction("up", 10)
+    assert relative["direction"] == "up"
+    assert relative["distance_mm"] == 10
+    assert relative["pose"] == {"x": 100, "y": 0, "z": 200}
+    for receipt in (api.home(), api.goto_xyzr(100, 0, 200, r=0), relative):
         assert receipt["evidence"] == "measured" and receipt["ok"] is False
+        assert receipt["goal_reached"] is False
         assert receipt["actual_pose"] == {"x": 95, "y": 0, "z": 199}
 
 

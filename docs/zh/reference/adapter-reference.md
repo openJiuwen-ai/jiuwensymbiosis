@@ -190,8 +190,25 @@ Cruzr 的 `move_joints_blocking` 在当前连接从未收到状态帧时才允�
 
 任务在原会话内验收，条件声明见[任务验收指南](../how-to/check-task-outcomes.md)。两种证据接口定义在 `jiuwensymbiosis.env.final_state`。
 
-- 要提供**状态测量**，在 Env 的 `final_state_tokens: frozenset[str]` 中只声明能够测量的状态，默认为空集。若连接前能确定可测的执行器全名单，通过 `final_state_effectors` 返回该集合，预检会拒绝未知的执行器名。名单未知时保留默认的 `None`。实现 `read_final_state(tokens, *, effector=None, deadline, sampled_after=None) -> FinalState`。按需返回 `FinalState(samples, effectors)`，其中 `effectors` 为执行器全名单，未知时为 `None`。不要通过重发动作获得读数。
+在连接前声明可测状态。基类的 `final_state_tokens` 和 `final_state_effectors` 是只读属性，在 `__init__` 中直接给 `self.final_state_tokens` 或 `self.final_state_effectors` 赋值会触发 `AttributeError`。固定值可以写成类属性，依赖配置的值用 `@property` 覆写。例如，下面的 Env 只测量持物状态，执行器名单取自配置。代码只展示声明部分。
+
+```python
+class MyEnv(BaseRobotEnv):
+    final_state_tokens = frozenset({"payload.held"})
+
+    def __init__(self, cfg):
+        self._cfg = cfg
+
+    @property
+    def final_state_effectors(self) -> frozenset[str] | None:
+        names = self._cfg.effector_names
+        return frozenset(names) if names is not None else None
+```
+
+- **状态测量**默认不提供，`final_state_tokens` 为空集。只声明 `read_final_state` 能实际测量的状态。连接前已知可测执行器全名单时，预检会拒绝不在其中的名称。名单未知时保留 `final_state_effectors` 的默认值 `None`。
+- 实现 `read_final_state(tokens, *, effector=None, deadline, sampled_after=None) -> FinalState`。验收可能同时请求互斥状态作为辅助证据，但只请求 Env 声明过的状态。返回 `FinalState(samples, effectors)`，其中 `effectors` 是执行器全名单，未知时为 `None`。不要通过重发动作获得读数。
 - 每条 `StateSample` 给出 `token`、`effector`、布尔值或未知值 `value`、测量依据 `basis`、`sampled_at` 和 `valid_until`，可带 `sequence`。来源 `source` 为 `device_observation` 或 `action_feedback`。时间使用与 `deadline` 一致的单调时钟（秒）。提供 `sampled_after` 时，仅接受严格晚于该时间的测量。等待新帧须遵守共享截止时间，不能给旧帧重写时间。缺测时返回空样本或未知值。
+- 任务验收会在同一场景中等待更新的仿真测量。场景或重置代次变化会立即终止读取。Mock 位姿读数与动作完成时间相等时，会在剩余时间内再测一次。截止时间已到或收到取消信号后，不再接受读数。
 - 只有显式 `environment="simulation"` 或 `"mock"` 的会话才能使用**实体真值**。Env 还须具备 `simulation.truth`、`truth_authorized=True` 并实现 `TruthReader.query_truth`。读取同一场景、同一重置代次中的终态快照，使用 `simulation_ground_truth`、世界坐标系和米制长度，按毫米验收。硬件不能通过此接口为实体条件提供证据。
 
 `query_truth(operation, params) -> SimulationSnapshotResult` 复用 `list_entities` 和 `entity_state`。执行前绑定 `scene_instance_id` 和 `reset_generation`。终态查询使用同一 `snapshot_id`、`step` 和 `captured_at`，返回 `frame="world"`、`units.length="m"`。仅收到 `unknown_entity_id` 不能证明实体不存在，还须核对完整清单。收到 `snapshot_expired_or_scene_reset` 时不得跨场景或快照拼接证据。

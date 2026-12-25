@@ -19,7 +19,7 @@ import uuid
 from collections import OrderedDict
 from typing import Any
 
-from jiuwensymbiosis.contracts import (
+from jiuwensymbiosis.simulators.truth_protocol import (
     TRUTH_EXPIRED_SNAPSHOT,
     TRUTH_LENGTH_UNIT,
     TRUTH_SOURCE,

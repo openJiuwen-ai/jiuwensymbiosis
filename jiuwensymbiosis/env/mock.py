@@ -6,12 +6,13 @@
 from __future__ import annotations
 
 import math
-from time import monotonic
+from time import monotonic, sleep
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 
+from jiuwensymbiosis._cancel_context import current_cancel_token
 from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
 from jiuwensymbiosis.env.final_state import FinalState, StateSample
 from jiuwensymbiosis.env.mock_truth import MockSceneTruth
@@ -118,12 +119,27 @@ class MockArmEnv(BaseRobotEnv):
         sampled_after: float | None = None,
     ) -> FinalState:
         """The simulated 4-DOF arm has exact pose readback. Suction commands do not prove contact."""
-        if not self._connected or "body.home" not in tokens or monotonic() >= deadline:
+        if "body.home" not in tokens:
             return FinalState()
-        current = self.get_flange_pose()
-        at = monotonic()
-        if at >= deadline or (sampled_after is not None and at <= sampled_after):
-            return FinalState()
+        token = current_cancel_token()
+        for attempt in range(2):
+            if token is not None:
+                token.raise_if_set()
+            if not self._connected or monotonic() >= deadline:
+                return FinalState()
+            current = self.get_flange_pose()
+            at = monotonic()
+            if token is not None:
+                token.raise_if_set()
+            if at >= deadline:
+                return FinalState()
+            if sampled_after is None or at > sampled_after:
+                break
+            # A synchronous mock can finish and sample in the same clock tick.
+            # Remeasure once, never restamp an old pose or wait on a future timestamp.
+            if attempt or at != sampled_after:
+                return FinalState()
+            sleep(min(0.001, deadline - at))
         pose = (current.x, current.y, current.z, current.r)
         home = self.home_pose
         target = (home["x"], home["y"], home["z"], home.get("r", home.get("rz", 0.0)))
