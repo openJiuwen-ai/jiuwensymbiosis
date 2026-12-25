@@ -45,6 +45,8 @@ Piper 命令文件沿用同一格式，连接时定位到当前运行目录。�
 
 任务返回 `ok: false` 时，CLI 单独用 ERROR 记录任务原因及失败步骤的序号、操作和原因；语音模式也在生成回复前记录该摘要。这样仅通过 `reason` 或 `steps[].reason` 返回的失败在 INFO/WARNING 配置下仍可见，完整参数、计划和结果继续保留在 DEBUG。
 
+显式的 `logging.openjiuwen_level` 作用于所选 Core。Rust 后端通过 `openjiuwen_py` 的公开配置接口更新由 `LogManager` 管理的 `openjiuwen_py.managed.*` 记录器。普通标准库日志的回退处理器只挂在 `openjiuwen`，不会接管任意 `openjiuwen_py.*` 记录器。Rust 原生跟踪的初始化由绑定负责。
+
 ## 初始化与 Python API
 
 官方 CLI 先合并全部命令行覆盖，再构造、校验 Agent 配置，检查 query 后初始化日志，避免有效覆盖被提前校验拦截。CLI 和 Runtime 均在构建/连接会话、语音监听与首次规划之前应用配置。`prepare_session()`、Agent builder 和直接调用 `run_fast_task()` 的路径均会幂等配置，规划失败也能留下日志。缺少 query 时，CLI 向 stderr 报错并返回 2，不创建 Symbiosis 日志文件；adapter 导入之前已完成日志初始化，导入失败仍会落盘。包导入不主动配置上游日志，也不导入 agent 栈：裸 `import jiuwensymbiosis` 没有上游日志副作用，只有依赖 Core 的入口才会加载 openjiuwen。例如，导入 `jiuwensymbiosis.agent` 本身仍保留惰性加载，导入 `jiuwensymbiosis.agent.abstractions` 会加载所选后端。导入期输出遵循上游策略；显式 YAML 级别在入口读取配置后才生效。`_openjiuwen_logging.py` 转发到 `agent/logging_bridge.py`，通过 `get_log_config_snapshot()` / `configure_log_config()` 配置 default 和 Loguru 后端，无私有接口或生命周期挂钩。上游配置变化时，公开接口会重置其 logger 和输出；之后惰性创建的 logger 使用新级别。

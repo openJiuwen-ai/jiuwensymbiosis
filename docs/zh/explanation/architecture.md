@@ -35,6 +35,10 @@ API、Env 和 Driver 是职责分组，具体本体的 `api.py`、`env.py`、`lo
 
 动作工具的能力过滤见[第五节](#capability-gating)，进程内 Python 的直接调用边界见[第六节](#tool-strategies)。当前各适配器支持的能力见[特性矩阵](../reference/feature-matrix.md)。
 
+`api/receipts.py` 解释动作反馈，`api/receipt_log.py` 按任务关联调用和完成记录。请求[终态验收](../how-to/check-task-outcomes.md)时，`api/outcome_spec.py` 校验条件与能力，`agent/outcome.py` 在会话释放前按 `env/final_state.py` 的证据契约读取和判定，`api/outcome_result.py` 定义返回结构。执行成功与目标达成分别报告。
+
+`agent/abstractions.py` 在导入时选择 Core 后端。详见[切换 Python Core 和 Rust Core](../how-to/switch-agent-core.md)。
+
 <a id="task-lifecycle"></a>
 
 ## 二、完整任务主线

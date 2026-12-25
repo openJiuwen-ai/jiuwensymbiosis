@@ -25,8 +25,9 @@ from typing import Any, cast
 
 import numpy as np
 
+from jiuwensymbiosis.env.final_state import FinalState
 from jiuwensymbiosis.env.joints import normalize_joint_targets, starting_joint_positions
-from jiuwensymbiosis.env.protocol import CartesianDriver, RobotDriver
+from jiuwensymbiosis.env.protocol import CartesianDriver, MotionSample, RobotDriver
 from jiuwensymbiosis.errors import JOINT_FEEDBACK_UNAVAILABLE, PreDispatchRefusal, pre_dispatch_feedback
 
 logger = logging.getLogger(__name__)
@@ -169,6 +170,32 @@ class BaseRobotEnv(ABC):
     @abstractmethod
     def get_observation(self) -> RobotObservation:
         """Best-effort snapshot. Should not raise on transient sensor gaps."""
+
+    @property
+    def truth_authorized(self) -> bool:
+        """Whether the current observation policy explicitly permits simulation truth."""
+        return False
+
+    @property
+    def final_state_tokens(self) -> frozenset[str]:
+        """State measurements available to task acceptance, declared before connect."""
+        return frozenset()
+
+    @property
+    def final_state_effectors(self) -> frozenset[str] | None:
+        """Complete payload measurement roster, or None if unknown before connecting."""
+        return None
+
+    def read_final_state(
+        self,
+        tokens: frozenset[str],
+        *,
+        effector: str | None = None,
+        deadline: float,
+        sampled_after: float | None = None,
+    ) -> FinalState:
+        """Read by a monotonic deadline, strictly after sampled_after. Recovery flags are not evidence."""
+        return FinalState()
 
     def reset(self) -> None:
         """Optional: bring the robot back to a safe pose. Default: no-op."""
@@ -443,7 +470,7 @@ class BaseRobotEnv(ABC):
         return cast(CartesianDriver, self._require_driver())
 
     @abstractmethod
-    def home(self) -> None:
+    def home(self) -> MotionSample | None:
         """Return the body to its safe home posture (blocking).
 
         Abstract because HOME is the one unconditional action (``capability=None``), so a
@@ -458,9 +485,9 @@ class BaseRobotEnv(ABC):
         """Return the current flange-frame pose (vendor Pose object)."""
         return self._require_cartesian().get_pose()
 
-    def move_to_flange(self, pose: Any) -> None:
+    def move_to_flange(self, pose: Any) -> MotionSample | None:
         """Move to a FLANGE-frame target pose (blocking)."""
-        self._require_cartesian().move_to_pose_blocking(pose)
+        return self._require_cartesian().move_to_pose_blocking(pose)
 
     def move_joint(self, targets: dict[str, float]) -> Any:
         """Move the joints named in ``targets`` to their absolute positions (blocking).

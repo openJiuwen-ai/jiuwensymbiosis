@@ -194,6 +194,43 @@ def _a_tool_still_running(layout, monkeypatch) -> list[bool]:
     return releases
 
 
+@pytest.mark.parametrize("owner", ["chat", "tool"])
+def test_invalid_outcome_preserves_chat_and_tools(layout, monkeypatch, owner):
+    state = layout._state
+    _select_task(state)
+    monkeypatch.setattr(ui, "run_javascript", lambda *a, **kw: None)
+    chat = HostChat()
+    if owner == "chat":
+        state.host._chat = chat
+        layout._chat.resume(chat)
+        layout._tabs.value = "对话"
+    releases = _a_tool_still_running(layout, monkeypatch) if owner == "tool" else []
+    shown = layout._tabs.value
+    notes = []
+    monkeypatch.setattr(ui, "notify", lambda message, **kw: notes.append(str(message)))
+    monkeypatch.setattr(layout._run, "attach", lambda engine: pytest.fail("invalid task attached"))
+    layout._start_run(state.current_task, outcome={"sequence_ok": True})
+    assert notes and state.engine is None and layout._tabs.value == shown
+    if owner == "chat":
+        assert state.chat is chat and chat.shutdowns == []
+    else:
+        assert releases == [] and layout._tools.is_previewing()
+
+
+def test_start_run_passes_only_explicit_goal(layout, monkeypatch):
+    state = layout._state
+    _select_task(state)
+    started = []
+    monkeypatch.setattr(ui, "run_javascript", lambda *a, **kw: None)
+    monkeypatch.setattr(layout._run, "attach", started.append)
+    layout._start_run(state.current_task, outcome={"requires": ["body.home"]})
+    assert started[-1]._outcome["requires"] == ["body.home"]
+    layout._rerun()
+    assert started[-1]._outcome["requires"] == ["body.home"]
+    layout._start_run(state.current_task)
+    assert started[-1]._outcome is None
+
+
 @pytest.mark.parametrize("failure", ["lacking local models", "unbindable", "closing"])
 def test_a_run_whose_preparation_fails_leaves_the_tools_page_s_tool_running(layout, monkeypatch, failure):
     """Every preparation that touches nothing comes before the 「工具」 page is asked to let go: one that fails says
@@ -1318,9 +1355,8 @@ class TestChatPage:
         Two channels let a whole answer overtake its own fragments (shown twice) and a thought land
         after the step it preceded; one ordered channel keeps every row where it happened.
         """
-        from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk as Chunk
-        from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
-
+        from jiuwensymbiosis.agent.abstractions import AssistantMessageChunk as Chunk
+        from jiuwensymbiosis.agent.abstractions import ToolCall
         from tests.gui.workbench.scripted_agent import script, scripted_chat, until
         from tests.helpers import make_mock_session
 

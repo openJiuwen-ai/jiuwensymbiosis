@@ -53,6 +53,8 @@ __all__ = [
     "ApproachFailure",
     "SearchResult",
     "TargetApproachResult",
+    "MotionResult",
+    "MoveDirectionResult",
     "MeasuredBaseMotionResult",
     # Frame projection
     "BasePoint",
@@ -78,6 +80,35 @@ class SimulationSnapshotResult(TypedDict):
     entities: NotRequired[list[dict]]
     total: NotRequired[int]
     next_offset: NotRequired[int | None]
+
+
+class _MotionFeedback(TypedDict, total=False):
+    """Legacy acknowledgements need not include target feedback."""
+
+    goal_reached: bool | None
+    evidence: Literal["measured", "simulated", "unknown"]
+    actual_pose: dict[str, float]
+    reason: str
+    dispatched: bool | None
+    skip_recovery: bool
+
+
+class MotionResult(_MotionFeedback):
+    """A blocking motion receipt. Adapters without receipts can still return None.
+
+    A failed measurement gives goal_reached=None and ok=False. When present,
+    actual_pose is the observed TIP in the base frame (mm/deg), never the target.
+    """
+
+    ok: bool
+
+
+class MoveDirectionResult(MotionResult):
+    """Relative command and resolved TIP target, with optional measured feedback."""
+
+    direction: str
+    distance_mm: float
+    pose: dict[str, float]
 
 
 class MeasuredBaseMotionResult(TypedDict):

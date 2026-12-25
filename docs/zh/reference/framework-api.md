@@ -20,8 +20,8 @@ from jiuwensymbiosis.agent import RobotAgentConfig
 ```
 
 根包还重导出 Core 的 `AgentRail`、`Tool`、`ToolCard`、`LocalFunction` 和本仓定义的 `ToolOutput`。
-`jiuwensymbiosis.agent.abstractions` 另导出 `force_finish_requested`、`write_stream_chunk` 和 `tool_calls_run_one_at_a_time`，它们只供受信的进程内宿主（如工作台的对话）复用，不属于插件接口，见[接入一个 GUI 插件](../how-to/add-gui.md#通过共享-runtime-执行任务)。
-默认使用 Python Core，依赖 `openjiuwen==0.1.17` 的工具超时和按实例清理能力。可在导入前显式设置 `SYMBIOSIS_CORE_BACKEND=python`。Rust 绑定待联调，选择不可用的后端会报错。
+`jiuwensymbiosis.agent.abstractions` 另导出 `force_finish_requested`、`is_streaming_invocation`、`model_response_text`、`write_stream_chunk` 和 `tool_calls_run_one_at_a_time`，它们只供受信的进程内宿主（如工作台的对话）复用，不属于插件接口，见[接入一个 GUI 插件](../how-to/add-gui.md#通过共享-runtime-执行任务)。
+默认使用 Python Core（`openjiuwen==0.1.17`）。使用 Rust Core 时，需另行安装适配当前平台及解释器的 `openjiuwen-py`，并在导入前设置 `SYMBIOSIS_CORE_BACKEND=rust`。详见[切换 Python Core 和 Rust Core](../how-to/switch-agent-core.md)。
 
 ## 单机器人调用与兼容性
 
@@ -32,7 +32,7 @@ from jiuwensymbiosis.agent import RobotAgentConfig
 - 工具参数必须是完整的 JSON 对象。拒绝截断参数和隐式工具重试。模型可以在下一轮提交修正后的新调用。
 - 未提供取消令牌时，同步动作在调用线程执行，阻塞期间事件循环无法抢占它。Runtime 和工作台使用取消令牌跟踪在途动作，超时后等待实际执行结束才释放硬件。
 - `jiuwensymbiosis.agent.cancel` 导出只读协议 `CancellationSignal`。`current_cancel_token()` 返回当前信号，未绑定时返回 `None`。协作式操作可调用 `is_set()` 或 `raise_if_set()`。需要发起取消的宿主应保留原始 `CancelToken` 并调用其 `set()`。
-- 后端变量在导入时去除两侧空白并转小写。未设置时使用 Python，显式空值和未知值会报错。Rust Core 目前未启用。即使本机已安装 Rust 绑定，选择 `rust` 也会报错，不会回退到 Python。
+- 每个进程选择一次后端。导入时去除两侧空白并转小写。支持 `python` 和 `rust`。未设置时使用 Python，显式空值和未知值会报错。Rust 绑定缺失或不兼容时导入失败，不会回退到 Python。
 
 自定义系统提示词中的 `{{conversation_id}}` 使用调用方的业务 ID。Agent 为自建会话分配独立的 Core 存储键。fastagent 在同一个事件循环上执行任务回调和工具调用，跨回调保存的异步对象只能在本次任务内使用。
 
@@ -90,8 +90,11 @@ RobotSession(
     sidecar_starters=[],
     extra_globals={},
     strict_capabilities=False,
+    environment="unknown",
 )
 ```
+
+仅关键字参数 `environment` 接受 `hardware`、`simulation`、`mock` 或 `unknown`（默认）。自定义会话查询实体真值时必须显式传入 `simulation` 或 `mock`，并满足 Env 的能力和授权要求。
 
 | 方法 | 作用 |
 | --- | --- |
@@ -126,6 +129,7 @@ run_robot_task(
     *,
     conversation_id=None,
     cancel_token=None,
+    outcome=None,
 ) -> Any
 
 run_fast_task(
@@ -135,6 +139,7 @@ run_fast_task(
     *,
     conversation_id=None,
     cancel_token=None,
+    outcome=None,
 ) -> dict
 ```
 
@@ -149,6 +154,21 @@ run_fast_task(
 两个 builder 省略 `config` 时均使用 stepagent 默认值；显式配置必须满足 `execution.mode="stepagent"`。
 `RobotAgentConfig()` 默认是 fastagent，直接传给这两个 builder 会在构建模型和工具前抛 `ValueError`。
 模块开关按传入值生效，不会因 builder 的用途而重新计算；需要按模式分发时使用 `run_robot_task`。
+
+### 任务验收与 Runtime
+
+两个入口的 `outcome` 均为可选的 `Mapping[str, object]`。传入 `{"requires": ["body.home"]}` 这样的内层对象，省略时保留原有结果。声明格式、作用域和支持矩阵见[验收任务的最终状态](../how-to/check-task-outcomes.md)。
+
+请求验收后，正常返回的任务结果附带 `outcome`（`TaskOutcome`）。取消可能先返回 `stopped` 或抛出取消异常。
+
+| 字段 | 含义 |
+|---|---|
+| `run_id`、`environment` | 本次调用标识及会话环境 |
+| `execution_ok` | 执行器报告的执行状态。未执行或无法确定时为 `None` |
+| `status`、`task_success` | `passed`、`failed` 或 `insufficient_evidence`。仅执行成功且全部检查通过时 `task_success` 为真 |
+| `checks` | 每个 `Check` 含 `check`、`status`、`source`、`expected`、`actual`。可另含 `code`、`reason`、执行器、采样时间或快照标识 |
+
+`Runtime.submit_task(binding_id, request_id, query, *, agent_options=None, outcome=None)` 接收相同的内层对象。Runtime 将 `outcome_requested=True` 放在外层结果中。宿主异常或清理失败为 `failed`，停止为 `cancelled`。请求验收时，仅成功的执行结果和有效的 `passed` 判定一起产生 `succeeded`。其他正常返回（含验收未通过、证据不足或判定缺失）为 `incomplete`。
 
 ### 多机器人子 Agent 的配置范围
 

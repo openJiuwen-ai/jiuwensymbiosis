@@ -24,8 +24,10 @@ RobotObservation(
 connect() -> None
 disconnect() -> None
 get_observation() -> RobotObservation
-home() -> None
+home() -> MotionSample | None
 ```
+
+`home()` 和 `move_to_flange(pose)` 可返回驱动的 `MotionSample`。API 将其转换为 `MotionResult`，`actual_pose` 使用观测到的工具尖端（TIP）坐标。兼容仅返回 `None` 的驱动。终态验收另由 `final_state_tokens` 和 `read_final_state` 提供，见[适配器参考](adapter-reference.md)。
 
 `home` 之所以是抽象方法：它背后是唯一的无条件动作（`ActionSpec(capability=None)`），若给出笛卡尔默认实现，就会把 `motion.cartesian`
 悄悄塞进能力门拦不住的本体里。可选生命周期方法为 `reset()` 和 `emergency_stop()`。常用属性包括 `capabilities`、`low_level`、`z_min_safe`、`workspace_bounds`、`joint_limits`、`home_pose`、`tool_offset_mm`、`joint_units`、`default_orientation_policy`、`base_step_limits`、`lift_limits`、`waist_step_limit_rad`、`cameras`、`urdf_path`/`arm_chains`/`arm_joints`。
@@ -123,6 +125,8 @@ ID/时间不能证明缓冲帧新鲜。目标关联额外消费与采集对齐�
 默认值满足 `0.8 >= 0.55 + 0.15 + 0.05`；突出几何或较大本体仍可能触发
 `insufficient_target_clearance`，应保留该拒绝行为。
 
+[任务验收](../how-to/check-task-outcomes.md)通过 Env 的 `query_truth` 直接获取已授权的实体快照，独立于下列模型工具。执行器终态使用单独的 `FinalState` 样本。
+
 `simulation.truth` 门控 `sim_list_entities`、`sim_get_robot_state`、`sim_get_entity_state`，
 返回明确标注 `simulation_ground_truth` 的快照，不是 marker 能力或传感替代品。
 Mock 侧只在测试里配对：`tests.mocks.mock_api.MockSceneTruthApi` 加一个暴露 `objects` 的场景。
@@ -155,6 +159,8 @@ bring-up、标定与调试视图**不是动作**：不加装饰器，用 `script
 - `produces_location`/`consumes_location`/`invalidates_locations` —— 位置新鲜度（感知目标在哪的动作→产生；移动底盘的动作→作废所有从旧视角测得的位置）
 
 契约不编码顺序；`parse_sequence` 只拒绝前置条件不满足的排列。`WorldState.snapshot(session)` 在运行时用同一词表汇报当前状态（观测覆盖推想；缺失即未知，从不 false）。
+
+`home`、`goto_xyzr`、`goto_pose` 声明 `MotionResult | None`。`move_direction` 的 `MoveDirectionResult` 还包含方向、距离和解析得到的 TIP 目标 `pose`。仅 `actual_pose` 表示观测到的 TIP。回执中的 `goal_reached` 和 `evidence` 可以缺失，不能仅凭 `ok` 推断已到位。
 
 ## 工具构建
 

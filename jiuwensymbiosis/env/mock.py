@@ -5,12 +5,16 @@
 
 from __future__ import annotations
 
+import math
+from time import monotonic, sleep
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 
+from jiuwensymbiosis._cancel_context import current_cancel_token
 from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
+from jiuwensymbiosis.env.final_state import FinalState, StateSample
 from jiuwensymbiosis.env.mock_truth import MockSceneTruth
 
 
@@ -39,6 +43,7 @@ class MockArmEnv(BaseRobotEnv):
         }
     )
     name = "mock_arm"
+    final_state_tokens = frozenset({"body.home"})
 
     def __init__(
         self,
@@ -100,6 +105,48 @@ class MockArmEnv(BaseRobotEnv):
         self._move_log.clear()
         if self._truth is not None:
             self._truth.invalidate()
+
+    @property
+    def truth_authorized(self) -> bool:
+        return self._truth is not None
+
+    def read_final_state(
+        self,
+        tokens: frozenset[str],
+        *,
+        effector: str | None = None,
+        deadline: float,
+        sampled_after: float | None = None,
+    ) -> FinalState:
+        """The simulated 4-DOF arm has exact pose readback. Suction commands do not prove contact."""
+        if "body.home" not in tokens:
+            return FinalState()
+        token = current_cancel_token()
+        for attempt in range(2):
+            if token is not None:
+                token.raise_if_set()
+            if not self._connected or monotonic() >= deadline:
+                return FinalState()
+            current = self.get_flange_pose()
+            at = monotonic()
+            if token is not None:
+                token.raise_if_set()
+            if at >= deadline:
+                return FinalState()
+            if sampled_after is None or at > sampled_after:
+                break
+            # A synchronous mock can finish and sample in the same clock tick.
+            # Remeasure once, never restamp an old pose or wait on a future timestamp.
+            if attempt or at != sampled_after:
+                return FinalState()
+            sleep(min(0.001, deadline - at))
+        pose = (current.x, current.y, current.z, current.r)
+        home = self.home_pose
+        target = (home["x"], home["y"], home["z"], home.get("r", home.get("rz", 0.0)))
+        if not all(math.isfinite(v) for v in (*pose, *target)):
+            return FinalState()
+        sample = StateSample("body.home", None, pose == target, "mock_pose", at, min(deadline, at + 2.0))
+        return FinalState((sample,))
 
     def query_truth(self, operation: str, params: dict | None = None) -> dict:
         """Read simulator ground truth. Requires a scene that exposes ``objects``."""

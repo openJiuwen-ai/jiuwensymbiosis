@@ -25,6 +25,8 @@ from collections.abc import Callable
 from typing import Any
 
 from jiuwensymbiosis.agent.abstractions import LocalFunction, ToolCard
+from jiuwensymbiosis.api.receipt_log import complete_call, invalidate_call, record_call, reserve_call
+from jiuwensymbiosis.tools.dispatch import current_call_id
 
 
 class InProcessCodeExec:
@@ -39,9 +41,12 @@ class InProcessCodeExec:
         g: dict[str, Any] = {**self.gp(), "__name__": "__main__", "RESULT": None}
         out, err = io.StringIO(), io.StringIO()
         t0 = time.time()
+        call_id = current_call_id() or reserve_call("run_python")
+        invalidate_call(call_id)
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 exec(code, g, g)
+            record_call(call_id, "run_python", {}, {"ok": True})
             return {
                 "ok": True,
                 "stdout": out.getvalue(),
@@ -50,6 +55,7 @@ class InProcessCodeExec:
                 "elapsed_s": round(time.time() - t0, 4),
             }
         except BaseException as exc:  # noqa: BLE001 - we want to surface anything
+            record_call(call_id, "run_python", {}, None, status="raised", reason=type(exc).__name__)
             tb = traceback.format_exc()
             return {
                 "ok": False,
@@ -58,6 +64,8 @@ class InProcessCodeExec:
                 "error": f"{type(exc).__name__}: {exc}",
                 "elapsed_s": round(time.time() - t0, 4),
             }
+        finally:
+            complete_call(call_id)
 
 
 def make_inproc_code_tool(

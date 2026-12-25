@@ -22,7 +22,8 @@ import inspect
 import logging
 import math
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -43,6 +44,7 @@ from jiuwensymbiosis.agent.fast.sequence import (
 )
 from jiuwensymbiosis.api.decorators import ToolMeta
 from jiuwensymbiosis.api.memory import ExecutionMemory
+from jiuwensymbiosis.api.receipt_log import complete_call, confirm_call, invalidate_call, record_call, reserve_call
 from jiuwensymbiosis.api.state import contradicted_requirements
 from jiuwensymbiosis.api.world_state import WorldState, current_tokens
 from jiuwensymbiosis.errors import (
@@ -56,7 +58,7 @@ from jiuwensymbiosis.errors import (
     is_inference_service_failure,
 )
 from jiuwensymbiosis.rails.recovery import HOME_ACTIONS, read_holding_payload, recover_session
-from jiuwensymbiosis.tools.dispatch import recovery_allowed
+from jiuwensymbiosis.tools.dispatch import invalidate_action, recovery_allowed
 from jiuwensymbiosis.tools.robot_control_tool import (
     _build_action_index,
     action_scope,
@@ -155,15 +157,49 @@ def _run_servo_phase(
     return result
 
 
-def _detect_once(api: Any, object_name: str, *, require_grasp: bool = False) -> dict[str, Any] | None:
+@contextmanager
+def _local_call(op: str, params: dict[str, Any], *, motion: _TrackingMotion | None = None) -> Iterator[int | None]:
+    """Give each runner-owned call an identity, including failed and cancelled attempts."""
+    call_id = reserve_call(op)
+    try:
+        yield call_id
+    except Exception as exc:
+        record_call(
+            call_id,
+            op,
+            params,
+            None,
+            status="cancelled" if isinstance(exc, RunCancelled) else "raised",
+            reason=type(exc).__name__,
+            dispatched=True if motion and motion.dispatched else None,
+        )
+        raise
+    finally:
+        complete_call(call_id)
+
+
+def _detect_once(
+    api: Any, object_name: str, *, require_grasp: bool = False, call_id: int | None = None
+) -> dict[str, Any] | None:
     """One detection → normalized binding dict, or ``None`` if not detected."""
     try:
         gi = api.get_grasp_info_simple(object_name)
     except (RunCancelled, InferenceServiceError):
         raise
     except Exception as exc:  # noqa: BLE001 - detection may raise; treat as miss
+        if call_id is not None:
+            record_call(
+                call_id,
+                "get_grasp_info_simple",
+                {"object_name": object_name},
+                None,
+                status="raised",
+                reason=type(exc).__name__,
+            )
         logger.debug("[runner] detection raised for %r: %s", object_name, exc)
         return None
+    if call_id is not None and (not isinstance(gi, dict) or not gi.get("ok")):
+        record_call(call_id, "get_grasp_info_simple", {"object_name": object_name}, gi)
     _raise_detection_service_failure(gi)
     if not isinstance(gi, dict) or not gi.get("ok"):
         return None
@@ -245,9 +281,11 @@ def _prescan(session: Any, steps: list[ActionStep | LoopStep]) -> dict[str, dict
     try:
         # Through action_scope like any dispatch: a home that fails mid-motion may
         # already have moved the body, so the failure must invalidate too.
-        with action_scope(api, api.home, {}):
-            api.home()
-        record_action(api, api.home, {}, None)
+        with _local_call("home", {}) as call_id:
+            with action_scope(api, api.home, {}):
+                invalidate_action(call_id, "home", {})
+                home_result = api.home()
+            record_action(api, api.home, {}, home_result, call_id=call_id, action="home")
     except RunCancelled:
         raise
     except Exception as exc:  # noqa: BLE001 - pre-scan home() is best-effort
@@ -255,13 +293,17 @@ def _prescan(session: Any, steps: list[ActionStep | LoopStep]) -> dict[str, dict
     for n in names:
         if token is not None:
             token.raise_if_set()
-        det = _detect_once(api, n)
-        if det is not None:
-            cache[n] = det
-            record_action(api, api.get_grasp_info_simple, {"object_name": n}, det)
-            logger.debug("[runner] pre-scan cached %r at home: pos=%s", n, det.get("position"))
-        else:
-            logger.warning("[runner] pre-scan: %r not detected at home (will retry live)", n)
+        params = {"object_name": n}
+        with _local_call("get_grasp_info_simple", params) as call_id:
+            det = _detect_once(api, n, call_id=call_id)
+            if det is not None:
+                cache[n] = det
+                record_action(
+                    api, api.get_grasp_info_simple, params, det, call_id=call_id, action="get_grasp_info_simple"
+                )
+                logger.debug("[runner] pre-scan cached %r at home: pos=%s", n, det.get("position"))
+            else:
+                logger.warning("[runner] pre-scan: %r not detected at home (will retry live)", n)
     return cache
 
 
@@ -701,27 +743,46 @@ def direct_executor(api_or_index: Any) -> Executor:
     idx = api_or_index if isinstance(api_or_index, Mapping) else _build_action_index(api_or_index)
 
     def run(op: str, params: dict[str, Any]) -> dict[str, Any]:
+        with _local_call(op, params) as call_id:
+            response = execute(op, params, call_id)
+        if call_id is not None:
+            response["call_id"] = call_id
+        return response
+
+    def execute(op: str, params: dict[str, Any], call_id: int | None) -> dict[str, Any]:
         fn = idx.get(op)
         if fn is None:
+            record_call(call_id, op, params, None, status="rejected", reason="unknown_action")
             return {"ok": False, "reason": f"op {op!r} not available on this robot"}
         api = getattr(fn, "__self__", None)
+        bound = False
         dispatched = False
         try:
             inspect.signature(fn).bind(**params)
+            bound = True
             with action_scope(api, fn, params):
+                invalidate_action(call_id, op, params)
                 dispatched = True
                 result = fn(**params)
         except RunCancelled:
             raise
         except Exception as exc:  # noqa: BLE001 - convert op failure to structured result
+            record_call(
+                call_id,
+                op,
+                params,
+                None,
+                status="raised" if bound else "rejected",
+                reason=type(exc).__name__,
+                dispatched=None if dispatched else False,
+            )
             return {
                 "ok": False,
                 "reason": f"{type(exc).__name__}: {exc}",
                 "error_code": error_code(exc),
                 "dispatched": dispatched and find_skip_recovery_exception(exc) is None,
             }
-        if api is not None:
-            record_action(api, fn, params, result)
+        record_action(api, fn, params, result, call_id=call_id, action=op)
         ok = result.get("ok", True) if isinstance(result, dict) else True
         response = {"ok": ok, "result": result}
         if not ok:
@@ -741,14 +802,54 @@ class _TrackedGraspContext:
     bind: str | None
 
 
-def _grasp_confirmation(api: Any, result: Any, action: str | None = None) -> bool | None:
+def _grasp_confirmation(api: Any, result: Any, action: str | None = None, *, call_id: int | None = None) -> bool | None:
     """Return adapter-specific grasp confirmation, or ``None`` if unsupported."""
+    confirmed = None
     try:
-        return read_grasp_confirmation(api, result, action=action)
+        confirmed = read_grasp_confirmation(api, result, action=action)
+        return confirmed
     except RunCancelled:
         raise
     except Exception as exc:
         raise GraspNotConfirmedError(f"grasp confirmation failed: {type(exc).__name__}: {exc}") from exc
+    finally:
+        # This can reuse the original result. The check time is not a new measurement.
+        confirm_call(call_id, "settled", confirmed)
+
+
+def _run_tracking(
+    session: Any,
+    op: str,
+    params: dict[str, Any],
+    cfg: TrackingConfig,
+    motion: _TrackingMotion,
+    *,
+    cache: dict[str, dict[str, Any]] | None = None,
+    occluded: bool = False,
+) -> dict[str, Any] | None:
+    """Record a whole tracking attempt once, independent of servo ticks and re-alignment."""
+    with _local_call(op, params, motion=motion) as call_id:
+        invalidate_call(call_id)
+        if op == TRACK_DETECT:
+            det = _track_detect(
+                session,
+                params["object_name"],
+                cfg,
+                cache if cache is not None else {},
+                occluded=occluded,
+                motion=motion,
+            )
+        else:
+            det = _track_grasp(session, params["object_name"], float(params["approach_mm"]), cfg, motion)
+        record_call(
+            call_id,
+            op,
+            params,
+            {"ok": det is not None},
+            dispatched=motion.dispatched,
+            reason="no_detection" if det is None else None,
+        )
+        return det
 
 
 def _retry_unconfirmed_grasp(
@@ -757,7 +858,7 @@ def _retry_unconfirmed_grasp(
     cfg: TrackingConfig,
     run_op: Executor,
     motion: _TrackingMotion,
-) -> tuple[dict[str, Any], Any, int]:
+) -> tuple[dict[str, Any], Any, int, int | None]:
     """Home, re-detect, and repeat a grasp after an adapter reports no contact.
 
     Only a close that found nothing is retried. A retry close whose evidence does not tell ends
@@ -785,7 +886,9 @@ def _retry_unconfirmed_grasp(
                 sleep_cancellable(max(0.0, cfg.settle_grip_s), token)
 
         motion.dispatched = False  # Home succeeded, start a fresh attempt.
-        detection = _track_grasp(session, context.object_name, context.approach_mm, cfg, motion)
+        detection = _run_tracking(
+            session, TRACK_GRASP, {"object_name": context.object_name, "approach_mm": context.approach_mm}, cfg, motion
+        )
         if detection is None:
             raise RuntimeError(f"grasp retry {attempt}: target {context.object_name!r} not detected from home")
 
@@ -798,11 +901,12 @@ def _retry_unconfirmed_grasp(
                 context=f"grasp retry {attempt} close_gripper failed",
             )
         close_result = close_res.get("result")
+        call_id = close_res.get("call_id")
         sleep_cancellable(max(0.0, cfg.settle_grip_s), token)
-        confirmed = _grasp_confirmation(session.api, close_result, "close_gripper")
+        confirmed = _grasp_confirmation(session.api, close_result, "close_gripper", call_id=call_id)
         if confirmed is True:
             logger.info("[runner] grasp retry %d/%d confirmed", attempt, cfg.max_grasp_retries)
-            return detection, close_result, attempt
+            return detection, close_result, attempt, call_id
         if confirmed is None:
             raise GraspNotConfirmedError(
                 f"grasp_confirmation_unknown: retry {attempt} close has no measured payload evidence",
@@ -949,25 +1053,20 @@ def _run_action(step: ActionStep, ctx: _RunContext) -> bool:
             token.raise_if_set()
         params = resolve_params(step.params, env)
         params = _resolve_dict_bindings(step.op, params, env, session.api)
-        if step.op == TRACK_DETECT:
-            det = _track_detect(session, params["object_name"], cfg, cache, occluded=holding, motion=motion)
+        if step.op in (TRACK_DETECT, TRACK_GRASP):
+            det = _run_tracking(session, step.op, params, cfg, motion, cache=cache, occluded=holding)
             if det is None:
                 raise _track_miss_error(session, params["object_name"])
             if step.bind:
                 env[step.bind] = det
             result: Any = {"detected": det.get("position")}
-        elif step.op == TRACK_GRASP:
-            det = _track_grasp(session, params["object_name"], float(params["approach_mm"]), cfg, motion)
-            if det is None:
-                raise _track_miss_error(session, params["object_name"])
-            if step.bind:
-                env[step.bind] = det
-            tracked_grasp = _TrackedGraspContext(
-                object_name=str(params["object_name"]),
-                approach_mm=float(params["approach_mm"]),
-                bind=step.bind,
-            )
-            result = {"detected": det.get("position"), "grasp_z": det.get("grasp_z")}
+            if step.op == TRACK_GRASP:
+                tracked_grasp = _TrackedGraspContext(
+                    object_name=str(params["object_name"]),
+                    approach_mm=float(params["approach_mm"]),
+                    bind=step.bind,
+                )
+                result["grasp_z"] = det.get("grasp_z")
         else:
             res = run_op(step.op, params)
             # Bound detections retain their target-specific diagnostics below.
@@ -993,7 +1092,7 @@ def _run_action(step: ActionStep, ctx: _RunContext) -> bool:
                 env[step.bind] = normalize_detection(result)
             if step.op in _GRIP_CLOSE_OPS:
                 sleep_cancellable(max(0.0, cfg.settle_grip_s), token)
-                confirmed = _grasp_confirmation(session.api, result, step.op)
+                confirmed = _grasp_confirmation(session.api, result, step.op, call_id=res.get("call_id"))
                 if confirmed is None:
                     raise GraspNotConfirmedError(
                         "grasp_confirmation_unknown: no measured payload evidence", code=GRASP_UNCONFIRMED
@@ -1004,7 +1103,7 @@ def _run_action(step: ActionStep, ctx: _RunContext) -> bool:
                 # the sequence carry on placing an object it is not holding.
                 if confirmed is False:
                     if tracked_grasp is not None and cfg.max_grasp_retries > 0:
-                        retry_det, result, retry_count = _retry_unconfirmed_grasp(
+                        retry_det, result, retry_count, retry_id = _retry_unconfirmed_grasp(
                             session,
                             tracked_grasp,
                             cfg,
@@ -1017,7 +1116,7 @@ def _run_action(step: ActionStep, ctx: _RunContext) -> bool:
                             result = {**result, "grasp_retry_attempts": retry_count}
                         else:
                             result = {"result": result, "grasp_retry_attempts": retry_count}
-                        confirmed = _grasp_confirmation(session.api, result, "close_gripper")
+                        confirmed = _grasp_confirmation(session.api, result, "close_gripper", call_id=retry_id)
                     else:
                         raise GraspNotConfirmedError("grasp_not_confirmed: gripper closed without object contact")
                 holding = confirmed is True

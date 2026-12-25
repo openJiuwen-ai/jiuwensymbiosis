@@ -81,6 +81,41 @@ def test_worker_asset_import_keeps_sdk_lookup_and_agent_isolation(tmp_path):
     subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, check=True, timeout=30)
 
 
+def test_standalone_worker_can_query_truth_without_the_host_package(tmp_path):
+    code = """
+import runpy
+import sys
+from importlib import import_module
+from types import SimpleNamespace
+
+# An editable installation must not hide a dependency on the host package.
+sys.modules["jiuwensymbiosis"] = None
+worker = runpy.run_path(sys.argv[1])
+runtime = import_module("..genesis.scene_runtime", worker["__package__"])
+scene = SimpleNamespace(
+    truth=None, source=None, robot=None, motion=None, bodies=[], cycle=0, steps=12,
+    settings=SimpleNamespace(scene_id="demo", dt=0.01), info={"instance_id": "scene-1"},
+)
+query = runtime.RuntimeScene.query_truth
+page = query(scene, "list_entities", {})
+assert page["source"] == "simulation_ground_truth"
+assert page["frame"] == "world" and page["units"]["length"] == "m"
+entity = query(scene, "entity_state", {
+    "snapshot_id": page["snapshot_id"], "entity_id": page["entities"][0]["entity_id"],
+})
+assert entity["snapshot_id"] == page["snapshot_id"]
+assert entity["entity"]["kind"] == "ground"
+assert not {"openjiuwen", "openjiuwen_py", "torch", "genesis"} & sys.modules.keys()
+"""
+    subprocess.run(
+        [sys.executable, "-c", code, str(preview._WORKER)],
+        cwd=tmp_path,
+        env=preview._worker_environment(),
+        check=True,
+        timeout=30,
+    )
+
+
 def test_concurrent_start_disconnect_and_stop_own_exactly_one_child(manager):
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(lambda _: manager.start(), range(4)))

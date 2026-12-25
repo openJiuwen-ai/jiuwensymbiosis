@@ -15,6 +15,7 @@ jiuwensymbiosis-run --config configs/piper/piper.yaml   --query "把瓶子放到
 |---|---|
 | `--robot` | Override the config's `adapter:` field (piper / so101 / cruzr) |
 | `--mock` | In-memory dry run for Piper only (MockArmEnv + offline model); implies `--stepagent` |
+| `--outcome PATH` | Final checks for a single text task (`.json`, `.yaml` or `.yml`). Incompatible with voice input. |
 | `--stepagent` | Force per-step LLM (single-step debugging); default is `fastagent` (compile once, no per-step LLM) |
 | `--voice` / `--voice-text` / `--voice-audio-file` / `--voice-once` / `--no-wake` / `--tts` / `--asr-device` | Voice mode |
 | `--no-skill` | Disable skill knowledge; fastagent composes actions directly |
@@ -28,6 +29,17 @@ jiuwensymbiosis-run --config configs/piper/piper.yaml   --query "把瓶子放到
 See the [complete agent configuration](agent-config.md) for fields and shared defaults. Fastagent uses skills by default; `--no-skill` selects action composition and keeps the action dispatcher available.
 The CLI builds `ModelSpec` from the top-level `model:` block and explicit LLM arguments; Python callers must supply `model_spec`.
 `--mode`, `--max-iter`, `--control-hz` and `--servo-step-mm` override YAML only when explicitly supplied.
+
+### Exit codes with final checks
+
+The file takes only the root key `outcome`, for example `{"outcome":{"requires":["body.home"]}}`. Supply at least one condition in `requires`, `forbids` or `entities`. State checks require an Env measurement provider. Entity checks require authorized simulation truth. See [Check the final state of a task](../how-to/check-task-outcomes.md).
+
+| Exit code | Meaning with `--outcome` |
+|---|---|
+| 0 | Checks passed. The CLI prints “任务验收通过。” if no answer is available. |
+| 1 | Preflight refusal, execution or cleanup failure, unmet condition, insufficient evidence or invalid result |
+| 2 | Usage or configuration error, including an invalid declaration or voice-mode conflict |
+| 130 | Task cancelled |
 
 ## piper-pick-demo
 

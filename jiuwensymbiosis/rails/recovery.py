@@ -44,6 +44,7 @@ up by name so no adapter import is needed:
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from jiuwensymbiosis._cancel_context import bind_cancel_token, current_cancel_token
@@ -51,6 +52,7 @@ from jiuwensymbiosis.agent.abstractions import AgentRail
 from jiuwensymbiosis.agent.observation import unwrap_tool_output
 from jiuwensymbiosis.agent.trace import TraceEventSink
 from jiuwensymbiosis.api.actions import MOVING_TAGS
+from jiuwensymbiosis.api.receipt_log import complete_call, invalidate_call, record_call, reserve_call
 from jiuwensymbiosis.errors import find_skip_recovery_exception
 from jiuwensymbiosis.rails.tool_args import action_tags, coerce_tool_args
 from jiuwensymbiosis.tools.dispatch import dispatch_for, recovery_allowed
@@ -118,6 +120,29 @@ def read_holding_payload(session: Any) -> bool | None:
     return None
 
 
+def _recover(action: str, fn: Callable[..., Any], *args: object) -> Any:
+    """Record each attempted fallback separately, including a partially failed release."""
+    call_id = reserve_call(action)
+    invalidate_call(call_id)
+    try:
+        result = fn(*args)
+        record_call(call_id, action, {}, result)
+        return result
+    except BaseException as exc:
+        token = current_cancel_token()
+        record_call(
+            call_id,
+            action,
+            {},
+            None,
+            status="cancelled" if token and token.is_set() else "raised",
+            reason=type(exc).__name__,
+        )
+        raise
+    finally:
+        complete_call(call_id)
+
+
 def recover_session(
     session: Any,
     *,
@@ -140,7 +165,7 @@ def recover_session(
                 return False, False
             try:
                 with bind_cancel_token(token):
-                    result = fn()
+                    result = _recover(stop_method, fn)
                 if isinstance(result, dict) and result.get("ok") is False:
                     raise RuntimeError(str(result.get("reason") or "returned ok=False"))
                 released_ok = True
@@ -159,7 +184,7 @@ def recover_session(
                     return False, False
                 try:
                     with bind_cancel_token(token):
-                        result = set_end_effector(False)
+                        result = _recover("set_end_effector", set_end_effector, False)
                     if isinstance(result, dict) and result.get("ok") is False:
                         raise RuntimeError(str(result.get("reason") or "returned ok=False"))
                     released_ok = True
@@ -171,15 +196,17 @@ def recover_session(
 
     home_ok = False
     if home:
-        home_fn = getattr(api, "recovery_home", None)
+        action = "recovery_home"
+        home_fn = getattr(api, action, None)
         if not callable(home_fn):
-            home_fn = getattr(api, "home", None)
+            action = "home"
+            home_fn = getattr(api, action, None)
         if callable(home_fn):
             if token is not None and token.is_set():
                 return released_ok, False
             try:
                 with bind_cancel_token(token):
-                    result = home_fn()
+                    result = _recover(action, home_fn)
                 if isinstance(result, dict) and result.get("ok") is False:
                     raise RuntimeError(str(result.get("reason") or "returned ok=False"))
                 home_ok = True

@@ -8,6 +8,8 @@ These examples run directly from the repository root. Install dependencies using
 
 Follow the [quick start](../docs/en/tutorial/01-quick-start.md) to run the Piper configuration with `--mock`. Other adapters exit with code 2 when this flag is set.
 
+For one text task, add `--outcome PATH`. For example, a file `outputs/outcomes/home.yaml` containing `outcome: {requires: [body.home]}` checks the mock arm’s final pose. See the [runnable example and exit codes](../docs/en/how-to/check-task-outcomes.md).
+
 ## Generic task runner
 
 `examples/run_task.py` is the single entry point for every robot and task: `--config` picks the robot (the YAML's top-level `adapter:` field selects it from the registry), and `--query` (or `--voice`) supplies the task, which is not in the config. The execution mode comes from the YAML's `agent.execution.mode`, defaulting to `fastagent` (compile once, no per-step LLM); add `--stepagent` for single-step debugging.

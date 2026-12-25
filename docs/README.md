@@ -31,6 +31,8 @@
 
 ### How-to（操作指南）
 
+- [验收任务的最终状态](zh/how-to/check-task-outcomes.md)
+- [切换 Python Core 和 Rust Core](zh/how-to/switch-agent-core.md)
 - [手眼标定指南](zh/how-to/calibrate-hand-eye.md)
 - [SO-101 固定相机手眼标定使用指南](zh/how-to/calibrate-so101-eye-to-hand.md)
 - [图形界面使用指南](zh/how-to/configure-gui.md)
@@ -70,6 +72,8 @@
 
 ### How-to
 
+- [Check the Final State of a Task](en/how-to/check-task-outcomes.md)
+- [Switch between Python Core and Rust Core](en/how-to/switch-agent-core.md)
 - [Calibrate Hand-Eye Geometry](en/how-to/calibrate-hand-eye.md)
 - [Calibrate an SO-101 with a Fixed Camera](en/how-to/calibrate-so101-eye-to-hand.md)
 - [Configure the GUI](en/how-to/configure-gui.md)

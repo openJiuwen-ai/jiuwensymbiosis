@@ -30,6 +30,7 @@ from jiuwensymbiosis.agent.cancel import bind_cancel_token
 from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
 from jiuwensymbiosis.api.base import BaseRobotApi
 from jiuwensymbiosis.env.base import DERIVED_CAPABILITIES, BaseRobotEnv, env_capabilities
+from jiuwensymbiosis.env.final_state import Environment
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +94,7 @@ class RobotSession:
     sidecar_starters: list[Callable[[], Any]] = field(default_factory=list)
     extra_globals: dict[str, Any] = field(default_factory=dict)
     strict_capabilities: bool = False
+    environment: Environment = field(default="unknown", kw_only=True)
 
     # A host can bind a token before connect. The task entry points borrow
     # this slot during execution and retain abandoned work separately.
@@ -352,7 +354,7 @@ class RobotSession:
         with self._cleanup_error_lock:
             self._cleanup_errors.pop(key, None)
 
-    def _pending_work(self) -> tuple[str, ...]:
+    def _pending_work(self, *, include_task: bool = True) -> tuple[str, ...]:
         """Read under the disconnect lock so restoring a binding cannot hide work."""
         pending = () if self.cancel_token is None else self.cancel_token.pending_work
         if self._pending_token is not None:
@@ -361,7 +363,17 @@ class RobotSession:
                 self._pending_token = None
             elif self._pending_token is not self.cancel_token:
                 pending += abandoned
-        return ("active task", *pending) if self._task_active else pending
+        return ("active task", *pending) if include_task and self._task_active else pending
+
+    def register_evidence_read(self) -> Callable[[], None]:
+        """Keep ownership through a timed-out read, without changing action cancellation."""
+        with self._disconnect_lock:
+            if self._pending_work(include_task=False):
+                raise RuntimeError("Cannot sample while device work is pending")
+            token = self.cancel_token
+            if token is None:
+                self._pending_token = token = CancelToken()
+            return token.register_work("evidence read")
 
     @contextmanager
     def task_scope(self, token: CancelToken | None) -> Iterator[CancelToken | None]:

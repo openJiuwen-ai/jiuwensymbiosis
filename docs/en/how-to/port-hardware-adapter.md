@@ -63,6 +63,9 @@ Api binds the actions the body supports from the shared vocabulary with `@implem
 ```python
 from typing import Literal
 
+from jiuwensymbiosis.api import defaults
+from jiuwensymbiosis.contracts import MotionResult
+
 
 class MyApi(BaseRobotApi):
     # Mandatory when the end effector has no measured channel: under fastagent a
@@ -74,7 +77,7 @@ class MyApi(BaseRobotApi):
 
     @implements(GOTO_XYZR)
     def goto_xyzr(self, x: float, y: float, z: float, r: float | None = None,
-                  *, orientation_policy: Literal["top_down", "preserve"] = "top_down") -> None:
+                  *, orientation_policy: Literal["top_down", "preserve"] = "top_down") -> MotionResult | None:
         return defaults.goto_xyzr(self, x, y, z, r, orientation_policy=orientation_policy)
 
     @implements(CLOSE_GRIPPER)
@@ -122,13 +125,16 @@ The minimal shape of a Cartesian Driver is below. See the
 members.
 
 ```python
+from jiuwensymbiosis.env.protocol import MotionSample
+
+
 class MyDriver:
     def __init__(self, can_port: str) -> None: ...
     def connect(self) -> None: ...
     def close(self) -> None: ...
     def get_pose(self): ...
-    def home(self) -> None: ...
-    def move_to_pose_blocking(self, pose) -> None: ...
+    def home(self) -> MotionSample | None: ...
+    def move_to_pose_blocking(self, pose) -> MotionSample | None: ...
 
     # Supply only for declared capabilities
     def get_angles(self) -> list[float]: ...
@@ -144,6 +150,8 @@ the method or add an idempotent `close()` alias and make the Env delegate to it.
 
 Do not replace every hardware feature at once. Validate connection and state, Home, one safe pose, end-effector open and
 close, and camera frames in that order before enabling the Agent.
+
+When feedback is available, return a `MotionSample` from the blocking driver call and forward it unchanged through the Env to the Api. Otherwise return `None`. Only declare `final_state_tokens` and implement `read_final_state` when the Env can measure final states. See [receipts and final evidence](../reference/adapter-reference.md).
 
 ## 3. Complete the production Env and body-specific Api
 
@@ -176,10 +184,10 @@ class MyEnv(BaseRobotEnv):
             self.low_level = None
         self._connected = False
 
-    def home(self) -> None:
+    def home(self) -> MotionSample | None:
         if not self._connected or self.low_level is None:
             raise RuntimeError("robot is disconnected")
-        self.low_level.home()
+        return self.low_level.home()
 
     def get_observation(self) -> RobotObservation:
         if self.low_level is None:
@@ -204,15 +212,18 @@ vertical tool, TIP-to-FLANGE conversion can look like:
 ```python
 from typing import Literal
 
+from jiuwensymbiosis.api import defaults
+from jiuwensymbiosis.contracts import MotionResult
+
 
 @implements(GOTO_XYZR)   # the contract — description, gate, params — comes from the spec
 def goto_xyzr(self, x: float, y: float, z: float, r: float | None = None,
-              *, orientation_policy: Literal["top_down"] = "top_down") -> None:
+              *, orientation_policy: Literal["top_down"] = "top_down") -> MotionResult | None:
     if orientation_policy != "top_down":
         raise ValueError("This tool supports only top_down")
     yaw = self.env.get_flange_pose().rz if r is None else r
     flange = MyPose(x, y, z + self.env.tool_offset_mm, 180.0, 0.0, yaw)
-    self.env.move_to_flange(flange)
+    return defaults.motion_receipt(self, self.env.move_to_flange(flange))
 ```
 
 This scalar example applies only when the tool extends along base Z. Use a full transform for a tilted mount. The snippet above is TIP-to-FLANGE (add the offset to a tip command to get a flange command); `flange_to_tip` is the opposite direction, so a hanging tool subtracts rather than adds. Expose the same conversion as the public method `flange_to_tip(flange)`: the input is the flange target SafetyRail resolved, and the return value must be a mapping with numeric `x`, `y` and `z`. `BaseRobotApi` already provides a default that rotates `tool_offset_mm` along the flange's local +Z; a hanging tool (rx=180, ry=0) is still `z - tool_offset_mm`. A body whose tool axis or Euler convention differs must override it.

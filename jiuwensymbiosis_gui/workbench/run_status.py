@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from jiuwensymbiosis.api.outcome_result import outcome_failure_reason
 from jiuwensymbiosis.runtime import normalize_result
 from jiuwensymbiosis_gui.workbench import humanize
 
@@ -57,6 +58,27 @@ def incomplete_message(summary: str) -> str:
     return f"未完成:{summary}" if summary else "未完成:agent 结束但未确认任务已完成。"
 
 
+def _incomplete_goal(payload: dict[str, Any]) -> Outcome | None:
+    """Keep execution failures on the original step/agent diagnostic path."""
+    task_outcome = payload.get("outcome")
+    reason = outcome_failure_reason(task_outcome)
+    if not reason or not isinstance(task_outcome, dict):
+        if payload.get("result_type") == "error" or payload.get("ok") is False:
+            return None
+        message = "任务验收结果缺失或无效。"
+        return Outcome("未完成", message, False, detail=message)
+    if task_outcome.get("execution_ok") is None and payload.get("ok") is False:
+        title = "任务预检未通过"
+    elif task_outcome.get("status") == "insufficient_evidence":
+        title = "验收证据不足"
+    else:
+        title = "任务未达成"
+    count = payload.get("steps_done")
+    prefix = f"{count} 步已执行，" if type(count) is int and count >= 0 else ""
+    narration = f"{prefix}{title}。{reason.rstrip('。')}。"
+    return Outcome("未完成", narration, False, detail=reason)
+
+
 def outcome_from_result(result: dict[str, Any]) -> Outcome:
     """Derive the status badge and narration from a ``run_finished`` result.
 
@@ -72,6 +94,17 @@ def outcome_from_result(result: dict[str, Any]) -> Outcome:
             error_code=str(result.get("error_code") or ""),
         )
     payload = result.get("result")
+    if phase == "cancelled":
+        # A stop never opens the failure diagnostics. Localize it here so both the event
+        # and the restored snapshot retain the complete, original Runtime result.
+        summary = payload.get("output") if isinstance(payload, dict) else ""
+        if summary == "cancelled":
+            summary = "用户已停止运行"
+        return Outcome("已停止", f"已停止:{summary}" if summary else "已停止", False)
+    if phase == "incomplete" and "outcome_requested" in result:
+        goal = _incomplete_goal(payload if isinstance(payload, dict) else {})
+        if goal is not None:
+            return goal
     # The fast path's result shape is {"ok", "steps_done", "steps":[...], ...} with no result_type;
     # the outer RunEngine ok only means "no exception raised", so real success/failure is this inner
     # ok — otherwise a failed step would fall through to the final "success" branch.
@@ -100,15 +133,6 @@ def outcome_from_result(result: dict[str, Any]) -> Outcome:
     result_type = payload.get("result_type") if isinstance(payload, dict) else ""
     # None must not become the literal "None" in "未完成:None".
     summary = "" if summary is None else str(summary)
-    if phase == "cancelled":
-        # In-repo stopped producers currently carry no reason. Even if one
-        # appears later, do not put it in detail — a non-empty detail opens
-        # the "运行失败" fallback card on a user-initiated stop.
-        return Outcome(
-            "已停止",
-            f"已停止:{summary}" if summary else "已停止",
-            False,
-        )
     if phase == "incomplete":
         # Technical reasons such as compile_failed belong in detail (错误诊断), not
         # the short line under the camera. result_type=error stores the same

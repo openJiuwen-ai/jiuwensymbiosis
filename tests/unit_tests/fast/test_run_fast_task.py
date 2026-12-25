@@ -329,8 +329,8 @@ def test_fast_cancel_finishes_core_before_releasing_hardware(tmp_path, monkeypat
             assert not agent.conversations.owned and not agent.ability_manager.list()
             if abstractions.CORE_BACKEND == "python":
                 assert observer.ids and not any(abstractions.Runner.resource_mgr.get_tool(i) for i in observer.ids)
-                store = abstractions.CheckpointerFactory.get_checkpointer()
-                assert not asyncio.run(store.session_exists(observer.task.get_session_id()))
+            store = abstractions.CheckpointerFactory.get_checkpointer()
+            assert not asyncio.run(store.session_exists(observer.task.get_session_id()))
         finally:
             release.set()
             assert token.wait_for_idle(timeout=2)

@@ -32,6 +32,7 @@ from jiuwensymbiosis.adapters.piper.geometry import (
 )
 from jiuwensymbiosis.agent.cancel import current_cancel_token
 from jiuwensymbiosis.agent.lifecycle import HardwareCleanupError
+from jiuwensymbiosis.env.protocol import MotionSample
 from jiuwensymbiosis.errors import SafetyViolationError
 from jiuwensymbiosis.perception.camera import RealSenseCamera
 
@@ -862,7 +863,7 @@ class PiperLowLevel:
         pose: FlangePose,
         sync_timeout_s: float | None = None,
         joint: bool = False,
-    ) -> None:
+    ) -> MotionSample | None:
         """Move to absolute pose in mm/deg (FLANGE) via EndPoseCtrl.
 
         Always uses MOVE P (point-to-point); this does not promise a straight
@@ -881,7 +882,7 @@ class PiperLowLevel:
             )
             self._arm.MotionCtrl_2(_CTRL_CAN, _MOVE_P, self._move_speed, 0x00)
             self._arm.EndPoseCtrl(*command)
-        self._wait_pose_reached(
+        return self._wait_pose_reached(
             target,
             sync_timeout_s or self._move_timeout_s,
             label="EndPose",
@@ -927,10 +928,10 @@ class PiperLowLevel:
             self._arm.JointCtrl(*q_int)
         self._wait_joints_reached(q, sync_timeout_s or self._move_timeout_s)
 
-    def home(self) -> None:
+    def home(self) -> MotionSample | None:
         """Move to the stored FLANGE home target via MOVE P (point-to-point)."""
         p = self._home_pose
-        self.move_to_pose_blocking(FlangePose(*p.as_tuple()))
+        return self.move_to_pose_blocking(FlangePose(*p.as_tuple()))
 
     def _warn_if_home_uncommandable(self, source: str) -> None:
         """Diagnose home limits without preventing observation or joint calibration."""
@@ -1284,17 +1285,37 @@ class PiperLowLevel:
     # ============================================================== private helpers
     def _read_pose(self) -> PiperPose | None:
         """Thread-safe read of the arm end-pose from CAN; returns None on failure."""
+        return self._read_pose_frame()[0]
+
+    @staticmethod
+    def _pose_stamp(frame: Any) -> float | None:
+        try:
+            stamp = _finite(frame.time_stamp, "end-pose stamp")
+        except (AttributeError, TypeError, ValueError, OverflowError, OSError, RuntimeError):
+            # Optional metadata must not turn a readable legacy pose into a timeout.
+            return None
+        return stamp if stamp > 0 else None
+
+    def _read_pose_frame(self) -> tuple[PiperPose | None, float | None]:
+        """Copy one SDK reading. The stamp tracks CAN updates, not an atomic six-axis snapshot."""
         try:
             with self._lock:
-                msg = self._arm.GetArmEndPoseMsgs().end_pose
-            axes = (msg.X_axis, msg.Y_axis, msg.Z_axis, msg.RX_axis, msg.RY_axis, msg.RZ_axis)
+                if self._arm is None:
+                    return None, None
+                frame = self._arm.GetArmEndPoseMsgs()
+                stamp = self._pose_stamp(frame)
+                msg = frame.end_pose
+                axes = (msg.X_axis, msg.Y_axis, msg.Z_axis, msg.RX_axis, msg.RY_axis, msg.RZ_axis)
+                # The CAN thread can update this shared SDK object during the copy.
+                if stamp != self._pose_stamp(frame):
+                    stamp = None
             # Scaling a boolean would turn invalid feedback into a valid-looking angle.
             if any(isinstance(value, (bool, np.bool_)) for value in axes):
                 raise ValueError("boolean in end-pose feedback")
-            return PiperPose(*(value / _FACTOR for value in axes))
+            return PiperPose(*(value / _FACTOR for value in axes)), stamp
         except Exception as exc:  # noqa: BLE001 - CAN read may fail; return None
             logger.warning("[Piper] GetArmEndPoseMsgs failed: %s", exc)
-            return None
+            return None, None
 
     def _read_angles(self) -> PiperJointAngles | None:
         """Thread-safe read of joint angles from CAN; returns None on failure."""
@@ -1363,7 +1384,7 @@ class PiperLowLevel:
         label: str = "motion",
         poll_s: float = 0.05,
         settle_polls: int = 3,
-    ) -> None:
+    ) -> MotionSample | None:
         """Poll the end pose until within tolerance of ``target`` and settled.
 
         Fast-aborts an UNREACHABLE target: if the arm hasn't started moving and
@@ -1373,7 +1394,7 @@ class PiperLowLevel:
         EndPose targets — the arm just doesn't move).
         """
         tx, ty, tz, trx, try_, trz = target
-        start = self._read_pose()
+        start, latest_stamp = self._read_pose_frame()
         sx, sy, sz = (start.x, start.y, start.z) if start is not None else (None, None, None)
         # Is the target a non-trivial distance from where we start? If so, a
         # reachable command will visibly move the arm within a second or two;
@@ -1393,10 +1414,16 @@ class PiperLowLevel:
         )
         t0 = time.time()
         in_tol_count = 0
+        fresh_count = 0
         moved = False
         while True:
-            p = self._read_pose()
-            if p is not None:
+            p, stamp = self._read_pose_frame()
+            advanced = stamp is not None and latest_stamp is not None and stamp > latest_stamp
+            if stamp is not None and (latest_stamp is None or stamp > latest_stamp):
+                latest_stamp = stamp
+            if p is None or not all(math.isfinite(value) for value in p.as_tuple()):
+                in_tol_count = fresh_count = 0
+            else:
                 pos_err = math.sqrt((p.x - tx) ** 2 + (p.y - ty) ** 2 + (p.z - tz) ** 2)
                 rot_err = max(
                     abs(_ang_diff_deg(p.rx, trx)),
@@ -1405,10 +1432,15 @@ class PiperLowLevel:
                 )
                 if pos_err <= self._reach_tol_mm and rot_err <= self._reach_tol_deg:
                     in_tol_count += 1
+                    fresh_count = fresh_count + 1 if advanced else 0
                     if in_tol_count >= settle_polls:
-                        return
+                        # Preserve legacy blocking completion without extra polls. Only a
+                        # sequence advancing past the post-command baseline earns a receipt.
+                        if fresh_count >= settle_polls:
+                            return MotionSample(flange=p, goal_reached=True, dispatched=True)
+                        return None
                 else:
-                    in_tol_count = 0
+                    in_tol_count = fresh_count = 0
                 if not moved and sx is not None:
                     # sx/sy/sz guarded by the `sx is not None` check above
                     # (same-source tuple); mypy can't track it — see line ~630.

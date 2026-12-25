@@ -9,11 +9,13 @@ import queue
 import traceback
 import uuid
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from jiuwensymbiosis.agent.config import ModelSpec
+from jiuwensymbiosis.api.outcome_spec import outcome_data, parse_outcome
 from jiuwensymbiosis.runtime import decode_frame
 from jiuwensymbiosis.runtime import default_workspace as runtime_default_workspace
 from jiuwensymbiosis.utils.logging import get_logger
@@ -117,8 +119,10 @@ class RunEngine:
         host=None,
         runtime=None,
         model_spec: ModelSpec | None = None,
+        outcome: Mapping[str, object] | None = None,
     ):
         self._model_spec = copy.deepcopy(model_spec)
+        self._outcome = outcome
         self._task = task
         self._body_key = body_key
         self._config = ConfigModel.from_dict(copy.deepcopy(config_data))
@@ -132,6 +136,7 @@ class RunEngine:
         self._binding = None
         self._query = ""
         self._cursor = 0
+        self._finished = False
         self._request_id = uuid.uuid4().hex
         self._local_events: queue.Queue = queue.Queue()
         self._return_operation = None
@@ -161,6 +166,7 @@ class RunEngine:
     def reset_subscription(self):
         """Give this (copied) engine a fresh cursor and queue for a new page."""
         self._cursor = 0
+        self._finished = False
         self._local_events = queue.Queue()
         if self._start_failure is not None:
             self._local_events.put(("run_finished", self._start_failure))
@@ -178,6 +184,7 @@ class RunEngine:
             host=self._host,
             runtime=self._runtime,
             model_spec=model_spec,
+            outcome=self._outcome,
         )
 
     def prepare(self):
@@ -193,6 +200,8 @@ class RunEngine:
                 if not isinstance(query, str) or not query.strip():
                     raise ValueError("请填写非空的文本任务指令。")
                 self._query = query
+                if self._outcome is not None:
+                    self._outcome = outcome_data(parse_outcome(self._outcome))
                 self._runtime.check_new_task()
                 self._binding = self._runtime.prepare_binding(self._source, config_snapshot=self._real_session_config())
             except Exception as exc:
@@ -207,7 +216,8 @@ class RunEngine:
             self._local_events.put(("run_finished", self._start_failure))
             return
         try:
-            job = self._runtime.submit_task(self._binding.binding_id, self._request_id, self._query)
+            options = {"outcome": copy.deepcopy(self._outcome)} if self._outcome is not None else {}
+            job = self._runtime.submit_task(self._binding.binding_id, self._request_id, self._query, **options)
             self._job_id = job["job_id"]
         except Exception as exc:
             self._start_failure = {"ok": False, "error": failure_reason(exc)}
@@ -270,11 +280,12 @@ class RunEngine:
                 output.append(self._local_events.get_nowait())
             except queue.Empty:
                 break
-        if self._job_id is None:
+        if self._job_id is None or self._finished:
             return output
         batch = self._runtime.read_events(self._job_id, self._cursor, limit=500)
         self._cursor = batch["next_seq"]
-        snapshot = None
+        finished = None
+        blocked = False
         if batch["gap"]:
             snapshot = self._runtime.get_job(self._job_id)
             output.append(
@@ -282,6 +293,10 @@ class RunEngine:
             )
             if snapshot.get("start_pose"):
                 output.append(("start_pose", {**snapshot["start_pose"], "body": self._body_key}))
+            if snapshot.get("cleanup", {}).get("released"):
+                finished = snapshot.get("result")
+            elif snapshot.get("phase") == "blocked":
+                blocked = True
         for event in batch["events"]:
             kind, data = event["kind"], event["data"]
             if kind == "run_started":
@@ -302,15 +317,15 @@ class RunEngine:
             elif kind == "start_pose":
                 data = {**data, "body": self._body_key}
             elif kind == "blocked":
-                output.append(("narration", "硬件收尾尚未确认；资源继续占用，请检查原始日志。"))
+                blocked = True
             elif kind == "run_finished":
-                result = data.get("result")
-                if isinstance(result, dict) and result.get("result_type") == "stopped":
-                    data = {**data, "result": {**result, "output": "用户已停止运行"}}
+                finished = data
+                continue
             output.append((kind, data))
-        if snapshot is not None:
-            if snapshot.get("cleanup", {}).get("released") and snapshot.get("result") is not None:
-                output.append(("run_finished", snapshot["result"]))
-            elif snapshot.get("phase") == "blocked":
-                output.append(("narration", "硬件收尾尚未确认；资源继续占用，请检查原始日志。"))
+        # A retained event can overlap a terminal snapshot, even on the next page.
+        if finished is not None:
+            self._finished = True
+            output.append(("run_finished", finished))
+        elif blocked:
+            output.append(("narration", "硬件收尾尚未确认；资源继续占用，请检查原始日志。"))
         return output

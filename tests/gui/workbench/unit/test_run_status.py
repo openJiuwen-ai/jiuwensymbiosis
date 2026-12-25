@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from jiuwensymbiosis_gui.workbench import run_status
 
 
@@ -149,6 +151,78 @@ def test_outcome_fast_path_success_is_green():
     result = {"ok": True, "result": {"ok": True, "steps_done": 13, "steps": [{"i": 0, "op": "home", "ok": True}]}}
     outcome = run_status.outcome_from_result(result)
     assert outcome.status == "成功" and outcome.narration == "完成"
+
+
+def test_all_steps_ok_but_outcome_incomplete():
+    height = {
+        "check": "entities[0].min_height_mm",
+        "status": "failed",
+        "source": "simulation.truth",
+        "entity_id": "cube",
+        "snapshot_id": "snap",
+        "frame": "world",
+        "expected": 180,
+        "actual": 30,
+        "code": "below_min_height",
+        "reason": "方块中心高度 30 mm，目标至少 180 mm",
+    }
+    task_outcome = {
+        "run_id": "run",
+        "environment": "simulation",
+        "execution_ok": True,
+        "status": "failed",
+        "task_success": False,
+        "checks": [height],
+    }
+    payload = {"ok": True, "steps_done": 4, "steps": [{"ok": True}] * 4, "outcome": task_outcome}
+    shown = run_status.outcome_from_result({"ok": True, "outcome_requested": True, "result": payload})
+    assert shown.status == "未完成" and not shown.is_failure
+    assert shown.narration == "4 步已执行，任务未达成。方块中心高度 30 mm，目标至少 180 mm。"
+    assert shown.detail == height["reason"]
+    assert run_status.outcome_from_result({"ok": True, "result": payload}).status == "成功"
+
+
+@pytest.mark.parametrize("task_outcome", [None, "bad", {}, {"status": "passed", "task_success": True}])
+def test_missing_or_broken_requested_outcome_never_uses_step_fallback(task_outcome):
+    payload = {"ok": True, "steps_done": 1, "steps": [{"ok": True}], "outcome": task_outcome}
+    shown = run_status.outcome_from_result({"ok": True, "outcome_requested": True, "result": payload})
+    assert shown.status == "未完成" and not shown.is_failure
+    assert "验收结果" in shown.narration and "验收结果" in shown.detail
+    assert "动作序列未跑完" not in shown.detail
+
+
+@pytest.mark.parametrize("preflight", [False, True])
+def test_task_reason_precedes_model_answer_but_never_stop_or_exception(preflight):
+    reason = "本体未提供归位测量" if not preflight else "当前环境不允许读取仿真真值"
+    status = "failed" if preflight else "insufficient_evidence"
+    check = {
+        "check": "entities[0].exists" if preflight else "requires.body.home",
+        "status": status,
+        "source": "simulation.truth" if preflight else "device_observation",
+        "code": "simulation_truth_unavailable" if preflight else "missing_state",
+        "reason": reason,
+        "expected": True,
+        "actual": None,
+    }
+    task_outcome = {
+        "run_id": "run",
+        "environment": "hardware",
+        "execution_ok": None if preflight else True,
+        "status": status,
+        "task_success": False,
+        "checks": [check],
+    }
+    payload = {"ok": False, "reason": check["code"]} if preflight else {"result_type": "answer", "output": "完成"}
+    wrapped = {"ok": True, "outcome_requested": True, "result": {**payload, "outcome": task_outcome}}
+    shown = run_status.outcome_from_result(wrapped)
+    assert shown.status == "未完成" and not shown.is_failure and shown.detail == reason
+    assert ("预检未通过" if preflight else "证据不足") in shown.narration
+    failed = run_status.outcome_from_result({**wrapped, "ok": False, "error": "exception"})
+    assert failed.status == "失败" and failed.is_failure
+    stopped = run_status.outcome_from_result(
+        {**wrapped, "result": {"result_type": "stopped", "output": "cancelled", "outcome": task_outcome}}
+    )
+    assert stopped.status == "已停止" and not stopped.detail
 
 
 def test_incomplete_with_output_and_reason_keeps_both():

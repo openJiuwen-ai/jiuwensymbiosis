@@ -23,8 +23,8 @@ from jiuwensymbiosis.agent import RobotAgentConfig
 ```
 
 The root package re-exports Core’s `AgentRail`, `Tool`, `ToolCard`, and `LocalFunction` alongside the local `ToolOutput` contract.
-`jiuwensymbiosis.agent.abstractions` also exports `force_finish_requested`, `write_stream_chunk` and `tool_calls_run_one_at_a_time`. They are helpers for trusted in-process hosts such as the workbench conversation, not plugin API; see [Add a GUI plugin](../how-to/add-gui.md#execute-tasks-through-the-shared-runtime).
-Python Core is the default. Symbiosis uses `openjiuwen==0.1.17` for tool deadlines and per-agent cleanup. You can set `SYMBIOSIS_CORE_BACKEND=python` before import. Rust integration is pending. Selecting an unavailable backend raises an error.
+`jiuwensymbiosis.agent.abstractions` also exports `force_finish_requested`, `is_streaming_invocation`, `model_response_text`, `write_stream_chunk` and `tool_calls_run_one_at_a_time`. These helpers are reserved for trusted in-process hosts such as the workbench conversation. See [Add a GUI plugin](../how-to/add-gui.md#execute-tasks-through-the-shared-runtime).
+Python Core (`openjiuwen==0.1.17`) is the default. To use Rust Core, install the `openjiuwen-py` wheel built from `agent-core-rust/crates/ffi/py` for your Python and platform, then set `SYMBIOSIS_CORE_BACKEND=rust` before import. See [Switch between Python Core and Rust Core](../how-to/switch-agent-core.md).
 
 ## Single-robot calls and compatibility
 
@@ -35,7 +35,7 @@ Star imports from `jiuwensymbiosis.agent` now expose `RobotSession`, `RobotAgent
 - Tool arguments must be complete JSON objects. The guard rejects truncated arguments and implicit retries. The model may submit a corrected call in a later turn.
 - Synchronous actions without a cancellation token stay on the calling thread. The event loop cannot interrupt a blocking call. Runtime and the workbench supply cancellation tokens and retain hardware leases until outstanding work ends, including after a timeout.
 - `jiuwensymbiosis.agent.cancel` exports the read-only `CancellationSignal` protocol. `current_cancel_token()` returns the bound signal or `None`. Cooperative operations can call `is_set()` or `raise_if_set()`. Hosts that request cancellation should keep the original `CancelToken` and call its `set()` method.
-- Backend selection trims whitespace and ignores case at import time. An unset variable selects Python. Empty and unknown values raise an error. Rust Core is currently disabled. Selecting `rust` raises an error even with locally installed Rust bindings. There is no fallback to Python.
+- Each process selects `python` or `rust` once at import time, trimming whitespace and ignoring case. An unset variable selects Python. Empty and unknown values raise an error. Missing or incompatible Rust bindings fail at import without falling back to Python.
 
 The `{{conversation_id}}` field in a custom system prompt uses the caller's business ID. The agent assigns a private storage key to sessions it creates. Fastagent runs callbacks and tool calls on one event loop per task. Keep loop-bound objects within that task.
 
@@ -94,8 +94,11 @@ RobotSession(
     sidecar_starters=[],
     extra_globals={},
     strict_capabilities=False,
+    environment="unknown",
 )
 ```
+
+The keyword-only `environment` accepts `hardware`, `simulation`, `mock` or `unknown` (default). To query entity truth, custom sessions must explicitly pass `simulation` or `mock` and satisfy the Env capability and authorization requirements.
 
 | Method | Purpose |
 | --- | --- |
@@ -164,6 +167,7 @@ run_robot_task(
     *,
     conversation_id=None,
     cancel_token=None,
+    outcome=None,
 ) -> Any
 
 run_fast_task(
@@ -173,6 +177,7 @@ run_fast_task(
     *,
     conversation_id=None,
     cancel_token=None,
+    outcome=None,
 ) -> dict
 ```
 
@@ -183,6 +188,21 @@ Both task runners close the agent on exit. Core manages each `stepagent` task co
 - Both entry points use an explicit `cancel_token` for one task and restore the host binding on exit. Omitting the argument or passing `None` inherits `session.cancel_token`. While the session has an active task or pending work, starting another task raises `RuntimeError` and `disconnect()` defers cleanup. Leave the session token unchanged during the run.
 
 The caller owns Session connection; use `with session:` to guarantee cleanup.
+
+### Task outcomes and Runtime
+
+Both entry points accept an optional `outcome: Mapping[str, object]`. Pass the inner mapping such as `{"requires": ["body.home"]}`. Omitting it preserves the original result. See [Check the final state of a task](../how-to/check-task-outcomes.md) for the schema, scope and supported environments.
+
+A normal result with requested checks includes an `outcome` (`TaskOutcome`). Cancellation can instead return `stopped` or raise a cancellation exception.
+
+| Field | Meaning |
+|---|---|
+| `run_id`, `environment` | Invocation identifier and session environment |
+| `execution_ok` | Executor status. `None` if execution did not start or its status is unknown |
+| `status`, `task_success` | `passed`, `failed` or `insufficient_evidence`. Only successful execution with every check passed sets `task_success` to true |
+| `checks` | Each `Check` carries `check`, `status`, `source`, `expected` and `actual`. Additional fields may include `code`, `reason`, effector, sample time or snapshot identifiers |
+
+`Runtime.submit_task(binding_id, request_id, query, *, agent_options=None, outcome=None)` accepts the same inner mapping. Runtime sets `outcome_requested=True` on the outer result. A host or cleanup failure yields `failed` and a stopped task yields `cancelled`. When checks were requested, `succeeded` requires successful execution and a valid `passed` verdict. Other normal returns, including failed checks, insufficient evidence and a missing verdict, yield `incomplete`.
 
 ### Minimal fast-path configuration
 

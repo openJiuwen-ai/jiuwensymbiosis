@@ -13,8 +13,8 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from openjiuwen.core.runner.callback.errors import AbortError
 
+from jiuwensymbiosis.agent.abstractions import AbortError
 from jiuwensymbiosis.api.actions import ACTIONS, HOME, MOVE_JOINT, MOVING_TAGS, ActionSpec, implements
 from jiuwensymbiosis.rails.recovery import RecoveryRail
 from jiuwensymbiosis.rails.step_reach import StepReachRail

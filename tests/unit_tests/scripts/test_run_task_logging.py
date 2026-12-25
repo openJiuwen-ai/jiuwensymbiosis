@@ -260,3 +260,96 @@ def test_voice_reply_is_user_output_once_for_each_command(
         assert "PRIVATE_TASK" not in output
     spoken = speaker.spoken if isinstance(speaker, NullTTS) else [call.args[0] for call in speaker.speak.call_args_list]
     assert spoken.count(reply) == command_count
+
+
+@pytest.mark.parametrize(
+    ("status", "exit_code", "message"),
+    [
+        ("passed", 0, "任务完成，共执行 2 步"),
+        ("failed", 1, "归位未达标"),
+        ("insufficient_evidence", 1, "缺少终态观测"),
+        ("missing", 1, "验收结果缺失或无效"),
+        ("stopped", 130, "已取消"),
+        ("exception", 1, "RuntimeError"),
+        ("cancelled", 130, "已取消"),
+        ("cancelled_pending", 1, "尚未确认释放"),
+        ("invalid", 2, "配置错误"),
+    ],
+)
+def test_outcome_exit_codes(monkeypatch, tmp_path, capsys, status, exit_code, message):
+    from jiuwensymbiosis.agent.cancel import RunCancelled
+
+    path = tmp_path / "goal.json"
+    text = '{"outcome":{"requires":["body.home"]}}' if status != "invalid" else '{"outcome":{"sequence_ok":true}}'
+    path.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(run_task, "_load_yaml", lambda _: {})
+    build = Mock(side_effect=lambda *_args: make_mock_session())
+    monkeypatch.setattr(run_task, "_build_session", build)
+
+    def execute(_session, _query, _config, *, conversation_id, outcome):
+        assert outcome == {"requires": ["body.home"]}
+        if status == "exception":
+            raise RuntimeError("PRIVATE_DRIVER")
+        if status == "cancelled":
+            raise RunCancelled
+        if status == "cancelled_pending":
+            monkeypatch.setattr(_session, "cleanup_report", Mock(return_value=Mock(released=False)))
+            raise RunCancelled
+        if status == "stopped":
+            return {"result_type": "stopped"}
+        result = {"ok": True, "steps_done": 2}
+        if status == "missing":
+            return result
+        check = {
+            "check": "requires.body.home",
+            "source": "device_observation",
+            "expected": True,
+            "actual": None if status == "insufficient_evidence" else status == "passed",
+            "status": status,
+        }
+        if status != "passed":
+            check.update(code="condition_unmet", reason=message)
+        result["outcome"] = {
+            "status": status,
+            "task_success": status == "passed",
+            "run_id": "run",
+            "environment": "mock",
+            "execution_ok": True,
+            "checks": [check],
+        }
+        return result
+
+    monkeypatch.setattr(run_task, "run_robot_task", execute)
+    args = ["--config", "unused.yaml", "--mock", "--query", "test", "--outcome", str(path)]
+    assert run_task.main(args) == exit_code
+    captured = capsys.readouterr()
+    assert message in (captured.err if exit_code else captured.out)
+    assert "PRIVATE_DRIVER" not in captured.err
+    if exit_code:
+        assert not captured.out
+    assert build.call_count == int(status != "invalid")
+
+
+@pytest.mark.parametrize(
+    "flags", [["--voice"], ["--voice-text", "hello"], ["--voice-audio-file", "test.wav"], ["--voice-once"]]
+)
+def test_outcome_disallowed_in_voice_mode(monkeypatch, capsys, flags):
+    monkeypatch.setattr(run_task, "_load_yaml", Mock(side_effect=AssertionError))
+    assert run_task.main(["--config", "unused.yaml", "--outcome", "never-open.yaml", *flags]) == 2
+    assert "语音" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("token,expected", [("body.home", 0), ("payload.held", 1)])
+def test_cli_mock_checks_real_state_support(tmp_path, capsys, monkeypatch, token, expected):
+    """Run the real CLI and its built-in model with the mock arm initially at home."""
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "mock.yaml"
+    config.write_text("adapter: piper\n", encoding="utf-8")
+    request = tmp_path / "request.yaml"
+    request.write_text(f"outcome:\n  requires: [{token}]\n", encoding="utf-8")
+    code = run_task.main(["--config", str(config), "--mock", "--query", "回到初始位", "--outcome", str(request)])
+    assert code == expected
+    captured = capsys.readouterr()
+    if expected:
+        assert "无法测量" in captured.err and "任务未执行" in captured.err
+        assert not captured.out

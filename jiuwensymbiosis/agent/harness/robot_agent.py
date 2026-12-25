@@ -20,9 +20,23 @@ from jiuwensymbiosis.agent.abstractions import (
     create_turn_session,
     release_agent_session,
 )
-from jiuwensymbiosis.agent.cancel import cancellable_call
+from jiuwensymbiosis.agent.cancel import RunCancelled, cancellable_call
+from jiuwensymbiosis.agent.observation import tool_call_outcome
 from jiuwensymbiosis.agent.trace import TraceRail
-from jiuwensymbiosis.tools.dispatch import ActionDispatch, begin_dispatch, dispatch_scope, end_dispatch
+from jiuwensymbiosis.api.actions import ACTIONS
+from jiuwensymbiosis.api.receipt_log import complete_call, current_log, is_recorded, record_call
+from jiuwensymbiosis.api.receipts import CallStatus
+from jiuwensymbiosis.rails.tool_args import coerce_tool_args, dispatched_action
+from jiuwensymbiosis.tools.dispatch import (
+    ActionDispatch,
+    begin_dispatch,
+    dispatch_for,
+    dispatch_scope,
+    end_dispatch,
+    prepare_call,
+    reject_call,
+    take_pending,
+)
 
 
 @dataclass(frozen=True)
@@ -71,6 +85,18 @@ class _Conversations:
         return create_turn_session(card, self.session_id(public_id), inputs)
 
 
+def _call_details(ctx: Any) -> tuple[str, dict[str, Any]]:
+    name = ctx.inputs.tool_name
+    return dispatched_action(name if isinstance(name, str) else "", coerce_tool_args(ctx.inputs.tool_args))
+
+
+class _ReceiptRail(AgentRail):
+    """Allocate before any other rail can veto the call. Admission stays with the guard."""
+
+    async def before_tool_call(self, ctx):
+        prepare_call(ctx, _call_details(ctx)[0])
+
+
 class _ToolGuard(AgentRail):
     """Reject global resource IDs and malformed JSON before Core's fallback/repair."""
 
@@ -90,26 +116,67 @@ class _ToolGuard(AgentRail):
     async def on_tool_exception(self, ctx):
         # A callback can request a retry even after the adapter already ran.
         ctx.consume_retry_request()
+        self._observe(ctx, interrupted=True)
 
     async def after_tool_call(self, ctx):
-        end_dispatch(ctx)
+        try:
+            self._observe(ctx)
+        finally:
+            end_dispatch(ctx)
         if self._cancelled():
             ctx.request_force_finish({"result_type": "stopped", "output": "cancelled"})
 
+    def _observe(self, ctx, *, interrupted=False):
+        """Fill only gaps at Core's boundary, never replace the adapter's own facts."""
+        if current_log() is None:
+            return
+        state = dispatch_for(ctx)
+        if state is None:
+            # A foreign rail may have interrupted the preflight for an unknown reason.
+            take_pending(ctx)
+            return
+        call_id = state.call_id
+        if call_id is None or state.started or is_recorded(call_id):
+            # An adapter's actual result cannot be reconstructed from a tool envelope.
+            return
+        raw, ok, _ = tool_call_outcome(ctx, self.robot_session, interrupted=interrupted)
+        action, params = _call_details(ctx)
+        error = getattr(ctx, "exception", None)
+        tool_failed = error is not None or (raw is not None and not ok)
+        if self._cancelled() or isinstance(error, (RunCancelled, asyncio.CancelledError)):
+            record_call(call_id, action, params, None, status="cancelled", reason="cancelled")
+        elif tool_failed and (action in ACTIONS or ctx.inputs.tool_name == "robot_control"):
+            # A Core schema rejection can precede even LocalFunction's signature.bind.
+            record_call(call_id, action, params, None, status="rejected", reason="tool_rejected_before_adapter")
+        elif raw is not None or getattr(ctx.inputs, "tool_msg", None) is not None:
+            record_call(call_id, action, params, {"ok": ok}, reason=None if ok else "tool_failure")
+        else:
+            return  # No proof of dispatch, refusal or completion. Freeze as interrupted.
+        complete_call(call_id)
+
+    @staticmethod
+    def _refuse(ctx, reason: str, status: CallStatus = "rejected") -> None:
+        if current_log() is not None:
+            reject_call(*_call_details(ctx), reason, ctx=ctx, status=status)
+
     async def before_tool_call(self, ctx):
         if ctx.has_force_finish_request:
+            self._refuse(ctx, "stopped", "interrupted")
             return
         if self._cancelled():
+            self._refuse(ctx, "cancelled", "cancelled")
             ctx.request_force_finish({"result_type": "stopped", "output": "cancelled"})
             return
         name = ctx.inputs.tool_name
         if getattr(ctx, "retry_attempt", 0):
+            self._refuse(ctx, "implicit_retry")
             raise AbortError("Implicit robot tool retries are disabled")
         if (
             not isinstance(name, str)
             or name not in self.names
             or not any(card.name == name for card in ctx.agent.ability_manager.list())
         ):
+            self._refuse(ctx, "unregistered_tool")
             raise AbortError(f"Unregistered tool: {name}")
         args = ctx.inputs.tool_args
         try:
@@ -118,8 +185,10 @@ class _ToolGuard(AgentRail):
             if not isinstance(args, dict):
                 raise ValueError("expected a JSON object")
         except (ValueError, RecursionError) as exc:
+            self._refuse(ctx, "invalid_tool_arguments")
             raise AbortError(f"Invalid tool arguments: {exc}") from exc
-        begin_dispatch(ctx, ActionDispatch(self._run_sync if self.robot_session is not None else None))
+        run_sync = self._run_sync if self.robot_session is not None else None
+        begin_dispatch(ctx, ActionDispatch(run_sync, call_id=take_pending(ctx)), cancel_error=RunCancelled)
 
     async def _run_sync(self, call):
         # The helper owns the work registration until the adapter actually exits.
@@ -185,6 +254,10 @@ class RobotReActAgent:
         self._rails = sorted(rails or (), key=lambda rail: rail.priority, reverse=True)
         self._guard.priority = min((rail.priority for rail in self._rails), default=0) - 1
         self._rails.append(self._guard)
+        if current_log() is not None:
+            receipts = _ReceiptRail()
+            receipts.priority = self._rails[0].priority + 1
+            self._rails.insert(0, receipts)
         self.conversations = _Conversations()
         self._traces = [rail for rail in self._rails if isinstance(rail, TraceRail)]
         self._tools_released = False

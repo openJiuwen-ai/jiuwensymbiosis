@@ -172,6 +172,99 @@ def test_feedback_loss_after_dispatch_remains_a_motion_failure(piper_factory, mo
     assert len(robot.arm.commands) == 1
 
 
+@pytest.mark.parametrize("action", ["goto_xyzr", "home"])
+def test_receipt_uses_last_settled_flange_sample_in_tip_coordinates(piper_factory, monkeypatch, action):
+    robot = piper_factory(tool_offset_mm=95, home_use_init_pose=True)
+    read = robot.arm.GetArmEndPoseMsgs
+    robot.arm.calls.clear()
+
+    def feedback():
+        frame = read()
+        frame.time_stamp = robot.arm.calls.count("read_pose")
+        # Each in-tolerance sample differs from both the target and the previous sample.
+        frame.end_pose.X_axis += 50 * frame.time_stamp
+        return frame
+
+    monkeypatch.setattr(robot.arm, "GetArmEndPoseMsgs", feedback)
+    receipt = robot.api.home() if action == "home" else robot.api.goto_xyzr(200.0004, 20, 100, r=90)
+    assert len(robot.arm.commands) == 1 and robot.arm.calls.count("read_pose") == 4
+    x, y, z, rx, ry, rz = (value / 1000 for value in robot.arm.commands[0])
+    dx, dy, dz = tip_offset_in_base(rx, ry, rz, 95)
+    assert receipt["actual_pose"] == pytest.approx(
+        {"x": x + 0.2 + dx, "y": y + dy, "z": z + dz, "rx": rx, "ry": ry, "rz": rz}
+    )
+    assert receipt["ok"] is receipt["goal_reached"] is receipt["dispatched"] is True
+    assert receipt["evidence"] == "measured"
+
+
+@pytest.mark.parametrize("gap", ["missing", "position", "rotation", "nonfinite"])
+def test_feedback_gap_restarts_settle_count(piper_factory, monkeypatch, gap):
+    robot = piper_factory()
+    read = robot.arm.GetArmEndPoseMsgs
+    robot.arm.calls.clear()
+
+    def feedback():
+        frame = read()
+        frame.time_stamp = robot.arm.calls.count("read_pose")
+        if frame.time_stamp == 4:  # post-command baseline followed by two good samples
+            if gap == "missing":
+                raise OSError("dropped pose")
+            if gap == "position":
+                frame.end_pose.Z_axis += 50000
+            elif gap == "rotation":
+                frame.end_pose.RX_axis += 30000
+            else:
+                frame.end_pose.RY_axis = float("nan")
+        return frame
+
+    monkeypatch.setattr(robot.arm, "GetArmEndPoseMsgs", feedback)
+    receipt = robot.api.goto_xyzr(200, 20, 100, r=90)
+    assert robot.arm.calls.count("read_pose") == 7
+    assert receipt["goal_reached"] is True and len(robot.arm.commands) == 1
+
+
+@pytest.mark.parametrize("invalid", [None, True, 0, -1, float("nan"), float("inf"), "1", 2, 4])
+def test_unproven_frame_progress_preserves_legacy_completion(piper_factory, monkeypatch, invalid):
+    robot = piper_factory()
+    read = robot.arm.GetArmEndPoseMsgs
+    robot.arm.calls.clear()
+    stamps = iter((invalid, 2, 3, 4))
+
+    def feedback():
+        frame = read()
+        stamp = next(stamps)
+        if stamp is not None:
+            frame.time_stamp = stamp
+        return frame
+
+    monkeypatch.setattr(robot.arm, "GetArmEndPoseMsgs", feedback)
+    assert robot.api.goto_xyzr(200, 20, 100, r=90) is None
+    assert len(robot.arm.commands) == 1 and robot.arm.calls.count("read_pose") == 4
+
+
+@pytest.mark.parametrize("broken", [True, False], ids=["unreadable", "changed_during_copy"])
+def test_optional_stamp_cannot_invalidate_the_legacy_pose(piper_factory, monkeypatch, broken):
+    robot = piper_factory()
+    read = robot.arm.GetArmEndPoseMsgs
+    robot.arm.calls.clear()
+
+    class Frame:
+        def __init__(self):
+            self.end_pose = read().end_pose
+            self.stamp = robot.arm.calls.count("read_pose") * 2
+
+        @property
+        def time_stamp(self):
+            if broken:
+                raise OSError("no frame clock")
+            self.stamp += 1
+            return self.stamp
+
+    monkeypatch.setattr(robot.arm, "GetArmEndPoseMsgs", Frame)
+    assert robot.api.goto_xyzr(200, 20, 100, r=90) is None
+    assert len(robot.arm.commands) == 1 and robot.arm.calls.count("read_pose") == 4
+
+
 @pytest.mark.parametrize("mode", ["blocking", "servo"])
 @pytest.mark.parametrize("yaw, y", [(90, 480), (-90, -480)])
 def test_yaw_offset_outside_flange_y_is_rejected_without_clamping(piper_factory, mode, yaw, y):

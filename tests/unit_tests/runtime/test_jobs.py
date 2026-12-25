@@ -36,6 +36,7 @@ class Binding:
 def runtime(tmp_path):
     runtime = Runtime(tmp_path / "workspace", resource_directory=tmp_path / "locks", cleanup_timeout=0.01)
     session = Mock()
+    session.env.final_state_tokens = frozenset({"body.home"})
     session.env.get_observation.return_value = SimpleNamespace(joints=None, rgb=None)
     session.cleanup_report.side_effect = lambda: CleanupReport(pending_work=session.cancel_token.pending_work)
     binding = Binding(runtime.workspace, session)
@@ -615,3 +616,251 @@ def test_a_job_s_events_show_no_configured_credential_however_short_or_wherever_
     shown = json.dumps([final, events], ensure_ascii=False)
     assert final["phase"] == "succeeded" and "[redacted]" in shown
     assert short not in shown and long_secret[:5] not in shown
+
+
+def _home_result():
+    return {
+        "result_type": "answer",
+        "output": "arrived sensitive-key",
+        "outcome": {
+            "run_id": "r",
+            "environment": "hardware",
+            "status": "passed",
+            "execution_ok": True,
+            "task_success": True,
+            "checks": [
+                {
+                    "check": "requires.body.home",
+                    "source": "device_observation",
+                    "expected": True,
+                    "actual": True,
+                    "status": "passed",
+                }
+            ],
+        },
+    }
+
+
+def test_outcome_request_identity(runtime, monkeypatch):
+    import hashlib
+    import json
+    from copy import deepcopy
+
+    runtime, binding = runtime
+    binding.session.environment = "simulation"
+    binding.session.env.effective_capabilities = {"simulation.truth"}
+    binding.session.env.truth_authorized = True
+    entered, proceed = Event(), Event()
+    received = []
+
+    def run(*args, outcome=None, **kwargs):
+        if outcome is not None:
+            entered.set()
+            assert proceed.wait(5)
+            received.append(outcome)
+        return {"result_type": "answer", "output": "done"}
+
+    monkeypatch.setattr(worker, "run_robot_task", run)
+    original = {"entities": [{"name": "sensitive-key", "min_height_mm": 180, "evidence": "simulation.truth"}]}
+    mutable = deepcopy(original)
+    job = runtime.submit_task(binding.binding_id, "request", "lift", outcome=mutable)
+    try:
+        assert entered.wait(3)
+        mutable["entities"][0]["min_height_mm"] = 200
+        assert runtime.submit_task(binding.binding_id, "request", "lift", outcome=original)["job_id"] == job["job_id"]
+        for changed in (None, mutable, {**original, "sequence_ok": True}):
+            with pytest.raises(RequestConflictError):
+                runtime.submit_task(binding.binding_id, "request", "lift", outcome=changed)
+    finally:
+        proceed.set()
+        final = wait_job(runtime, job)
+    assert len(received) == 1
+    assert received[0]["entities"][0]["min_height_mm"] == 180
+    assert received[0]["entities"][0]["name"] == "sensitive-key"
+    assert final["outcome_spec"]["entities"][0]["name"] == "[redacted]"
+    assert final["phase"] == "incomplete" and final["result"]["outcome_requested"] is True
+    assert "sensitive-key" not in str(runtime.read_events(job["job_id"]))
+
+    legacy = wait_job(runtime, runtime.submit_task(binding.binding_id, "legacy", "lift"))
+    fingerprint = hashlib.sha256(json.dumps([binding.fingerprint, "lift", {}], sort_keys=True).encode()).hexdigest()
+    assert runtime.store.find_request("legacy", fingerprint)["job_id"] == legacy["job_id"]
+    assert "outcome_spec" not in legacy and "outcome_requested" not in legacy["result"]
+    with pytest.raises(RequestConflictError):
+        runtime.submit_task(binding.binding_id, "legacy", "lift", outcome=original)
+    acquire = Mock()
+    monkeypatch.setattr(runtime.resources, "acquire", acquire)
+    with pytest.raises(ValueError):
+        runtime.submit_task(binding.binding_id, "invalid", "lift", outcome={"sequence_ok": True})
+    acquire.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("environment", "authorized", "capabilities"),
+    [
+        ("hardware", True, {"simulation.truth"}),
+        ("simulation", False, {"simulation.truth"}),
+        ("mock", False, set()),
+        ("simulation", True, set()),
+    ],
+)
+def test_worker_truth_preflight_skips_connect(runtime, monkeypatch, environment, authorized, capabilities):
+    runtime, binding = runtime
+    session = binding.session
+    session.environment = environment
+    session.env.effective_capabilities = capabilities
+    session.env.truth_authorized = authorized
+    run = Mock()
+    monkeypatch.setattr(worker, "run_robot_task", run)
+    spec = {"entities": [{"name": "cube", "evidence": "simulation.truth"}]}
+    job = runtime.submit_task(binding.binding_id, "refused", "lift", outcome=spec)
+    final = wait_job(runtime, job)
+    wrapped = final["result"]
+    assert final["phase"] == "incomplete" and final["cleanup"]["released"]
+    assert wrapped["ok"] is True and wrapped["outcome_requested"] is True
+    payload = wrapped["result"]
+    assert payload["ok"] is False and payload["reason"] == "simulation_truth_unavailable"
+    assert payload["outcome"]["status"] == "failed" and payload["outcome"]["execution_ok"] is None
+    assert "steps" not in payload and "steps_done" not in payload
+    events = {e["kind"]: e["data"] for e in runtime.read_events(job["job_id"])["events"]}
+    assert "connecting" not in events and "run_started" not in events
+    assert events["run_finished"] == wrapped
+    session.connect.assert_not_called()
+    session.env.get_observation.assert_not_called()
+    session.env.query_truth.assert_not_called()
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("write_failure", [False, True])
+def test_deferred_cleanup_reuses_outcome(runtime, monkeypatch, write_failure):
+    runtime, binding = runtime
+    pending = []
+    blocked = Event()
+    original = _home_result()
+    update = runtime.store.update
+    reports = []
+
+    def observe(job_id, changes, **kwargs):
+        if kwargs["event_kind"] == "blocked":
+            reports.append(changes["result"])
+            if write_failure:
+                blocked.set()
+                raise OSError("disk full")
+            assert "result" not in kwargs["event_data"]
+            result = update(job_id, changes, **kwargs)
+            blocked.set()
+            return result
+        return update(job_id, changes, **kwargs)
+
+    def run(*args, cancel_token, **kwargs):
+        pending.append(cancel_token.register_work("evidence read"))
+        return original
+
+    monkeypatch.setattr(runtime.store, "update", observe)
+    monkeypatch.setattr(worker, "run_robot_task", run)
+    job = runtime.submit_task(binding.binding_id, "held", "home", outcome={"requires": ["body.home"]})
+    thread, token, lease = runtime._operations[job["job_id"]]
+    try:
+        assert blocked.wait(3)
+        assert token.pending_work and thread.is_alive() and not lease.released
+        if not write_failure:
+            snapshot = runtime.get_job(job["job_id"])
+            assert snapshot["phase"] == "blocked" and not snapshot["cleanup"]["released"]
+            assert snapshot["result"] == reports[0]
+        assert all(e["kind"] != "run_finished" for e in runtime.read_events(job["job_id"])["events"])
+        original["outcome"]["checks"].clear()
+    finally:
+        for finish in pending:
+            finish()
+        final = wait_job(runtime, job)
+    assert len(pending) == 1 and final["cleanup"]["released"] and lease.released
+    assert final["phase"] == "succeeded" and final["result"] == reports[0]
+    assert bool(runtime.get_runtime_state()["storage_error"]) == write_failure
+    events = runtime.read_events(job["job_id"], limit=500)["events"]
+    assert [e["data"] for e in events if e["kind"] == "run_finished"] == reports
+    assert "sensitive-key" not in str(final) and "sensitive-key" not in str(events)
+    assert "[redacted]" in final["result"]["result"]["output"]
+
+
+@pytest.mark.parametrize("damage", ["truncated", "bad_type", "bad_status"])
+def test_damaged_checks_cannot_be_published_as_success(runtime, monkeypatch, damage):
+    runtime, binding = runtime
+    result = _home_result()
+    checks = result["outcome"]["checks"]
+    if damage == "truncated":
+        checks[:] = [{**checks[0], "check": f"entities[{i}].exists", "source": "simulation.truth"} for i in range(1001)]
+    elif damage == "bad_type":
+        checks[0]["expected"] = object()
+    else:
+        monkeypatch.setattr(binding, "config_data", lambda: {"model": {"api_key": "passed"}})
+    monkeypatch.setattr(worker, "run_robot_task", Mock(return_value=result))
+    job = runtime.submit_task(binding.binding_id, "damaged", "home", outcome={"requires": ["body.home"]})
+    final = wait_job(runtime, job)
+    assert final["phase"] == "incomplete" and final["result"]["outcome_requested"] is True
+    assert "outcome" not in final["result"]["result"]
+
+
+@pytest.mark.parametrize(
+    ("exception", "phase"), [(worker.RunCancelled(), "cancelled"), (RuntimeError("sensitive-key"), "failed")]
+)
+def test_worker_failure_retains_requested_marker(runtime, monkeypatch, exception, phase):
+    runtime, binding = runtime
+    monkeypatch.setattr(worker, "run_robot_task", Mock(side_effect=exception))
+    final = wait_job(
+        runtime, runtime.submit_task(binding.binding_id, "err", "home", outcome={"requires": ["body.home"]})
+    )
+    assert final["phase"] == phase and final["result"]["outcome_requested"] is True
+    assert final["result"]["conversation_id"] == f"gui-{final['job_id']}"
+    assert final["result"]["workspace"] == str(binding.workspace)
+
+
+def test_geometry_survives_runtime_redaction(runtime, monkeypatch):
+    """Use the real worker, agent, evaluator, sanitizer and store with a scene and scripted model."""
+    from jiuwensymbiosis.agent.session import RobotSession
+    from jiuwensymbiosis.env.mock import MockArmEnv
+    from tests.mocks.mock_api import MockApi
+    from tests.mocks.mock_scene import MockObject, MockScene
+    from tests.mocks.scripted_agent import Script
+
+    runtime, binding = runtime
+    scene = MockScene([MockObject("cube", (120, -35), (20, 30, 80), (100, 20, 20))])
+    env = MockArmEnv(scene=scene)
+    binding.session = RobotSession(env, MockApi(env), environment="mock")
+    script = Script(runtime.workspace)
+    monkeypatch.setattr(worker, "build_agent_config", lambda *_: script.config)
+    item = {
+        "name": "cube",
+        "evidence": "simulation.truth",
+        "min_height_mm": 40,
+        "center_mm": [120, -35, 40],
+        "tolerance_mm": 0,
+    }
+    job = runtime.submit_task(binding.binding_id, "geometry", "observe", outcome={"entities": [item]})
+    final = wait_job(runtime, job)
+    assert final["phase"] == "succeeded" and final["cleanup"]["released"]
+    exists, height, center = final["result"]["result"]["outcome"]["checks"]
+    assert exists["actual"] is True and height["actual"] == 40
+    assert center["expected"] == {"center_mm": [120, -35, 40], "tolerance_mm": 0}
+    assert center["actual"] == center["expected"]["center_mm"]
+    assert exists["snapshot_id"] == height["snapshot_id"] == center["snapshot_id"]
+    events = runtime.read_events(job["job_id"], limit=500)["events"]
+    assert [e["data"] for e in events if e["kind"] == "run_finished"] == [final["result"]]
+    assert "sensitive-key" not in str(final)
+
+
+@pytest.mark.parametrize("available", [frozenset(), frozenset({"body.home"}), None])
+def test_worker_rejects_incomplete_state_support_before_connect(runtime, monkeypatch, available):
+    runtime, binding = runtime
+    session = binding.session
+    session.environment = "hardware"
+    session.env.final_state_tokens = available
+    run = Mock()
+    monkeypatch.setattr(worker, "run_robot_task", run)
+    goal = {"requires": ["body.home"], "forbids": ["payload.stowed"]}
+    job = runtime.submit_task(binding.binding_id, "unsupported", "home", outcome=goal)
+    final = wait_job(runtime, job)
+    assert final["phase"] == "incomplete" and final["cleanup"]["released"]
+    result = final["result"]["result"]
+    assert result["reason"] == "final_state_unavailable" and result["outcome"]["execution_ok"] is None
+    session.connect.assert_not_called()
+    session.env.read_final_state.assert_not_called()
+    run.assert_not_called()

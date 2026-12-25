@@ -25,6 +25,8 @@ For a dry run without hardware or a real LLM (piper only), pass ``--mock``.
 from __future__ import annotations
 
 import argparse
+import asyncio
+import math
 import os
 import sys
 import uuid
@@ -41,6 +43,11 @@ clear_proxy_env()
 
 from jiuwensymbiosis import RobotSession, run_robot_task  # noqa: E402 - after clear_proxy_env() (proxy hygiene)
 from jiuwensymbiosis.agent import ModelSpec, RobotAgentConfig  # noqa: E402 - after clear_proxy_env() (proxy hygiene)
+from jiuwensymbiosis.agent.session import RunCancelled  # noqa: E402
+from jiuwensymbiosis.api.outcome_result import outcome_failure_reason, preflight_failure  # noqa: E402
+from jiuwensymbiosis.api.outcome_spec import OutcomeSpec, env_preflight_error, load_outcome, outcome_data  # noqa: E402
+from jiuwensymbiosis.contracts import MotionResult  # noqa: E402 - after proxy cleanup
+from jiuwensymbiosis.env.final_state import Environment  # noqa: E402
 from jiuwensymbiosis.utils.logging import get_logger  # noqa: E402 - after proxy cleanup
 
 logger = get_logger("jiuwensymbiosis.cli.run_task")
@@ -83,18 +90,20 @@ def _build_session(args: argparse.Namespace, raw: dict[str, Any]) -> RobotSessio
             GET_HOME_POSE,
             GET_POSE,
             GOTO_XYZR,
+            HOME,
             OPEN_GRIPPER,
             PIXEL_TO_BASE_XYZ,
             implements,
         )
         from jiuwensymbiosis.api.base import BaseRobotApi
+        from jiuwensymbiosis.api.receipts import motion_result
         from jiuwensymbiosis.env.mock import MockArmEnv
 
         class _MockPiperApi(BaseRobotApi):
             """无硬件环境下的 Piper 机械臂模拟 API。
 
             每个方法都绑定共享动作词表里的一条契约，和真实适配器同形——mock 换掉的
-            只是「怎么做」，不是「做什么」。``home`` 由 BaseRobotApi 提供。
+            只是「怎么做」，不是「做什么」。运动回执来自模拟环境的执行后状态。
             """
 
             # Narrow the base ``env`` (BaseRobotEnv) to the mock subtype so the
@@ -116,12 +125,40 @@ def _build_session(args: argparse.Namespace, raw: dict[str, Any]) -> RobotSessio
                 """获取初始位姿。"""
                 return self.env.home_pose
 
+            def _motion_result(self, target: dict[str, float]) -> MotionResult:
+                # MockArmEnv applies the exact target synchronously and TIP == flange.
+                # Read back state without invoking a second model-visible tool.
+                try:
+                    pose = self.env.get_flange_pose()
+                    actual = {"x": pose.x, "y": pose.y, "z": pose.z, "r": pose.r}
+                    if not all(math.isfinite(value) for value in actual.values()):
+                        raise ValueError("non-finite mock pose")
+                except Exception:
+                    return motion_result(goal_reached=None, evidence="unknown", dispatched=True)
+                reached = all(actual.get(key) == value for key, value in target.items())
+                return motion_result(
+                    goal_reached=reached,
+                    evidence="simulated",
+                    actual_pose=actual,
+                    dispatched=None if reached else True,
+                )
+
+            @implements(HOME)
+            def home(self) -> MotionResult:
+                """回到初始位并核对模拟位姿。"""
+                self.env.home()
+                return self._motion_result(self.env.home_pose)
+
             @implements(GOTO_XYZR)
             def goto_xyzr(
                 self, x: float, y: float, z: float, r: float | None = None, orientation_policy: str = "top_down"
-            ) -> None:
+            ) -> MotionResult:
                 """移动到指定坐标 (x, y, z, r)。"""
                 self.env.move(x, y, z, r)
+                target = {"x": x, "y": y, "z": z}
+                if r is not None:
+                    target["r"] = r
+                return self._motion_result(target)
 
             @implements(CLOSE_GRIPPER)
             def close_gripper(self, force_n: float | None = None) -> dict:
@@ -155,7 +192,7 @@ def _build_session(args: argparse.Namespace, raw: dict[str, Any]) -> RobotSessio
 
         env = MockArmEnv()
         api = _MockPiperApi(env)
-        return RobotSession(env=env, api=api, name="piper_mock")
+        return RobotSession(env=env, api=api, name="piper_mock", environment="mock")
 
     builders = _robot_session_builders()
     build = builders.get(robot)
@@ -319,11 +356,33 @@ def _run_voice(
     return {"ok": True, "mode": "voice"}
 
 
+class _PreflightRefused(Exception):
+    """Leave the admission context before reporting rejection, so blocked cleanup wins."""
+
+    def __init__(self, result: dict[str, object]) -> None:
+        super().__init__(result["reason"])
+        self.result = result
+
+
+def _load_target(path: Path) -> OutcomeSpec:
+    if path.suffix.lower() not in (".json", ".yaml", ".yml"):
+        raise ValueError("--outcome 仅接受 .json、.yaml 或 .yml 文件")
+    return load_outcome(
+        path.read_text(encoding="utf-8"), file_format="json" if path.suffix.lower() == ".json" else "yaml"
+    )
+
+
 def main(argv: list[str] | None = None, *, resource_manager=None) -> int:
     """通用任务入口：按 config 的 adapter 建会话，用 --query 给任务，执行并输出结果。"""
     p = argparse.ArgumentParser(description="Generic task runner (jiuwensymbiosis).")
     p.add_argument("--config", required=True, help="Path to a robot config YAML (its adapter: field picks the robot).")
     p.add_argument("--query", help='User task, e.g. --query "把箱子搬到桌上". The task is not in the config.')
+    p.add_argument(
+        "--outcome",
+        type=Path,
+        metavar="PATH",
+        help="单次文本任务的验收条件（JSON 或 YAML）。环境不支持请求的终态测量或仿真真值时，执行前拒绝。",
+    )
     p.add_argument(
         "--server-url",
         default=None,
@@ -411,6 +470,19 @@ def main(argv: list[str] | None = None, *, resource_manager=None) -> int:
     p.add_argument("--asr-device", default=None, help="语音模式覆盖 ASR 设备(cuda:0/cpu)。")
     args = p.parse_args(argv)
 
+    if args.outcome is None:
+        return _run_cli(args, resource_manager, None)
+    if any((args.voice, args.voice_text is not None, args.voice_audio_file is not None, args.voice_once)):
+        print("--outcome 仅用于单次文本任务，不能与语音模式同时使用。", file=sys.stderr)
+        return 2
+    try:
+        return _run_cli(args, resource_manager, _load_target(args.outcome))
+    except (OSError, TypeError, ValueError, yaml.YAMLError) as exc:
+        print(f"配置错误：{exc}", file=sys.stderr)
+        return 2
+
+
+def _run_cli(args: argparse.Namespace, resource_manager: Any, target: OutcomeSpec | None) -> int:
     cfg_path = Path(args.config).resolve()
     raw = _load_yaml(cfg_path)
     try:
@@ -490,33 +562,84 @@ def main(argv: list[str] | None = None, *, resource_manager=None) -> int:
     logger.debug("  query : %s", query)
     logger.info("")
 
+    def configure(active: RobotSession) -> None:
+        agent_cfg.prepare_session(active)
+        if target is not None:
+            environment: Environment = getattr(active, "environment", "unknown")
+            code = env_preflight_error(target, environment=environment, env=getattr(active, "env", None))
+            if code:
+                raise _PreflightRefused(
+                    preflight_failure(target, run_id=uuid.uuid4().hex, environment=environment, code=code)
+                )
+
     session_scope: AbstractContextManager[RobotSession]
-    if binding is None:
-        agent_cfg.prepare_session(session)
-        session_scope = session
-    else:
-        from jiuwensymbiosis.runtime.admission import admitted_session
-
-        session_scope = admitted_session(
-            binding,
-            resource_manager=resource_manager,
-            operation="cli-task",
-            configure_session=agent_cfg.prepare_session,
-            # The model settings as run: --api-key / $OPENJIUWEN_API_KEY are not in the binding's configuration.
-            redact_config={"model": asdict(spec)},
-        )
-
-    with session_scope as session:
-        conv_id = f"task-{uuid.uuid4().hex[:8]}"
-        if _voice_enabled(args):
-            result = _run_voice(session, agent_cfg, conv_id, raw, args)
+    mock_session = None
+    execution_error = None
+    try:
+        if binding is None:
+            configure(session)
+            session_scope = session
+            mock_session = session
         else:
-            result = run_robot_task(session, query, agent_cfg, conversation_id=conv_id)
+            from jiuwensymbiosis.runtime.admission import admitted_session
 
-    from jiuwensymbiosis.runtime.results import normalize_result
+            session_scope = admitted_session(
+                binding,
+                resource_manager=resource_manager,
+                operation="cli-task",
+                configure_session=configure,
+                # CLI and environment model settings aren't in the binding's configuration.
+                redact_config={"model": asdict(spec)},
+            )
+        with session_scope as session:
+            conv_id = f"task-{uuid.uuid4().hex[:8]}"
+            if _voice_enabled(args):
+                result = _run_voice(session, agent_cfg, conv_id, raw, args)
+            else:
+                options = {"outcome": outcome_data(target)} if target is not None else {}
+                result = run_robot_task(session, query, agent_cfg, conversation_id=conv_id, **options)
+    except _PreflightRefused as exc:
+        result = exc.result
+    except (KeyboardInterrupt, RunCancelled, asyncio.CancelledError):
+        if target is None:
+            raise
+        result = {"result_type": "stopped"}
+    except Exception as exc:
+        if target is None:
+            raise
+        # Admission may have superseded the task result with a cleanup failure.
+        execution_error = type(exc).__name__
+        result = None
 
-    phase = normalize_result({"ok": True, "result": result})
+    from jiuwensymbiosis.runtime.results import normalize_result, wrap_task_result
+
+    wrapped_result = wrap_task_result(result, outcome_requested=target is not None)
+    if execution_error:
+        wrapped_result.update({"ok": False, "error": execution_error})
+
+    if target is not None and mock_session is not None:
+        # Hardware admission checks release even on cancellation. Mock has no lease.
+        try:
+            released = mock_session.cleanup_report().released
+        except Exception:
+            released = False
+        if not released:
+            wrapped_result.update({"ok": False, "error": "模拟会话尚未确认释放"})
+    phase = normalize_result(wrapped_result)
     logger.info("=== Agent result: %s ===", phase)
+    if target is not None and phase != "succeeded":
+        if phase == "cancelled":
+            print("任务已取消。", file=sys.stderr)
+            return 130
+        payload = result if isinstance(result, dict) else {}
+        reason = outcome_failure_reason(payload.get("outcome"))
+        if phase == "failed":
+            reason = f"任务执行或资源清理失败（{wrapped_result['error']}）"
+        elif not reason:
+            _log_failure_summary(payload)
+            reason = payload.get("reason") or payload.get("error") or "验收结果缺失或无效"
+        print(reason, file=sys.stderr)
+        return 1
     _log_failure_summary(result)
     logger.debug("Agent result details: %s", result)
     # The final answer is CLI output, not an execution-context log dump.
@@ -524,6 +647,8 @@ def main(argv: list[str] | None = None, *, resource_manager=None) -> int:
         answer = _result_answer(result)
         if answer:
             print(answer)
+        elif target is not None:
+            print("任务验收通过。")
     return 0
 
 

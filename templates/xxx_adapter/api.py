@@ -28,7 +28,7 @@ Key patterns:
   - Vision calibration reads ``self.env.low_level`` (the ``RobotDriver`` protocol) —
     a controlled penetration for sensor data that does not belong on the Env body
     abstraction.
-  - Every action returns an ``{"ok": True/False, ...}``-shaped dict.
+  - A blocking motion can return MotionResult when the driver reports a sample.
 """
 
 from __future__ import annotations
@@ -52,6 +52,7 @@ from jiuwensymbiosis.api.actions import (
     implements,
 )
 from jiuwensymbiosis.api.base import BaseRobotApi
+from jiuwensymbiosis.contracts import MotionResult, MoveDirectionResult
 
 
 class XxxApi(BaseRobotApi):
@@ -66,7 +67,7 @@ class XxxApi(BaseRobotApi):
     # if returning safely takes more than that — e.g. straightening a torso first.
 
     @implements(MOVE_DIRECTION)
-    def move_direction(self, direction: str, distance_mm: float) -> dict:
+    def move_direction(self, direction: str, distance_mm: float) -> MoveDirectionResult:
         """Relative nudge with a bounds check — generic, nothing to write.
 
         A body with a tool offset must provide or use ``BaseRobotApi.flange_to_tip``
@@ -99,7 +100,7 @@ class XxxApi(BaseRobotApi):
     @implements(GOTO_XYZR)
     def goto_xyzr(
         self, x: float, y: float, z: float, r: float | None = None, orientation_policy: Literal["top_down"] = "top_down"
-    ) -> None:
+    ) -> MotionResult | None:
         """Move the tip to an absolute pose; ``orientation_policy`` picks the tilt.
 
         The generic default (``defaults.goto_xyzr``) does ``top_down`` and ``preserve``, so
@@ -108,6 +109,7 @@ class XxxApi(BaseRobotApi):
         Keep this override only if your body needs the tip↔flange conversion or a tilted
         tool; otherwise forward to the default.
         """
+        # After conversion, return defaults.motion_receipt(self, self.env.move_to_flange(pose)).
         raise NotImplementedError("TODO: convert the TIP target to a flange command and dispatch it")
 
     # ================================================================ Joint  [选填]

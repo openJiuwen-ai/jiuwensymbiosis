@@ -122,6 +122,10 @@ python examples/run_task.py \
 
 `examples/run_task.py` is the generic task entry point: `--config` picks the robot (the YAML's top-level `adapter:` field selects it from the registry) and `--query` (or `--voice`) supplies the task, which is not stored in the config. `--mock` provides a dry run with a simulated Piper arm. For other adapters it exits with code 2 before device binding. Full prerequisites for each run are in [Examples](examples/README.en.md).
 
+Use `--outcome PATH` on a single text task to require a final state such as a mock arm at home. See [task outcomes](docs/en/how-to/check-task-outcomes.md).
+
+To change the agent backend, see [Switch between Python Core and Rust Core](docs/en/how-to/switch-agent-core.md).
+
 When writing a Python entry point, call `clear_proxy_env()` before importing `openjiuwen` or modules that import it. The bundled CLI and examples already do this.
 
 ## License
