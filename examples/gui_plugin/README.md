@@ -26,7 +26,7 @@ To serve a task page, replace `--gui-config` with a real robot `--config`:
 
 ```bash
 python -m jiuwensymbiosis_gui --gui example \
-  --config configs/piper/piper.yaml --workspace /tmp/jiuwensymbiosis-example-gui
+  --config configs/robots/piper/piper.yaml --workspace /tmp/jiuwensymbiosis-example-gui
 ```
 
 The task page is bound only to `127.0.0.1`. A browser request with a different

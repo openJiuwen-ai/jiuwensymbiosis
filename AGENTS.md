@@ -54,17 +54,17 @@ python scripts/validate_adapter.py --module jiuwensymbiosis.adapters.my_robot
 
 # Run a task (generic runner; robot = --config's adapter: field, task = --query).
 # Piper --mock uses stepagent without hardware or a real LLM. Other adapters exit 2 before binding.
-python examples/run_task.py --config configs/piper/piper.yaml --mock --query "<任务>"
+python examples/run_task.py --config configs/robots/piper/piper.yaml --mock --query "<任务>"
 # CLI entry point (after pip install)
-jiuwensymbiosis-run --config configs/piper/piper.yaml --mock --query "<任务>"
+jiuwensymbiosis-run --config configs/robots/piper/piper.yaml --mock --query "<任务>"
 
 # Introspection — the machine-readable view a planner / coding agent reads
 # instead of adapter source or SKILL.md prose (see the architecture guide's two-tier planning section, docs/zh/explanation/architecture.md)
 jiuwensymbiosis-actions --vocabulary [--json]                       # the SHARED action vocabulary (no robot)
-jiuwensymbiosis-actions --config configs/cruzr/cruzr.yaml [--json]  # that vocabulary, gated to one body
+jiuwensymbiosis-actions --config configs/robots/cruzr/cruzr.yaml [--json]  # that vocabulary, gated to one body
 jiuwensymbiosis-skills  [--json]                                    # skill library + contracts
 jiuwensymbiosis-skills  --recall "task" [--recall-k N] [--config YAML] [--json]  # lexical shortlist; k defaults to execution.fastagent.recall.k
-jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world state (connects!)
+jiuwensymbiosis-state   --config configs/robots/cruzr/cruzr.yaml [--json]  # live world state (connects!)
 
 # CAN links: scan lists links read-only; Piper decoding requires raw SocketCAN access.
 # If denied, check the host or container policy (including CAP_NET_RAW if required).
@@ -103,7 +103,7 @@ jiuwensymbiosis-canary SKILL_DIR_OR_SKILL.md [--capabilities cap1,cap2] [--speci
 
 # Run the existing workbench through the unified GUI launcher
 jiuwensymbiosis-gui --list-guis
-jiuwensymbiosis-gui --gui workbench --config configs/piper/piper.yaml
+jiuwensymbiosis-gui --gui workbench --config configs/robots/piper/piper.yaml
 python -m jiuwensymbiosis_gui --gui workbench
 #   The launcher defaults to workbench. Install its UI dependencies with .[gui];
 #   another installed plugin supplies and documents its own dependencies in this
@@ -277,7 +277,7 @@ On invoke completion, TraceRail writes `{run_token}.json` under `modules.tracing
 
 ### Hardware Adapter Pattern
 
-`scripts/new_adapter` generates six Python files under `jiuwensymbiosis/adapters/<name>/` and a separate `configs/<name>/default.yaml`.
+`scripts/new_adapter` generates six Python files under `jiuwensymbiosis/adapters/<name>/` and a separate `configs/robots/<name>/default.yaml`.
 
 1. `config.py` — `@dataclass` with `from_yaml()`/`from_dict()`
 2. `lowlevel.py` — Driver implementing the **capability-sliced** Protocols in `env/protocol.py`: `RobotDriver` is only `close()`, and a body implements the slices matching what it declares — `CartesianDriver` / `JointDriver` / `NamedJointDriver` / `ServoDriver` / `BaseDriver` / `ContinuousBaseDriver` / `LifterDriver` / `WaistDriver` / `DualArmDriver` / `CameraDriver` / `SuctionDriver` / `GripperDriver` / `VisionDriver`. A mobile dual-arm body owes nothing to the single-arm Cartesian contract.
@@ -447,7 +447,7 @@ jiuwensymbiosis_gui/      # GUI launcher, plugin contract, and existing workbenc
   workbench/              # NiceGUI application, pages, engines, data, and assets
     chat_engine.py        # Conversation turns under a maintenance lease
     run_engine.py         # Runtime bindings, job submission and event polling
-configs/{piper,so101,cruzr}/  # Per-body YAML; the top-level `adapter:` key picks the session builder
+configs/robots/{piper,so101,cruzr}/  # Per-body YAML; the top-level `adapter:` key picks the session builder
 templates/xxx_adapter/    # Adapter skeleton for new hardware
 tests/
   unit_tests/             # Core/domain tests; mirrors jiuwensymbiosis package structure

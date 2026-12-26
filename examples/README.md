@@ -18,11 +18,11 @@
 
 SO-101 需要 Python 3.12、LeRobot 0.7.x、电机标定和有效的眼在手外标定。
 
-`configs/so101/so101.yaml` 包含已验收设备的示例值。动手前先把 `safety_validated` 改为 `false`，再填写串口、相机序列号、标定路径和本机安全边界；只有完成限位、工作空间和急停验收后，才能重新改为 `true`。然后运行：
+`configs/robots/so101/so101.yaml` 包含已验收设备的示例值。动手前先把 `safety_validated` 改为 `false`，再填写串口、相机序列号、标定路径和本机安全边界；只有完成限位、工作空间和急停验收后，才能重新改为 `true`。然后运行：
 
 ```bash
 python examples/run_task.py \
-  --config configs/so101/so101.yaml \
+  --config configs/robots/so101/so101.yaml \
   --query "把香蕉放到盘子里" \
   --api-key "$OPENJIUWEN_API_KEY"
 ```
@@ -33,16 +33,16 @@ python examples/run_task.py \
 
 Cruzr 需要 ROS 2（Jazzy）工作区、腰部/头部相机、标定和检测服务。
 
-在 `configs/cruzr/cruzr.yaml` 里保持 `adapter:` 字段为 `cruzr`；填写 ROS 工作区路径、相机话题、标定文件、URDF 路径、检测服务地址与编排 LLM 端点，并验收安全边界。运行前需 `source` ROS + Cruzr 工作区并启动检测服务。然后运行：
+在 `configs/robots/cruzr/cruzr.yaml` 里保持 `adapter:` 字段为 `cruzr`；填写 ROS 工作区路径、相机话题、标定文件、URDF 路径、检测服务地址与编排 LLM 端点，并验收安全边界。运行前需 `source` ROS + Cruzr 工作区并启动检测服务。然后运行：
 
 ```bash
 python examples/run_task.py \
-  --config configs/cruzr/cruzr.yaml \
+  --config configs/robots/cruzr/cruzr.yaml \
   --query "把棕色箱子上的白色箱子搬到有香蕉的白桌子上" \
   --api-key "$OPENJIUWEN_API_KEY"
 ```
 
-> 不想让串口、序列号和密钥出现在 `git status` 里，可以复制成 `configs/<机器人>/<机器人>.local.yaml` 再改——`.gitignore` 里的 `*.local.yaml` 会忽略它，`--config` 指向该副本即可。
+> 不想让串口、序列号和密钥出现在 `git status` 里，可以复制成 `configs/robots/<机器人>/<机器人>.local.yaml` 再改——`.gitignore` 里的 `*.local.yaml` 会忽略它，`--config` 指向该副本即可。
 
 Cruzr 声明了 `motion.base`，`transport` 技能因此通过能力门；固定臂机型不具备移动能力，同一条任务编排出的序列并不相同。
 

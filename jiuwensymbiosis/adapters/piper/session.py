@@ -10,7 +10,7 @@ handles the detection-server (GroundingDINO + SAM2) sidecar lifecycle and passes
 
 
     async def run_turn(query, conversation_id):
-        session = build_piper_session.from_yaml("configs/piper/<task>.yaml")
+        session = build_piper_session.from_yaml("configs/robots/piper/<task>.yaml")
         with session:
             agent = build_robot_agent(session)
             try:

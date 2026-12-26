@@ -29,6 +29,24 @@
 确认能力与坐标 → 替换 Driver → 补齐 Env/Api → 接入视觉 → 配置 Session → 安全与验收
 ```
 
+## 完整接入流程（七步）
+
+1. 拷贝 `templates/xxx_adapter/`，填写配置并重命名公共入口。
+2. 按硬件能力实现 Driver 协议、Env 生命周期与观测；明确单位和安全边界。
+3. 绑定已有动作，检查参数及结果契约；提供感知、坐标变换和恢复所需的实现。
+4. 使用 `make_builder` 装配 Session；需要标定时增加标定适配包装。
+5. 运行结构校验与使用替身驱动的冒烟测试：
+
+   ```bash
+   python scripts/validate_adapter.py --module jiuwensymbiosis.adapters.acme
+   python scripts/smoke_test_adapter.py --module jiuwensymbiosis.adapters.acme
+   ```
+
+6. 增加适配器测试，验证单位、几何转换、失败处理和持物恢复。通用冒烟通过不代表真实硬件行为已验证。
+7. 按适配器使用说明验证设备行为；不要把 Piper 专用的 `--mock` 当作任意新硬件的模拟器。
+
+复用已有动作时，改动主要集中在适配器。新增共享动作、驱动协议或通用算法时，需要相应调整核心契约及测试。下面各节按这七步展开。
+
 ## 1. 确认硬件能力与坐标约定
 
 先把厂商手册、控制器实际能力和当前 Mock 适配器做成差异记录。不要因为 Api 有某个动作的 `@implements` 就声明硬件支持该能力。
@@ -315,7 +333,7 @@ build_my_session = make_builder(
 ```python
 # 从 Config、YAML 或字典构建
 session = build_my_session(MyConfig())
-session = build_my_session.from_yaml("configs/my_robot/default.yaml")
+session = build_my_session.from_yaml("configs/robots/my_robot/default.yaml")
 session = build_my_session.from_dict({"name": "test", "can_port": "can0"})
 
 with session:

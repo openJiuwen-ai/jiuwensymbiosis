@@ -31,10 +31,10 @@ def _ops(config: str):
     [
         # Eye-in-hand: the camera rides the arm, so a detection is RELATIVE and tracking
         # corrects step by step.
-        ("configs/piper/piper.yaml", TRACK_DETECT),
+        ("configs/robots/piper/piper.yaml", TRACK_DETECT),
         # Eye-to-hand: the camera is fixed to the world, so a detection is already an
         # ABSOLUTE point and tracking can servo straight at it.
-        ("configs/so101/so101.yaml", TRACK_GRASP),
+        ("configs/robots/so101/so101.yaml", TRACK_GRASP),
     ],
 )
 def test_an_arm_that_can_stream_is_allowed_to_follow(config, expected):
@@ -42,7 +42,7 @@ def test_an_arm_that_can_stream_is_allowed_to_follow(config, expected):
     assert expected in ops
 
 
-@pytest.mark.parametrize("config", ["configs/piper/piper.yaml", "configs/so101/so101.yaml"])
+@pytest.mark.parametrize("config", ["configs/robots/piper/piper.yaml", "configs/robots/so101/so101.yaml"])
 def test_the_api_claims_every_capability_its_hardware_declares(config):
     """No env-only leftovers: a capability the env states and the api omits is an ability
     switched off by bookkeeping, and it fails silently — nothing errors, the feature is

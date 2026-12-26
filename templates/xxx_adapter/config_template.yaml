@@ -1,5 +1,5 @@
 # Xxx 机械臂配置模板
-# 复制此文件到 configs/xxx/default.yaml
+# 复制此文件到 configs/robots/xxx/default.yaml
 # 标注: [必填] / [选填] / [选填-仅xxx能力需要]
 
 # ==================== 基本信息 [必填] ====================

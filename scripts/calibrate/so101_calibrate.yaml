@@ -10,7 +10,7 @@
 #   * home_use_init_pose: true —— 豁免 safety_validated 门禁（connect 读取当前关节角
 #     作为 home，免去每次手填 home_joints_deg）。标定每次起始位不同，正合此意。
 #   * joint_limits ±180° —— 标定用宽软限位，避免标定位姿被 SafetyRail 误拦；
-#     真机运行配置请用收紧后的限位（见 configs/so101/so101.yaml）。
+#     真机运行配置请用收紧后的限位（见 configs/robots/so101/so101.yaml）。
 #   * workspace_bounds / z_max_safe_mm = null —— 标定不限制笛卡尔工作空间。
 #   * disable_torque_on_disconnect: false —— 标定中可能断连后保持力矩。
 #
@@ -35,7 +35,7 @@
 #
 #   # 离线重解（无硬件）
 #   python scripts/calibrate/eye_to_hand_calib.py \
-#       --replay tmp/so101_eye_stations.npz \
+#       --replay tmp/so101_eye_to_hand.stations.npz \
 #       --config scripts/calibrate/so101_calibrate.yaml --out tmp/so101_eye_to_hand.json
 
 env:

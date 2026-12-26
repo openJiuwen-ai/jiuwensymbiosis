@@ -12,6 +12,7 @@
 #   make test-gui        # pytest tests/gui/ (requires GUI extras)
 #   make test            # core tests (requires only .[dev])
 #   make test-all        # pytest (incl. GUI + integration; requires their dependencies)
+#   make docs-check      # documentation governance checks (scripts/check_docs.py)
 #
 # Tool env: defaults to the conda env "jiuwensymbiosis". Override with:
 #   make check CONDA_ENV=jiuwensymbiosis   # use conda run -n jiuwensymbiosis (default)
@@ -51,7 +52,7 @@ CHANGES_RAW := $(strip $(shell \
 quote-path = "$(1)"
 CHANGED_FILES := $(foreach file,$(CHANGES_RAW),$(call quote-path,$(file)))
 
-.PHONY: help check format lint type-check fix test test-core test-gui test-all
+.PHONY: help check format lint type-check docs-check fix test test-core test-gui test-all
 
 help:
 	@echo "Usage: make [target] [COMMITS=N] [CONDA_ENV=jiuwensymbiosis]"
@@ -64,6 +65,7 @@ help:
 	@echo "  test-gui     pytest tests/gui/ (requires GUI extras)"
 	@echo "  test         core tests (requires only .[dev])"
 	@echo "  test-all     pytest (incl. GUI + integration; requires their dependencies)"
+	@echo "  docs-check   documentation governance checks (README/docs governance rules)"
 	@echo ""
 	@echo "Options:"
 	@echo "  COMMITS=N    check files changed in last N commits instead of staged"
@@ -83,6 +85,9 @@ lint: has-staged-changes
 
 type-check: has-staged-changes
 	-@$(MYPY) $(CHANGED_FILES)
+
+docs-check:
+	@$(RUN) scripts.check_docs
 
 check: has-staged-changes
 	@echo "=== ruff format --check ==="

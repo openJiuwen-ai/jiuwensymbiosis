@@ -61,14 +61,13 @@ python -m jiuwensymbiosis_gui --gui example \
 
 The workbench plugin separately requires NiceGUI; install `pip install -e ".[gui]"` to use it. Plugins that do
 not require NiceGUI do not need that extra. See [GUI configuration and startup](configure-gui.md) and the
-[CLI reference](../reference/cli.md) for common options, the default workbench, and the temporary compatibility
-entry point.
+[CLI reference](../reference/cli.md) for common options and the default workbench.
 
 For actual task execution, point `--config` at a robot runtime YAML:
 
 ```bash
 python -m jiuwensymbiosis_gui --gui example \
-  --config configs/piper/piper.yaml \
+  --config configs/robots/piper/piper.yaml \
   --workspace /tmp/jiuwensymbiosis-example
 ```
 
@@ -295,9 +294,4 @@ not import plugins from other environments automatically.
 - Plugin-specific view/layout tests go in `tests/gui/<plugin>/components/`; other GUI/plugin tests go in
   `tests/gui/<plugin>/unit/`. Runtime, resource admission, and core behavior remain in
   `tests/unit_tests/runtime/`.
-- Tests moved from `jiuwensymbiosis.gui` should import `jiuwensymbiosis_gui.workbench`; only compatibility-entry
-  tests should execute the old module forwarder. Core unit tests must not import NiceGUI or workbench pages.
-
-The old `python -m jiuwensymbiosis.gui` entry remains temporarily as a migration shim. New installs, docs, and
-tests should use `python -m jiuwensymbiosis_gui` or `jiuwensymbiosis-gui`; removal of the shim will be announced
-with migration guidance.
+- Import `jiuwensymbiosis_gui.workbench` in workbench tests. Keep core unit tests independent of NiceGUI and workbench pages.

@@ -79,8 +79,8 @@ def _write_body_config(path):
 
 def test_alternate_configs_lists_sibling_body_configs(tmp_path, monkeypatch):
     monkeypatch.setattr(registry, "configs_dir", lambda: tmp_path)
-    directory = tmp_path / "so101"
-    directory.mkdir()
+    directory = tmp_path / "robots" / "so101"
+    directory.mkdir(parents=True)
     _write_body_config(directory / "so101.yaml")  # 默认配置本身不重复列出
     _write_body_config(directory / "so101.local.yaml")
     (directory / "so101_calib.json").write_text("{}", encoding="utf-8")

@@ -2,7 +2,7 @@
 # 当前 PiperConfig 仅接受 camera_mount: eye_in_hand；腕部相机标定请使用
 # scripts/calibrate/calibrate.yaml。支持桌面相机需要适配器和标定集成支持，不能仅改此字段。
 #
-# 与 configs/piper/piper.yaml（eye-in-hand 腕部相机）不同：本配置用一台**桌面固定
+# 与 configs/robots/piper/piper.yaml（eye-in-hand 腕部相机）不同：本配置用一台**桌面固定
 # 相机**（eye-to-hand），标定求解 T_base_cam（相机在 base 系的常量位姿，不随法兰变）。
 #
 # camera_mount 是相机挂载方式的唯一权威来源（不在顶层 calibration: 段）。

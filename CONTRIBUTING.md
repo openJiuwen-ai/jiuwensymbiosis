@@ -267,7 +267,7 @@ make test-all
 # 5.（按需）adapter 改动 → 脚本冒烟（非 make 目标）
 python scripts/validate_adapter.py --module jiuwensymbiosis.adapters.<name>
 python scripts/smoke_test_adapter.py --module jiuwensymbiosis.adapters.piper
-python examples/run_task.py --config configs/piper/piper.yaml --mock \
+python examples/run_task.py --config configs/robots/piper/piper.yaml --mock \
   --max-iter 1 --no-visual-feedback --workspace /tmp/jiuwensymbiosis-smoke \
   --query "把黑色盒子放到白色盒子上面"  # Agent 接线冒烟（--mock 仅 piper：MockArmEnv + 离线模型）
 

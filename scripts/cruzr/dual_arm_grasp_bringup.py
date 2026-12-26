@@ -41,7 +41,7 @@ def main() -> int:
         help="Run full orchestrated dual_arm_grasp pipeline: detect->IK->clamp->FT->lift.",
     )
     ap.add_argument("--object", default="box", help="Open-vocab detection prompt (e.g. 'box', 'white bin').")
-    ap.add_argument("--config", default="configs/cruzr/cruzr.yaml", help="Path to CruzrConfig YAML.")
+    ap.add_argument("--config", default="configs/robots/cruzr/cruzr.yaml", help="Path to CruzrConfig YAML.")
     args = ap.parse_args()
 
     cfg = CruzrConfig.from_yaml(args.config)

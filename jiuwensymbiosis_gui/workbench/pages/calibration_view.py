@@ -1363,13 +1363,14 @@ class CalibrationView:
                     ui.label(f"诊断报告:{report_path}").classes("text-xs font-mono text-gray-600")
 
     def _default_save_path(self) -> str:
-        """保存位置的默认值:约定路径去掉本体那一段,基准与 ``calib_path`` 一致。"""
+        """保存位置的默认值:约定路径去掉本体配置目录前缀,基准与 ``calib_path`` 一致。"""
         body_key = str(self._state.current_body)
         body = registry.get_body(body_key)
         profile = registry.calibration_profile(body_key) or {}
         relpath = PurePosixPath(_output_relpath(body.adapter, self._resolve_mount(body_key), profile))
-        if relpath.parts and relpath.parts[0] == body.adapter:
-            return str(relpath.relative_to(body.adapter))
+        for prefix in (PurePosixPath("robots", body.adapter), PurePosixPath(body.adapter)):
+            if relpath.is_relative_to(prefix):
+                return str(relpath.relative_to(prefix))
         return str(relpath)
 
     # ================================================================== 应用到配置
@@ -1421,7 +1422,7 @@ def _result_file_pairs(pending: Path, target: Path) -> list[tuple[Path, Path]]:
 def _output_relpath(adapter: str, mount: str, profile: dict[str, Any]) -> str:
     """正式标定文件的落盘位置(相对 ``configs/``)。
 
-    按约定推导 ``<adapter>/calibration/<adapter>_<mount>.json``:mount 进文件名,同一本体
+    按约定推导 ``robots/<adapter>/calibration/<adapter>_<mount>.json``:mount 进文件名,同一本体
     日后同时支持两种安装方式时两份产物不会互相覆盖,新本体也不必在档案里再写一行。档案里
     的 ``output_relpath`` 仍可覆盖这个约定。
     """
@@ -1429,7 +1430,7 @@ def _output_relpath(adapter: str, mount: str, profile: dict[str, Any]) -> str:
     if override:
         return override
     suffix = f"_{mount}" if mount else ""
-    return f"{adapter}/calibration/{adapter}{suffix}.json"
+    return f"robots/{adapter}/calibration/{adapter}{suffix}.json"
 
 
 def _remedy_for(check: str) -> str | None:

@@ -9,7 +9,7 @@
 #                  agent 的 rail),驱动的限位检查才是这里要放开的那道。
 #
 # 正式标定文件的落盘位置按约定推导,不在这里逐条声明:
-#   configs/<adapter>/calibration/<adapter>_<mount>.json
+#   configs/robots/<adapter>/calibration/<adapter>_<mount>.json
 # mount 是文件名的一部分,所以同一本体日后同时支持两种安装方式也不会互相覆盖。确有
 # 需要时可用一条可选的 output_relpath(相对 configs/)覆盖约定。
 #

@@ -12,7 +12,7 @@ Env** 配一个桩驱动（见 ``_StubDriver``）驱动它的 Api，逐个调用
 
     python scripts/smoke_test_adapter.py --module jiuwensymbiosis.adapters.piper
     python scripts/smoke_test_adapter.py --path adapters/my_robot/
-    python scripts/smoke_test_adapter.py --module ... --config configs/so101/so101.yaml
+    python scripts/smoke_test_adapter.py --module ... --config configs/robots/so101/so101.yaml
 
 诚实边界
 --------
@@ -450,9 +450,9 @@ def _load_builder(module_str: str):
 
 
 def _default_config_for(module_str: str) -> Path | None:
-    """The shipped YAML for this adapter, by the ``configs/<name>/<name>.yaml`` convention."""
+    """The shipped YAML for this adapter, by the ``configs/robots/<name>/<name>.yaml`` convention."""
     name = module_str.rstrip(".").rsplit(".", 1)[-1]
-    candidate = _REPO_ROOT / "configs" / name / f"{name}.yaml"
+    candidate = _REPO_ROOT / "configs" / "robots" / name / f"{name}.yaml"
     return candidate if candidate.is_file() else None
 
 
@@ -509,7 +509,7 @@ def main() -> int:
         "-c",
         type=str,
         default=None,
-        help="指定配置 YAML。省略时优先读取 configs/<name>/<name>.yaml，文件不存在时使用空配置。",
+        help="指定配置 YAML。省略时优先读取 configs/robots/<name>/<name>.yaml，文件不存在时使用空配置。",
     )
     parser.add_argument("--json", action="store_true", help="输出 JSON 而非格式化报告")
     args = parser.parse_args()
