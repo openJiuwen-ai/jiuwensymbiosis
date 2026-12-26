@@ -23,6 +23,7 @@ import numpy as np
 
 _COLOR_ENCODINGS = {"rgb8", "bgr8"}
 _DEPTH_ENCODINGS = {"mono16", "16uc1"}
+_FLOAT_DEPTH_ENCODINGS = {"32fc1"}
 # Packed YUV 4:2:2, UYVY byte order (U Y0 V Y1), per ROS sensor_msgs "yuv422".
 # The Cruzr head stereo cameras publish this (2 bytes/pixel). Chroma is shared
 # across each horizontal pixel pair.
@@ -35,6 +36,8 @@ def _default_step(width: int, encoding: str) -> int:
         return width * 3
     if encoding in _DEPTH_ENCODINGS:
         return width * 2
+    if encoding in _FLOAT_DEPTH_ENCODINGS:
+        return width * 4
     if encoding in _YUV422_ENCODINGS:
         return width * 2
     raise ValueError(f"unsupported encoding: {encoding}")
@@ -58,14 +61,22 @@ def _encoding_to_str(encoding: Any) -> str:
     return raw.decode("ascii", "ignore").strip().lower()
 
 
-def decode_image_msg(msg: Any, *, depth_scale: float = 0.001) -> np.ndarray:
+def decode_image_msg(
+    msg: Any,
+    *,
+    depth_scale: float = 0.001,
+    invalid_depth_as_nan: bool = False,
+) -> np.ndarray:
     """Decode a ROS image message (``sensor_msgs/Image``-compatible fields) to numpy.
 
     Reads ``height / width / encoding / step / data``. ``shm_msgs/Image*`` uses a
     fixed-size ``data`` buffer, so only the first ``height * step`` bytes are valid.
 
     * ``rgb8`` / ``bgr8`` → ``uint8 HxWx3`` (RGB; bgr is flipped).
-    * ``mono16`` / ``16uc1`` → ``float32 HxW`` in metres (raw * ``depth_scale``).
+    * ``mono16`` / ``16uc1`` → ``float32 HxW`` in metres (raw * ``depth_scale``;
+      zero raw pixels become ``NaN`` when ``invalid_depth_as_nan=True``).
+    * ``32fc1`` → ``float32 HxW`` in metres (non-finite or ``<= 0`` samples become
+      ``NaN`` when ``invalid_depth_as_nan=True``).
     * ``yuv422`` (UYVY) → ``uint8 HxWx3`` (RGB; BT.601 full-range conversion).
 
     Raises ``ValueError`` on an unsupported encoding. Assumes little-endian.
@@ -77,8 +88,8 @@ def decode_image_msg(msg: Any, *, depth_scale: float = 0.001) -> np.ndarray:
     raw = bytes(bytearray(msg.data))[: h * step]
 
     if encoding in _COLOR_ENCODINGS:
-        rows = np.frombuffer(raw, dtype=np.uint8).reshape(h, step)
-        arr = rows[:, : w * 3].reshape(h, w, 3)
+        color_rows = np.frombuffer(raw, dtype=np.uint8).reshape(h, step)
+        arr = color_rows[:, : w * 3].reshape(h, w, 3)
         if encoding == "bgr8":
             arr = arr[:, :, ::-1]
         return np.ascontiguousarray(arr)
@@ -86,9 +97,22 @@ def decode_image_msg(msg: Any, *, depth_scale: float = 0.001) -> np.ndarray:
     if encoding in _DEPTH_ENCODINGS:
         if step % 2 != 0:
             raise ValueError(f"odd step {step} for 16-bit depth")
-        rows = np.frombuffer(raw, dtype=np.uint16).reshape(h, step // 2)
-        depth = rows[:, :w].astype(np.float32) * float(depth_scale)
-        return np.ascontiguousarray(depth)
+        u16_rows = np.frombuffer(raw, dtype=np.uint16).reshape(h, step // 2)
+        raw_u16 = u16_rows[:, :w]
+        depth = np.ascontiguousarray(raw_u16.astype(np.float32) * float(depth_scale))
+        if invalid_depth_as_nan:
+            depth = depth.copy()
+            depth[raw_u16 == 0] = np.nan
+        return depth
+
+    if encoding in _FLOAT_DEPTH_ENCODINGS:
+        if step % 4 != 0:
+            raise ValueError(f"step {step} is not a multiple of 4 for 32FC1 depth")
+        f32_rows = np.frombuffer(raw, dtype=np.uint8).reshape(h, step)[:, : w * 4]
+        depth = np.ascontiguousarray(f32_rows).view(np.float32).reshape(h, w).copy()
+        if invalid_depth_as_nan:
+            depth[~np.isfinite(depth) | (depth <= 0.0)] = np.nan
+        return depth
 
     if encoding in _YUV422_ENCODINGS:
         if w % 2 != 0:
