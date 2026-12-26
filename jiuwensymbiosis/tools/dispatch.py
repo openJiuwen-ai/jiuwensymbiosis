@@ -9,7 +9,10 @@ from typing import Any
 
 def recovery_vetoed(*layers: Mapping[str, Any]) -> bool:
     """An action or its wrapper can opt out of automatic recovery."""
-    return any(layer.get("skip_recovery") or layer.get("recovery_managed") for layer in layers)
+    return any(
+        layer.get("skip_recovery") or layer.get("recovery_managed") or layer.get("stop_confirmation") == "unknown"
+        for layer in layers
+    )
 
 
 def recovery_allowed(failure: Mapping[str, Any], envelope: Mapping[str, Any] | None = None) -> bool:

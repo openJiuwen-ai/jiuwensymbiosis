@@ -1,7 +1,6 @@
 # coding: utf-8
-"""Body-agnostic ROS 2 transport helpers.
+"""Body-independent ROS 2 workers, image decoding and known-map navigation.
 
-Only what every ROS 2 body needs: ``sensor_msgs/Image`` → numpy decoding. The
-topic names, message types and control loops of a particular robot belong to its
-adapter (see ``adapters/cruzr/ros2/`` for the reference pair).
+The core package can be imported without ROS. Workers load ROS libraries only
+when started with a ROS-enabled interpreter.
 """

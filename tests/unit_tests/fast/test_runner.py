@@ -1371,3 +1371,22 @@ def test_declared_trust_lets_an_unmeasured_close_proceed():
     result = run_sequence(_session(api), steps, action_index=_index(api), recovery_enabled=False)
     assert result["ok"] is True
     assert result["steps_done"] == 2
+
+
+def test_unknown_stop_prohibits_fast_runner_retreat():
+    api = _FakeApi({})
+    steps = parse_sequence(
+        [{"op": "goto_xyzr", "params": {"x": 1.0, "y": 2.0, "z": 3.0}}],
+        allowed_ops={"goto_xyzr"},
+        special_ops=frozenset(),
+    )
+
+    def failed_motion(_op, _params):
+        return {
+            "ok": False,
+            "dispatched": True,
+            "result": {"ok": False, "dispatched": True, "stop_confirmation": "unknown"},
+        }
+
+    assert not run_sequence(_session(api), steps, executor=failed_motion)["ok"]
+    assert api.calls == []

@@ -179,6 +179,24 @@ Cruzr's `move_joints_blocking` permits open-loop motion only for known joints wh
 
 `reset()` and software `emergency_stop()` default to no-ops. Physical E-stop always belongs to the hardware safety system.
 
+### Motion feedback and known-map navigation
+
+Drivers distinguish command publication, arrival and a measured stop. Cruzr keeps the open-loop publication acknowledgement. Check `reached` for arrival. Without joint feedback, `open_loop=True` and `reached=False` even when `ok=True`. Use `parse_chain_xml(xml, root_link, leaf_link).limits()` for declared joint ranges in URDF text. The file-based `parse_chain` remains available. A missing joint name, type, parent link or child link raises `ValueError`.
+
+Install `pip install -e ".[navigation]"` on the host to read map images. This example fingerprints local files and prepares speed settings without starting ROS or issuing motion. Set `run_dir` to a directory containing `map/map.yaml` and `map/map.pgm`.
+
+```python
+from jiuwensymbiosis.motion.exploration.options import SPEEDS
+from jiuwensymbiosis.motion.navigation.map_binding import MapBinding
+
+binding = MapBinding.from_run_dir(run_dir, scene_id="room")
+parameters = SPEEDS["standard"].navigation(rate="1x")
+```
+
+For online use, pass `expected_map_binding=binding` to `ros2.navigation.nav_adapter.Ros2NavigationEnv`. The default clock is simulation time. Pass `use_sim_time=False` for system time. The separate ROS 2 Jazzy interpreter needs Nav2, TF2, NumPy, PyYAML and Pillow. The map server must provide the live grid. Supply a local copy via `map_reference_yaml` if its YAML is inaccessible on the host. Read `get_localization_status()` after connecting, call `disconnect()` in a `finally` block and propagate cleanup errors.
+
+Regular navigation requires a matching map and frame and valid localization. Record `localization_epoch` when planning, pass it to `navigate_to_pose` as `expected_localization_epoch` and replan after relocalization. Success requires a successful goal, a final pose and a continuous stationary odometry window. Cancellation stops subsequent automatic recovery. Motion failure with a confirmed payload skips release. On `stop_confirmation="unknown"`, stop issuing motion. Resume only after an explicit `cancel_navigation()` returns fresh measured stop evidence. Cancellation leaves an emergency stop latched.
+
 ## 5. Api, `@implements`, and override rules
 
 The Api subclasses `BaseRobotApi` and binds each action with `@implements(SPEC)`. Built-in default behavior lives in `api/defaults`, covering common motion, joints, grasp, image, and visual procedures.

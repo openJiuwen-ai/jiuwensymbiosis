@@ -219,3 +219,19 @@ def rotation_angle_deg(ra: np.ndarray, rb: np.ndarray) -> float:
     m = ra.T @ rb
     c = np.clip((np.trace(m) - 1.0) / 2.0, -1.0, 1.0)
     return float(np.degrees(np.arccos(c)))
+
+
+def points_in_polygon_2d(points_xy: np.ndarray, polygon_xy: np.ndarray) -> np.ndarray:
+    """Vectorized 2-D ray-casting point-in-polygon test for ``(N, 2)`` points."""
+    pts, poly = np.asarray(points_xy, dtype=np.float64), np.asarray(polygon_xy, dtype=np.float64)
+    inside = np.zeros(len(pts), dtype=bool)
+    if len(poly) < 3 or len(pts) == 0:
+        return inside
+    x, y, j = pts[:, 0], pts[:, 1], len(poly) - 1
+    for i in range(len(poly)):
+        xi, yi, xj, yj = float(poly[i, 0]), float(poly[i, 1]), float(poly[j, 0]), float(poly[j, 1])
+        inside ^= ((yi > y) != (yj > y)) & (
+            x < (xj - xi) * (y - yi) / ((yj - yi) if abs(yj - yi) > 1e-12 else 1e-12) + xi
+        )
+        j = i
+    return inside
