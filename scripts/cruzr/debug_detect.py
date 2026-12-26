@@ -17,8 +17,8 @@ wrong". A ``position`` of ``None`` names which of the two calibrations was missi
 Run at the robot's current pose (needs ROS + waist RGBD topics live; the detector sidecar is
 started by the session when ``detector.spawn`` is set in the YAML)::
 
-    python -m scripts.cruzr.debug_detect --config configs/cruzr/cruzr.yaml --object "white box"
-    python -m scripts.cruzr.debug_detect --config configs/cruzr/cruzr.yaml --object box --json
+    python -m scripts.cruzr.debug_detect --config configs/robots/cruzr/cruzr.yaml --object "white box"
+    python -m scripts.cruzr.debug_detect --config configs/robots/cruzr/cruzr.yaml --object box --json
 
 For the RGB↔mask↔cloud *alignment* picture rather than these scalars, use
 ``scripts/cruzr/debug_align.py``.
@@ -44,8 +44,7 @@ logger = logging.getLogger(__name__)
 def _report(result: dict[str, Any]) -> None:
     """Print the detection as the three numbers a bring-up actually reads."""
     if not result.get("ok"):
-        logger.error("detect failed: reason=%s camera=%s",
-                     result.get("reason"), result.get("camera_name"))
+        logger.error("detect failed: reason=%s camera=%s", result.get("reason"), result.get("camera_name"))
         return
     box = result.get("box_2d") or []
     u, v = result.get("pixel_uv") or (None, None)
@@ -54,15 +53,18 @@ def _report(result: dict[str, Any]) -> None:
     logger.info("centroid : u=%s v=%s  depth=%.3f m", u, v, result.get("depth_m", float("nan")))
     position = result.get("position")
     if position is None:
-        logger.error("position : None — %s; the box and depth above are still good, so this is a "
-                     "calibration gap, not a detection failure", result.get("position_reason"))
+        logger.error(
+            "position : None — %s; the box and depth above are still good, so this is a "
+            "calibration gap, not a detection failure",
+            result.get("position_reason"),
+        )
     else:
         logger.info("position : x=%.1f y=%.1f z=%.1f mm (base frame)", *position)
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Cruzr waist-camera detection debug view")
-    p.add_argument("--config", default="configs/cruzr/cruzr.yaml", help="Cruzr YAML config")
+    p.add_argument("--config", default="configs/robots/cruzr/cruzr.yaml", help="Cruzr YAML config")
     p.add_argument("--object", default="box", help="target noun (English) to detect")
     p.add_argument("--camera-name", default="waist_rgbd", help="camera name echoed in the result")
     p.add_argument("--json", action="store_true", help="print the raw result dict instead")

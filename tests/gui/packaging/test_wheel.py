@@ -121,7 +121,7 @@ for filename in ("favicon.svg", "app_icon.png"):
 for body in registry.list_bodies():
     config = body.config_path()
     assert config.is_relative_to(user_dir), config
-    packaged = gui / "data" / "configs" / body.key / config.name
+    packaged = gui / "data" / "configs" / "robots" / body.key / config.name
     assert config.read_bytes() == packaged.read_bytes()
 dist = importlib.metadata.distribution("jiuwensymbiosis")
 entry = next(e for e in dist.entry_points if e.name == sys.argv[2])

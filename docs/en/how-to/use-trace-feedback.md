@@ -129,61 +129,9 @@ python scripts/analyze_traces.py --trace path/to/one_trace.json --out outputs/tr
 
 The examples select report directories under `outputs/` with `--out`. Omitting the option keeps the default `reports/trace_feedback/latest`.
 
-### 3.3 CLI options
+The options, exit codes, clustering rules and patch-proposal template are lookup material: see the [Trace Feedback reference](../reference/trace-feedback.md).
 
-| Option | Default | Meaning |
-|------|------|------|
-| `--trace-dir <DIR>` | — | Directory of trace JSON (top-level `*.json`, not recursive) |
-| `--trace <FILE>` | — | A single trace JSON (for debugging; mutually exclusive with `--trace-dir`) |
-| `--out <DIR>` | `reports/trace_feedback/latest` | Output directory |
-| `--min-cluster-size <N>` | `3` | Minimum cluster size; anything smaller is not reported |
-| `--context-steps <N>` | `2` | Context steps kept around a failed step (evidence `before/after_context`) |
-
-### 3.4 Exit codes
-
-| Exit code | Meaning |
-|--------|------|
-| `0` | Completed normally. Includes "valid traces but no failed step" — an empty report is written, which is not an error |
-| `1` | Missing path or no valid traces, including directories containing only corrupt JSON files |
-| `2` | Invalid arguments, including omitting the source or passing both `--trace` and `--trace-dir` |
-
-### 3.5 Clustering rules: how `FailureSignature` is built
-
-Failures with the same signature cluster together. The signature is composed of these fields:
-
-| Field | Source | Normalization |
-|------|------|--------|
-| `tool_name` | entry | Raw value |
-| `rail_name` / `kind` | The first `success=False` rail event (only SafetyRail/reject counts as a root cause; RecoveryRail/recover is a remedy, never a root cause) | Raw value |
-| `reason_norm` | `detail["reason"]` for SafetyRail, otherwise `entry.error` | `trim+lower` + numbers replaced by `<num>` (`z=-50 below z_floor=10` → `z=<num> below z_floor=<num>`) |
-| `param_bucket` | The motion/vision fields of `input_params` | Order-of-magnitude buckets (see below) |
-
-**param_bucket normalization** (only what can be decided from within the trace — env/config are never read):
-
-- `x`/`y`/`z`/`r`: sign (`neg`/`pos`/`zero`) + magnitude (`abs<1` / `1-10` / `10-100` / `>=100`)
-- `q`: length + whether any value is non-finite
-- `object_name`/`target`/`prompt`: trim+lower; over 40 characters, the first 8 hex digits of `sha256` (stable across processes, unlike builtin `hash()`)
-- A missing field never enters `param_bucket`; a field present but `None` is recorded as `<none>`, and non-finite numbers as `<nan>`/`<inf>`
-
-Effect: SafetyRail rejections at `z=-50`, `z=-99` and `z=-20` with the same reason cluster into one group.
-
-### 3.6 Patch-proposal template: `SkillPatchProposal`
-
-Each cluster produces one proposal, with the template chosen by failure pattern:
-
-| Pattern | Suggested direction |
-|---------|----------|
-| SafetyRail/reject, reason contains z/floor/below | Add a `z ≥ env.z_min_safe` pre-check to SKILL.md |
-| Same, contains x/y/out of bounds | Add workspace XY bound constraints |
-| Same, contains joint/limit/q | Add `q` length/range validation for `move_joint` |
-| A vision tool (`analyze_scene`/`get_grasp_info_simple`/`pixel_to_base_xyz`) failed | Add a visual confirmation step, or disambiguate prompt/target |
-| Fallback | Re-examine reason_norm; add a guard/retry/parameter constraint |
-
-**Global post-process**: whenever a `RecoveryRail/recover` event appears among any cluster's examples, append "suggest adding to '## Failure handling': after an action fails, re-run `get_observation` to confirm the end effector is empty and the pose is right before continuing".
-
-`target_skill` is always `<unresolved>` in the first version — traces do not record the active skill name, and a tool_name→skill mapping is unreliable (`goto_xyzr` is shared by many skills); a wrong match is worse than a blank. The skill is decided during human review.
-
-### 3.7 Report shape
+### 3.3 Report shape
 
 **`failure_report.md`**:
 
@@ -208,7 +156,7 @@ Each cluster produces one proposal, with the template chosen by failure pattern:
 
 **`skill_patch_proposals.md`**:
 
-```markdown
+````markdown
 ## Proposal 1 — target: `<unresolved>`
 
 - confidence: **medium**
@@ -228,7 +176,7 @@ Suggest a pre-check, or raising z and retrying after a failure.
 ### Risks
 - The suggestion rests on clustered evidence and has not been validated on real hardware.
 - target_skill is not resolved automatically; human review must confirm the target SKILL.md.
-```
+````
 
 `confidence`: count≥5 high, 3-4 medium, 2 low.
 

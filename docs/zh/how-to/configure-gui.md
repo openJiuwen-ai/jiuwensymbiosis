@@ -42,7 +42,7 @@
 | **配置** | 按类别分组的常用表单 + 「原始 YAML」兜底（双向同步）。 |
 | **运行** | 实时监看：相机画面 + 当前动作一句话 + 右侧逐步时间线（点某步看原始工具调用/参数）；底部抽屉放原始日志、安全事件、错误诊断。 |
 | **对话** | 在同一硬件会话中逐句执行指令，实时显示步骤与画面。见[对话与硬件占用](#对话与硬件占用)和 [Piper 实时指令](#piper-实时指令)。 |
-| **仿真** | 在 Genesis 或 MuJoCo 中加载场景与机器人，查看视频、手动移动并用 Agent 操作，见[仿真指南](simulaiton-guide.md)。 |
+| **仿真** | 在 Genesis 或 MuJoCo 中加载场景与机器人，查看视频、手动移动并用 Agent 操作，见[仿真指南](simulation-guide.md)。 |
 | **工具** | 任务无关的运维工具：感知测试（点击重投影）、手眼标定（四步向导，需 `pip install -e ".[calib]"`）和硬件控制（释放力矩手摆臂后恢复，仅支持实现 `HandGuidingDriver` 的驱动）。开始某个工具时才检查硬件占用：空闲的对话会让位，本程序里的其他占用者在拒绝提示里点名；别的程序占着同一设备时，提示写明是哪台设备（让位的对话这时已经结束）。 |
 | **历史** | 列出已记录的执行轨迹，生成自包含 HTML 在浏览器**回放**。已保存的相机帧会嵌入回放。 |
 | **模型** | 统一选择模型、获取服务端模型列表，并将连接与 Key 保存到系统钥匙串。 |
@@ -92,8 +92,7 @@ python -m jiuwensymbiosis_gui --gui workbench
 
 开发新的界面请参阅 [接入一个 GUI 插件](add-gui.md)，其中包含可安装的最小示例和测试规则。
 
-`python -m jiuwensymbiosis.gui` 暂时保留为兼容转发入口。新脚本请使用
-`python -m jiuwensymbiosis_gui` 或 `jiuwensymbiosis-gui`。
+升级到下一发布版本时，将 `python -m jiuwensymbiosis.gui` 改为 `python -m jiuwensymbiosis_gui` 或 `jiuwensymbiosis-gui`。
 
 ### 安装成“点击就能打开”的桌面应用（推荐）
 
@@ -135,7 +134,7 @@ bash scripts/launch_gui.sh
 
 1. 启动后停在**主页**，本体默认 *Piper 六轴机械臂*、任务默认「拾取盒子」。选好本体与任务。
 2. 进顶部**模型**页设置模型连接。进**配置**页填写腕部相机序列号，CAN 口可在「原始 YAML」中设置。表单修改会保留已有的硬件配置层级，优先使用非空的 `env.cfg.low_level`，平铺配置则使用顶层。
-3. 以 Piper 视觉任务为例，确认 CAN 已激活、腕部 RealSense 已连接，并按[视觉服务配置](remote-inference.md)准备本地或远程检测器。硬件与标定细节见仓库根 `README` 与 `configs/piper/`。
+3. 以 Piper 视觉任务为例，确认 CAN 已激活、腕部 RealSense 已连接，并按[视觉服务配置](remote-inference.md)准备本地或远程检测器。硬件与标定细节见仓库根 `README` 与 `configs/robots/piper/`。
 4. 在「配置 → 任务指令」里填写任务，例如“把黑盒子放到白盒子上”。未填、空字符串或 YAML 的 `null` 会使用任务的默认指令。指令必须是非空白文本。布尔值、数字或列表会被拒绝。没有可用默认指令时，请手动输入。
 5. 点 **▶ 运行**。遇到视觉模型缺失等常见问题时，界面提供[错误诊断和一键修复](#自动错误诊断一键修复)。
 
@@ -223,5 +222,5 @@ agent:
 - **conda 环境**：`launch_gui.sh` / 桌面图标默认用 `jiuwensymbiosis`，可用
   `JIUWEN_CONDA_ENV` 覆盖。
 - **语言**：界面为简体中文。
-- 工作台在进程内调用 Runtime。普通任务的事件保存在工作区的 `runtime/jobs.sqlite3`，各页面按自己的游标读取，实时预览保存在 `runtime/frames/`。启动失败提示、回位和对话等使用本地队列。详见 [GUI 架构](../explanation/gui-architecture.md)。
+- 工作台在进程内调用 Runtime。普通任务的事件保存在工作区的 `runtime/jobs.sqlite3`，各页面按自己的游标读取，实时预览保存在 `runtime/frames/`。启动失败提示、回位和对话等使用本地队列。详见 [GUI 架构](../../../design/gui-task-manager-migration.md)。
 - 工作台模块位于 `jiuwensymbiosis_gui.workbench`，无硬件工作台测试位于 `tests/gui/workbench/`。

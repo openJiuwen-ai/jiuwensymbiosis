@@ -99,7 +99,7 @@ cp -r templates/xxx_adapter/ jiuwensymbiosis/adapters/my_robot/
 #  - api.py: bind each action with @implements(SPEC), forwarding to defaults or override geometry
 #  - session.py: keep declarative make_builder wiring, but rename classes and build_xxx_session
 #  - __init__.py: rename the exported build_xxx_session as well
-#  - config_template.yaml: copy it to configs/my_robot/default.yaml and fill it in
+#  - config_template.yaml: copy it to configs/robots/my_robot/default.yaml and fill it in
 
 # 3. Validate static structure and runtime behavior
 python scripts/validate_adapter.py --module jiuwensymbiosis.adapters.my_robot
@@ -113,7 +113,7 @@ Once you have a YAML configuration:
 ```bash
 python -c "
 from jiuwensymbiosis.adapters.my_robot import build_my_robot_session
-session = build_my_robot_session.from_yaml('configs/my_robot/default.yaml')
+session = build_my_robot_session.from_yaml('configs/robots/my_robot/default.yaml')
 with session:
     print(session.describe())
 "
@@ -318,7 +318,7 @@ Export `build_my_scara_session` from `adapters/my_scara/__init__.py`, matching t
 
 ## 7. Write the YAML configuration
 
-Save this configuration as `configs/my_scara/default.yaml` and copy it to the adapter's `config_template.yaml`.
+Save this configuration as `configs/robots/my_scara/default.yaml` and copy it to the adapter's `config_template.yaml`.
 
 ```yaml
 # SCARA arm with suction configuration
@@ -334,7 +334,7 @@ home_xyzr: [200.0, 0.0, 250.0, 0.0]
 
 ```bash
 python scripts/validate_adapter.py --module jiuwensymbiosis.adapters.my_scara
-python scripts/smoke_test_adapter.py --module jiuwensymbiosis.adapters.my_scara --config configs/my_scara/default.yaml
+python scripts/smoke_test_adapter.py --module jiuwensymbiosis.adapters.my_scara --config configs/robots/my_scara/default.yaml
 ```
 
 The static validator checks structure, capability alignment, and signatures. The smoke test injects a stub driver into

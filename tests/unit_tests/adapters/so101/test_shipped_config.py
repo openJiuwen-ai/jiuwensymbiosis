@@ -1,7 +1,7 @@
 # coding: utf-8
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""随包 configs/so101/so101.yaml 能被 So101Config.from_dict 构建。
+"""随包 configs/robots/so101/so101.yaml 能被 So101Config.from_dict 构建。
 
 守住随包配置与 So101Config 的契约:env.cfg.low_level 嵌套结构 + upstream 字段命名
 (place_z_offset_mm 等)可被当前 So101Config 直接加载。随包配置为真实左臂实验配置(带相机)。
@@ -24,7 +24,7 @@ def _repo_root() -> Path:
 
 
 def _load_shipped_config() -> dict:
-    path = _repo_root() / "configs" / "so101" / "so101.yaml"
+    path = _repo_root() / "configs" / "robots" / "so101" / "so101.yaml"
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 

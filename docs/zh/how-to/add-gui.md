@@ -49,13 +49,13 @@ python -m jiuwensymbiosis_gui --gui example \
   --workspace /tmp/jiuwensymbiosis-example --no-browser
 ```
 
-工作台插件单独需要 NiceGUI，可安装 `pip install -e ".[gui]"`；仅使用无 NiceGUI 依赖的插件时不需要安装该 extra。统一启动参数、默认工作台以及临时兼容入口见 [GUI 配置和启动](configure-gui.md) 与 [CLI 参考](../reference/cli.md)。
+工作台插件单独需要 NiceGUI，可安装 `pip install -e ".[gui]"`；仅使用无 NiceGUI 依赖的插件时不需要安装该 extra。统一启动参数和默认工作台见 [GUI 配置和启动](configure-gui.md) 与 [CLI 参考](../reference/cli.md)。
 
 实际任务运行时，用 `--config` 指向机器人运行 YAML：
 
 ```bash
 python -m jiuwensymbiosis_gui --gui example \
-  --config configs/piper/piper.yaml \
+  --config configs/robots/piper/piper.yaml \
   --workspace /tmp/jiuwensymbiosis-example
 ```
 
@@ -150,6 +150,4 @@ finally:
 - `tests/gui/` 测启动器、插件安装/发现，以及需要 GUI 可选依赖的界面和接入行为，运行 `make test-gui`。
 - `make test` 默认只运行核心测试，仅需 `.[dev]`；安装 `.[dev,gui]` 后可用 `make test test-gui` 运行两个无硬件套件。核心 CI 与 GUI CI 分开运行。`make test-all` 还会收集 integration 测试，需准备对应依赖及环境。
 - 插件专属的 view/layout 测试放在 `tests/gui/<plugin>/components/`；其他 GUI/plugin 测试放在 `tests/gui/<plugin>/unit/`。Runtime、资源准入与核心行为仍放在 `tests/unit_tests/runtime/`。
-- 从 `jiuwensymbiosis.gui` 迁移的测试应改为导入 `jiuwensymbiosis_gui.workbench`；只有兼容期入口测试继续实际执行旧模块转发。不要在核心单元测试中导入 NiceGUI 或具体工作台页面。
-
-旧 `python -m jiuwensymbiosis.gui` 入口目前只用于迁移兼容；新安装、文档和测试使用 `python -m jiuwensymbiosis_gui` 或 `jiuwensymbiosis-gui`。兼容 shim 移除后会以迁移说明公告。
+- 工作台测试导入 `jiuwensymbiosis_gui.workbench`。核心单元测试应独立于 NiceGUI 和工作台页面。

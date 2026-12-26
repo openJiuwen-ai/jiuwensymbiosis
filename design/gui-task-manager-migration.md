@@ -70,7 +70,7 @@ ActionSpec、能力门控和原有规划执行路径继续沿用。Session / Dri
 | 工作台「工具」 | 工作台组织感知测试、标定和硬件控制，在维护操作内管理连接。 | 各工具自己的状态和输出 |
 | 任务 CLI（真实设备路径） | `prepare_binding()` → `admitted_session()` → `run_robot_task()`。CLI 通过上下文管理器负责准入、连接和收尾。 | 命令行输出，不写 Runtime 作业记录 |
 
-对话复用 Runtime 的日志脱敏与收尾协议。该例外只适用于内置工作台，插件接入方式见[添加 GUI](../how-to/add-gui.md)。
+对话复用 Runtime 的日志脱敏与收尾协议。该例外只适用于内置工作台，插件接入方式见[添加 GUI](../docs/zh/how-to/add-gui.md)。
 
 **当前范围：** GUI 与 Runtime 在同一 Python 进程；一个进程最多执行一个硬件任务或维护操作。跨进程互斥适用于同机、同用户、共用锁目录并遵守协议的入口。此次仍由同一个发行包提供核心与工作台；独立后端服务和多机调度不属于本次变化。持续硬件连接只出现在上面所说的对话页受控例外中，插件接口不提供。
 
@@ -105,9 +105,9 @@ jiuwensymbiosis/adapters/    各机器人实现
 
 Runtime 默认工作区为 `~/.jiuwensymbiosis/gui_workspace`。工作区下的 `runtime/jobs.sqlite3` 保存作业和事件，`runtime/frames/` 保存实时预览。启用执行追踪后，追踪 JSON 默认写入 `traces/`。历史页只扫描该目录，回放中的相机画面还需要启用 `save_frames` 并实际采集到帧。
 
-代码入口：[GUI 启动器](../../../jiuwensymbiosis_gui/launcher.py)、[RunEngine](../../../jiuwensymbiosis_gui/workbench/run_engine.py)、[AppHost](../../../jiuwensymbiosis_gui/workbench/app_host.py)、[ChatEngine](../../../jiuwensymbiosis_gui/workbench/chat_engine.py)、[Runtime](../../../jiuwensymbiosis/runtime/jobs.py)、[工作线程](../../../jiuwensymbiosis/runtime/worker.py)、[资源管理](../../../jiuwensymbiosis/runtime/resources.py)。
+代码入口：[GUI 启动器](../jiuwensymbiosis_gui/launcher.py)、[RunEngine](../jiuwensymbiosis_gui/workbench/run_engine.py)、[AppHost](../jiuwensymbiosis_gui/workbench/app_host.py)、[ChatEngine](../jiuwensymbiosis_gui/workbench/chat_engine.py)、[Runtime](../jiuwensymbiosis/runtime/jobs.py)、[工作线程](../jiuwensymbiosis/runtime/worker.py)、[资源管理](../jiuwensymbiosis/runtime/resources.py)。
 
-继续阅读：[接入一个 GUI 插件](../how-to/add-gui.md) · [完整迁移设计](../../../design/pluggable-gui.md)。
+继续阅读：[接入一个 GUI 插件](../docs/zh/how-to/add-gui.md) · [完整迁移设计](pluggable-gui.md)。
 
 </details>
 

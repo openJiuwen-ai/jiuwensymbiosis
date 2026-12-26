@@ -7,12 +7,12 @@ bodies:
   - key: piper
     display_name: "Piper 六轴机械臂"
     adapter: piper
-    default_config_relpath: "piper/piper.yaml"
+    default_config_relpath: "robots/piper/piper.yaml"
   - key: so101
     display_name: "SO-101 五轴机械臂"
     adapter: so101
-    default_config_relpath: "so101/so101.yaml"
+    default_config_relpath: "robots/so101/so101.yaml"
   - key: cruzr
     display_name: "Cruzr 双臂移动机器人"
     adapter: cruzr
-    default_config_relpath: "cruzr/cruzr.yaml"
+    default_config_relpath: "robots/cruzr/cruzr.yaml"

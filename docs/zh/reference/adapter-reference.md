@@ -394,8 +394,25 @@ xyz_final, description = apply_xy_correction(
 | 厂商驱动 | `adapters/piper/lowlevel.py` | `adapters/so101/lowlevel.py` | `adapters/cruzr/lowlevel.py` |
 | 几何 | `adapters/piper/geometry.py` | `adapters/so101/geometry.py` | `adapters/cruzr/geometry.py` |
 | 标定 | `adapters/piper/_calibration.py` + `calibration/adapters/piper.py` | `adapters/so101/_calibration.py` + `calibration/adapters/so101.py` | `adapters/cruzr/_calibration.py`（仅相机标定加载） |
-| Api | `adapters/piper/api.py` | `adapters/so101/api.py` | `adapters/cruzr/api.py` |
+| Api（`PiperApi` / `So101Api` / `CruzrApi`） | `adapters/piper/api.py` | `adapters/so101/api.py` | `adapters/cruzr/api.py` |
 | Config | `adapters/piper/config.py` | `adapters/so101/config.py` | `adapters/cruzr/config.py` |
 | Session | `adapters/piper/session.py` | `adapters/so101/session.py` | `adapters/cruzr/session.py` |
 
 Piper 的 30° 倾斜工具、历史嵌套 YAML 和临时 Z 校正都属于机型特例；新适配器只在硬件确有相同约束时复用。工具偏移修复的坐标契约、边界和升级影响见 [Piper 坐标与迁移说明](piper-coordinates.md)。Cruzr 的双臂 + 升降可达性（`Reachability` 覆写）、头/腰双路相机、ROS 2 驱动也属于机型特例，通用机制（`scene3d`/`approach`/`dual_arm` 共享实现）不要复制到别处。
+
+## 11. 模板与新硬件文件职责
+
+`templates/xxx_adapter/` 提供六个 Python 文件及一份 YAML 模板，另有可选标定模板。模板减少重复配置和装配代码，实际工作量取决于驱动、几何、传感器及行为差异。
+
+| 文件 | 适配器负责的内容 |
+|---|---|
+| `__init__.py` | 导出适配器公共入口 |
+| `config.py` | 配置结构及 YAML/dict 解析 |
+| `config_template.yaml` | 硬件、感知和安全参数示例 |
+| `lowlevel.py` | 厂商 SDK 或通信协议；实现设备支持的 Driver 协议 |
+| `env.py` | 生命周期、观测、能力声明、单位、几何与安全属性 |
+| `api.py` | 动作绑定；复用通用函数或实现设备特有语义 |
+| `session.py` | 用 `make_builder` 装配配置、Env、API、客户端和可选本地进程 |
+| `calibration.py`（可选模板） | 标定适配包装；按模板说明放入 `calibration/adapters/<本体>.py` 并暴露 `CALIBRATION_ADAPTER_SPEC` |
+
+能满足共享实现假设的动作直接转发 `defaults`。坐标、传感器、末端控制或恢复语义不同的动作，需要适配器实现与验证。若已有动作词表不能表达新需求，应先设计共享契约，再增加实现。

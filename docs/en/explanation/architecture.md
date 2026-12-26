@@ -96,34 +96,7 @@ Geometry and model properties are separate; their defaults do not define a safet
 - `urdf_path`, `arm_chains`: robot model and kinematic chains used to derive Env's `planning.reachability` capability. Cruzr also derives SafetyRail `joint_limits` from them and uses the same declared ranges to clamp `turn_waist`.
 - `arm_joints`: joint names for each arm; `cameras`: available camera selections.
 
-### Known capabilities (`KNOWN_CAPABILITIES`)
-
-The capability vocabulary is defined in `env/base.py`:
-
-| Capability string | Meaning |
-|---|---|
-| `motion.cartesian` | End-effector pose motion in the base coordinate frame |
-| `motion.joint` | Joint-space motion |
-| `motion.tool_pose` | Joint planning for all tool poses in a group |
-| `motion.servo` | Nonblocking servo pose commands |
-| `motion.base` | Relative planar base motion; current shared actions support differential drive, not lateral translation |
-| `motion.base_servo` | Nonblocking continuous base control |
-| `motion.lift` | Lift position control |
-| `motion.waist` | Waist yaw rotation |
-| `motion.goal` | Navigate to a target region through a navigation interface |
-| `motion.dual_arm` | Coordinated dual-arm motion; end-effectors are declared separately through `grasp.*` |
-| `grasp.suction` | Suction control |
-| `grasp.parallel` | Parallel-gripper control |
-| `grasp.paddle` | Clamping with two flat paddles |
-| `manipulation.access` | Open or close a barrier (door, drawer, lid). Declaring it declares a real mechanism. The generic default fails closed and opens nothing; the body must override it |
-| `vision.camera` | Image acquisition |
-| `vision.depth` | Depth acquisition |
-| `vision.detection` | Target detection |
-| `vision.eye_to_hand` | Fixed-camera hand–eye geometry |
-| `vision.search` | Target bearing search; whether the robot moves depends on the action |
-| `planning.reachability` | Model-based reachability checks, derived from the implementation and model |
-| `sorting.command` | Device-specific sorting protocol |
-| `speech.tts` | Text-to-speech |
+The vocabulary and the meaning of each capability string are listed under [Known capabilities](../reference/robot-api.md#known-capabilities) in the Robot API reference.
 
 These capabilities describe different dimensions and are combined according to actual support. A capability name alone does not guarantee that a task can run: the task also needs corresponding actions, satisfied preconditions, and the necessary sensor and model data.
 
@@ -152,16 +125,7 @@ Adapters implement methods when geometry or device semantics differ. For example
 
 The `home` contract has no capability requirement (`capability=None`). `BaseRobotApi` provides it by delegating to `env.home()`. Each robot must define an appropriate homing behavior; see [Safety Rails](#safety-rails) for recovery while carrying a payload.
 
-### The planning contract: callable and plannable
-
-| Contract field | Meaning |
-|---|---|
-| `result` / `ToolMeta.returns` | The spec's `result` stores a result type or schema; `returns` exposes the derived JSON Schema for validating `<bind>.field` references |
-| `requires` / `provides` / `invalidates` | Robot states required, established, or cleared by an action, using the closed vocabulary in `api/state.py` |
-| `produces_location` | The result supplies a location that later steps can use |
-| `consumes_location` | The action implicitly reads a cached location; explicit `<bind>.field` references are checked separately |
-| `invalidates_locations` | The action invalidates earlier locations, such as base motion that changes the measurement frame relationship |
-| `opens_access` / `closes_access` | Open or close access. Built-in `open_access` / `close_access` (capability `manipulation.access`) declare these effects. When the body offers that action, a target behind a door, drawer, or lid is opened before it is grasped. Bodies that do not implement the actions keep the existing fallback |
+The fields of the planning contract are listed under [The action contract (callable, and plannable)](../reference/robot-api.md#the-action-contract-callable-and-plannable).
 
 Shared result types live in `contracts.py` for use by API, perception, and motion modules. `api/` may call `perception/` and `motion/`; neither imports the API layer in return.
 
@@ -169,13 +133,15 @@ Contracts state preconditions and effects, from which the planner organizes acti
 
 <a id="execution-memory"></a>
 
-### Execution memory: record results and invalidate locations
+### Execution memory: bookings, invalidation, and persistent evidence
 
 `BaseRobotApi.memory` holds `ExecutionMemory`. Before tool dispatch, `action_scope` invalidates state and locations as specified by the action. Failure, exceptions and cancellation leave those facts invalidated. `record_action` records successful effects and per-target timestamps. A held payload requires confirmation. When an action invalidates locations without producing a new one, `invalidate_sensing_cache()` also clears the API sensing cache.
 
 A recording failure is logged without turning a successful hardware action into a failure. Code that directly calls API/Env must not assume it passes through this recording path. Location validity depends on action declarations and cannot automatically detect objects moving independently; tasks that need fresh perception must still schedule sensing actions.
 
 `WorldState.snapshot(session)` combines Env observations, execution memory, and reachability information into a planning snapshot. It does not persist execution records. The sequence executor's `<bind>.field` references results of executed steps, a mechanism separate from the locations stored in `ExecutionMemory`.
+
+`jiuwensymbiosis.spatial.evidence` owns its versioned observations, receipts, entities, and follow-up view tasks. `contracts.py` owns action results. The evidence database is scoped to a scene epoch, camera calibration, and detector/appearance provenance. Action invalidation affects `ExecutionMemory`; persisted locations require new sensing before action use. Use `Observation.from_camera_frame()` with a synchronized base pose in metres to convert the millimetre camera extrinsics.
 
 ### Vision: shared pipelines and explicit projection actions
 
@@ -356,6 +322,10 @@ Maintenance sessions with `include_sidecars=False` neither start models nor reso
 
 ## 11. Visual perception: HTTP inference and optional local models
 
+![Visual perception: from camera frames to 3D geometry](../../images/architecture-perception.en.svg)
+
+*Figure: the main process captures a calibrated frame, the HTTP inference service returns masks and boxes, and depth plus calibration feed 3D computation in the main process.*
+
 The Agent host connects to robot bodies and peripherals through existing serial, USB, HTTP, and other adapter interfaces, and calls model services through a separate HTTP interface.
 The inference server runs GroundingDINO and SAM2. The Agent sends RGB and target text and receives masks, boxes, and scores; depth, calibration, and 3D computation remain in the Agent process.
 The Agent need not run on the robot. Remote mode neither loads nor downloads visual models and never starts a local model when the service fails.
@@ -412,42 +382,7 @@ build_xxx_session = make_builder(
 `managed_detector=True` creates and injects a `detector_client` into the API and registers cleanup. `make_detector_sidecar()` supplies a model process only in local mode.
 Both resources use the existing Session lifecycle, with no second owner. Constructing a Session and connecting hardware are separate stages.
 
-## 13. File responsibilities for new hardware
-
-`templates/xxx_adapter/` provides six Python files and a YAML template, plus an optional calibration template. Templates reduce repeated configuration and assembly code; the actual work depends on driver, geometry, sensor, and behavior differences.
-
-| File | Adapter responsibility |
-|---|---|
-| `__init__.py` | Export public adapter entry points |
-| `config.py` | Configuration structure and YAML/dict parsing |
-| `config_template.yaml` | Example hardware, perception, and safety parameters |
-| `lowlevel.py` | Vendor SDK or communication protocol; implement supported Driver protocols |
-| `env.py` | Lifecycle, observations, capability declarations, units, geometry, and safety properties |
-| `api.py` | Action bindings; reuse shared functions or implement device-specific semantics |
-| `session.py` | Assemble configuration, Env, API, clients, and optional local processes with `make_builder` |
-| `calibration.py` (optional template) | Calibration adapter wrapper; follow the template instructions to place it in `calibration/adapters/<body>.py` and expose `CALIBRATION_ADAPTER_SPEC` |
-
-Actions that satisfy shared implementation assumptions can delegate directly to `defaults`. Actions with different coordinate, sensor, end-effector, or recovery semantics need adapter implementations and validation. If the existing vocabulary cannot express a new requirement, design the shared contract before adding an implementation.
-
-## 14. Complete new-hardware integration flow
-
-1. Copy `templates/xxx_adapter/`, fill in configuration, and rename public entry points.
-2. Implement Driver protocols, Env lifecycle, and observations for the hardware's capabilities; specify units and safety limits.
-3. Bind existing actions and check parameter/result contracts; supply perception, coordinate-transform, and recovery implementations.
-4. Assemble the Session with `make_builder`; add a calibration wrapper if needed.
-5. Run structural validation and a smoke test using a stub driver:
-
-   ```bash
-   python scripts/validate_adapter.py --module jiuwensymbiosis.adapters.acme
-   python scripts/smoke_test_adapter.py --module jiuwensymbiosis.adapters.acme
-   ```
-
-6. Add adapter tests for units, geometry transforms, failure handling, and recovery with a payload. Passing a generic smoke test does not validate real hardware behavior.
-7. Verify device behavior using the adapter's instructions; do not treat Piper's `--mock` as a simulator for arbitrary new hardware.
-
-When reusing existing actions, changes are concentrated in the adapter. Adding shared actions, Driver protocols, or common algorithms requires corresponding changes to core contracts and tests. See [Port a hardware adapter](../how-to/port-hardware-adapter.md) for details.
-
-## 15. Key design principles
+## 13. Key design principles
 
 | Design | Maintenance benefit |
 |---|---|
@@ -461,7 +396,9 @@ When reusing existing actions, changes are concentrated in the adapter. Adding s
 | Separate detection and servo loops | Control need not block on each detection; performance still depends on data freshness |
 | Session owns resources; Rails handle events | Clear ownership of connections, checks, recovery, and evidence collection |
 
-## 16. Related internal designs
+File responsibilities and the complete integration flow for new hardware live with the query and operational pages: the [Robot Adapter Reference](../reference/adapter-reference.md) covers the template files, and [Port a Robot Hardware Adapter](../how-to/port-hardware-adapter.md) covers the seven-step flow.
+
+## 14. Related internal designs
 
 This page covers the main responsibilities and execution mechanisms. Detailed interfaces and tradeoffs are recorded in the repository's `design/` directory:
 

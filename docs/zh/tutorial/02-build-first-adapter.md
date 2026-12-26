@@ -89,7 +89,7 @@ cp -r templates/xxx_adapter/ jiuwensymbiosis/adapters/my_robot/
 #  - api.py: @implements(SPEC) 绑定每条动作；无差异的转发 defaults，有专属几何的写方法体
 #  - session.py: 保留声明式 make_builder 接线，但必须重命名类和 build_xxx_session
 #  - __init__.py: 同步重命名导出的 build_xxx_session
-#  - config_template.yaml: 复制到 configs/my_robot/default.yaml 后填写
+#  - config_template.yaml: 复制到 configs/robots/my_robot/default.yaml 后填写
 
 # 3. 验证（静态结构 + 运行时冒烟）
 python scripts/validate_adapter.py --module jiuwensymbiosis.adapters.my_robot
@@ -98,7 +98,7 @@ python scripts/smoke_test_adapter.py --module jiuwensymbiosis.adapters.my_robot
 # 4. 测试运行
 python -c "
 from jiuwensymbiosis.adapters.my_robot import build_my_robot_session
-session = build_my_robot_session.from_yaml('configs/my_robot/default.yaml')
+session = build_my_robot_session.from_yaml('configs/robots/my_robot/default.yaml')
 with session:
     print(session.describe())
 "
@@ -310,7 +310,7 @@ build_my_scara_session = make_builder(
 
 ## 7. 编写 YAML 配置
 
-将下面配置保存为 `configs/my_scara/default.yaml`，并复制一份到适配器的 `config_template.yaml`。
+将下面配置保存为 `configs/robots/my_scara/default.yaml`，并复制一份到适配器的 `config_template.yaml`。
 
 ```yaml
 # SCARA 吸盘机械臂配置
@@ -326,7 +326,7 @@ home_xyzr: [200.0, 0.0, 250.0, 0.0]  # [选填] Home 位姿 (x,y,z,r)
 
 ```bash
 python scripts/validate_adapter.py --module jiuwensymbiosis.adapters.my_scara
-python scripts/smoke_test_adapter.py --module jiuwensymbiosis.adapters.my_scara --config configs/my_scara/default.yaml
+python scripts/smoke_test_adapter.py --module jiuwensymbiosis.adapters.my_scara --config configs/robots/my_scara/default.yaml
 ```
 
 静态验证检查目录、签名和能力对齐；冒烟测试向 Env 注入桩驱动，离线检查工具调用和 JSON 序列化。`pass` 允许返回 `ok=False`，请单独验证业务结果。缺少安全默认参数的动作标记为 `skip`，需补充针对性测试。替换为真实驱动前，继续阅读[移植机器人硬件适配器](../how-to/port-hardware-adapter.md)中的厂商 SDK、坐标几何、工作空间、安全和真机验收要求。

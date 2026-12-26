@@ -5,108 +5,7 @@
 本文只描述 agent 设置。硬件、检测服务、语音后端和模型端点继续使用各自的配置块。
 `RobotAgentConfig` 的规范结构是 `execution`、`modules`、`logging`；官方 CLI、Runtime 与工作台使用同一套解析和默认值。
 
-## 最小配置与默认行为
-
-```yaml
-agent:
-  execution:
-    mode: fastagent
-```
-
-fastagent 默认使用技能规划，必要时退回动作组合；技能关闭后直接进行动作组合，动作执行通道仍然存在。
-安全检查与恢复默认开启，跟踪默认允许并按可用能力选取动作，tracing 默认关闭。
-逐步视觉反馈和失败诊断目前只支持 stepagent，不能在 fastagent 中显式启用。
-
-切换到 stepagent 且未显式设置模块开关时，skills 默认 false、visual_feedback 默认 true。其他默认值不变。
-仅修改 Python 对象的执行模式不会重置已经解析的模块值；切换模式时可重新解析配置或显式修改模块。
-
-## 完整配置示例
-
-下面列出所有可序列化字段及 fastagent 默认值。`execution.stepagent` 可以保存逐步模式参数，但不会影响 fast 规划。
-`workspace: null` 展示 Python/CLI 的完整字段；通过 Runtime/工作台提交时省略该键，工作区由绑定提供。
-这些是软件默认值，不能替代本体的控制约束。
-
-```yaml
-agent:
-  execution:
-    mode: fastagent
-    stepagent:
-      mode: hybrid
-      max_iterations: 15
-      system_prompt: null
-      parallel_tool_calls: false
-    fastagent:
-      max_replans: 2
-      recall:
-        enabled: true
-        k: 8
-        min_score: 0.005
-      tracking:
-        enabled: true
-        detect_hz: 5.0
-        first_target_timeout_s: 8.0
-        settle_grip_s: 0.5
-        max_re_align_iters: 1
-        max_grasp_retries: 1
-        servo:
-          control_hz: 30.0
-          max_lin_step_mm: 6.0
-          max_ang_step_deg: 5.0
-          pos_tol_mm: 4.0
-          ang_tol_deg: 3.0
-          settle_ticks: 3
-          timeout_s: 20.0
-          absolute_timeout_s: 60.0
-          progress_pos_epsilon_mm: 0.5
-          progress_ang_epsilon_deg: 0.5
-          lost_target_grace_s: 3.0
-        mask_tracking:
-          enabled: true
-          min_score: 0.35
-          dilation_px: 4
-          static_containment: 0.85
-          min_visible_ratio: 0.25
-          occlusion_area_ratio: 0.98
-          max_static_centroid_shift_px: 3.0
-          max_static_depth_delta_mm: 10.0
-          max_depth_span_mm: 40.0
-          min_valid_depth_ratio: 0.5
-          motion_min_area_ratio: 0.65
-          motion_confirm_frames: 2
-          max_motion_step_mm: 35.0
-  modules:
-    skills:
-      enabled: true
-    safety:
-      enabled: true
-    recovery:
-      enabled: true
-    visual_feedback:
-      enabled: false
-    diagnosis:
-      enabled: false
-      max_chars: 1500
-      history_steps: 3
-      history_kinds:
-      - reject
-      - recover
-    tracing:
-      enabled: false
-      max_entries: 200
-      max_frames: 50
-      save_frames: false
-      console: false
-      dir: null
-      capture_loggers:
-      - jiuwensymbiosis
-  logging:
-    level: INFO
-    openjiuwen_level: null
-    dir: ./logs
-    motion_dir: null
-  workspace: null
-  strict_capabilities: false
-```
+> 需要可直接复制粘贴的配置时，见 [Agent 配置示例](agent-config-example.md)；本页负责字段查找、默认值与约束。
 
 ## 字段说明
 
@@ -235,7 +134,7 @@ agent:
 | `dir` | `"./logs"` | 框架日志目录；null 只输出控制台 |
 | `motion_dir` | `null` | 每轮运动产物的根目录；null 使用 ./jiuwen_motion_log；在连接前应用 |
 
-### 运行元数据
+**运行元数据**
 
 | 字段 | 默认值 | 含义与约束 |
 |---|---|---|
@@ -251,7 +150,7 @@ agent:
 - `tracking.enabled=false` 禁用跟踪特殊动作，普通动作仍能执行。`settle_grip_s` 仍作用于普通夹爪动作。
 - `max_replans` 由顶层动作、循环检测和循环体共享。每次尝试都计数，包括失败或返回空序列。一次尝试可能调用多次模型。失败或预算用尽后仍按原计划派发并应用已有执行检查。重规划成功时替换全部剩余步骤，包括正在执行的循环。
 - tracing 记录离散动作及其事件，不保证覆盖每个跟踪控制周期，也不覆盖 fast 规划之前尚未建立轨迹的阶段。
-- 离线证据 CLI 已提供，参见[空间观测证据](../how-to/spatial-memory.md)。Agent 配置中的空间记忆和上下文增强仍为预留模块；`modules.spatial_memory`、`modules.context` 当前均会作为未知字段被拒绝。基础执行记忆不受这些未来开关控制。
+- 持久 RGB-D 空间记忆由 `jiuwensymbiosis.spatial.evidence` 提供，离线导出可安装 `.[spatial-memory]`。Agent 配置会拒绝 `modules.spatial_memory` 和 `modules.context` 两个字段，基础执行记忆始终启用。
 
 ## 覆盖优先级和路径
 
@@ -303,14 +202,14 @@ live:
 - `cloud_request_extra` 随选中的对话模型请求发送，用于服务商的扩展字段。观测帧发往图像输入模型，物体属性和操作者指令发往决策服务。云端复核也会收到相关物体属性与指令。
 - `control_hz` 是流式控制频率，`lookahead_mm` 是前视距离，`pause_lead_s` 是暂停停止点预测时长。`blend_tol_mm` 和 `precise_tol_mm` 分别用于过渡与精确到位，`observe_tol_mm` 用于判断是否到达观察位，`stall_timeout_s` 是无进展超时。工作台入口和逐点安全校验见 [Piper 实时指令](../how-to/configure-gui.md#piper-实时指令)。
 
-### 随仓配置的本体伺服参数
+**随仓配置的本体伺服参数**
 
 框架缺省仍为 30 Hz / 6 mm。以下 YAML 在 `execution.fastagent.tracking.servo` 中显式覆盖：
 
 | 本体 | `control_hz` | `max_lin_step_mm` | 配置来源 |
 |---|---|---|---|
-| SO-101 | 20.0 | 3.0 | `configs/so101/so101.yaml` 及 workbench 随包同名配置 |
-| Piper | 10.0 | 5.0 | `configs/piper/piper.yaml` 及 workbench 随包同名配置 |
+| SO-101 | 20.0 | 3.0 | `configs/robots/so101/so101.yaml` 及 workbench 随包同名配置 |
+| Piper | 10.0 | 5.0 | `configs/robots/piper/piper.yaml` 及 workbench 随包同名配置 |
 
 SO-101 的 20 Hz / 3 mm 是与驱动默认 20 Hz、60 mm/s 约束对齐的显式配置选择。
 Piper 随包配置采用源码配置已经显式保留的 10 Hz / 5 mm，使源码与安装包使用相同节奏。
@@ -383,4 +282,4 @@ def describe_subagent(session):
 
 需要按 `execution.mode` 选择执行方式时使用 `run_robot_task`。上述入口均不负责连接 Session。
 
-相关页面：[框架 API](framework-api.md)、[执行追踪](tracing.md)、[CLI](cli.md)。
+相关页面：[框架 API](framework-api.md)、[执行追踪](tracing.md)、[CLI](cli.md)、[Agent 配置示例](agent-config-example.md)。

@@ -338,7 +338,7 @@ class TestGotoXyzrOrientationIsBodyDeclared:
         for name, cls in (("piper", PiperApi), ("so101", So101Api)):
             session = getattr(
                 importlib.import_module(f"jiuwensymbiosis.adapters.{name}"), f"build_{name}_session"
-            ).from_yaml(f"configs/{name}/{name}.yaml")
+            ).from_yaml(f"configs/robots/{name}/{name}.yaml")
             values = cls.goto_xyzr.__tool_meta__.input_params["properties"]["orientation_policy"]["enum"]
             assert session.env.default_orientation_policy in values, name
 

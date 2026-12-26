@@ -22,7 +22,7 @@ registration.
 Run at the robot's current pose (needs ROS + head topics live + detector :8114):
 
     python -m scripts.cruzr.debug_align \
-        --config configs/cruzr/cruzr.yaml --object "white box" --on "brown box" \
+        --config configs/robots/cruzr/cruzr.yaml --object "white box" --on "brown box" \
         --out /tmp/head_align.png
 
 Rendering (:func:`render_alignment`) is pure numpy+cv2 and offline-testable; only ``grab_and_render``
@@ -34,14 +34,14 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 
 logger = logging.getLogger(__name__)
 
 
-def _reshape_flat_cloud(cloud: np.ndarray, rgb_hw: Optional[tuple[int, int]]) -> np.ndarray:
+def _reshape_flat_cloud(cloud: np.ndarray, rgb_hw: tuple[int, int] | None) -> np.ndarray:
     """Mirror ``head_geometry_from_mask``: recover an organized H×W×3 grid from a flat/unorganized
     cloud when its point count matches the RGB. Leaves an already-organized cloud untouched.
     """
@@ -63,26 +63,25 @@ def _range_colormap(cloud: np.ndarray, out_hw: tuple[int, int]) -> tuple[np.ndar
 
     xyz = cloud[..., :3].astype(np.float64)
     finite = np.isfinite(xyz).all(axis=2)
-    rng = np.sqrt((xyz ** 2).sum(axis=2))
+    rng = np.sqrt((xyz**2).sum(axis=2))
     valid_frac = float(finite.mean()) if finite.size else 0.0
 
     vis = np.zeros(cloud.shape[:2], dtype=np.uint8)
     if finite.any():
         vals = rng[finite]
-        lo, hi = np.percentile(vals, 2), np.percentile(vals, 98)   # robust contrast
+        lo, hi = np.percentile(vals, 2), np.percentile(vals, 98)  # robust contrast
         if hi <= lo:
             hi = lo + 1e-6
         norm = np.clip((rng - lo) / (hi - lo), 0.0, 1.0)
         vis[finite] = (norm[finite] * 255).astype(np.uint8)
     color = cv2.applyColorMap(vis, cv2.COLORMAP_TURBO)
-    color[~finite] = (0, 0, 0)                                     # holes stay black
+    color[~finite] = (0, 0, 0)  # holes stay black
     oh, ow = out_hw
     color = cv2.resize(color, (ow, oh), interpolation=cv2.INTER_NEAREST)
     return color, valid_frac
 
 
-def _put_lines(img: np.ndarray, lines: list[str], org: tuple[int, int],
-               color: tuple[int, int, int]) -> None:
+def _put_lines(img: np.ndarray, lines: list[str], org: tuple[int, int], color: tuple[int, int, int]) -> None:
     import cv2
 
     x, y = org
@@ -92,8 +91,9 @@ def _put_lines(img: np.ndarray, lines: list[str], org: tuple[int, int],
         cv2.putText(img, text, (x, yy), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
 
 
-def render_alignment(rgb: np.ndarray, cloud: Optional[np.ndarray], tf: Optional[np.ndarray], *,
-                     dets: list[dict], min_valid: int = 30) -> np.ndarray:
+def render_alignment(
+    rgb: np.ndarray, cloud: np.ndarray | None, tf: np.ndarray | None, *, dets: list[dict], min_valid: int = 30
+) -> np.ndarray:
     """Render the RGB | cloud-range | blend+contours+stats triptych as one BGR image.
 
     ``rgb`` is the head RGB (H×W×3, RGB order). ``cloud`` is the organized (or flat, auto-reshaped)
@@ -127,44 +127,46 @@ def render_alignment(rgb: np.ndarray, cloud: Optional[np.ndarray], tf: Optional[
 
     # Panel 3: blend RGB (dimmed) with the range image, then draw mask contours + per-mask stats.
     blend = cv2.addWeighted(rgb_bgr, 0.5, range_img, 0.6, 0.0)
-    role_color = {"target": (0, 255, 0), "reference": (0, 0, 255)}   # BGR
+    role_color = {"target": (0, 255, 0), "reference": (0, 0, 255)}  # BGR
     stat_lines: list[str] = [cloud_note]
     for d in dets:
         color = role_color.get(d.get("role", "target"), (0, 255, 255))
         mask = d.get("mask")
         name = d.get("name", d.get("role", "?"))
         if mask is None:
-            stat_lines.append(f"{d.get('role','?')} {name}: no mask")
+            stat_lines.append(f"{d.get('role', '?')} {name}: no mask")
             continue
         m = np.asarray(mask).astype(np.uint8)
         cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         cv2.drawContours(blend, cnts, -1, color, 2)
         g = None
         if cloud is not None and tf is not None:
-            g = head_geometry_from_mask(np.asarray(mask), cloud, np.asarray(tf),
-                                        min_valid_points=1, rgb_hw=(h, w))
+            g = head_geometry_from_mask(np.asarray(mask), cloud, np.asarray(tf), min_valid_points=1, rgb_hw=(h, w))
         if g is None:
-            stat_lines.append(f"{d.get('role','?')} {name}: n_valid=0 (<{min_valid}) NO GEOM")
+            stat_lines.append(f"{d.get('role', '?')} {name}: n_valid=0 (<{min_valid}) NO GEOM")
         else:
             flag = "" if g.n_valid >= min_valid else f" (<{min_valid} DEGRADE)"
             stat_lines.append(
-                f"{d.get('role','?')} {name}: n_valid={g.n_valid}{flag} "
-                f"c=({g.center_x:.0f},{g.center_y:.0f},{g.center_z:.0f})mm")
+                f"{d.get('role', '?')} {name}: n_valid={g.n_valid}{flag} "
+                f"c=({g.center_x:.0f},{g.center_y:.0f},{g.center_z:.0f})mm"
+            )
     _put_lines(blend, stat_lines, (8, 24), (255, 255, 255))
 
     # Panel labels.
-    for panel, label, col in ((rgb_bgr, "1 head RGB", (255, 255, 255)),
-                              (range_img, "2 cloud range (NaN=black)", (255, 255, 255)),
-                              (blend, "3 blend + masks (green=target red=ref)", (255, 255, 255))):
-        cv2.putText(panel, label, (8, h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3,
-                    cv2.LINE_AA)
+    for panel, label, col in (
+        (rgb_bgr, "1 head RGB", (255, 255, 255)),
+        (range_img, "2 cloud range (NaN=black)", (255, 255, 255)),
+        (blend, "3 blend + masks (green=target red=ref)", (255, 255, 255)),
+    ):
+        cv2.putText(panel, label, (8, h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
         cv2.putText(panel, label, (8, h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1, cv2.LINE_AA)
 
     return np.hstack([rgb_bgr, range_img, blend])
 
 
-def grab_and_render(cfg: Any, detector_url: str, object_name: str, on: str, out_path: str, *,
-                    show: bool = False) -> Optional[str]:
+def grab_and_render(
+    cfg: Any, detector_url: str, object_name: str, on: str, out_path: str, *, show: bool = False
+) -> str | None:
     """Grab one live head frame (rgb+cloud+tf), detect the target + reference nouns, render the
     alignment triptych, and write it to ``out_path`` (also imshow when ``show`` + a display exist).
     Returns the written path, or None if the frame/detector was unavailable.
@@ -183,8 +185,11 @@ def grab_and_render(cfg: Any, detector_url: str, object_name: str, on: str, out_
         logger.error("head frame had no RGB")
         return None
     if cloud is None or tf is None:
-        logger.warning("cloud=%s tf=%s — rendering RGB/mask only",
-                       "ok" if cloud is not None else "None", "ok" if tf is not None else "None")
+        logger.warning(
+            "cloud=%s tf=%s — rendering RGB/mask only",
+            "ok" if cloud is not None else "None",
+            "ok" if tf is not None else "None",
+        )
 
     seg = init_detector(detector_url)
     dets: list[dict] = []
@@ -201,8 +206,15 @@ def grab_and_render(cfg: Any, detector_url: str, object_name: str, on: str, out_
             logger.info("%s %r: no detection", role, name)
             dets.append({"role": role, "name": name, "mask": None})
         else:
-            dets.append({"role": role, "name": name, "mask": best.get("mask"),
-                         "box": best.get("box"), "score": best.get("score")})
+            dets.append(
+                {
+                    "role": role,
+                    "name": name,
+                    "mask": best.get("mask"),
+                    "box": best.get("box"),
+                    "score": best.get("score"),
+                }
+            )
 
     min_valid = int(getattr(cfg, "head_cloud_min_valid_points", 30))
     img = render_alignment(rgb, cloud, tf, dets=dets, min_valid=min_valid)
@@ -218,9 +230,9 @@ def grab_and_render(cfg: Any, detector_url: str, object_name: str, on: str, out_
     return out_path
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Cruzr head RGB↔mask↔cloud alignment debug view")
-    p.add_argument("--config", default="configs/cruzr/cruzr.yaml", help="Cruzr YAML config")
+    p.add_argument("--config", default="configs/robots/cruzr/cruzr.yaml", help="Cruzr YAML config")
     p.add_argument("--object", default="box", help="target noun (English) to detect")
     p.add_argument("--on", default="table", help="reference surface noun (English) to detect")
     p.add_argument("--out", default="/tmp/cruzr_head_align.png", help="output PNG path")

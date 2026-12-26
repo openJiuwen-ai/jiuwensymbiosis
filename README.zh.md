@@ -6,18 +6,13 @@ JiuwenSymbiosis 是基于 openjiuwen 的具身智能体框架，让一套安全�
 
 ## 核心特性
 
-- **构型无关**：共享动作契约 `ActionSpec` + Capability 门控，经 Adapter 适配器桥接，将机器人几何、厂商 SDK 与 Agent 工作流解耦。
-- **任务组合**：一条任务不是一个写死的调用序列，而是由动作契约（ActionSpec）和技能（Skill）动态**组合**出来的。规划器负责把"目标"组织成一条动作序列。
-- **环境与本体感知**　规划器根据当前状态、感知结果和本体能力选择动作与技能。执行时若发现状态冲突或位置失效，会在预算内尝试重规划。尝试失败或预算用完时保留原计划，动作仍需通过执行检查。
-- **执行记忆**：规划器实时掌握已知信息（目标位置、本体状态），依托动作契约自动维护 —— 感知即入账、移动即作废，无需手写缓存；已执行动作产生的状态会沉淀下来，被后续步骤继承引用。
-- **实时追踪伺服**：边感知边执行——持续跟踪目标，以高频向本体发伺服指令；用于抓取/放置等关键动作，可支持实时跟随物体移动抓取。
-- **主动搜索**：目标不在视野时原地扫视、报方位并逐步逼近；够不着时先规划可达位姿。
-- **可达性推理**：规划器使用“在抽屉里”“在箱子下”等空间关系约束目标选择，并结合本体提供的可达性判据规划动作。序列校验器将声明 `payload.held` 效果的抓取动作视为清除被抓取的障碍。打开或关闭门、抽屉、盖子由内置动作 `open_access` 与 `close_access`（能力 `manipulation.access`）完成：`open_access` 声明 `opens_access`，`close_access` 声明 `closes_access`。没有实现这两条动作的本体仍按原来的回退处理。
-- **动作契约**：每个动作声明前置条件、效果与结果形状；契约不编码顺序，只拒绝前置条件不满足的排列。
-- **安全闭环**：运动边界检查、异常恢复、视觉反馈、执行诊断共同保护物理执行。
-- **通用视觉感知**：开箱即用的可复用感知管线——取帧、深度、开放词汇检测与分割、质心与深度估计、像素到基座反投影、标定、坐标变换与校正等；eye-in-hand 与 eye-to-hand 只差一个投影函数。
-- **技能工作流**：内置 `visual_pick`、`visual_place`、`transport` 技能，规范常见操作流程。
-- **可审计执行**：结构化轨迹、帧保存、回放与反馈分析，便于复现与排障。
+- **构型无关**：一套共享动作契约（`ActionSpec`）加 Capability 门控，由适配器桥接；机器人几何与厂商 SDK 不进入 Agent 工作流，新增本体只需一份 YAML 配置和 6 个适配器模块。
+- **任务组合而非写死序列**：规划器用动作契约与技能组合任务；观测状态与下一步前提冲突时自动重规划，而不是照本宣科地执行既定流程。
+- **执行记忆**：动作契约执行时自动写入与作废状态（目标位置、`payload.held`），规划器始终知道"已知什么"；缺失状态一律视为未知，不当作 false。
+- **安全闭环**：运动边界检查、异常恢复、视觉反馈与执行诊断包住每一次物理执行；只有 API 与 Env 都具备的能力才会变成工具。
+- **可审计执行**：可复用的感知管线（开放词汇检测、深度、像素到基座投影、标定）加上结构化轨迹、帧保存、回放与反馈分析，让每次运行可复现、可排障。
+
+可达性推理、主动搜索、实时跟踪伺服与技能库见[架构解释](docs/zh/explanation/architecture.md)。
 
 ## 架构设计
 
@@ -27,9 +22,10 @@ JiuwenSymbiosis 是基于 openjiuwen 的具身智能体框架，让一套安全�
 
 ## 相关文档
 
-- [文档中心](docs/README.md) — 教程、操作指南、API 参考与设计解释
+- [文档中心](docs/README.md) / [中文文档索引](docs/zh/README.md) — 教程、操作指南、API 参考与设计解释
 - [示例工程](examples/README.md) — 无硬件 Mock 示例和真机示例
 - [特性矩阵](docs/zh/reference/feature-matrix.md) — 内置适配器与能力支持状态
+- [设计记录](design/README.md) — 已实现设计与目标设计的取舍记录
 - [贡献指南](CONTRIBUTING.md) — 开发、测试和提交要求
 
 ## 环境要求
@@ -38,7 +34,7 @@ JiuwenSymbiosis 是基于 openjiuwen 的具身智能体框架，让一套安全�
 | --- | --- |
 | 操作系统 | Ubuntu 22.04（当前已验证平台） |
 | Python | `>=3.11,<3.14`；SO-101 适配器需要 Python 3.12 |
-| 核心依赖 | `openjiuwen==0.1.17`，用于工具调用超时控制和按 Agent 实例注册、清理工具 |
+| 核心依赖 | `openjiuwen==0.1.17`，用于工具调用超时控制和按 Agent 实例注册、清理工具；其他版本以 `pyproject.toml` 的 `[project.dependencies]` 为准 |
 | 视觉/GPU | `[full]` 使用 CUDA 13.0 对应的 PyTorch 2.11.0 构建，需要兼容 CUDA 13.0 的 NVIDIA 驱动（[release notes](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html#cuda-13-0)） |
 | 真机 | 准备适配器所需的 CAN/串口、相机、标定、厂商 SDK，并验收安全边界 |
 
@@ -70,7 +66,7 @@ python -m pip install -e ".[full]" \
 组合安装和固定版本运行依赖见[安装与快速开始](docs/zh/tutorial/01-quick-start.md)。
 
 工作台支持选择 Genesis 或 MuJoCo 仿真后端。后端安装、Jumper/Microduck 外部资产接入、
-手动与 Agent 控制、启动与关闭统一见 [仿真指南](docs/zh/how-to/simulaiton-guide.md)。
+手动与 Agent 控制、启动与关闭统一见 [仿真指南](docs/zh/how-to/simulation-guide.md)。
 
 统一启动器通过 GUI 插件 key 选择界面；本仓库当前提供 `workbench`：
 
@@ -104,7 +100,7 @@ SO-101 —— 桌面抓放：
 
 ```bash
 python examples/run_task.py \
-  --config configs/so101/so101.yaml \
+  --config configs/robots/so101/so101.yaml \
   --query "把香蕉放到盘子里" \
   --api-key "$OPENJIUWEN_API_KEY"
 ```
@@ -113,12 +109,12 @@ Cruzr —— 优必选轮式人形机器人移动搬运（先 source ROS 2 + Cru
 
 ```bash
 python examples/run_task.py \
-  --config configs/cruzr/cruzr.yaml \
+  --config configs/robots/cruzr/cruzr.yaml \
   --query "把棕色箱子上的白色箱子搬到有香蕉的白桌子上" \
   --api-key "$OPENJIUWEN_API_KEY"
 ```
 
-`examples/run_task.py` 是通用任务入口：用 `--config` 选机器人（YAML 顶层 `adapter:` 字段从注册表选中），用 `--query`（或 `--voice`）给任务，任务不在 config 里。`--mock` 仅对 Piper 提供无硬件干跑；选择其他本体时使用 `--mock` 会在设备绑定前退出（退出码 2）。各自完整的前置条件见[示例说明](examples/README.md)。
+`examples/run_task.py` 是通用任务入口：用 `--config` 选机器人（YAML 顶层 `adapter:` 字段从注册表选中），用 `--query`（或 `--voice`）给任务，任务不在 config 里。`--mock` 仅对 Piper 提供无硬件干跑；选择其他本体时使用 `--mock` 会在设备绑定前退出（退出码 2）。各自完整的前置条件见[示例说明](examples/README.md)，配置目录结构见 [configs/README.md](configs/README.md)。
 
 自行编写 Python 入口时，必须在导入 `openjiuwen` 或间接导入它的模块前调用 `clear_proxy_env()`；仓库内置 CLI 和示例已处理。
 

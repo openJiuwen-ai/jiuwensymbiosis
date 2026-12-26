@@ -47,7 +47,7 @@ API、Env 和 Driver 是职责分组，具体本体的 `api.py`、`env.py`、`lo
 | 工作台「运行」 | `RunEngine → Runtime.submit_task → Worker → run_robot_task`。应用持有作业，页面按游标读事件。 |
 | 工作台「对话」 | `AppHost` 持有 `ChatEngine`。维护租约下连接一次，复用 Agent，每句话调用 `agent.stream`。整段对话结束时才收尾。 |
 
-前两条路径在已连接的硬件会话内按模式分派。任务结束时先关闭 Agent，宿主负责断开硬件会话。在途动作结束并确认清理后才能释放设备。详见[工作台与 Runtime](gui-architecture.md)。
+前两条路径在已连接的硬件会话内按模式分派。任务结束时先关闭 Agent，宿主负责断开硬件会话。在途动作结束并确认清理后才能释放设备。详见[工作台与 Runtime](../../../design/gui-task-manager-migration.md)。
 
 ![完整任务主线：建立会话、准备规划、执行动作、更新记忆、处理反馈并退出会话](../../images/architecture-task-lifecycle.zh.svg)
 
@@ -96,34 +96,7 @@ capabilities = frozenset(
 - `urdf_path`、`arm_chains`：机器人模型与运动链；用于派生 Env 侧的 `planning.reachability`，Cruzr 还用它派生 SafetyRail 的 `joint_limits`，并用同一份声明范围裁剪 `turn_waist`。
 - `arm_joints`：各机械臂对应的关节名；`cameras`：可选择的相机列表。
 
-### 已知能力（`KNOWN_CAPABILITIES`）
-
-能力词表定义在 `env/base.py`：
-
-| 能力字符串 | 含义 |
-|---|---|
-| `motion.cartesian` | 基座坐标系下的末端位姿运动 |
-| `motion.joint` | 关节空间运动 |
-| `motion.tool_pose` | 组内多工具联合位姿规划 |
-| `motion.servo` | 非阻塞伺服位姿命令 |
-| `motion.base` | 平面底盘相对运动；当前共享动作支持差分运动，不支持横移 |
-| `motion.base_servo` | 非阻塞连续底盘驱动 |
-| `motion.lift` | 升降位置控制 |
-| `motion.waist` | 腰部偏航旋转 |
-| `motion.goal` | 通过导航接口驶向目标区域 |
-| `motion.dual_arm` | 双臂协同运动；末端类型另由 `grasp.*` 声明 |
-| `grasp.suction` | 吸盘控制 |
-| `grasp.parallel` | 平行夹爪控制 |
-| `grasp.paddle` | 双夹板夹持 |
-| `manipulation.access` | 打开或关闭屏障（门、抽屉、盖）。声明该能力即声明本体有真实开合机构。泛型默认 fail-closed，不会打开任何东西，必须由本体覆盖 |
-| `vision.camera` | 图像读取 |
-| `vision.depth` | 深度读取 |
-| `vision.detection` | 目标检测 |
-| `vision.eye_to_hand` | 使用固定相机的手眼几何关系 |
-| `vision.search` | 目标方位搜索；是否移动机器人由具体动作决定 |
-| `planning.reachability` | 基于机器人模型的可达性检查；由实现和模型派生 |
-| `sorting.command` | 设备专用分拣协议 |
-| `speech.tts` | 文本转语音 |
+能力词表与每个能力字符串的含义见[机器人 API 参考的已知 Capability](../reference/robot-api.md#已知-capability)。
 
 这些能力描述不同维度，适配器按实际支持情况组合。能力名称本身不保证某个任务可执行：任务还需要对应动作、满足前置条件，并提供必要的传感器和模型数据。
 
@@ -152,16 +125,7 @@ class CruzrApi(BaseRobotApi):
 
 `home` 的契约没有能力要求（`capability=None`），由 `BaseRobotApi` 提供并委托 `env.home()`。每种机器人必须定义适合自身的归位行为；持物状态下的恢复另见[安全 Rails](#safety-rails)。
 
-### 规划契约：除了可调用，还要可规划
-
-| 契约字段 | 含义 |
-|---|---|
-| `result` / `ToolMeta.returns` | spec 的 `result` 保存结果类型或 schema；`returns` 提供推导出的 JSON Schema，供校验器检查 `<bind>.field` |
-| `requires` / `provides` / `invalidates` | 动作需要、建立或清除的机器人状态，使用 `api/state.py` 的封闭词表 |
-| `produces_location` | 结果提供后续步骤可使用的位置 |
-| `consumes_location` | 动作隐式读取已有位置缓存；显式 `<bind>.field` 引用另行检查 |
-| `invalidates_locations` | 动作使先前位置失效，例如改变测量坐标关系的底盘运动 |
-| `opens_access` / `closes_access` | 打开或关闭通路。内置 `open_access` / `close_access`（能力 `manipulation.access`）声明这两个效果。本体提供该动作时，门、抽屉或盖子后的目标要先打开再抓。没有实现这两条动作的本体仍走原来的回退 |
+规划契约的字段含义见[动作契约（可调用，也可规划）](../reference/robot-api.md#动作契约可调用也可规划)。
 
 共享结果类型位于 `contracts.py`，供 API、感知和运动模块共同使用。`api/` 可以调用 `perception/` 和 `motion/`；后两者不反向导入 API 层。
 
@@ -169,13 +133,15 @@ class CruzrApi(BaseRobotApi):
 
 <a id="execution-memory"></a>
 
-### 执行记忆：记录结果并清除失效位置
+### 执行记忆：记账、失效与持久证据
 
 `BaseRobotApi.memory` 持有 `ExecutionMemory`。工具分派用 `action_scope` 在调用前按契约清除可能失效的状态和位置。动作失败、抛错或取消时不会恢复旧值。`record_action` 在成功后记录状态效果与带时间戳的位置，持物需要确认。动作导致位置失效且不生成新位置时，同时调用 `invalidate_sensing_cache()` 清除 API 缓存。
 
 记账失败会记录日志，不把已成功的硬件动作改判为失败。直接调用 API/Env 的代码不能假定自动经过这条记账路径。位置有效性依赖动作声明，也不能自动发现外部物体自行移动；需要重新感知的场景仍应安排感知动作。
 
 `WorldState.snapshot(session)` 汇总 Env 观测、执行记忆和可达性信息，形成规划快照。它不负责持久保存执行记录。序列执行器的 `<bind>.field` 则引用已执行步骤的结果，与 `ExecutionMemory` 的位置记录是不同机制。
+
+`jiuwensymbiosis.spatial.evidence` 维护带版本的观测、入库回执、实体和补看任务。`contracts.py` 负责动作结果。证据库按场景轮次、相机标定及检测与外观模型来源隔离。动作触发的失效作用于 `ExecutionMemory`，持久库中的位置用于动作前需要重新观测。将 `CameraFrame` 接入时，把同步的米制底座位姿传给 `Observation.from_camera_frame()`，由它转换毫米制相机外参。
 
 ### 视觉：共享管线 + 显式投影动作
 
@@ -355,6 +321,10 @@ fastagent 在一次跟踪尝试中累计已下发的运动。若首条指令被�
 
 ## 十一、视觉感知：HTTP 推理与可选本地模型
 
+![视觉感知：从相机帧到三维几何](../../images/architecture-perception.zh.svg)
+
+*图：主进程采集标定帧，HTTP 推理服务返回掩码与框，深度与标定在主进程完成三维计算。*
+
 Agent 框架主机通过串口、USB、HTTP 等已有适配器连接本体和外设，并通过独立的 HTTP 接口调用模型服务。
 推理服务器运行 GroundingDINO 和 SAM2，Agent 发送图像和目标文本，接收掩膜、框和分数；深度、标定与三维计算留在 Agent 进程。
 Agent 不要求部署在本体上，远程模式不加载或下载视觉模型，也不会在服务失败后启动本地模型。
@@ -421,42 +391,7 @@ Runtime / `admitted_session` 取得资源使用权，RobotSession 负责连接�
 `CleanupReport` 确认释放后才能重用设备。具体接线见[硬件移植指南](../how-to/port-hardware-adapter.md)。
 
 
-## 十三、接入新硬件的文件职责
-
-`templates/xxx_adapter/` 提供六个 Python 文件及一份 YAML 模板，另有可选标定模板。模板减少重复配置和装配代码，实际工作量取决于驱动、几何、传感器及行为差异。
-
-| 文件 | 适配器负责的内容 |
-|---|---|
-| `__init__.py` | 导出适配器公共入口 |
-| `config.py` | 配置结构及 YAML/dict 解析 |
-| `config_template.yaml` | 硬件、感知和安全参数示例 |
-| `lowlevel.py` | 厂商 SDK 或通信协议；实现设备支持的 Driver 协议 |
-| `env.py` | 生命周期、观测、能力声明、单位、几何与安全属性 |
-| `api.py` | 动作绑定；复用通用函数或实现设备特有语义 |
-| `session.py` | 用 `make_builder` 装配配置、Env、API、客户端和可选本地进程 |
-| `calibration.py`（可选模板） | 标定适配包装；按模板说明放入 `calibration/adapters/<本体>.py` 并暴露 `CALIBRATION_ADAPTER_SPEC` |
-
-能满足共享实现假设的动作直接转发 `defaults`。坐标、传感器、末端控制或恢复语义不同的动作，需要适配器实现与验证。若已有动作词表不能表达新需求，应先设计共享契约，再增加实现。
-
-## 十四、接入新硬件的完整流程
-
-1. 拷贝 `templates/xxx_adapter/`，填写配置并重命名公共入口。
-2. 按硬件能力实现 Driver 协议、Env 生命周期与观测；明确单位和安全边界。
-3. 绑定已有动作，检查参数及结果契约；提供感知、坐标变换和恢复所需的实现。
-4. 使用 `make_builder` 装配 Session；需要标定时增加标定适配包装。
-5. 运行结构校验与使用替身驱动的冒烟测试：
-
-   ```bash
-   python scripts/validate_adapter.py --module jiuwensymbiosis.adapters.acme
-   python scripts/smoke_test_adapter.py --module jiuwensymbiosis.adapters.acme
-   ```
-
-6. 增加适配器测试，验证单位、几何转换、失败处理和持物恢复。通用冒烟通过不代表真实硬件行为已验证。
-7. 按适配器使用说明验证设备行为；不要把 Piper 专用的 `--mock` 当作任意新硬件的模拟器。
-
-复用已有动作时，改动主要集中在适配器。新增共享动作、驱动协议或通用算法时，需要相应调整核心契约及测试。详细步骤见[移植机器人硬件适配器](../how-to/port-hardware-adapter.md)。
-
-## 十五、关键设计原则小结
+## 十三、关键设计原则小结
 
 | 设计 | 维护上的作用 |
 |---|---|
@@ -470,7 +405,9 @@ Runtime / `admitted_session` 取得资源使用权，RobotSession 负责连接�
 | 检测与伺服分开运行 | 控制循环不必阻塞等待每次检测；效果仍受数据时效约束 |
 | Session 管理资源，Rails 处理事件 | 明确连接、检查、恢复与证据采集的职责 |
 
-## 十六、相关内部设计
+新硬件的文件职责见[机器人适配器参考](../reference/adapter-reference.md)，七步接入流程见[移植机器人硬件适配器](../how-to/port-hardware-adapter.md)。
+
+## 十四、相关内部设计
 
 本页说明主要职责与执行机制。更详细的接口和取舍记录位于仓根 `design/`：
 

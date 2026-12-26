@@ -16,6 +16,10 @@ jiuwen_motion_log/
 tmp/
 # 标定产物与写回配置时留下的备份,都是本机运行的结果
 configs/*/calibration/
+configs/robots/*/calibration/*
+!configs/robots/piper/calibration/piper_calib.json
+!configs/robots/so101/calibration/so101_calib.json
+!configs/robots/cruzr/calibration/cruzr_camera_calib.json
 *.yaml.bak
 # Local Genesis development documentation and environment notes.
 /develop_docs/

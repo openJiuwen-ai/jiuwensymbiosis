@@ -920,7 +920,7 @@ def test_simulated_piper_cli_does_not_admit_physical_resources(monkeypatch) -> N
 
     assert (
         run_task.main(
-            ["--config", "configs/piper/piper.yaml", "--query", "test", "--mock"],
+            ["--config", "configs/robots/piper/piper.yaml", "--query", "test", "--mock"],
             resource_manager=_NoHardwareAdmission(),
         )
         == 0
@@ -947,7 +947,7 @@ def test_the_task_cli_redacts_the_model_key_it_was_given(tmp_path: Path, monkeyp
     monkeypatch.setattr(run_task, "_load_yaml", lambda _path: {"adapter": "piper", "agent": agent})
     monkeypatch.setattr(bindings, "prepare_binding", lambda *_args, **_kwargs: binding)
     monkeypatch.setattr(run_task, "run_robot_task", lambda *_args, **_kwargs: {"ok": True})
-    argv = ["--config", "configs/piper/piper.yaml", "--query", "test"]
+    argv = ["--config", "configs/robots/piper/piper.yaml", "--query", "test"]
     monkeypatch.delenv("OPENJIUWEN_API_KEY", raising=False)
     if given_by == "--api-key":
         argv += ["--api-key", "sk-cli-only-key"]
@@ -987,7 +987,7 @@ def test_task_cli_only_overrides_explicit_agent_options(monkeypatch, explicit):
     monkeypatch.setattr(run_task, "_build_session", lambda _args, _raw: session)
     captured = []
     monkeypatch.setattr(run_task, "run_robot_task", lambda _session, _query, cfg, **kw: captured.append(cfg))
-    args = ["--config", "configs/piper/piper.yaml", "--query", "test", "--mock"]
+    args = ["--config", "configs/robots/piper/piper.yaml", "--query", "test", "--mock"]
     if explicit:
         args += ["--mode", "hybrid", "--max-iter", "4", "--control-hz", "9"]
     assert run_task.main(args) == 0

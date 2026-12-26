@@ -9,7 +9,7 @@ Usage::
 
 
     async def run_turn(query, conversation_id):
-        session = build_xxx_session.from_yaml("configs/xxx/default.yaml")
+        session = build_xxx_session.from_yaml("configs/robots/xxx/default.yaml")
         with session:
             agent = build_robot_agent(session)
             try:

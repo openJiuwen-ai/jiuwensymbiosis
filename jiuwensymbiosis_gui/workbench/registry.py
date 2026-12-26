@@ -274,7 +274,7 @@ def _fallback_bodies() -> dict[str, RobotBody]:
             key="piper",
             display_name="Piper 六轴机械臂",
             adapter="piper",
-            default_config_relpath="piper/piper.yaml",
+            default_config_relpath="robots/piper/piper.yaml",
             build_real_session=_real_session_builder("piper"),
         )
     }

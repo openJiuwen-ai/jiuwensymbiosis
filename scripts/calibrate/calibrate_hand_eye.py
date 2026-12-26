@@ -5,7 +5,7 @@
 
 在真机上采集「机械臂法兰位姿 + 相机看到标定板」的多组数据，用 OpenCV
 ``calibrateHandEye`` 解出 ``T_flange_cam``（相机在法兰坐标系下的 4x4 位姿），
-写出与 ``configs/piper/piper_calib.json`` 完全一致的 schema-2 标定文件，并给出
+写出与基线 ``configs/robots/piper/calibration/piper_calib.json`` 完全一致的 schema-2 标定文件（默认输出到 gitignored 的 ``.local.json``），并给出
 重投影 / AX=XB 残差 / 板原点聚集度等多维精度评估。
 
 本目录文件：
@@ -592,8 +592,10 @@ def _print_next_steps(args, res: EyeInHandResult) -> None:
     logger.info("")
     logger.info("👉 下一步：")
     logger.info("   - 真机反投影复验：重跑本脚本加 --verify（或 --verify-touch 靠近悬停目视）。")
-    logger.info("   - 跑演示验证：jiuwensymbiosis-run --config configs/piper/piper.yaml")
-    logger.info("   - 标定正确后，可逐步把 piper.yaml 的 z_correction_mm 调向 0。")
+    logger.info("   - Piper 示例：若还没有本地配置，将 piper.yaml 复制为同目录下的 piper.local.yaml。")
+    logger.info("   - 复验通过后，在本地配置中设置 env.cfg.low_level.calib_path 为 %s", Path(args.out).resolve())
+    logger.info("   - 跑演示验证：jiuwensymbiosis-run --config configs/robots/piper/piper.local.yaml")
+    logger.info("   - 标定正确后，可逐步把本地配置的 z_correction_mm 调向 0。")
 
 
 def _verify_live(env, device, res: EyeInHandResult, intrinsics: np.ndarray, args) -> None:
@@ -1058,7 +1060,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="自动扰动目标 RPY 反推的轴序（仅用于 --auto 的 _perturb_target_tf；默认 xyz 与 piper FlangePose 一致，须与本体运行时一致）",
     )
     # 输出 / 复验 / UX
-    p.add_argument("--out", "-o", default="configs/piper/piper_calib.json", help="输出标定文件")
+    p.add_argument(
+        "--out",
+        "-o",
+        default="configs/robots/piper/calibration/piper_calib.local.json",
+        help="输出标定文件（默认 .local.json，避免覆盖仓库基线）",
+    )
     p.add_argument("--verify", action="store_true", help="标定后真机反投影复验（仅打印坐标）")
     p.add_argument("--verify-touch", action="store_true", help="复验时让指尖靠近板面悬停目视（默认不接触）")
     p.add_argument(

@@ -1,6 +1,6 @@
 # 记录和回放空间观测证据
 
-执行 `pip install -e ".[spatial-memory]"` 安装离线检查工具。在 Linux/NVIDIA 环境打开工作台，启动 Genesis 后台，加载带 MOZ1 的场景并等待就绪。记录器连接已有后台，在结束时释放连接。[仿真指南](simulaiton-guide.md)
+执行 `pip install -e ".[spatial-memory]"` 安装离线检查工具。在 Linux/NVIDIA 环境打开工作台，启动 Genesis 后台，加载带 MOZ1 的场景并等待就绪。记录器连接已有后台，在结束时释放连接。[仿真指南](simulation-guide.md)
 
 ```bash
 run=outputs/spatial-memory/room

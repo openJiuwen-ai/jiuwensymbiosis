@@ -16,8 +16,8 @@ per-step LLM path (single-step debugging / verification); ``--mock`` implies it.
 
 Usage::
 
-    jiuwensymbiosis-run --config configs/cruzr/cruzr.yaml --query "把箱子搬到桌上"
-    jiuwensymbiosis-run --config configs/piper/piper.yaml   --query "把瓶子放到左边"
+    jiuwensymbiosis-run --config configs/robots/cruzr/cruzr.yaml --query "把箱子搬到桌上"
+    jiuwensymbiosis-run --config configs/robots/piper/piper.yaml   --query "把瓶子放到左边"
 
 For a dry run without hardware or a real LLM (piper only), pass ``--mock``.
 """

@@ -327,7 +327,7 @@ class TestReachabilityIsDerivedNotDeclared:
         from jiuwensymbiosis.tools.builder import _effective_capabilities
 
         session = importlib.import_module("jiuwensymbiosis.adapters.so101").build_so101_session.from_yaml(
-            "configs/so101/so101.yaml"
+            "configs/robots/so101/so101.yaml"
         )
         assert "planning.reachability" in session.api.capabilities, "it does hold a judge"
         session.env.urdf_path = "/tmp/so101.urdf"
@@ -344,6 +344,6 @@ class TestReachabilityIsDerivedNotDeclared:
         assert "planning.reachability" not in (getattr(CruzrApi, "capability", None) or set())
         assert "planning.reachability" not in CruzrEnv.capabilities
         session = importlib.import_module("jiuwensymbiosis.adapters.cruzr").build_cruzr_session.from_yaml(
-            "configs/cruzr/cruzr.yaml"
+            "configs/robots/cruzr/cruzr.yaml"
         )
         assert "planning.reachability" in _effective_capabilities(session.api, session.env)
