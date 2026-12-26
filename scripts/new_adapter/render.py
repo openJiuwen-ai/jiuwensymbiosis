@@ -189,7 +189,7 @@ def _driver_params(spec: Spec) -> str:
     params = {
         "can": [
             "# Defaults below are offline/mock fallbacks only.",
-            "# Change real hardware values in configs/<adapter>/default.yaml.",
+            "# Change real hardware values in configs/robots/<adapter>/default.yaml.",
             'can_port: str = "can0",',
             "can_bitrate: int = 1_000_000,",
         ],
@@ -311,7 +311,7 @@ def _connect_docstring(spec: Spec) -> str:
             self._client.enable()
             self._connected = True
 
-        Real values come from configs/<adapter>/default.yaml.
+        Real values come from configs/robots/<adapter>/default.yaml.
         \"\"\"
         """,
         8,
@@ -1188,7 +1188,7 @@ def render_session(spec: Spec) -> str:
         body = f'''
         """{spec.builder_name} — one call from YAML to a ready-to-connect session.
 
-            session = {spec.builder_name}.from_yaml('configs/{spec.name}/default.yaml')
+            session = {spec.builder_name}.from_yaml('configs/robots/{spec.name}/default.yaml')
         """
 
         from __future__ import annotations
@@ -1224,7 +1224,7 @@ def render_session(spec: Spec) -> str:
         body = f'''
         """{spec.builder_name} — one call from YAML to a ready-to-connect session.
 
-            session = {spec.builder_name}.from_yaml('configs/{spec.name}/default.yaml')
+            session = {spec.builder_name}.from_yaml('configs/robots/{spec.name}/default.yaml')
         """
 
         from __future__ import annotations
@@ -2071,7 +2071,7 @@ def render_all(spec: Spec) -> dict[str, str]:
             f"{pkg}/env.py": render_env_joint_ik(spec),
             f"{pkg}/api.py": render_api_joint_ik(spec),
             f"{pkg}/session.py": render_session(spec),
-            f"configs/{spec.name}/default.yaml": render_yaml_joint_ik(spec),
+            f"configs/robots/{spec.name}/default.yaml": render_yaml_joint_ik(spec),
         }
     return {
         f"{pkg}/__init__.py": render_init(spec),
@@ -2080,5 +2080,5 @@ def render_all(spec: Spec) -> dict[str, str]:
         f"{pkg}/env.py": render_env(spec),
         f"{pkg}/api.py": render_api(spec),
         f"{pkg}/session.py": render_session(spec),
-        f"configs/{spec.name}/default.yaml": render_yaml(spec),
+        f"configs/robots/{spec.name}/default.yaml": render_yaml(spec),
     }

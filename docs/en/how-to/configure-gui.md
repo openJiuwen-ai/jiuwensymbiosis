@@ -43,7 +43,7 @@ The main pages (switched by the top tabs):
 | **Configuration** | Common fields grouped by category as forms + a "raw YAML" fallback (two-way synchronized). |
 | **Run** | Live monitoring: camera view + a one-line current action + a step-by-step timeline on the right (click a step for the raw tool call/arguments); a bottom drawer holds raw logs, safety events, and error diagnosis. |
 | **Chat** | Send one instruction per turn in a shared hardware session, with live steps and frames. See [Chat and device access](#chat-and-device-access) and [Piper live instructions](#piper-live-instructions). |
-| **Simulation** | Load a scene and robot in Genesis or MuJoCo, watch the video, move the robot by hand and drive it with the Agent; see the [Simulation Guide](simulaiton-guide.md). |
+| **Simulation** | Load a scene and robot in Genesis or MuJoCo, watch the video, move the robot by hand and drive it with the Agent; see the [Simulation Guide](simulation-guide.md). |
 | **Tools** | Task-independent operations: perception testing (click-to-reproject), a four-step hand-eye wizard (requires `pip install -e ".[calib]"`), and hardware control for releasing torque, hand-posing the arm, and restoring it (only for drivers implementing `HandGuidingDriver`). Who holds the hardware is checked when a tool starts: an idle conversation yields, any other holder in this application is named in the refusal; when another program holds the same device, the message names the device (a conversation that yielded has already ended by then). |
 | **History** | List recorded traces and **replay** them as self-contained HTML in the browser. The replay embeds saved camera frames when available. |
 | **Models** | Select and apply a shared model connection; saved credentials use the system credential store. |
@@ -95,8 +95,7 @@ plugin does not make its UI framework a dependency of every other GUI. The launc
 
 To build another interface, see [Add a GUI Plugin](add-gui.md) for an installable example and testing rules.
 
-`python -m jiuwensymbiosis.gui` remains as a temporary compatibility shim. New launch scripts should use
-`python -m jiuwensymbiosis_gui` or `jiuwensymbiosis-gui`.
+When upgrading to the next release, replace `python -m jiuwensymbiosis.gui` with `python -m jiuwensymbiosis_gui` or `jiuwensymbiosis-gui`.
 
 ### Install a desktop launcher (recommended)
 
@@ -144,7 +143,7 @@ bash scripts/launch_gui.sh
    serial and use the raw YAML editor for the CAN interface. Form edits use the adapter's hardware settings
    in a nonempty `env.cfg.low_level` mapping or at the top level for a flat configuration.
 3. For a Piper vision task, activate CAN, connect the wrist RealSense and prepare a
-   [local or remote detector](remote-inference.md). See the root `README` and `configs/piper/` for setup and calibration.
+   [local or remote detector](remote-inference.md). See the root `README` and `configs/robots/piper/` for setup and calibration.
 4. Under "Configuration → task instruction", enter the action you want the agent to perform, e.g. "place the black box
    on the white box". A missing field, an empty string or YAML `null` selects the task's default instruction.
    The workbench rejects whitespace-only text, booleans, numbers and lists. Enter an instruction if the task

@@ -1,6 +1,6 @@
-# Simulation Guide (simulaiton-guide)
+# Simulation Guide
 
-[中文](../../zh/how-to/simulaiton-guide.md)
+[中文](../../zh/how-to/simulation-guide.md)
 
 The simulation workbench shares video streaming, Agent tools, control leases and cancellation.
 Choose **Genesis** or **MuJoCo** in the backend selector. Genesis remains the default;
@@ -56,7 +56,7 @@ starting the workbench. Genesis continues to use the workbench's interpreter.
 If an existing uv environment reports `No module named pip`, use its Python to run
 `python -m ensurepip --upgrade`, or create a fresh venv as above.
 
-### Linux / NVIDIA Genesis
+**Linux / NVIDIA Genesis**
 
 MuJoCo is independent of Genesis on Linux as well. Full Genesis/Nyx rendering still requires
 Linux x86_64 and an NVIDIA device/driver supporting CUDA, OptiX and NVENC:
@@ -156,7 +156,7 @@ sections below describe the supported commands and control limits.
 Microduck STL files have CC BY-NC-SA 4.0 terms; downloading or registration does not change them.
 Code and model licensing remain separate, as recorded in the project's third-party notice.
 
-### Other MJCF, USD and URDF assets
+**Other MJCF, USD and URDF assets**
 
 Add an explicit local root to `configs/simulators/assets.yaml`:
 
@@ -208,7 +208,7 @@ with `usd-core`. The source-directory entry point, `python jiuwensymbiosis/simul
 requires only Pydantic and PyYAML and returns JSON without initializing Agent or engine SDKs.
 It supports the same arguments, including `register-robot`.
 
-#### Scan and reference contracts
+**Scan and reference contracts**
 
 Supported scanners are `geniesim`, `spiritai`, configurable `content_tree`, `jumper`, `microduck`, and `mjcf`.
 Each root declares `id`, `path`, `scanner`, and optionally `exclude`. A
@@ -248,7 +248,7 @@ Genesis/Nyx and MOZ1; available assets depend on your local index.
 
 ![Workbench layout](../../images/gui-simulator/overview.jpg)
 
-### Observer and robot cameras
+**Observer and robot cameras**
 
 | Input | Effect |
 |---|---|
@@ -269,7 +269,7 @@ the supported Genesis configuration. Jumper/Microduck expose head_cam at 640×48
 other MJCF scenes can expose named model cameras. Their intrinsics come from the model,
 not hardware calibration.
 
-### Manual movement and rendering
+**Manual movement and rendering**
 
 With a controllable robot and video connected, manual buttons command forward/backward,
 lateral motion and rotation in the robot's body frame. A click lasts at most one second;
@@ -320,7 +320,7 @@ in a gravity-aligned navigation frame. Keep related reads on one snapshot_id, ac
 snapshot after movement, and discard old identities after reset. Switching observation mode
 starts new chat context. It does not change the physical scene.
 
-### RGB-D inference service
+**RGB-D inference service**
 
 Prefer a separate inference environment to isolate its GPU/runtime stack from Genesis;
 Pillow 13 and Torch 2.11 are shared, so version conflicts are not the reason:
@@ -340,7 +340,7 @@ http://127.0.0.1:8114 in the workbench's GroundingDINO + SAM2 panel; a manually 
 server is externally managed. Session cleanup does not stop it. Local Model mode instead owns
 its subprocess and needs an already compatible environment. The Nyx alignment guard covers
 the documented SDK versions. Detailed perception and stopping semantics remain in the
-[Chinese section of this guide](../../zh/how-to/simulaiton-guide.md#查询状态与使用-agent).
+[Chinese section of this guide](../../zh/how-to/simulation-guide.md#查询状态与使用-agent).
 
 ## Jumper control
 
@@ -482,7 +482,7 @@ A dedicated Python 3.12 environment is still recommended for Genesis/Nyx; CPU te
 `.[dev,gui,simulator-scenes]`.
 Source USD and texture files stay unchanged; roots that declare `material_rules` get a
 non-destructive material conversion and texture bake before rendering (see the
-[source material rendering section](../../zh/how-to/simulaiton-guide.md#源材质渲染)), with per-material details in
+[source material rendering section](../../zh/how-to/simulation-guide.md#源材质渲染)), with per-material details in
 the output directory's `material-repair.json`.
 Exposure and tone mapping affect only the camera display; conversions are explicit
 approximations, and USD/geometry tests are not physics or robot-task acceptance.
@@ -501,7 +501,7 @@ aggregates converted/remaining/baked counts and exits non-zero when any scene fa
 to render; the occupancy script exports png/pgm/npz/yaml plus a dependency-hash
 report (it also runs in the CPU `.[simulator-scenes]` environment).
 
-### Robot model preparation and admission
+**Robot model preparation and admission**
 
 Use `.[simulator-collision]` for CPU preparation (POSIX locking, Linux x86_64); load auditing also needs Genesis 1.4.4.
 Run `python jiuwensymbiosis/simulators/genesis/robot_model.py <source.urdf> --output outputs/robot-audit/example`;
@@ -541,7 +541,7 @@ manually once the backend is ready.
 Scene/body/render changes within one backend reconfigure in place; recoverable failures keep the old world
 and settings, while an unconfirmed cleanup or old-world release never publishes ready.
 
-### Register a model and integrate a controller
+**Register a model and integrate a controller**
 
 - Model inspection: register MJCF and rebuild the index, then select it under MuJoCo. Physics,
   named cameras and reset are available; registering a model alone grants no movement tools.
@@ -562,14 +562,14 @@ replays reference frames. Jump/claw key edges occupy different control ticks; in
 switch only after the claw is stowed and locomotion is stable. Microduck owns its BAM/ONNX
 steps rather than sharing Jumper's FSM. Video frame rate does not change either control clock.
 
-### Genesis-specific interfaces and state semantics
+**Genesis-specific interfaces and state semantics**
 
 The cache, in-world checkpoint, RGB-D, truth and mesh-navigation sections below apply to
 Genesis/Nyx. MuJoCo's generic MJCF and policy worlds do not supply depth or truth interfaces;
 native reset rebuilds a replacement while retaining the old world if construction fails.
 Use `backend_features` and scene capabilities to determine support.
 
-#### Scene cache
+**Scene cache**
 
 `RoomSceneCache.prepare()` caches fixed room collision entities and original meshes, excluding
 robots, dynamic objects and live world state. Robots must still be added and the scene built.
@@ -584,7 +584,7 @@ entries rebuild under a per-key process lock. Publication is atomic, and source 
 during preparation prevent publication. `scene.scene_cache` reports `hit`/`built` and rebuild reasons.
 Cache reuse does not establish collision equivalence or physical acceptance.
 
-#### Reset within the current world
+**Reset within the current world**
 
 `SimulationPreview.reset_scene()` retains the physical scene and renderer while restoring the
 initial settled checkpoint. Motion ownership, capture or scene query activity prevents reset.
@@ -597,7 +597,7 @@ host timeout means completion is unconfirmed, without automatic retry or guarant
 cancellation. Old frames, queries and control sessions cannot cross a reset. Changing only
 observer resolution retains world state and pose.
 
-#### RGB-D capture
+**RGB-D capture**
 
 Call `capture_image("head_cam", include_depth=True, capture_mode="spatial_memory")` in Python to sample RGB, depth and base pose at one physics step during base motion. The reply includes all three step numbers in `synchronization`. Active arm motion rejects capture.
 
@@ -613,7 +613,7 @@ Unsampled pixels and missing hits remain NaN and cannot imply free space. The pr
 accepts the validated Nyx SDK 0.1.7 / plugin 0.1.9 pair; other versions require new validation.
 The host rejects stale/mismatched results, invalid array shapes/dtypes and RGB-D payloads over 32 MiB.
 
-#### Explicit truth and navigation plans
+**Explicit truth and navigation plans**
 
 `SimulationPreview.query_scene(operation, params=None, cancelled=None)` executes between physics steps:
 
@@ -635,7 +635,7 @@ grid margin. Unsupported/blocked positions, oversized maps and dynamic targets a
 A path does not prove execution, stopping or arrival. MOZ1 holds initial upper-body joints
 through physics control; payload/contact behavior still requires separate physical acceptance.
 
-#### Robot model admission and materials
+**Robot model admission and materials**
 
 Mobile mode prepares and audits collision geometry before initializing motors; failure prevents motion.
 No MOZ1 example policy is loaded by default. `info.model_admission` exposes the report path;
@@ -676,7 +676,7 @@ JIUWEN_POLICY_CATALOG_EVIDENCE="$PWD/outputs/official-sim-motions" \
  Automated Agent acceptance uses a controlled model service with real tools and physics;
 planning quality with your configured model requires separate local acceptance.
 
-### Media and NVIDIA regression checks
+**Media and NVIDIA regression checks**
 
 CPU media tests need no Genesis/CUDA and can use an independent test environment:
 
@@ -703,6 +703,6 @@ of indoor contacts, robot tasks or browser behavior.
 Agent tools use the upstream `effector` selector. Direct Jumper Python calls still accept legacy `side`; omitting a selector defaults to the left claw.
 
 
-### Genesis arm planning
+**Genesis arm planning**
 
 `planning_profile` is supported only for Genesis physical robot mode. Upstream cuRobo planning, named effectors and measured grasp evidence remain available; see [Genesis arm planning](genesis-arm-planning.md). Native MuJoCo policies do not enable these arm interfaces.

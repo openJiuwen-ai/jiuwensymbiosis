@@ -42,7 +42,7 @@ Support means that a code path and interface exist; it does not certify every ro
 | HTTP detector service | — | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` |
 | Owned local detector subprocess (sidecar) | — | ◐ Only `mode: local` | ◐ Only `mode: local` | ◐ Only `mode: local` |
 | Main optional dependency | `dev` for tests | `piper`; HTTP client `remote`; RealSense `camera`; reach judge `reach` | Python 3.12 + `so101`; HTTP client `remote`; RealSense `camera` | `cruzr`; HTTP client `remote`; source the ROS workspace at runtime |
-| Configuration directory | Tests or examples | `configs/piper/` | `configs/so101/` | `configs/cruzr/` |
+| Configuration directory | Tests or examples | `configs/robots/piper/` | `configs/robots/so101/` | `configs/robots/cruzr/` |
 
 Visual capability activation differs:
 
@@ -68,7 +68,7 @@ found no target.
 
 Capability axes are **orthogonal and freely combinable**: motion (cartesian/joint/servo/base/base_servo/lift/waist/goal/dual_arm), sensing (camera/depth/detection/search/eye_to_hand), end effector (parallel/suction/paddle), access (manipulation.access), and planning (reachability) each stand alone. End-effector axes (`grasp.parallel` / `grasp.suction` / paddle) are orthogonal as framework capabilities, but a single Env body cannot advertise both `grasp.parallel` and `grasp.suction` at once (`set_end_effector` dispatches with if/elif). The Mock column below covers two mutually exclusive test bodies: `MockArmEnv` (parallel) and `MockSuctionEnv` (suction).
 
-| Capability | Framework interface | Actions (`ActionSpec`) | MockArm[^mock-bodies] | Piper | SO-101 | Cruzr |
+| Capability | Framework interface | Actions (`ActionSpec`) | [MockArm](#mockarm) | Piper | SO-101 | Cruzr |
 |---|---|---|---|---|---|---|
 | `motion.cartesian` | `CartesianDriver` | `goto_xyzr`, `goto_pose`, `move_direction`, `get_pose`, `get_home_pose` | ✅ | ✅ | ✅ | — |
 | `motion.joint` | `JointDriver`/`NamedJointDriver` | `move_joint`, `move_named_joint`, `get_joint_positions` | — | ✅ | ✅ | ✅ |
@@ -108,7 +108,9 @@ A ✅ capability entry means the body provides actions under that capability, no
 The framework fully defines `grasp.suction`. `MockSuctionEnv` (tests-only) declares it among its five capabilities and, when paired with `MockSuctionApi`, the planner can call `activate_suction` / `deactivate_suction`. Among `grasp.*`, the parallel-gripper `MockArmEnv` declares only `grasp.parallel`. Piper, SO-101, and Cruzr have no built-in real suction adapter. The Tutorial's SCARA-with-suction implementation is educational and is not hardware-accepted built-in support.
 
 
-[^mock-bodies]: The MockArm column aggregates two mutually exclusive in-memory bodies: `MockArmEnv` (`grasp.parallel`) and `MockSuctionEnv` (`grasp.suction`). One Env cannot declare both.
+### MockArm
+
+The MockArm column aggregates two mutually exclusive in-memory bodies: `MockArmEnv` (`grasp.parallel`) and `MockSuctionEnv` (`grasp.suction`). One Env cannot declare both.
 
 A Mock arm declares `simulation.truth` only when its scene exposes `objects`. Callers can page
 entities by name or kind and, under one `snapshot_id`, compare the fixed-arm base (authored root
@@ -178,7 +180,7 @@ Built-in skills include `visual_pick`, `visual_place`, and `transport`. See the 
 | Grasp and place heights | ✅ | Vision grasp/place applies `grasp_z_offset_mm` (from the object's top) and `place_z_offset_mm` uniformly; for Cruzr's paddle clamp, `grasp_z_offset_mm` is measured from the box's vertical middle and shared by grasp and place |
 | Active search | ✅ | `motion/approach.search_target`: check cameras at the current heading, report bearing, and do not move; `approach_*` performs the sweep |
 | Reachability prior | ◐ | Derived `planning.reachability` when the body ships a URDF + arm chains; Cruzr provides a dual-arm + lift judge, Piper a joint-limit judge |
-| Hand-eye calibration script | ◐ | Install `calib`; see [Calibrate Hand-Eye Geometry](../how-to/calibrate-hand-eye.md) for Piper and [SO-101 Fixed-Camera Calibration](../how-to/calibrate-so101-eye-to-hand.md) for SO-101 |
+| Hand-eye calibration script | ◐ | Install `calib`; see [Calibrate Hand-Eye Geometry](../how-to/calibrate-hand-eye.md) for Piper and [SO-101 Fixed-Camera Calibration](../how-to/calibrate-so101-hand-eye.md) for SO-101 |
 
 ## 7. User entry points and optional dependencies
 

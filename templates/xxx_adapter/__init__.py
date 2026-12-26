@@ -10,7 +10,7 @@
 
 Usage::
 
-    session = build_xxx_session.from_yaml("configs/xxx/default.yaml")
+    session = build_xxx_session.from_yaml("configs/robots/xxx/default.yaml")
     with session:
         print(session.describe())
 """

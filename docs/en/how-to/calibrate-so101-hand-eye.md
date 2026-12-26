@@ -1,6 +1,6 @@
 # Calibrate an SO-101 with a Fixed Camera (Eye-to-Hand)
 
-> Category: How-to. The [Chinese source](../../zh/how-to/calibrate-so101-eye-to-hand.md) is authoritative.
+> Category: How-to. The [Chinese source](../../zh/how-to/calibrate-so101-hand-eye.md) is authoritative.
 
 This guide applies only to the following setup:
 
@@ -374,8 +374,8 @@ because one method passes the gates.
 First copy the production calibration file to a stable location, for example:
 
 ```bash
-mkdir -p configs/so101/calibration
-cp tmp/so101_eye_to_hand.json configs/so101/calibration/so101_eye_to_hand.json
+mkdir -p configs/robots/so101/calibration
+cp tmp/so101_eye_to_hand.json configs/robots/so101/calibration/so101_eye_to_hand.json
 ```
 
 Add these fields alongside the other SO-101 hardware settings in the runtime configuration,
@@ -384,13 +384,13 @@ under a nonempty `env.cfg.low_level` or at the top level for a flat configuratio
 ```yaml
 camera_mount: "eye_to_hand"
 camera_serial: "<fixed-camera serial used during calibration>"
-calib_path: "configs/so101/calibration/so101_eye_to_hand.json"
+calib_path: "calibration/so101_eye_to_hand.json"
 ```
 
 Validate the production JSON before using it:
 
 ```bash
-python -c 'import json; p=json.load(open("configs/so101/calibration/so101_eye_to_hand.json")); assert p.get("schema_version")==2 and "T_base_cam" in p; print("calibration artifact OK")'
+python -c 'import json; p=json.load(open("configs/robots/so101/calibration/so101_eye_to_hand.json")); assert p.get("schema_version")==2 and "T_base_cam" in p; print("calibration artifact OK")'
 ```
 
 A calibration artifact corresponds to one physical installation. Recalibrate after any of these changes:

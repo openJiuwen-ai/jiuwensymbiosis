@@ -107,7 +107,7 @@ def cleanup():
     yield names
     for name in names:
         shutil.rmtree(REPO_ROOT / "jiuwensymbiosis" / "adapters" / name, ignore_errors=True)
-        shutil.rmtree(REPO_ROOT / "configs" / name, ignore_errors=True)
+        shutil.rmtree(REPO_ROOT / "configs" / "robots" / name, ignore_errors=True)
 
 
 @pytest.fixture(scope="module")
@@ -124,7 +124,7 @@ def generated_presets():
     finally:
         for spec in PRESETS:
             shutil.rmtree(REPO_ROOT / "jiuwensymbiosis" / "adapters" / spec.name, ignore_errors=True)
-            shutil.rmtree(REPO_ROOT / "configs" / spec.name, ignore_errors=True)
+            shutil.rmtree(REPO_ROOT / "configs" / "robots" / spec.name, ignore_errors=True)
 
 
 @pytest.mark.parametrize("spec", PRESETS, ids=lambda s: s.name)
@@ -135,7 +135,7 @@ def test_generated_adapter_passes_checks(spec, generated_presets):
     adapter_dir = REPO_ROOT / "jiuwensymbiosis" / "adapters" / spec.name
     for fname in ("__init__.py", "config.py", "lowlevel.py", "env.py", "api.py", "session.py"):
         assert (adapter_dir / fname).is_file(), f"missing {fname}"
-    assert (REPO_ROOT / "configs" / spec.name / "default.yaml").is_file()
+    assert (REPO_ROOT / "configs" / "robots" / spec.name / "default.yaml").is_file()
 
     module = f"jiuwensymbiosis.adapters.{spec.name}"
 
@@ -155,7 +155,7 @@ def test_generated_adapter_passes_checks(spec, generated_presets):
             "-c",
             "from jiuwensymbiosis.runtime import prepare_binding; "
             "import sys; b = prepare_binding(sys.argv[1]); assert 'can:can0' in b.resources",
-            str(REPO_ROOT / "configs" / spec.name / "default.yaml"),
+            str(REPO_ROOT / "configs" / "robots" / spec.name / "default.yaml"),
         ],
         cwd=REPO_ROOT,
         capture_output=True,
@@ -185,16 +185,10 @@ def test_driver_methods_marked_pending(spec, generated_presets):
         assert {"get_angles", "move_joint_blocking"} <= set(pending["lowlevel.py"])
 
 
-def test_generated_adapter_is_black_clean(generated_presets):
-    """The generator auto-formats its output, so black --check is a no-op.
-
-    black is optional / best-effort (see ``checks.format_with_black``): skip
-    cleanly when it is not installed instead of failing. ``python -m black``
-    exits non-zero (not FileNotFoundError) when the module is absent, so detect
-    it up front via ``importlib`` rather than trying to catch the subprocess.
-    """
-    if importlib.util.find_spec("black") is None:
-        pytest.skip("black not installed")
+def test_generated_adapter_is_ruff_format_clean(generated_presets):
+    """The generator auto-formats its output, so ``ruff format --check`` is a no-op."""
+    if importlib.util.find_spec("ruff") is None:
+        pytest.skip("ruff not installed")
 
     spec = PRESETS[1]
     assert generated_presets[spec.name].returncode == 0
@@ -204,18 +198,16 @@ def test_generated_adapter_is_black_clean(generated_presets):
         [
             sys.executable,
             "-m",
-            "black",
-            "--line-length",
-            "100",
+            "ruff",
+            "format",
             "--check",
-            "--fast",
             str(adapter_dir),
         ],
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
     )
-    assert proc.returncode == 0, f"generated code not black-clean:\n{proc.stderr}"
+    assert proc.returncode == 0, f"generated code not ruff-format-clean:\n{proc.stdout}\n{proc.stderr}"
 
 
 def test_can_connection_config_flows_to_driver(cleanup):
@@ -227,7 +219,7 @@ def test_can_connection_config_flows_to_driver(cleanup):
     config_text = (adapter_dir / "config.py").read_text(encoding="utf-8")
     env_text = (adapter_dir / "env.py").read_text(encoding="utf-8")
     lowlevel_text = (adapter_dir / "lowlevel.py").read_text(encoding="utf-8")
-    yaml_text = (REPO_ROOT / "configs" / spec.name / "default.yaml").read_text(encoding="utf-8")
+    yaml_text = (REPO_ROOT / "configs" / "robots" / spec.name / "default.yaml").read_text(encoding="utf-8")
 
     assert 'connection: str = "can"' in config_text
     assert "can_port" in config_text
@@ -259,7 +251,7 @@ def test_joint_limits_emitted_when_joint_enabled(cleanup):
     assert "def joint_limits(self)" in env_text
     assert 'getattr(self._cfg, "joint_limits", None)' in env_text
     assert "raise AttributeError" in env_text
-    yaml_text = (REPO_ROOT / "configs" / spec.name / "default.yaml").read_text(encoding="utf-8")
+    yaml_text = (REPO_ROOT / "configs" / "robots" / spec.name / "default.yaml").read_text(encoding="utf-8")
     assert "# joint_limits:" in yaml_text
     assert "#   J1: [-360.0, 360.0]" in yaml_text
 
@@ -277,7 +269,7 @@ def test_no_joint_limits_when_joint_disabled(cleanup):
     adapter_dir = REPO_ROOT / "jiuwensymbiosis" / "adapters" / spec.name
     config_text = (adapter_dir / "config.py").read_text(encoding="utf-8")
     env_text = (adapter_dir / "env.py").read_text(encoding="utf-8")
-    yaml_text = (REPO_ROOT / "configs" / spec.name / "default.yaml").read_text(encoding="utf-8")
+    yaml_text = (REPO_ROOT / "configs" / "robots" / spec.name / "default.yaml").read_text(encoding="utf-8")
     assert "joint_limits" not in config_text
     assert "joint_limits" not in env_text
     assert "joint_limits" not in yaml_text

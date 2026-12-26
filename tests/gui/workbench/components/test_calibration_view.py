@@ -5,9 +5,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
+from jiuwensymbiosis.adapters.piper.config import PiperConfig
 from jiuwensymbiosis.calibration.domain.models import (
     AxxbResidualReport,
     CalibrationQualityReport,
@@ -20,7 +24,12 @@ from jiuwensymbiosis.calibration.domain.quality import (
     EyeToHandAcceptancePolicy,
     ObservabilityReport,
 )
-from jiuwensymbiosis_gui.workbench.pages.calibration_view import _output_relpath, _remedy_for, _write_calib_path
+from jiuwensymbiosis_gui.workbench.pages.calibration_view import (
+    CalibrationView,
+    _output_relpath,
+    _remedy_for,
+    _write_calib_path,
+)
 
 _CONFIG = """\
 env:
@@ -130,19 +139,35 @@ class TestRemedy:
 
 
 class TestOutputRelpath:
+    def test_default_save_and_runtime_use_the_same_calibration(self, tmp_path):
+        source = Path(__file__).resolve().parents[4] / "configs/robots/piper/piper.yaml"
+        config = tmp_path / "configs/robots/piper/piper.local.yaml"
+        config.parent.mkdir(parents=True)
+        config.write_bytes(source.read_bytes())
+        view = CalibrationView.__new__(CalibrationView)
+        view._state = SimpleNamespace(current_body="piper", current_task=None, current_config_file=str(config))
+        view._in_save_path = SimpleNamespace(value=view._default_save_path())
+
+        target = view._save_target()
+        assert target == config.parent / "calibration/piper_eye_in_hand.json"
+        target.parent.mkdir()
+        target.write_text("{}", encoding="utf-8")
+        assert _write_calib_path(config, target) == "calibration/piper_eye_in_hand.json"
+        assert Path(PiperConfig.from_yaml(config).calib_path) == target
+
     def test_mount_is_part_of_the_filename(self):
         """同一本体日后同时支持两种安装方式时,两份产物不能互相覆盖。"""
-        assert _output_relpath("piper", "eye_in_hand", {}) == "piper/calibration/piper_eye_in_hand.json"
-        assert _output_relpath("piper", "eye_to_hand", {}) == "piper/calibration/piper_eye_to_hand.json"
+        assert _output_relpath("piper", "eye_in_hand", {}) == "robots/piper/calibration/piper_eye_in_hand.json"
+        assert _output_relpath("piper", "eye_to_hand", {}) == "robots/piper/calibration/piper_eye_to_hand.json"
 
     def test_new_body_needs_no_profile_line(self):
-        assert _output_relpath("newarm", "eye_to_hand", {}) == "newarm/calibration/newarm_eye_to_hand.json"
+        assert _output_relpath("newarm", "eye_to_hand", {}) == "robots/newarm/calibration/newarm_eye_to_hand.json"
 
     def test_profile_override_wins(self):
         assert _output_relpath("so101", "eye_to_hand", {"output_relpath": "x/y.json"}) == "x/y.json"
 
     def test_unknown_mount_still_yields_a_path(self):
-        assert _output_relpath("newarm", "", {}) == "newarm/calibration/newarm.json"
+        assert _output_relpath("newarm", "", {}) == "robots/newarm/calibration/newarm.json"
 
 
 def _failing_quality(*, finite: bool) -> CalibrationQualityReport:

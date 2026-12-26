@@ -109,7 +109,7 @@ voice:
 Save the complete configuration at the path used in this command:
 
 ```bash
-jiuwensymbiosis-run --config configs/piper/piper.remote.yaml --voice
+jiuwensymbiosis-run --config configs/robots/piper/piper.remote.yaml --voice
 ```
 
 Capture and playback happen on the Agent host. Remote ASR returns text; remote TTS

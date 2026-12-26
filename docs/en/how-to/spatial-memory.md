@@ -1,6 +1,6 @@
 # Record and replay spatial evidence
 
-Install the offline inspection tools with `pip install -e ".[spatial-memory]"`. On Linux with NVIDIA, start the Genesis backend in the workbench, load a scene with MOZ1 and wait for the ready state. The recorder attaches to that backend and detaches when finished. [Simulation guide](simulaiton-guide.md)
+Install the offline inspection tools with `pip install -e ".[spatial-memory]"`. On Linux with NVIDIA, start the Genesis backend in the workbench, load a scene with MOZ1 and wait for the ready state. The recorder attaches to that backend and detaches when finished. [Simulation guide](simulation-guide.md)
 
 ```bash
 run=outputs/spatial-memory/room

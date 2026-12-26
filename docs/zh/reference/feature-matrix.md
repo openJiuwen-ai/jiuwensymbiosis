@@ -42,7 +42,7 @@
 | HTTP 检测服务 | — | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` | ◐ `detector.mode: remote/local` |
 | 本地托管检测子进程（sidecar） | — | ◐ 仅 `mode: local` | ◐ 仅 `mode: local` | ◐ 仅 `mode: local` |
 | 主要可选依赖 | `dev`（测试） | `piper`；HTTP 客户端 `remote`；RealSense `camera`；可达性判据 `reach` | Python 3.12 + `so101`；HTTP 客户端 `remote`；RealSense `camera` | `cruzr`；HTTP 客户端 `remote`；运行时需 source ROS 工作区 |
-| 配置目录 | 测试或示例内构造 | `configs/piper/` | `configs/so101/` | `configs/cruzr/` |
+| 配置目录 | 测试或示例内构造 | `configs/robots/piper/` | `configs/robots/so101/` | `configs/robots/cruzr/` |
 
 视觉条件有一处实现差异：
 
@@ -64,7 +64,7 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 
 能力轴**正交、可自由组合**：运动（cartesian/joint/servo/base/base_servo/lift/waist/goal/dual_arm）、传感（camera/depth/detection/search/eye_to_hand）、末端（parallel/suction/paddle）、通路（manipulation.access）、规划（reachability）各是各的。末端轴（`grasp.parallel` / `grasp.suction` / paddle）作为框架能力彼此正交，但单个 Env 本体不能同时声明 `grasp.parallel` 与 `grasp.suction`（`set_end_effector` 用 if/elif 分发）。下表 Mock 列覆盖两个互斥测试本体：`MockArmEnv`（夹爪）与 `MockSuctionEnv`（吸盘）。
 
-| Capability | 框架接口 | 动作（`ActionSpec`） | MockArm[^mock-bodies] | Piper | SO-101 | Cruzr |
+| Capability | 框架接口 | 动作（`ActionSpec`） | [MockArm](#mockarm) | Piper | SO-101 | Cruzr |
 |---|---|---|---|---|---|---|
 | `motion.cartesian` | `CartesianDriver` | `goto_xyzr`、`goto_pose`、`move_direction`、`get_pose`、`get_home_pose` | ✅ | ✅ | ✅ | — |
 | `motion.joint` | `JointDriver`/`NamedJointDriver` | `move_joint`、`move_named_joint`、`get_joint_positions` | — | ✅ | ✅ | ✅ |
@@ -102,7 +102,9 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 `grasp.suction` 已有完整框架契约。`MockSuctionEnv`（仅测试）在其五项能力中声明该能力，与 `MockSuctionApi` 配对后规划器可以调用 `activate_suction` / `deactivate_suction`。在 `grasp.*` 中，夹爪 `MockArmEnv` 只声明 `grasp.parallel`。Piper / SO-101 / Cruzr 没有内置吸盘真机适配器。Tutorial 中的 SCARA + 吸盘是教学实现，不应视为经过真机验收的内置硬件支持。
 
 
-[^mock-bodies]: MockArm 列汇总两个互斥的内存本体：`MockArmEnv`（`grasp.parallel`）与 `MockSuctionEnv`（`grasp.suction`）。同一个 Env 不能同时声明两者。
+### MockArm
+
+MockArm 列汇总两个互斥的内存本体：`MockArmEnv`（`grasp.parallel`）与 `MockSuctionEnv`（`grasp.suction`）。同一个 Env 不能同时声明两者。
 
 只有场景暴露 `objects` 时，Mock 臂才声明 `simulation.truth`。调用方可以按名称或种类分页查询物体，
 并在同一 `snapshot_id` 下把固定臂基座（authored root，原点、yaw 为 0，基座与世界重合）与实体的
@@ -168,7 +170,7 @@ Piper、SO-101、Cruzr 不提供该能力。
 | 抓取与放置高度 | ✅ | 视觉抓放统一应用 `grasp_z_offset_mm`（相对物体顶面）与 `place_z_offset_mm`；Cruzr 双夹板夹持的 `grasp_z_offset_mm` 以箱体竖直中线为参照，抓与放共用 |
 | 主动搜索 | ✅ | `motion/approach.search_target`：当前朝向各看一眼、报方位、不移动本体；扫视寻靶由 `approach_*` 内部完成 |
 | 可达性先验 | ◐ | 本体带 URDF + 臂链时派生 `planning.reachability`；Cruzr 提供双臂 + 升降判据，Piper 提供关节限位判据 |
-| 手眼标定脚本 | ◐ | 安装 `calib`；Piper 见[手眼标定指南](../how-to/calibrate-hand-eye.md)，SO-101 见[SO-101 固定相机标定指南](../how-to/calibrate-so101-eye-to-hand.md) |
+| 手眼标定脚本 | ◐ | 安装 `calib`；Piper 见[手眼标定指南](../how-to/calibrate-hand-eye.md)，SO-101 见[SO-101 固定相机标定指南](../how-to/calibrate-so101-hand-eye.md) |
 
 ## 7. 用户入口与可选依赖
 

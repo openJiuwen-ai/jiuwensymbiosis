@@ -56,6 +56,7 @@ def _configure_logging() -> None:
     logger.setLevel(logging.INFO)
     logger.propagate = False
 
+
 # One-line contract hints shown in Phase B for each still-mock method.
 METHOD_HINTS = {
     "connect": "打开硬件连接（串口/CAN/socket），必须幂等。",
@@ -115,9 +116,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--dof", type=int, choices=(4, 6), default=6, help="自由度 (默认 6)")
     parser.add_argument("--joint", action="store_true", help="支持关节空间运动")
-    parser.add_argument(
-        "--end-effector", choices=END_EFFECTORS, default="none", help="末端执行器 (默认 none)"
-    )
+    parser.add_argument("--end-effector", choices=END_EFFECTORS, default="none", help="末端执行器 (默认 none)")
     parser.add_argument("--camera", action="store_true", help="有相机 (RGB)")
     parser.add_argument("--detection", action="store_true", help="自然语言目标检测 (蕴含 --camera)")
     parser.add_argument(
@@ -179,7 +178,7 @@ def _generate(spec: Spec) -> list[str]:
         written.append(rel)
         if path.suffix == ".py":
             abs_paths.append(path)
-    checks.format_with_black(abs_paths)
+    checks.format_with_ruff(abs_paths)
     return written
 
 
@@ -230,11 +229,10 @@ def _print_pending(spec: Spec, pending: dict[str, list[str]]) -> None:
     total = sum(len(methods) for _, methods in ordered)
     pkg = f"jiuwensymbiosis/adapters/{spec.name}"
     logger.info(f"\n  还有 {total} 处需要你用机器人的真实 SDK / 标定来补充。")
-    logger.info(f"  配置文件: configs/{spec.name}/default.yaml")
+    logger.info(f"  配置文件: configs/robots/{spec.name}/default.yaml")
     if spec.connection == "can":
         logger.info(
-            "  CAN 模板已把 can_port / can_bitrate / move_speed / tool_offset_mm "
-            "从 config 传到 lowlevel driver。"
+            "  CAN 模板已把 can_port / can_bitrate / move_speed / tool_offset_mm 从 config 传到 lowlevel driver。"
         )
     elif spec.connection == "custom":
         logger.info("  custom 连接方式已生成最空模板：请自行在 config.py/yaml 和 lowlevel.py 中补硬件 SDK 字段。")
@@ -250,9 +248,7 @@ def _print_pending(spec: Spec, pending: dict[str, list[str]]) -> None:
         f"\n  不知道从哪开始？先打开 {pkg}/{first_file}，找到 {first_methods[0]}() 这个函数，"
         "把里面的示例实现换成你的 SDK 调用。"
     )
-    logger.info(
-        "  每补好一个函数，删掉该函数体里标着 `GENERATED-MOCK` 的那一行注释——它就是「这里待填」的记号。"
-    )
+    logger.info("  每补好一个函数，删掉该函数体里标着 `GENERATED-MOCK` 的那一行注释——它就是「这里待填」的记号。")
 
 
 def _phase_b_interactive(spec: Spec) -> None:
@@ -264,11 +260,7 @@ def _phase_b_interactive(spec: Spec) -> None:
         if not pending:
             break
         _print_pending(spec, pending)
-        ans = (
-            input("\n  补完后回车：我重新扫描记号并做一次静态校验(结构)；输入 q 暂停: ")
-            .strip()
-            .lower()
-        )
+        ans = input("\n  补完后回车：我重新扫描记号并做一次静态校验(结构)；输入 q 暂停: ").strip().lower()
         if ans == "q":
             logger.info("  已暂停。稍后重跑本命令即可从这里继续。")
             return
@@ -277,7 +269,7 @@ def _phase_b_interactive(spec: Spec) -> None:
     res = checks.run_validate(module)
     _print_result(res)
     if res.ok:
-        logger.info(f"\n✅ 结构校验通过。下一步：填好 configs/{spec.name}/default.yaml 的真实连接参数，")
+        logger.info(f"\n✅ 结构校验通过。下一步：填好 configs/robots/{spec.name}/default.yaml 的真实连接参数，")
         logger.info("   再用 `with session:` 接真机调试（mock 阶段的冒烟已在阶段 A 通过）。")
     else:
         logger.info("\n⚠️ 结构校验未通过，请按上面的 [E-/C-/A-/D-] 提示修复后回车重试。")

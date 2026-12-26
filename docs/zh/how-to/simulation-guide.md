@@ -1,6 +1,6 @@
-# 仿真指南（simulaiton-guide）
+# 仿真指南
 
-[English](../../en/how-to/simulaiton-guide.md)
+[English](../../en/how-to/simulation-guide.md)
 
 本页统一说明仿真后端安装、资产接入、工作台操作、Jumper/Microduck 控制和本地验收。
 Genesis 与 MuJoCo 共用工作台、视频、Agent 工具、控制租约和取消机制，在「后端」中选择。
@@ -60,7 +60,7 @@ Mac Genesis 默认使用 CPU 物理、Rasterizer 和软件 H264；首次启动�
 Mac Genesis 仅支持动态演示与观察视角；USD/URDF 和 MOZ1 机载相机使用 Linux/NVIDIA。
 Jumper、Microduck 的 MuJoCo 场景与头部相机不受此限制。
 
-### Linux / NVIDIA
+**Linux / NVIDIA**
 
 MuJoCo 使用上述独立的 `mujoco` 组合，不再要求 Genesis 初始化。
 完整 Genesis/Nyx 渲染仍需要 Linux x86_64、支持 CUDA/OptiX/NVENC 的 NVIDIA GPU 与驱动：
@@ -91,7 +91,7 @@ Genesis 的已验证依赖以 [`pyproject.toml`](../../../pyproject.toml) 为准
 `JIUWENSYMBIOSIS_SIMULATOR_HOME`，其次为源码仓库；wheel 安装默认使用
 `~/.jiuwensymbiosis/simulators/`，不向 site-packages 写数据。
 
-### Jumper 与 Microduck
+**Jumper 与 Microduck**
 
 正式源码和发布包保留控制代码，不包含两款机器人的模型、网格、权重和原生控制器。
 首次使用，通过现有资产 CLI 显式下载、校验并登记固定官方版本：
@@ -150,7 +150,7 @@ JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT=600 .venv-sim4/bin/python -m jiuwensymbiosis.s
 Microduck，但需要完整策略才能进入可运行场景列表。其索引身份为 `robot_walk`，运行时加载
 官方接地模型；具备踢球策略时使用带球场景，具备轮滑策略时另列「Microduck · 轮滑」场景。
 
-### 其他 MJCF、USD 与 URDF
+**其他 MJCF、USD 与 URDF**
 
 首次需要手动配置资产根时生成示例；已有配置不必重复初始化：
 
@@ -204,7 +204,7 @@ MuJoCo 当前提供 RGB，不提供深度、真值导航或物体点选；本轮
 需要纯 JSON 时，源码 checkout 可用 `python jiuwensymbiosis/simulators/assets` 替换模块入口；
 该轻量入口只需 Pydantic 和 PyYAML，不初始化 Agent 或引擎 SDK，且同样支持 `register-robot`。
 
-#### 扫描规则
+**扫描规则**
 
 顶层仅接受 `version`、`index`、`roots`。每个根声明 `id`、`path`、`scanner`，以及可选的
 `exclude`。支持 `geniesim`、`spiritai`、`content_tree`、`jumper`、`microduck` 和 `mjcf` 扫描器。
@@ -230,7 +230,7 @@ families:
 只有明确引用同目录 `Aligned.usd` 且声明 Z-up 时才优先。SpiritAI 优先采用机器人
 `config.yaml` 的 `asset_path`；入口不明确时记录诊断，不执行资产目录内的 Python 脚本。
 
-#### 机器人关联与校验
+**机器人关联与校验**
 
 扫描器在 USD 同目录及 `urdf/` 中查找 `export_manifest.json`，以 `source` 匹配 USD，
 再读取 `urdf` 指向的模型。无匹配清单时，只关联同目录或 `urdf/` 下的同名 URDF；
@@ -245,7 +245,7 @@ families:
 `files_sha256` 关联并校验渲染 URDF、网格及贴图。清单损坏、引用越界或摘要不符会使构建失败。
 关联和摘要写入索引；加载时按快照校验资源，不再解析清单或构建 YAML。
 
-#### Python 查询
+**Python 查询**
 
 ```python
 from jiuwensymbiosis.simulators.assets import AssetLibrary
@@ -264,7 +264,7 @@ if page.items:
 `probe` 检查本地资源引用和材质摘要；USD 未解析列表也可能包含 SDK 自带的 MDL 模块。
 索引成功或预览可用不代表碰撞、控制、规划或画质已经通过验收。
 
-#### 资产准备边界
+**资产准备边界**
 
 Genesis 机器人物理加载需提供上述 export manifest 或匹配 URDF；MuJoCo 使用 MJCF。
 扫描不会下载资产或执行资产脚本。对 `jumper` 和 `microduck`，`register-robot --fetch` 会下载固定版本的机器人资产，`register-robot --complete` 会下载缺失的策略。运行时只加载通过摘要校验的官方参考实现。当前不提供 USD→URDF 转换器。
@@ -529,7 +529,7 @@ Z 向上，原点位于机器人 authored root；不包含机身倾斜的 roll/p
   页面加载进度与 worker 日志提供阶段耗时；依赖与 CUDA 检查见本页安装部分。
   后台服务连接问题另见同目录的 `resident.log`。修改后台代码后，需要「释放后台资源」再重新启动工作台。
 
-## 执行预算、诊断和进程边界
+**执行预算、诊断和进程边界**
 
 Linux Genesis/Nyx 使用 Reference 64 采样；其他后端使用各自的渲染器。物理调度每批最多补64步，同时受8ms时间预算限制，
 逐步检查停止请求，批间处理控制消息；上限不是保证每次执行64步，也不是实时因子承诺。
@@ -564,7 +564,7 @@ Agent 观测模式选 RGB-only，在「模型」页应用支持图片与工具�
 复用 navigate_relative / rotate_base；+X 前进、+Y 左移、正偏航左转，组合动作先转再平移。
 Agent 不需要连接视频才能取图或执行动作；手动按钮需要视频连接。
 
-### 跳跃和夹爪
+**跳跃和夹爪**
 
 Jumper 通过主仓现有 `extra_tools` 扩展入口提供仿真专用 `jump` 工具，行走与夹爪复用主仓动作：
 
@@ -596,7 +596,7 @@ open_gripper(effector="left")                  # 张开指定侧夹爪
 夹爪与行走的输入方式只在稳定的 locomotion 交接时切换；无需修改上游
 合约、重新训练、改写关节轨迹或重编原生扩展。物理与伺服热状态保持连续。
 
-### 范围与动作完成
+**范围与动作完成**
 
 支持站立、前后移动、左右横移、转向、停止，以及观察/机载 RGB 视频。
 初始场景有地面和红绿蓝路标，均参与接触物理。当前没有把 Jumper 转换到
@@ -768,7 +768,7 @@ python scripts/simulator/genesis/genesis_scene_occupancy.py --scene <资产ID> -
 占据图等评估产物不证明与物理碰撞等价，也不直接授权执行导航（运行时规划以
 `navigation.NavigationMap` 为准）。
 
-### 机器人模型准备与准入
+**机器人模型准备与准入**
 
 CPU 几何准备使用 `.[simulator-collision]`（POSIX 锁，Linux x86_64）；加载审计另需 Genesis 1.4.4。
 入口为 `python jiuwensymbiosis/simulators/genesis/robot_model.py <source.urdf> --output outputs/robot-audit/example`，
@@ -802,7 +802,7 @@ Genesis 的 USD、材质和碰撞准备留在 `simulators.genesis`，原生 MJCF
 
 同一后端内切换场景/机器人/渲染由 worker 原地重配置，可恢复的失败会恢复原世界与配置，清理或旧世界释放未确认时不会上报 ready。
 
-### 接入机器人控制器
+**接入机器人控制器**
 
 - 只检视模型：登记 MJCF，重建索引，在 MuJoCo 场景列表选择即可；命名相机、物理和复位可用。
 - 让 Agent 控制：还需实现本体运行时，提供真实位姿读回、运动、停止及相应能力，再接入模式和资产扫描器。
@@ -818,13 +818,13 @@ Jumper 的 FSM 在 200 Hz 更新，物理按官方 1 ms 步长积分，22 关节
 跳跃、夹爪按键的两条边跨不同控制 tick，不直接改写关节目标；输入方式仅在收臂并稳定行走时切换。
 Microduck 的 BAM/ONNX 步进保留在自身运行时，不混用 Jumper 的 FSM。
 
-### Genesis 专用接口与状态语义
+**Genesis 专用接口与状态语义**
 
 下面的缓存、原世界检查点、RGB-D、真值和网格导航说明针对 Genesis/Nyx。
 MuJoCo 的普通 MJCF、Jumper、Microduck 不提供这些深度或真值接口；复位由原生运行时重建世界，
 重建失败时保留旧世界。当前支持范围以工作台的 `backend_features` 和场景能力为准。
 
-#### 场景缓存
+**场景缓存**
 
 `RoomSceneCache.prepare()` 缓存固定房间碰撞实体及原始网格，不缓存机器人、动态物体或运行中的世界。
 加载缓存后仍须添加机器人并构建场景。静态 USD 背景也加载碰撞，不等同于可穿过的视觉背景。
@@ -838,7 +838,7 @@ MuJoCo 的普通 MJCF、Jumper、Microduck 不提供这些深度或真值接口�
 源数据在构建中变化会失败，不发布旧数据。`scene.scene_cache` 区分 `hit`、`built` 及重建原因。
 缓存只复用预处理结果，不证明场景碰撞等价或物理验收通过。
 
-#### 同一世界内复位
+**同一世界内复位**
 
 宿主调用 `SimulationPreview.reset_scene()`，保留物理场景与渲染器，恢复初始稳定状态。
 运动任务、图像采集或场景查询占用时拒绝复位。支持移动机器人的场景须先实测低速持续
@@ -848,7 +848,7 @@ MuJoCo 的普通 MJCF、Jumper、Microduck 不提供这些深度或真值接口�
 宿主等待恢复状态的新帧后才确认完成。15 秒超时表示结果未确认，不自动重试，也不保证后台已取消。
 旧帧、旧查询及旧控制会话不能跨越复位继续使用；只改观察分辨率则保留世界和位姿。
 
-#### RGB-D 采集
+**RGB-D 采集**
 
 通过 Python 调用 `capture_image("head_cam", include_depth=True, capture_mode="spatial_memory")`，可在底盘运动期间采集同一物理步的 RGB、深度和位姿。回复中的 `synchronization` 给出三个步号。机械臂运动时拒绝采集。
 
@@ -862,7 +862,7 @@ MuJoCo 的普通 MJCF、Jumper、Microduck 不提供这些深度或真值接口�
 Nyx 投影仅接受代码已验证的 SDK 0.1.7 / plugin 0.1.9 组合；其他版本须重新验证后支持。
 宿主检查结果绑定、新鲜度及数组形状/类型，拒绝过期、配置变化和超出 32 MiB 的 RGB-D 负载。
 
-#### 显式真值与导航规划
+**显式真值与导航规划**
 
 `SimulationPreview.query_scene(operation, params=None, cancelled=None)` 在物理步之间查询：
 
@@ -882,7 +882,7 @@ Nyx 投影仅接受代码已验证的 SDK 0.1.7 / plugin 0.1.9 组合；其他�
 目标会拒绝相应规划。得到路径不等于机器人已执行、停稳或到达。MOZ1 上身通过物理控制保持初始
 关节姿态，实际负载、接触和运行效果仍需单独物理验收。
 
-#### 材质转换与占据图导出
+**材质转换与占据图导出**
 
 `RuntimeScene.info["appearance"]["material_repair"]` 是跨 IPC 的摘要：
 `converted` / `textures` / `remaining`（计数）/ `issues`（按种类计数）/
@@ -896,7 +896,7 @@ Nyx 投影仅接受代码已验证的 SDK 0.1.7 / plugin 0.1.9 组合；其他�
 物理碰撞等价；运行时规划以 `navigation.NavigationMap` 为准（两者使用相同的
 高度带边界，占据图的地面层按面积投票独立推导）。
 
-#### 机器人模型准入
+**机器人模型准入**
 
 移动模式在电机初始化前准备和审计碰撞模型；失败阻止进入运动状态。默认不加载 MOZ1 示例策略。
 `info.model_admission` 提供报告路径，`robot_model_instance_id` 在 reset 后保持不变。
@@ -937,7 +937,7 @@ JIUWEN_POLICY_CATALOG_EVIDENCE="$PWD/outputs/official-sim-motions" \
 这些自动检查使用确定性的本机模型服务驱动真实 Agent 工具和物理；在线模型的规划质量由用户另验收。
 Mac 已验证不代表 Linux/NVIDIA 已在同一机器验证，也不代表实机或任意复杂场景可靠。
 
-### 媒体与 NVIDIA 回归
+**媒体与 NVIDIA 回归**
 
 CPU 媒体回归可在独立测试环境执行，不需要 Genesis/CUDA：
 
@@ -960,6 +960,6 @@ python -m pytest tests/integration/test_genesis_preview.py -q \
 
 这些检查覆盖动态图像、相机、重连、退出和编码，不代表室内接触物理、机器人任务或浏览器界面已验收。
 
-### Genesis 机械臂规划
+**Genesis 机械臂规划**
 
 `planning_profile` 仅用于 Genesis 的物理机器人模式。主仓的 cuRobo 规划、命名夹爪与实测抓取证据继续可用；配置与操作见 [Genesis 机械臂规划](genesis-arm-planning.md)。MuJoCo 的机器人策略不会启用这些机械臂接口。

@@ -68,10 +68,10 @@ class Result:
     detail: str = ""
 
 
-def format_with_black(paths: list[Path]) -> bool:
-    """Best-effort: run black (line-length 100) on the generated files.
+def format_with_ruff(paths: list[Path]) -> bool:
+    """Best-effort: run ``ruff format`` (repo config) on the generated files.
 
-    Returns True on success; False if black is unavailable or errors (the files
+    Returns True on success; False if ruff is unavailable or errors (the files
     are still valid Python, just not auto-formatted).
     """
     if not paths:
@@ -81,9 +81,8 @@ def format_with_black(paths: list[Path]) -> bool:
             [
                 sys.executable,
                 "-m",
-                "black",
-                "--line-length",
-                "100",
+                "ruff",
+                "format",
                 "--quiet",
                 *(str(p) for p in paths),
             ],
@@ -155,14 +154,7 @@ def _keep_report_line(ln: str) -> bool:
     """Keep a validator result/error line; drop framework INFO log spam."""
     if "| INFO |" in ln:
         return False
-    return (
-        "结果:" in ln
-        or "ERROR" in ln
-        or "[E-" in ln
-        or "[C-" in ln
-        or "[A-" in ln
-        or "[D-" in ln
-    )
+    return "结果:" in ln or "ERROR" in ln or "[E-" in ln or "[C-" in ln or "[A-" in ln or "[D-" in ln
 
 
 def _tail_report(stdout: str) -> str:

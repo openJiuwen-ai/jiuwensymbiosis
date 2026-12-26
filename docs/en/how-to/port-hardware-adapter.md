@@ -32,6 +32,24 @@ Start from the Tutorial's mock adapter and replace one boundary at a time:
 capabilities and frames → Driver → Env/Api → vision → Session → safety and acceptance
 ```
 
+## Complete integration flow (seven steps)
+
+1. Copy `templates/xxx_adapter/`, fill in configuration, and rename public entry points.
+2. Implement Driver protocols, Env lifecycle, and observations for the hardware's capabilities; specify units and safety limits.
+3. Bind existing actions and check parameter/result contracts; supply perception, coordinate-transform, and recovery implementations.
+4. Assemble the Session with `make_builder`; add a calibration wrapper if needed.
+5. Run structural validation and a smoke test using a stub driver:
+
+   ```bash
+   python scripts/validate_adapter.py --module jiuwensymbiosis.adapters.acme
+   python scripts/smoke_test_adapter.py --module jiuwensymbiosis.adapters.acme
+   ```
+
+6. Add adapter tests for units, geometry transforms, failure handling, and recovery with a payload. Passing a generic smoke test does not validate real hardware behavior.
+7. Verify device behavior using the adapter's instructions; do not treat Piper's `--mock` as a simulator for arbitrary new hardware.
+
+When reusing existing actions, changes are concentrated in the adapter. Adding shared actions, Driver protocols, or common algorithms requires corresponding changes to core contracts and tests. The sections below expand these seven steps.
+
 ## 1. Confirm hardware capabilities and coordinate conventions
 
 Record the differences between the vendor manual, actual controller capabilities, and the mock adapter. Do not declare
@@ -351,7 +369,7 @@ Validate all construction forms and always use context-managed lifecycle:
 ```python
 # Build from Config, YAML, or a dictionary
 session = build_my_session(MyConfig())
-session = build_my_session.from_yaml("configs/my_robot/default.yaml")
+session = build_my_session.from_yaml("configs/robots/my_robot/default.yaml")
 session = build_my_session.from_dict({"name": "test", "can_port": "can0"})
 
 with session:

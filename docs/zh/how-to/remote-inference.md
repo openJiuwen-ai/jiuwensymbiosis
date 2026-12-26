@@ -96,7 +96,7 @@ voice:
 ```
 
 ```bash
-jiuwensymbiosis-run --config configs/piper/piper.remote.yaml --voice
+jiuwensymbiosis-run --config configs/robots/piper/piper.remote.yaml --voice
 ```
 
 先将编辑后的完整运行配置保存为命令中的文件。录音和播放发生在 Agent 主机；远端

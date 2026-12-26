@@ -87,7 +87,12 @@ def test_official_builder_honors_remote_config_without_model_start(body, monkeyp
     )
     module = importlib.import_module(f"jiuwensymbiosis.adapters.{body}")
     builder = getattr(module, f"build_{body}_session")
-    source = Path(__file__).resolve().parents[4] / "jiuwensymbiosis_gui/workbench/data/configs" / body / f"{body}.yaml"
+    source = (
+        Path(__file__).resolve().parents[4]
+        / "jiuwensymbiosis_gui/workbench/data/configs/robots"
+        / body
+        / f"{body}.yaml"
+    )
     data = yaml.safe_load(source.read_text())
     data["detector"] = {
         "mode": "remote",

@@ -51,7 +51,7 @@
 
 | 代码事实 | 迁移需要解决的问题 |
 |---|---|
-| [GUI 公共导出](../jiuwensymbiosis/gui/__init__.py) 只有产品名和介绍；页面主要在 `layout.py`、`pages/` | 可以整体迁移，无需建立所有 GUI 都继承的页面基类 |
+| 原 `jiuwensymbiosis/gui/__init__.py` 的公共导出 只有产品名和介绍；页面主要在 `layout.py`、`pages/` | 可以整体迁移，无需建立所有 GUI 都继承的页面基类 |
 | [RunEngine](../jiuwensymbiosis_gui/workbench/run_engine.py) 不依赖 NiceGUI，但依赖 `TaskDef`、`ConfigModel`、GUI registry 和 imaging | “不导入 UI 框架”不等于公共后台；需要拆开执行输入与工作台模型 |
 | 每次运行创建 session，完成后断开；每次生成新的 conversation ID | 保留现有单次任务语义，不将它描述成持续对话或持久连接 |
 | 基线中的 `UIBridgeRail` 混合动作事实、中文文案与取图；`run_status.py` 另行判断结果 | 事实与执行结论归后台；文案、颜色和显示编码归 GUI；迁移后删除旧 bridge |
@@ -194,8 +194,7 @@ flowchart LR
 
 核心运行模块不能导入 `jiuwensymbiosis_gui`、NiceGUI 或前端框架。
 `runtime` 不导入 calibration，标定仍是工作台工具和 CLI 消费的独立子系统。
-兼容期只允许旧 `gui/__main__.py` 在实际启动时转发新 launcher；
-核心依赖测试将例外限定到该文件。
+核心依赖测试覆盖整个 `jiuwensymbiosis` 包。
 
 普通任务页面不得自行取得 session/driver 执行机器人动作。维护工具是明确的受控
 调用方：其线程可以在 lease 内运行既有 workflow/driver 协议，生命周期必须报告给
@@ -218,7 +217,7 @@ flowchart LR
 | 感知测试/标定/硬件控制工具引擎 | 保留工作台流程，接统一准入、应用级所有权和清理报告 |
 | `board_print.py` 等纯文件操作 | 随工作台迁移，不无故申请硬件资源 |
 
-`runtime` 与早期 MCP 集成草案（`jiuwenswarm-symbiosis-integration.md`）的任务和资源职责
+`runtime` 与早期 MCP 集成草案（`jiuwenswarm-symbiosis-integration.md`，仓外文档）的任务与资源职责
 保持一致，复用 `RobotJob`、`TaskEvent`、`physical_device_id` 的术语。
 本轮独立完成迁移，不等待 MCP 服务，也不引入其未实现的部署或调度能力。
 
@@ -231,7 +230,7 @@ flowchart LR
 ```bash
 jiuwensymbiosis-gui --list-guis
 jiuwensymbiosis-gui --gui workbench
-jiuwensymbiosis-gui --gui workbench --config configs/piper/piper.yaml --port 8771 --no-browser
+jiuwensymbiosis-gui --gui workbench --config configs/robots/piper/piper.yaml --port 8771 --no-browser
 python -m jiuwensymbiosis_gui --gui workbench
 # 安装并注册 key 为 example 的插件后：
 jiuwensymbiosis-gui --gui example --config /path/to/runtime.yaml
@@ -289,9 +288,7 @@ def main(options: LaunchOptions) -> int:
 
 ### 4.3 兼容、重启与实例身份
 
-- console script 指向 `jiuwensymbiosis_gui.__main__:main`；旧
-  `python -m jiuwensymbiosis.gui` 仅惰性转发。旧 Python 内部模块路径统一更新，
-  不为每个页面模块保留别名。
+- console script 指向 `jiuwensymbiosis_gui.__main__:main`，模块启动使用 `python -m jiuwensymbiosis_gui`。
 - `scripts/gui_launcher.py`、`scripts/launch_gui.sh` 和桌面引导透传启动参数。
   原 shell 脚本未传 `"$@"`，必须一并修改。
 - 重启以规范化 `LaunchOptions` 重建命令；保留 GUI、配置、workspace、地址、
