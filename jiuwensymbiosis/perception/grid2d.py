@@ -155,9 +155,13 @@ class OccupancyGrid2D:
     def is_footprint_free(self, x_m: float, y_m: float, robot_radius_m: float) -> bool:
         r0, c0 = self.world_to_cell(x_m, y_m)
         rad, disk = self._disk_kernel(robot_radius_m)
-        if r0 - rad < 0 or c0 - rad < 0 or r0 + rad >= self.height or c0 + rad >= self.width:
+        rows = slice(r0 - rad, r0 + rad + 1)
+        cols = slice(c0 - rad, c0 + rad + 1)
+        if rows.start < 0 or rows.stop > self.height:
             return False
-        return bool(np.all(self.grid_free[r0 - rad : r0 + rad + 1, c0 - rad : c0 + rad + 1][disk]))
+        if cols.start < 0 or cols.stop > self.width:
+            return False
+        return bool(np.all(self.grid_free[rows, cols][disk]))
 
     def has_line_of_sight(self, x0: float, y0: float, x1: float, y1: float, *, stop_short_m: float = 0.30) -> bool:
         dist = math.hypot(x1 - x0, y1 - y0)

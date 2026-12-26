@@ -121,15 +121,8 @@ def read_holding_payload(session: Any) -> bool | None:
 def _stop_unconfirmed(session: Any) -> bool:
     """Honor a latched stop fault even when fallback recovery bypasses the tool rail."""
     env = getattr(session, "env", None)
-    return any(
-        getattr(owner, "_stop_unconfirmed", False) is True
-        for owner in (
-            env,
-            getattr(session, "driver", None),
-            getattr(env, "driver", None),
-            getattr(env, "low_level", None),
-        )
-    )
+    owners = (env, getattr(session, "driver", None), getattr(env, "driver", None), getattr(env, "low_level", None))
+    return any(getattr(owner, "_stop_unconfirmed", False) is True for owner in owners)
 
 
 def recover_session(

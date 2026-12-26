@@ -15,8 +15,6 @@ import json
 import math
 import os
 import re
-import shlex
-import subprocess
 import tempfile
 import threading
 from pathlib import Path
@@ -47,7 +45,7 @@ def build_system_ros2_env(
     fastdds_profiles_file: Path | str | None = None,
 ) -> dict[str, str]:
     """Build a clean system-Python ROS 2 environment free of Conda ``PYTHONPATH`` pollution."""
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+", ros_distro):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", ros_distro):
         raise ValueError(f"Invalid ros_distro: {ros_distro!r}")
     env_profile = os.environ.get("FASTDDS_DEFAULT_PROFILES_FILE") or os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE")
     resolved_fastdds = (
@@ -55,46 +53,51 @@ def build_system_ros2_env(
         if fastdds_profiles_file is not None
         else (Path(env_profile) if env_profile else DEFAULT_FASTDDS_PROFILE)
     )
-    setup_sh = Path(f"/opt/ros/{ros_distro}/setup.bash")
-    if not setup_sh.is_file():
-        env = dict(os.environ)
-        for k in ("CONDA_PREFIX", "CONDA_DEFAULT_ENV", "CONDA_SHLVL", "PYTHONPATH", "PYTHONHOME"):
-            env.pop(k, None)
-        if resolved_fastdds.is_file():
-            prof = str(resolved_fastdds.resolve())
-            env.setdefault("FASTRTPS_DEFAULT_PROFILES_FILE", prof)
-            env.setdefault("FASTDDS_DEFAULT_PROFILES_FILE", prof)
-            env.setdefault("RMW_IMPLEMENTATION", "rmw_fastrtps_cpp")
-        if ros_domain_id is not None:
-            env["ROS_DOMAIN_ID"] = str(ros_domain_id)
-        return env
-
-    exports: list[str] = [
-        "unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_SHLVL PYTHONPATH PYTHONHOME "
-        "SNAP SNAP_COMMON SNAP_USER_COMMON SNAP_DATA SNAP_USER_DATA",
-        f"source {shlex.quote(str(setup_sh))}",
-    ]
+    env = dict(os.environ)
+    for key in ("CONDA_PREFIX", "CONDA_DEFAULT_ENV", "CONDA_SHLVL", "PYTHONPATH", "PYTHONHOME"):
+        env.pop(key, None)
+    # Use the ROS binary distribution directly. Custom overlays can supply
+    # their own environment via env_overrides without executing a shell.
+    prefix = Path("/opt/ros") / ros_distro
+    if prefix.is_dir():
+        env["ROS_VERSION"] = "2"
+        env["ROS_PYTHON_VERSION"] = "3"
+        env["ROS_DISTRO"] = ros_distro
+        env["AMENT_PREFIX_PATH"] = str(prefix)
+        env["PATH"] = os.pathsep.join((str(prefix / "bin"), env.get("PATH", os.defpath)))
+        lib = prefix / "lib"
+        python_paths = sorted(lib.glob("python3.*/site-packages"))
+        python_paths.extend(sorted((prefix / "local/lib").glob("python3.*/dist-packages")))
+        if python_paths:
+            env["PYTHONPATH"] = os.pathsep.join(map(str, python_paths))
+        libraries = [str(lib), *map(str, sorted(lib.glob("*-linux-gnu")))]
+        previous = env.get("LD_LIBRARY_PATH")
+        if previous:
+            libraries.append(previous)
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(libraries)
     if resolved_fastdds.is_file():
-        q_prof = shlex.quote(str(resolved_fastdds.resolve()))
-        exports.append(f"export FASTRTPS_DEFAULT_PROFILES_FILE={q_prof} FASTDDS_DEFAULT_PROFILES_FILE={q_prof}")
-        exports.append("export RMW_IMPLEMENTATION=rmw_fastrtps_cpp")
+        profile = str(resolved_fastdds.resolve())
+        env["FASTRTPS_DEFAULT_PROFILES_FILE"] = profile
+        env["FASTDDS_DEFAULT_PROFILES_FILE"] = profile
+        env.setdefault("RMW_IMPLEMENTATION", "rmw_fastrtps_cpp")
     if ros_domain_id is not None:
-        exports.append(f"export ROS_DOMAIN_ID={int(ros_domain_id)}")
-    exports.append("/usr/bin/python3 -c 'import json, os; print(json.dumps(dict(os.environ)))'")
-    out = subprocess.check_output(["bash", "-c", "; ".join(exports)], text=True, timeout=10.0)
-    raw_env = json.loads(out.strip().splitlines()[-1])
-    return {str(k): str(v) for k, v in raw_env.items()}
+        env["ROS_DOMAIN_ID"] = str(int(ros_domain_id))
+    return env
 
 
 @runtime_checkable
 class Ros2NavTransport(Protocol):
-    """Transport boundary between Conda ``Ros2NavigationEnv`` and ROS 2 Nav2 worker."""
+    """Transport boundary between the host environment and ROS 2 worker."""
 
-    def connect(self) -> None: ...
+    def connect(self) -> None:
+        """Start the worker and verify its readiness."""
 
-    def disconnect(self) -> None: ...
+    def disconnect(self) -> None:
+        """Release the worker or raise on an unconfirmed shutdown."""
 
-    def request(self, payload: dict[str, Any], *, timeout_s: float = 30.0) -> dict[str, Any]: ...
+    def request(self, payload: dict[str, Any], *, timeout_s: float = 30.0) -> dict[str, Any]:
+        """Send one command and return its reply within the timeout."""
+        ...
 
 
 class SubprocessRos2NavTransport:
@@ -626,7 +629,7 @@ class Ros2NavigationEnv(BaseRobotEnv):
         if "yaw_error_rad" in reply:
             out["yaw_error_rad"] = float(reply["yaw_error_rad"])
         if self._has_pose(reply):
-            out["final_state"] = {"pose_xy_yaw": list(reply["pose_xy_yaw"])}
+            out["final_state"] = {"pose_xy_yaw": list(reply.get("pose_xy_yaw", ()))}
         return out
 
     def _dispatch_rotate_base(

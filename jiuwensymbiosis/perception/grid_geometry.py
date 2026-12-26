@@ -16,8 +16,8 @@ from scipy.ndimage import binary_erosion
 
 def disk_kernel(radius_m: float, resolution_m: float) -> tuple[int, np.ndarray]:
     radius = max(1, math.ceil(radius_m / resolution_m))
-    yy, xx = np.ogrid[-radius : radius + 1, -radius : radius + 1]
-    return radius, xx * xx + yy * yy <= radius * radius
+    squared = np.square(np.arange(-radius, radius + 1))
+    return radius, np.add.outer(squared, squared) <= radius * radius
 
 
 def eroded_free_mask(free: np.ndarray, resolution_m: float, radius_m: float) -> np.ndarray:

@@ -28,7 +28,8 @@ from typing import Any, TextIO
 import numpy as np
 
 _ROS2_DIR = Path(__file__).resolve().parents[1]
-if (_standalone := sys.modules.get("jiuwen_ros2_standalone")) is None:
+_standalone = sys.modules.get("jiuwen_ros2_standalone")
+if _standalone is None:
     _s = importlib.util.spec_from_file_location("jiuwen_ros2_standalone", _ROS2_DIR / "_standalone.py")
     if _s is None or _s.loader is None:
         raise ImportError("Cannot load _standalone.py")
@@ -46,7 +47,7 @@ _map_identity = _standalone.load_module_by_path(
 def published_grid_digest(msg: Any) -> str:
     info = msg.info
     p, q = info.origin.position, info.origin.orientation
-    if p.z != 0 or q.x != 0 or q.y != 0 or not math.isclose(math.hypot(q.w, q.z), 1.0, abs_tol=1e-8):
+    if any((p.z, q.x, q.y)) or not math.isclose(math.hypot(q.w, q.z), 1.0, abs_tol=1e-8):
         raise ValueError("invalid planar occupancy grid origin")
     cells = np.asarray(msg.data, dtype=np.int8).reshape(info.height, info.width)
     digest: str = _map_identity.grid_digest(cells, info.resolution, (p.x, p.y, 2 * math.atan2(q.z, q.w)))
@@ -215,9 +216,7 @@ class Ros2NavClientWorker:
         if (
             not all(math.isfinite(v) for v in (px, py, qx, qy, qz, qw, q_norm, vx, vy, vyaw))
             or q_norm < 1e-6
-            or vx < 0.0
-            or vy < 0.0
-            or vyaw < 0.0
+            or min(vx, vy, vyaw) < 0.0
         ):
             self._invalidate_amcl_pose()
             return
@@ -274,7 +273,10 @@ class Ros2NavClientWorker:
             return None
 
     def _extract_buffered_lines(self) -> None:
-        while (nl := self._stdin_buf.find(b"\n")) >= 0:
+        while True:
+            nl = self._stdin_buf.find(b"\n")
+            if nl < 0:
+                return
             line = bytes(self._stdin_buf[:nl]).decode("utf-8", errors="replace").strip()
             del self._stdin_buf[: nl + 1]
             if line:
@@ -382,7 +384,8 @@ class Ros2NavClientWorker:
             k = list(self._latest_cam_info.k)
             fx = float(k[0])
             fy = float(k[4])
-            if fx > 1e-6 and fy > 1e-6 and w > 0 and h > 0:
+            valid_intrinsics = fx > 1e-6 and fy > 1e-6
+            if valid_intrinsics and w > 0 and h > 0:
                 out["hfov_rad"] = round(2.0 * math.atan(0.5 * w / fx), 5)
                 out["vfov_rad"] = round(2.0 * math.atan(0.5 * h / fy), 5)
         return out
@@ -544,13 +547,7 @@ class Ros2NavClientWorker:
         deadline = time.monotonic() + wait_s
         while time.monotonic() < deadline and rclpy.ok():
             _actions.tick(self.node)
-            tf_pose = self._lookup_base_pose()
-            if (
-                self._amcl_pose is not None
-                and self._amcl_stamp_ns > self._amcl_after_ns
-                and self._amcl_xy_std <= self.max_xy_std_m
-                and tf_pose is not None
-            ):
+            if self._localization_ready():
                 break
         settled, settled_ns = self._wait_for_settle(timeout_s=1.5)
         return {
@@ -976,7 +973,8 @@ class Ros2NavClientWorker:
             matched_tf = _tf_to_matrix(tf_stamped)
             break
 
-        if matched_rgb is None or matched_depth is None or matched_tf is None or self._latest_cam_info is None:
+        missing_pair = matched_rgb is None or matched_depth is None
+        if missing_pair or matched_tf is None or self._latest_cam_info is None:
             return {
                 "ok": False,
                 "reason": "rgbd_capture_timeout",

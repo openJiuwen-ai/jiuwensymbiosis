@@ -119,9 +119,9 @@ class SettledStopTracker:
         if stamp_ns is not None and stamp_ns <= 0:
             self.reset()
             return False
-        if (sample_seq is not None and self._last_seq is not None and sample_seq <= self._last_seq) or (
-            stamp_ns is not None and self._last_stamp_ns is not None and stamp_ns <= self._last_stamp_ns
-        ):
+        old_seq = sample_seq is not None and self._last_seq is not None and sample_seq <= self._last_seq
+        old_stamp = stamp_ns is not None and self._last_stamp_ns is not None and stamp_ns <= self._last_stamp_ns
+        if old_seq or old_stamp:
             if self._last_time_s is not None and (t - self._last_time_s) > self.max_sample_gap_s + 1e-9:
                 self._clear_window()
             return self.settled

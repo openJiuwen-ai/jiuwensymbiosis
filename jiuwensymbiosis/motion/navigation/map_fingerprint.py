@@ -54,7 +54,9 @@ def _artifact_fingerprint(raw_yaml: dict[str, Any], image_bytes: bytes) -> str:
 
 def grid_digest(cells: np.ndarray, resolution: float, origin: tuple[float, float, float]) -> str:
     """Canonical bottom-up int8 grid, including dimensions and metric transform."""
-    if cells.ndim != 2 or not cells.size or resolution <= 0 or not all(map(math.isfinite, (*origin, resolution))):
+    if cells.ndim != 2 or not cells.size:
+        raise ValueError("expected a nonempty 2-D occupancy grid")
+    if resolution <= 0 or not all(map(math.isfinite, (*origin, resolution))):
         raise ValueError("invalid occupancy grid geometry")
     x, y, yaw = origin
     # Nav2 transports resolution as float32 and yaw as a quaternion. Normalize the

@@ -393,7 +393,6 @@ def test_ros2_nav_env_concurrency_lock_cleanup_relocalization_sim_time_and_ipc(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import os
-    import subprocess
     from collections import deque
 
     from jiuwensymbiosis.agent.builder import build_robot_agent
@@ -478,26 +477,20 @@ def test_ros2_nav_env_concurrency_lock_cleanup_relocalization_sim_time_and_ipc(
     assert parser.parse_args(cmd_sim[2:]).use_sim_time is True
     assert parser.parse_args(cmd_real[2:]).use_sim_time is False
 
-    # 6. build_system_ros2_env uses bash -c (not -lc) and shlex.quote.
-    captured_cmd: list[list[str]] = []
-
-    def _fake_check_output(cmd: list[str], **_kwargs: Any) -> str:
-        captured_cmd.append(list(cmd))
-        return '{"ROS_DISTRO": "jazzy"}\n'
-
+    # 6. Build the worker environment without evaluating profile paths as shell code.
     weird_profile = tmp_path / "fast dds;profile.xml"
     weird_profile.write_text("<profiles/>", encoding="utf-8")
-    monkeypatch.setattr(subprocess, "check_output", _fake_check_output)
-    orig_is_file = Path.is_file
-    monkeypatch.setattr(
-        Path,
-        "is_file",
-        lambda self: True if str(self) == "/opt/ros/jazzy/setup.bash" else orig_is_file(self),
-    )
-    out_env = build_system_ros2_env(ros_distro="jazzy", fastdds_profiles_file=weird_profile)
-    assert out_env["ROS_DISTRO"] == "jazzy"
-    assert captured_cmd and captured_cmd[0][:2] == ["bash", "-c"]
-    assert f"'{weird_profile.resolve()}'" in captured_cmd[0][2]
+    monkeypatch.setenv("PYTHONPATH", "host-only")
+    monkeypatch.setenv("CONDA_PREFIX", "host-conda")
+    monkeypatch.setenv("FASTDDS_DEFAULT_PROFILES_FILE", "host-profile")
+    out_env = build_system_ros2_env(ros_distro="jazzy", fastdds_profiles_file=weird_profile, ros_domain_id=42)
+    assert "CONDA_PREFIX" not in out_env and "host-only" not in out_env.get("PYTHONPATH", "")
+    assert out_env["ROS_DOMAIN_ID"] == "42"
+    assert out_env["FASTDDS_DEFAULT_PROFILES_FILE"] == str(weird_profile.resolve())
+    assert out_env["FASTRTPS_DEFAULT_PROFILES_FILE"] == str(weird_profile.resolve())
+    assert os.environ["FASTDDS_DEFAULT_PROFILES_FILE"] == "host-profile"
+    with pytest.raises(ValueError):
+        build_system_ros2_env(ros_distro="..")
 
     # 7. Unbuffered pipe reader catches cancel_inflight/cancel coalesced with request in one OS write.
     r_fd, w_fd = os.pipe()

@@ -12,7 +12,8 @@ from typing import Any
 
 def load_module_by_path(module_name: str, path: Path | str) -> Any:
     """Load a module directly by path, registering ``sys.modules[module_name]`` before exec."""
-    if (existing := sys.modules.get(module_name)) is not None:
+    existing = sys.modules.get(module_name)
+    if existing is not None:
         return existing
     resolved = Path(path).resolve()
     spec = importlib.util.spec_from_file_location(module_name, resolved)

@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Any
 
 _ROS2_DIR = Path(__file__).resolve().parents[1]
-if (_standalone := sys.modules.get("jiuwen_ros2_standalone")) is None:
+_standalone = sys.modules.get("jiuwen_ros2_standalone")
+if _standalone is None:
     _s = importlib.util.spec_from_file_location("jiuwen_ros2_standalone", _ROS2_DIR / "_standalone.py")
     if _s is None or _s.loader is None:
         raise ImportError("Cannot load _standalone.py")
