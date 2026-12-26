@@ -180,6 +180,24 @@ Cruzr 的 `move_joints_blocking` 在当前连接从未收到状态帧时才允�
 
 `reset()` 和软件 `emergency_stop()` 默认无操作。物理急停始终属于硬件安全系统。
 
+### 运动反馈与已知地图导航
+
+驱动应区分命令发布、到达和停稳。Cruzr 保留开环模式的发布回执，调用方应检查 `reached`。没有关节反馈时，即使 `ok=True`，也会返回 `open_loop=True` 和 `reached=False`。通过 `parse_chain_xml(xml, root_link, leaf_link).limits()` 可以直接读取 URDF 文本中声明的关节范围。原有文件入口 `parse_chain` 仍可使用。缺少关节名、类型或父子链接时，解析会抛出 `ValueError`。
+
+主进程可安装 `pip install -e ".[navigation]"` 读取地图图像。下例仅核验本地地图和生成速度配置，不会启动 ROS 或下发运动。将 `run_dir` 指向包含 `map/map.yaml` 和 `map/map.pgm` 的目录。
+
+```python
+from jiuwensymbiosis.motion.exploration.options import SPEEDS
+from jiuwensymbiosis.motion.navigation.map_binding import MapBinding
+
+binding = MapBinding.from_run_dir(run_dir, scene_id="room")
+parameters = SPEEDS["standard"].navigation(rate="1x")
+```
+
+在线接入时，使用 `ros2.navigation.nav_adapter.Ros2NavigationEnv`，传入 `expected_map_binding=binding`。默认使用仿真时钟，使用系统时钟时传入 `use_sim_time=False`。独立的 ROS 2 Jazzy 解释器需要 Nav2、TF2、NumPy、PyYAML 和 Pillow。地图服务需提供当前栅格，若服务端的 YAML 在本机不可读，通过 `map_reference_yaml` 指定本地副本。连接后读取 `get_localization_status()`，在 `finally` 中执行 `disconnect()` 并保留清理异常。
+
+普通导航要求地图、坐标系和定位有效。规划时记录 `localization_epoch`，调用 `navigate_to_pose` 时用 `expected_localization_epoch` 传回该值，重新定位后应重新规划。只有目标成功、存在最终位姿且里程计连续停稳，导航才会返回成功。取消任务会中止后续自动恢复；已确认持物的运动故障会跳过释放。若收到 `stop_confirmation="unknown"`，停止追加动作。显式调用 `cancel_navigation()` 并取得新的实测停稳回执后，才可继续运动。急停锁存不会因取消而解除。
+
 ## 5. Api、`@implements` 与覆写规则
 
 Api 子类化 `BaseRobotApi`，用 `@implements(SPEC)` 绑定每条动作。内置默认行为由 `api/defaults` 提供，覆盖常见运动、关节、抓取、取图和视觉流程。
