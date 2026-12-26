@@ -401,6 +401,43 @@ class TestCancelledRunSkipsRecovery:
         assert mock_session.api._call_log == []
 
     @pytest.mark.asyncio
+    async def test_cancellation_during_payload_read_skips_recovery(self, mock_session, monkeypatch):
+        from jiuwensymbiosis.agent.cancel import CancelToken
+
+        token = mock_session.cancel_token = CancelToken()
+
+        def read_payload(_):
+            token.set()
+            return False
+
+        monkeypatch.setattr(type(mock_session.env), "holding_payload", property(read_payload), raising=False)
+        ctx = failed_call(tool_name="goto_xyzr", exception=RuntimeError("driver timed out"))
+
+        await RecoveryRail(mock_session).on_tool_exception(ctx)
+
+        assert not mock_session.api._call_log
+        assert RECOVERY_PERFORMED_KEY not in ctx.extra
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("release_ok", [True, False])
+    async def test_cancellation_during_release_skips_remaining_commands(self, mock_session, monkeypatch, release_ok):
+        from jiuwensymbiosis.agent.cancel import CancelToken
+
+        token = mock_session.cancel_token = CancelToken()
+
+        def release():
+            mock_session.api._call_log.append("deactivate_suction")
+            token.set()
+            return {"ok": release_ok}
+
+        monkeypatch.setattr(mock_session.api, "deactivate_suction", release)
+        ctx = failed_call(tool_name="goto_xyzr", exception=RuntimeError("driver timed out"))
+
+        await RecoveryRail(mock_session).on_tool_exception(ctx)
+
+        assert mock_session.api._call_log == ["deactivate_suction"]
+
+    @pytest.mark.asyncio
     async def test_uncancelled_run_still_recovers(self, mock_session):
 
         mock_session.cancel_token = CancelToken()
@@ -562,3 +599,29 @@ class TestAfterToolCallChainContract:
         assert any(call == "home" for call in mock_session.api._call_log)
         assert any("deactivate_suction" in call for call in mock_session.api._call_log)
         assert ctx.extra[RECOVERY_PERFORMED_KEY] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wrapped", [False, True])
+async def test_unknown_stop_vetoes_recovery_even_after_dispatch(mock_session, wrapped):
+    failure = {"ok": False, "dispatched": True, "stop_confirmation": "unknown"}
+    result = SimpleNamespace(success=True, data={"result": failure}) if wrapped else failure
+    ctx = failed_call(tool_name="goto_xyzr", tool_result=result)
+    await RecoveryRail(mock_session).after_tool_call(ctx)
+    assert mock_session.api._call_log == []
+
+
+def test_unconfirmed_stop_blocks_direct_recovery_and_fallback(mock_session):
+    mock_session.env._stop_unconfirmed = True
+    assert recover_session(mock_session, release=True, home=True, log_prefix="test") == (False, False)
+    assert mock_session.api._call_log == []
+
+
+def test_unknown_stop_during_release_suppresses_alternate_release_and_home(mock_session, monkeypatch):
+    def release():
+        mock_session.api._call_log.append("release")
+        return {"ok": False, "stop_confirmation": "unknown"}
+
+    monkeypatch.setattr(mock_session.api, "deactivate_suction", release)
+    assert recover_session(mock_session, release=True, home=True, log_prefix="test") == (False, False)
+    assert mock_session.api._call_log == ["release"]

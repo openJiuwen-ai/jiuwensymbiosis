@@ -118,6 +118,20 @@ def read_holding_payload(session: Any) -> bool | None:
     return None
 
 
+def _stop_unconfirmed(session: Any) -> bool:
+    """Honor a latched stop fault even when fallback recovery bypasses the tool rail."""
+    env = getattr(session, "env", None)
+    return any(
+        getattr(owner, "_stop_unconfirmed", False) is True
+        for owner in (
+            env,
+            getattr(session, "driver", None),
+            getattr(env, "driver", None),
+            getattr(env, "low_level", None),
+        )
+    )
+
+
 def recover_session(
     session: Any,
     *,
@@ -130,17 +144,29 @@ def recover_session(
     token = getattr(session, "cancel_token", None)
     if token is None:
         token = current_cancel_token()
+
+    def blocked() -> bool:
+        if _stop_unconfirmed(session):
+            logger.warning("%s: stop unconfirmed, skipping remaining recovery", log_prefix)
+            return True
+        if token is None or not token.is_set():
+            return False
+        logger.warning("%s: run cancelled; skipping remaining recovery", log_prefix)
+        return True
+
     released_ok = False
     if release:
         for stop_method in ("deactivate_suction", "open_gripper", "release_effector"):
             fn = getattr(api, stop_method, None)
             if not callable(fn):
                 continue
-            if token is not None and token.is_set():
+            if blocked():
                 return False, False
             try:
                 with bind_cancel_token(token):
                     result = fn()
+                if isinstance(result, dict) and result.get("stop_confirmation") == "unknown":
+                    return False, False
                 if isinstance(result, dict) and result.get("ok") is False:
                     raise RuntimeError(str(result.get("reason") or "returned ok=False"))
                 released_ok = True
@@ -155,11 +181,13 @@ def recover_session(
             env = getattr(session, "env", None)
             set_end_effector = getattr(env, "set_end_effector", None)
             if callable(set_end_effector):
-                if token is not None and token.is_set():
+                if blocked():
                     return False, False
                 try:
                     with bind_cancel_token(token):
                         result = set_end_effector(False)
+                    if isinstance(result, dict) and result.get("stop_confirmation") == "unknown":
+                        return False, False
                     if isinstance(result, dict) and result.get("ok") is False:
                         raise RuntimeError(str(result.get("reason") or "returned ok=False"))
                     released_ok = True
@@ -175,11 +203,13 @@ def recover_session(
         if not callable(home_fn):
             home_fn = getattr(api, "home", None)
         if callable(home_fn):
-            if token is not None and token.is_set():
+            if blocked():
                 return released_ok, False
             try:
                 with bind_cancel_token(token):
                     result = home_fn()
+                if isinstance(result, dict) and result.get("stop_confirmation") == "unknown":
+                    return released_ok, False
                 if isinstance(result, dict) and result.get("ok") is False:
                     raise RuntimeError(str(result.get("reason") or "returned ok=False"))
                 home_ok = True
@@ -271,6 +301,20 @@ class RecoveryRail(AgentRail):
             logger.warning("RecoveryRail: run cancelled; skipping recovery")
             return
         inputs = getattr(ctx, "inputs", None)
+        if _stop_unconfirmed(self.session):
+            logger.warning("RecoveryRail: stop_confirmation is unknown; keeping session locked without auto-recovery")
+            sink = self.trace_sink
+            if sink is not None:
+                try:
+                    sink.record_rail_event(
+                        rail_name="RecoveryRail",
+                        kind="locked_unknown_stop",
+                        detail={"tool_name": getattr(inputs, "tool_name", "") or ""},
+                        success=False,
+                    )
+                except (AttributeError, TypeError, ValueError) as exc:
+                    logger.warning("RecoveryRail: could not record stop fault: %s", exc)
+            return
         tool_name = getattr(inputs, "tool_name", "") or ""
         tool_args = getattr(inputs, "tool_args", None)
         if not self._is_watched(tool_name, tool_args=tool_args):
@@ -278,6 +322,9 @@ class RecoveryRail(AgentRail):
         effective_name = self._effective_tool_name(tool_name, tool_args=tool_args)
         effective_tags = action_tags(self.session, effective_name)
         holding_payload = read_holding_payload(self.session)
+        if token is not None and token.is_set():
+            logger.warning("RecoveryRail: run cancelled; skipping recovery")
+            return
         preserve_payload = holding_payload is True and "motion" in effective_tags
         if preserve_payload:
             logger.warning(
