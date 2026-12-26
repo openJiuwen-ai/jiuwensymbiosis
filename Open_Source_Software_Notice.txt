@@ -361,6 +361,41 @@ Copyright 2019 Kenneth Reitz
 
 License: Apache License V2.0
 Please see above
+Software: jsonschema 4.26.0
+Source: https://pypi.org/project/jsonschema/4.26.0/
+Copyright notice:
+Copyright (c) 2013 Julian Berman
+
+License: MIT License
+Please see above
+Software: pyserial 3.5
+Source: https://pypi.org/project/pyserial/3.5/
+Copyright notice:
+Copyright (c) 2001-2020 Chris Liechti
+
+License: BSD 3-Clause License
+Please see above
+Software: mcp 1.30.0
+Source: https://pypi.org/project/mcp/1.30.0/
+Copyright notice:
+Copyright (c) 2024 Anthropic, PBC
+
+License: MIT License
+Please see above
+Software: anyio 4.16.0
+Source: https://pypi.org/project/anyio/4.16.0/
+Copyright notice:
+Copyright (c) 2018 Alex Grönholm
+
+License: MIT License
+Please see above
+Software: starlette 1.11.2
+Source: https://pypi.org/project/starlette/1.11.2/
+Copyright notice:
+Copyright © 2018, Encode OSS Ltd
+
+License: BSD 3-Clause License
+Please see above
 Software: httpx 0.28.1
 Copyright notice:
 Copyright (c) 2019, Encode OSS Ltd

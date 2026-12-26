@@ -44,6 +44,8 @@ API、Env 和 Driver 是职责分组，具体本体的 `api.py`、`env.py`、`lo
 - `calibration/` 可以导入核心模块，核心模块不得反向导入标定包。工作台按需延迟导入标定功能。
 - GUI 实现位于顶层包 `jiuwensymbiosis_gui/`。`jiuwensymbiosis/gui/` 仅转发旧的启动命令。
 
+[仪器子系统](../reference/instruments.md)通过专用 CLI 或 MCP 服务调用 InstrumentExecutor。它独立管理配置、动作绑定和执行证据，不参与机器人适配器发现或规划。机器人和直连仪器在同一资源目录下按硬件键共享文件锁及持久记录。机器人全局状态可见硬件占用，准入按资源键判断。远端调用记录仅保存在仪器侧。
+
 <a id="task-lifecycle"></a>
 
 ## 二、完整任务主线

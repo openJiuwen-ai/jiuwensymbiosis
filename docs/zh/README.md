@@ -40,6 +40,7 @@
 查询型文档，契约与参数以代码为准；本类导读见 [reference/README.md](reference/README.md)。
 
 - [机器人环境、能力与工具 API 参考](reference/robot-api.md) — 能力词表、动作契约与工具契约
+- [独立仪器接入](reference/instruments.md) — 直连、MCP、资源锁与恢复
 - [机器人适配器参考](reference/adapter-reference.md) — 适配器稳定契约、参数与实现位置
 - [Agent 与框架 API 参考](reference/framework-api.md) — Agent、会话与公开导出签名
 - [命令行参考](reference/cli.md) — 全部控制台入口与参数

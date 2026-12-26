@@ -52,6 +52,7 @@ python -m pip install -e .
 
 ```bash
 python -m pip install -e ".[dev]"       # 测试与开发工具
+python -m pip install -e ".[instruments]"  # 独立仪器工具，机器人运行无需安装
 python -m pip install -e ".[piper]"     # Piper SDK
 python -m pip install -e ".[reach]"     # pinocchio：URDF 可达性判据（Piper 配置 urdf_path 时）
 python -m pip install -e ".[so101]"     # SO-101 / LeRobot；Python 3.12

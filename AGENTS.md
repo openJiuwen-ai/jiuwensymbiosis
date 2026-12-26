@@ -107,6 +107,7 @@ Links, `scripts/` and `tests/` are repo-relative. Package paths start in `jiuwen
 
 ## Dependency Boundaries
 
+- Keep optional [instruments](docs/en/reference/instruments.md) outside robot adapter discovery and execution.
 - Keep `contracts.py` and `limits.py` free of project and third-party dependencies.
   `api/` may use `motion/` and `perception/`. Neither may import `api/`.
   Implement only the driver protocols in `env/protocol.py` that match the body.
