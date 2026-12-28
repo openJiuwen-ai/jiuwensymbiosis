@@ -13,6 +13,9 @@ description: 用户给出 GitCode PR 链接或编号要求检视或复审时，�
 
 ## 1. 冻结审查目标
 
+- 用户明确限定提交范围、离线证据或禁止写操作时，按限定范围直接使用已有 Git
+  对象检视，不执行 `git fetch` 或导出快照。说明缺失的对象及未核实的远端状态。
+  此例外优先于下述基线选择和取数步骤，复审同样适用。
 - 核对 PR 仓库、状态、目标分支、描述和关联需求。按[贡献指南](../../../CONTRIBUTING.md)
   的约定，`upstream` 指主仓，`origin` 指个人 fork。普通开放 PR 每轮都以
   **最新 `upstream/main`** 为目标。仅当 PR 元数据明确指向其他分支时，注明
@@ -30,8 +33,11 @@ description: 用户给出 GitCode PR 链接或编号要求检视或复审时，�
   或缺少共同祖先时，说明基线缺口，不能据此判定分支落后或差异为空。
 - 区分本次提交、依赖的未合入补丁和目标分支已吸收的改动。对 rebase 或
   squash 后 SHA 不同的提交核对实际补丁，避免把旧改动算给本 PR。
-- 已知其他开放 PR 携带相同补丁或正迁移同一实现时，记录对方的 head SHA、重叠范围
-  及其对本 PR 合入或复审的影响。按具体的契约冲突或维护后果分级。
+- 关注其他开放 PR 的重叠补丁、同一实现的并行迁移、显式声明的配套 PR（paired PR）
+  及存在契约、接口或合入顺序依赖的关联 PR。仅当对侧改动直接影响兼容性、检视
+  结论或合入顺序时，按需只读核对相关差异、评审意见和门禁。记录对侧 head SHA、
+  重叠或依赖范围及其对合入或复审的影响，按具体契约冲突或维护后果分级。
+  默认不递归全审关联 PR。即使对侧已通过，仍须核对本 PR 的实际消费者。
 - 回顾已合入 PR 时，核实该 PR 的实际合入提交。保留合并提交时以其第一父
   提交为当时的 target 和 base、合并提交为 head，包含冲突解决。其他合入方式
   按可核实的实际提交范围还原，说明依据。不可用今天的 main 与已合入的旧 head
@@ -42,14 +48,16 @@ description: 用户给出 GitCode PR 链接或编号要求检视或复审时，�
 ## 2. 静态检视边界
 
 - 使用 `git diff`、`git show <sha>:<path>` 等读取冻结版本的源码、测试和文档；
-  需要目录搜索时可用 `git archive` 导出独立快照，不混入当前工作树的其他改动。
+  需要目录搜索且第 1 节允许时，可用 `git archive` 导出独立快照，不混入工作树改动。
   不为检视预先创建测试环境、安装依赖或配置 editable import wrapper。
 - 本轮不运行测试、复现脚本、lint／格式检查、类型检查、构建、漏洞／合规扫描
   或其他自动门禁，也不导入执行被检视代码、启动服务或连接硬件。测试及自动
   门禁由流水线负责；读取测试源码、配置和已有结果仍属于静态检视。
 - 引用已有流水线结果时注明任务、链接及对应 SHA；旧 SHA 的结果不能代表本轮
   head。不可见时写“未读取”，未结束时写“待流水线完成”，不等待、轮询、
-  触发重跑或为定位失败展开本地执行。用户另行要求诊断时再按其范围处理。
+  触发重跑。对本轮冻结 SHA 对应的公开可见失败结果，可只读摘录脱敏后的失败
+  摘要或必要日志片段，区分流水线观察与源码归因，不因此展开失败诊断或本地复现。
+  用户另行要求诊断时再按其范围处理。
 
 ## 3. 架构检视（必做）
 
@@ -71,8 +79,18 @@ description: 用户给出 GitCode PR 链接或编号要求检视或复审时，�
 
 - 用 `git diff --name-status <base>..<head>` 定位变更。对照冻结版本的
   `AGENTS.md`、PR 描述、关联 issue 的验收条件及用户提供的意图或方案。
-- 沿 diff 追真实调用方、公共契约、共享路径及错误／清理分支，不能只看新增
-  目录或变更行。对照 base 区分既有问题与本次引入的问题。
+- 先筛查所有变更，按影响优先追踪安全与不可逆副作用、成功判定、共享契约、
+  状态与资源所有权。沿 diff 追到真实调用方、共享路径及错误／清理分支，不能
+  只看新增目录或变更行。重复实现或模板可归组核对差异。复杂变更说明深入
+  追踪的关键路径及未覆盖的实质风险。
+- 对改变关键判定或副作用的路径，从最终放行、成功、重试、恢复或释放决定反查
+  依据。比较正常返回、业务失败、异常、超时、取消及包装转换后的行为，检查同一
+  事实经不同通道是否无故产生不同后果，以及不同原因是否被错误合并为同一信号。
+- 对聚合、否定、互斥、优先级和时序判断，先确认契约要求，再选取与本次变化
+  相关的最小反例做静态推演。关注缺失、矛盾、过期、部分完成及作用域差异，
+  不预设各分支必须对称，无需穷举组合。
+- 涉及既有实现时，用相同输入或事件顺序比较 base/head，指出本次新增、加剧
+  或激活风险的具体变化，按第 5 节区分缺陷、能力边界与可选改进。
 - 按[改动验证映射](../../references/change-validation.md)静态检查断言、夹具、
   等效覆盖、跳过条件及已知任务选择，不执行其中的命令。区分测试能证明什么、
   运行前提和对应 SHA 的实跑结果。要求补测前说明哪个关键行为缺少保护、现有
@@ -151,6 +169,9 @@ description: 用户给出 GitCode PR 链接或编号要求检视或复审时，�
   文档和三方件中无问题或不适用的部分可合并一句写明筛查依据，省去空表。
 - 普通功能按受影响的专项展开。实质结构变化保留职责变化表，文档与许可按
   共享参考列明受影响入口、同步状态及兼容性依据。复审优先报告变化和剩余风险。
+- 合并同根因或可共同解决的建议。可选意见较多时，优先展开收益最高的 3～5 项，
+  其余分类简述。独立的实质缺陷、关键证据缺口和受影响的文档入口均完整保留，
+  不按固定条数截断。
 
 ## 6. 增量复审与意见修正
 
@@ -179,78 +200,15 @@ description: 用户给出 GitCode PR 链接或编号要求检视或复审时，�
 - 默认用一条 Markdown 评论按第 5 节交付两类结论。用户要求分开发表时标明
   同一组冻结版本。缺少凭据、API 失败或回帖受阻时，保留草稿并说明发布状态，
   不改变静态检视结论，不声称已回帖。
-- API 是 Gitee 风格 v5，匿名可读、写需令牌：
-  - `GET https://gitcode.com/api/v5/repos/{owner}/{repo}/pulls/{n}` —— PR 元数据
-  - `GET|POST .../pulls/{n}/comments` —— 评论列表 / 发评论
-- **默认到发布时才获取凭据**：先完成两类检视、文档同步及三方件检查和完整评论草稿，
-  再检查发布进程是否已有非空的 `GITCODE_TOKEN`，或用户指定的
-  `GITCODE_TOKEN_FILE`（文件内容为个人访问令牌，路径可由用户提供）。没有时
-  才询问用户配置环境变量或提供本地令牌文件路径，不要求把令牌贴进对话。
-  仅当 PR 读取本身需要认证时，提前获取读取所需的凭据并说明原因；只读或
-  仅修改本 skill 的任务不为回帖索取凭据。
-- **SSH 私钥不能代替 API 令牌**；文件须由用户管理并仅当前用户可读，不扫描
-  家目录或猜测密钥路径。使用发布评论所需的最小权限；遇到 401/403 时核对
-  令牌有效性及仓库／评论权限，不自动申请或扩大权限。
-- 只在发送请求的进程内读取令牌并构造认证头；不把值写入临时文件、源码、
-  评论、命令行参数、URL、日志或工具输出。不要用 `cat` 显示令牌文件，
-  不使用 shell 展开认证头或开启请求调试。允许去掉文件末尾换行，拒绝空值
-  及内部空白／控制字符；认证头不能跟随重定向发送到其他地址。
-- 发布后不复制、删除或修改用户提供的令牌文件，也不默认要求吊销已有令牌；
-  临时令牌的撤销按用户约定处理。保留评论 Markdown 草稿供修正轮引用。
-- 正文是 Markdown，JSON 编码和认证均在进程内完成。下例仅在用户已授权回帖、
-  目标仓库／PR 已核对且凭据已就绪时执行；替换目标和草稿路径，不填入令牌值：
-
-  ```bash
-  python3 - <<'PY'
-  import json
-  import os
-  from pathlib import Path
-  from urllib.error import HTTPError, URLError
-  from urllib.request import HTTPRedirectHandler, Request, build_opener
-
-  class NoRedirect(HTTPRedirectHandler):
-      def redirect_request(self, req, fp, code, msg, headers, newurl):
-          return None
-
-  token = os.environ.get("GITCODE_TOKEN", "")
-  if not token:
-      token_file = os.environ.get("GITCODE_TOKEN_FILE")
-      if not token_file:
-          raise SystemExit("缺少发布凭据；请配置环境变量或提供本地令牌文件路径。")
-      try:
-          token_path = Path(token_file).expanduser()
-          if token_path.stat().st_mode & 0o077:
-              raise SystemExit("令牌文件须仅当前用户可读。")
-          token = token_path.read_text(encoding="utf-8")
-      except (OSError, UnicodeError):
-          raise SystemExit("无法读取令牌文件。") from None
-  token = token.rstrip("\r\n")
-  if not token or any(ord(c) <= 32 or ord(c) >= 127 for c in token):
-      raise SystemExit("令牌为空或格式无效。")
-
-  url = "https://gitcode.com/api/v5/repos/<owner>/<repo>/pulls/<n>/comments"
-  body = Path("/tmp/pr<N>-review-comment.md").read_text(encoding="utf-8")
-  request = Request(
-      url,
-      data=json.dumps({"body": body}).encode("utf-8"),
-      headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
-      method="POST",
-  )
-  try:
-      with build_opener(NoRedirect()).open(request, timeout=30) as response:
-          status = response.status
-  except HTTPError as error:
-      raise SystemExit(f"回帖返回 HTTP {error.code}；先检查评论列表再决定是否重试。") from None
-  except (URLError, OSError):
-      raise SystemExit("回帖网络异常，结果待核实；先回读评论，避免重复发布。") from None
-  if status != 201:
-      raise SystemExit(f"收到 HTTP {status}，尚未确认发布成功；请回读评论。")
-  print("HTTP 201；仍须回读并核对评论。")
-  PY
-  ```
-
-- HTTP **201** 后使用相同的凭据读取方式执行 `GET .../comments` 回读已发布
-  评论，核对 author、body、冻结版本与草稿一致。分开发表时分别核对，确认两类
-  结论、文档同步和三方件结论未遗漏。
-  响应体字段可能与 Gitee 不完全一致（如缺 `html_url`），以回读为准。
-  超时或连接中断不能证明未发布；先回读核对，未确认前不自动重复 POST。
+- 仅在已获授权、准备执行回帖时再读取[GitCode 回帖操作参考](../../references/gitcode-comment.md)，
+  按其中的凭据保护、发布、回读和失败处理步骤操作。
+- **默认到发布时才获取凭据**。完成两类检视、文档同步及三方件检查和完整草稿后，
+  才检查 `GITCODE_TOKEN` 或用户指定的 `GITCODE_TOKEN_FILE`。缺失时请用户配置
+  环境变量或提供本地文件路径，不要求把令牌贴进对话。仅当读取 PR 本身需要认证
+  时，提前获取读取所需的凭据并说明原因。只读或编辑 skill 时不为回帖索取凭据。
+- **SSH 私钥不能代替 API 令牌**。使用最小权限，令牌文件由用户管理且仅当前用户
+  可读，不扫描家目录或猜测路径。只在请求进程内读取令牌并构造认证头，不落盘、
+  不打印、不经命令行参数或 URL 传递，不跟随重定向。遇到 401/403 不擅自扩权。
+- 发布后回读核对作者、正文和冻结版本，确认两类结论及文档、三方件意见完整。
+  超时或断连时先回读，未确认前不自动重复发布。保留 Markdown 草稿供复审，
+  不复制、删除或修改用户的令牌文件，令牌撤销按用户约定处理。

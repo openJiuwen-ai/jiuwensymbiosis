@@ -143,6 +143,10 @@ class MyDriver:
     def grab_frames(self): ...  # (rgb_uint8, depth_m_float32) 或 None
 ```
 
+使用 `joint_ik` 时，按 SDK 原生单位实现 `JointTransport.read_arm_joints()` 和 `send_arm_joints(q)`。
+机械臂关节按 `KinematicSpec` 约定的顺序排列，末端执行器使用独立通道。
+`send_arm_joints(q)` 返回 SDK 实际接受的目标值，是否到位需通过 `read_arm_joints()` 回读确认。
+
 `joint_ik` 生成器已使用 `close()`。`templates/xxx_adapter` 和 `scripts/new_adapter` 的常规 SDK 脚手架仍把底层清理方法命名为 `disconnect()`；生成的
 Env 会调用该方法，因此脚手架内部可以运行，但尚不满足正式 `RobotDriver.close()` 生命周期成员。将生成代码用于
 生产适配器前，应重命名该方法或补一个幂等的 `close()` 别名，并让 Env 委托给它。
@@ -381,6 +385,9 @@ joint_limits:
 python scripts/validate_adapter.py --module jiuwensymbiosis.adapters.my_robot
 python scripts/smoke_test_adapter.py --module jiuwensymbiosis.adapters.my_robot
 ```
+
+修改适配器生成器后，运行 `python -m pytest tests/integration/test_new_adapter.py`。
+该套件在仓库内生成临时适配器，执行结构检查和冒烟测试，无需硬件。
 
 ### 测试与分阶段验收
 

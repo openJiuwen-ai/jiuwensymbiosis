@@ -37,6 +37,13 @@ API、Env 和 Driver 是职责分组，具体本体的 `api.py`、`env.py`、`lo
 
 `agent/abstractions.py` 在导入时选择 Core 后端。详见[切换 Python Core 和 Rust Core](../how-to/switch-agent-core.md)。
 
+共享模块和可选功能遵循以下导入边界。
+
+- `contracts.py` 和 `limits.py` 均不导入项目内其他模块。宿主读取 `limits.py` 中的共享限值时无需加载 Rails 或 `openjiuwen`。
+- 预览主进程和独立 Worker 共用 `simulators/common/protocol.py`。该模块仅依赖 Python 标准库。未安装 Genesis、MuJoCo 或 Torch 时仍须能导入 `simulators/common/`。预览通过 `simulators/common/runtime.py` 选择后端，两个引擎的后端不得互相导入。
+- `calibration/` 可以导入核心模块，核心模块不得反向导入标定包。工作台按需延迟导入标定功能。
+- GUI 实现位于顶层包 `jiuwensymbiosis_gui/`。`jiuwensymbiosis/gui/` 仅转发旧的启动命令。
+
 <a id="task-lifecycle"></a>
 
 ## 二、完整任务主线
@@ -137,7 +144,9 @@ class CruzrApi(BaseRobotApi):
 
 ### 执行记忆：记账、失效与持久证据
 
-`BaseRobotApi.memory` 持有 `ExecutionMemory`。工具分派用 `action_scope` 在调用前按契约清除可能失效的状态和位置。动作失败、抛错或取消时不会恢复旧值。`record_action` 在成功后记录状态效果与带时间戳的位置，持物需要确认。动作导致位置失效且不生成新位置时，同时调用 `invalidate_sensing_cache()` 清除 API 缓存。
+`BaseRobotApi` 通过 `last_detection` 和 `last_surface` 保存感知缓存。`BaseRobotApi.memory` 持有的 `ExecutionMemory` 负责跟踪位置在动作之间是否仍然有效。
+
+工具分派用 `action_scope` 在调用前按契约清除可能失效的状态和位置。动作导致位置失效且不生成新位置时，同时调用 `invalidate_sensing_cache()` 清除 API 缓存。动作失败、抛错或取消时不会恢复旧值。`record_action` 在成功后记录状态效果与带时间戳的位置，持物需要确认。
 
 记账失败会记录日志，不把已成功的硬件动作改判为失败。直接调用 API/Env 的代码不能假定自动经过这条记账路径。位置有效性依赖动作声明，也不能自动发现外部物体自行移动；需要重新感知的场景仍应安排感知动作。
 
@@ -272,7 +281,9 @@ Rails 由配置和适用能力决定是否启用，各自在不同事件上工�
 
 实时指令复用同一个 Runtime 会话租约。流式动作由 `ServoBinding` 对每个目标执行 `SafetyRail.validate_pose`，恢复走共享流程。参见 [实时指令配置](../reference/agent-config.md#实时指令配置)。
 
-`SafetyRail` 根据运动能力检查 Z 下限、XY 工作区、关节软限位、底盘单步位移/转角、升降范围和腰部转角。超限时 `before_tool_call` 以 openjiuwen 的 `AbortError` 中止该次调用（`cause` 为 `SafetyViolationError`，仍是 `ValueError` 子类），工具体不会执行。构造时传入 `watch_tools` 会完全替换按能力推导的监控集合；空集合表示不监控。把 `move_direction` 排除出去等于关掉它在 rail 侧的绝对包线检查。`stepagent` 可将工具异常反馈给模型；`fastagent` 按执行器的失败策略处理，不保证发生逐步模型纠错。
+`SafetyRail` 的默认监控集合包含两部分，一部分根据 `env.capabilities ∪ api.capabilities` 推导，另一部分是与能力声明无关的固定监控工具（见 `jiuwensymbiosis/rails/safety.py`）。显式传入 `watch_tools` 会替换整个默认集合，包括固定监控项。空集合表示不监控任何工具。排除 `move_direction` 会关闭该动作在 Rail 侧的绝对包线检查。
+
+`SafetyRail` 根据运动能力检查 Z 下限、XY 工作区、关节软限位、底盘单步位移/转角、升降范围和腰部转角。直接调用 `validate_motion` 或 `validate_pose` 时，超限会抛出 `SafetyViolationError`（`ValueError` 的子类）。在回调路径上，`before_tool_call` 将该异常作为 `cause` 抛出 openjiuwen 的 `AbortError`，阻止工具体执行。`stepagent` 可将工具异常反馈给模型。`fastagent` 按执行器的失败策略处理，不保证逐步调用模型纠错。
 
 检查范围还取决于动作名和参数格式。例如 SO-101 的 `goto_pose` 将 `x` / `y` / `z` 放在嵌套的 `pose` 对象中，SafetyRail 提取这些字段后执行 Z/XY 检查。Piper 当前通过 `goto_xyzr` 接受工具尖端 XYZ/R 目标并使用标定倾角，尚未实现 `goto_pose`。`move_direction` 也在 `motion.cartesian` 的监控集合里：参数只有方向和距离，SafetyRail 用一次法兰采样和 `api.flange_to_tip` 解析出绝对目标（基类默认把 `tool_offset_mm` 沿法兰局部 +Z 旋到基座系，竖直下垂工具数值仍是 `z - tool_offset_mm`；工具轴或欧拉约定不同的本体需覆写），用同一个 `target.tip` 套用 Z 下限和 XY 边界，并在动作走 `defaults.move_direction`（或显式传入 `resolved_target=`）时把同一个 target 交给动作执行。位姿不可读（含转换器抛错或返回坏形状）时直接拒绝；没有可调用的 `flange_to_tip` 且设置了工具偏移时同样拒绝，避免在比环境声明更紧的 rail 边界之外先动起来，也不再用独立的 `api.get_pose()` 另采一次。动作函数自己的预检仍然保留，给不经过 rail 的直接调用使用；这类拒绝带 `skip_recovery`，不会被当成已经动过而归位或松开夹持。
 
