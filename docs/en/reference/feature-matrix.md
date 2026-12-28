@@ -99,9 +99,7 @@ Capability axes are **orthogonal and freely combinable**: motion (cartesian/join
 It is not part of the installed package. Production `--mock` constructs a bare `MockArmEnv()`
 and has no ground-truth entry.
 
-The new target and navigation actions are contracts/shared algorithms awaiting production
-bindings; the existing body marks do not claim support for them. See
-[RGB-D binding requirements](robot-api.md#rgb-d-target-location-and-approach).
+The separate [Nav2 adapter](adapter-reference.md) binds `navigate_to_pose` and `rotate_base` on a known map. It requires an external ROS 2 stack. Existing body entries do not gain these actions. For target perception and approach see [RGB-D binding requirements](robot-api.md#rgb-d-target-location-and-approach).
 
 A ✅ capability entry means the body provides actions under that capability, not every action in the action column. Piper's Cartesian actions are `goto_xyzr`, `move_direction`, `get_pose`, and `get_home_pose`; `goto_xyzr` uses the calibrated tilt. SO-101 currently implements the full-pose action `goto_pose`.
 
@@ -152,7 +150,7 @@ Built-in skills include `visual_pick`, `visual_place`, and `transport`. See the 
 | Capability | Status | Default | Automatic condition or dependency |
 |---|---|---|---|
 | SafetyRail | ✅ | On | Env has any motion capability (cartesian/joint/base/lift/waist); checks derived from declared capability |
-| RecoveryRail | ✅ | On | Any of `motion.cartesian`, `motion.joint`, `motion.base`, `motion.dual_arm`, `grasp.suction`, `grasp.parallel`, `manipulation.access`. Eligible failures trigger recovery based on action tags and payload evidence. |
+| RecoveryRail | ✅ | On | Any of `motion.cartesian`, `motion.joint`, `motion.base`, `motion.dual_arm`, `grasp.suction`, `grasp.parallel`, `manipulation.access`. Eligible failures trigger recovery based on action tags and payload evidence. An action result with `stop_confirmation="unknown"` or an environment or driver with `_stop_unconfirmed=True` blocks automatic release and homing in RecoveryRail and FastAgent. A detected latch produces the `locked_unknown_stop` rail event when tracing is enabled. Clear the latch only after confirming a stop with fresh feedback. |
 | StepReachRail | ◐ | Standard workbench chat only | Attached in standard chat; rejects a `goto_xyzr`/`goto_pose`/`move_direction` call that moves the tip further than the cap (`gui.chat_max_step_mm`, 350 mm by default; each call judged on its own; after a refusal every later moving call in the same turn is refused too, until the operator's next sentence) (not judged when the current pose is unreadable); joint-space motion such as `move_joint` has no distance cap here (only the refusal latch covers it); SafetyRail checks it against joint soft limits only when the body declares `joint_limits` |
 | Live instructions | ◐ | Opt-in for Piper workbench | Mid-motion task changes with per-target safety checks and shared recovery. Requires calibrated wrist RGB-D, a detector, an image-capable model and an external Jev service. See [Live instruction configuration](agent-config.md#live-instruction-configuration). |
 | VisualFeedbackRail | ◐ | On in stepagent; unsupported in fastagent | Requires `modules.visual_feedback.enabled=True` and `vision.camera`; stages a post-action frame |

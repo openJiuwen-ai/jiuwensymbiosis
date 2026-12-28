@@ -94,8 +94,7 @@ Agent 主机的本体接入方式不变。SO-101 的 LeRobot 仍可能引入 Tor
 `MockArmEnv` 配对，例如 `tests.mocks.mock_scene.MockScene`。它不随安装包分发。生产 `--mock`
 构造的是不带场景的 `MockArmEnv()`，没有真值入口。
 
-新增目标感知/接近和导航动作目前提供契约及共享算法，生产绑定后续接入；现有本体标记
-不代表已支持这些新动作，详见 [RGB-D 绑定前提](robot-api.md#rgb-d-目标定位与接近)。
+独立的 [Nav2 适配器](adapter-reference.md) 在已知地图上绑定 `navigate_to_pose` 和 `rotate_base`，需要外部 ROS 2 服务。现有本体不会自动启用这些动作。目标感知与接近详见 [RGB-D 绑定前提](robot-api.md#rgb-d-目标定位与接近)。
 
 能力列的 ✅ 表示提供该能力下的动作，不表示实现动作列中的全部动作。Piper 的笛卡尔动作包括 `goto_xyzr`、`move_direction`、`get_pose` 和 `get_home_pose`，其中 `goto_xyzr` 使用标定倾角；完整姿态动作 `goto_pose` 当前由 SO-101 实现。
 
@@ -142,7 +141,7 @@ Piper、SO-101、Cruzr 不提供该能力。
 | 能力 | 状态 | 默认 | 自动启用条件或依赖 |
 |---|---|---|---|
 | SafetyRail | ✅ | 开 | Env 具有任一运动能力（cartesian/joint/base/lift/waist）；按声明能力派生检查 |
-| RecoveryRail | ✅ | 开 | 满足 `motion.cartesian`、`motion.joint`、`motion.base`、`motion.dual_arm`、`grasp.suction`、`grasp.parallel`、`manipulation.access` 之一，按失败类型、动作标签和持物证据恢复 |
+| RecoveryRail | ✅ | 开 | 满足 `motion.cartesian`、`motion.joint`、`motion.base`、`motion.dual_arm`、`grasp.suction`、`grasp.parallel`、`manipulation.access` 之一，按失败类型、动作标签和持物证据恢复。动作返回 `stop_confirmation="unknown"`，或环境、驱动锁存 `_stop_unconfirmed=True` 时，RecoveryRail 和 FastAgent 均禁止自动释放与归位。启用追踪后，RecoveryRail 检测到锁存会记录 `locked_unknown_stop` 事件。取得新的实测停稳证据后才能解除锁存。 |
 | StepReachRail | ◐ | 仅普通对话 | 工作台普通对话挂载；`goto_xyzr`/`goto_pose`/`move_direction` 单次调用的末端位移超过上限（`gui.chat_max_step_mm`，默认 350 mm；每次调用单独判断；拒绝一次后同一轮里之后的运动调用一律拒绝，直到操作员的下一句话）即拒绝（读不到当前位姿时不判断）；`move_joint` 等关节运动没有距离上限（只受拒绝后的锁定约束）；仅当本体声明了 `joint_limits` 时才受 SafetyRail 关节软限位检查 |
 | 实时指令 | ◐ | Piper 工作台选用 | 支持运动中修改抓放任务，流式目标逐点校验并复用共享恢复。需要腕部 RGB-D 标定、检测器、图像模型和外部 Jev 服务。见[实时指令配置](agent-config.md#实时指令配置) |
 | VisualFeedbackRail | ◐ | stepagent 开；fastagent 不支持 | `modules.visual_feedback.enabled=True` 且具有 `vision.camera`；动作后帧进入下一轮上下文 |

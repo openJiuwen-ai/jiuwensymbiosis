@@ -8,6 +8,31 @@ THE OPEN SOURCE SOFTWARE IN THIS PRODUCT IS DISTRIBUTED IN THE HOPE THAT IT WILL
 This notice covers JiuwenSymbiosis's direct dependencies, including optional
 features and externally installed models and tools used by those features.
 
+External ROS 2 Jazzy components for optional known-map navigation
+
+These components are installed separately. The Python wheel does not ship
+their source or binaries. The worker uses ROS messages, services, actions,
+and TF over an external ROS installation. Versions below identify the
+Jazzy packages checked for this integration and are not wheel requirements.
+Consult the installed package.xml files and the upstream license and notice
+files for the versions used in a deployment.
+
+- Navigation2 1.3.14: nav2_msgs, nav2_bt_navigator and nav2_behaviors
+  (Apache-2.0), nav2_map_server (Apache-2.0 and BSD-3-Clause),
+  nav2_amcl (LGPL-2.1-or-later).
+  https://github.com/ros-navigation/navigation2/tree/1.3.14
+- rclpy 7.1.11 (Apache-2.0).
+  https://github.com/ros2/rclpy/tree/jazzy
+- geometry_msgs, nav_msgs, sensor_msgs, std_msgs and std_srvs 5.3.8,
+  builtin_interfaces and rcl_interfaces 2.0.4 (Apache-2.0).
+  https://github.com/ros2/common_interfaces/tree/jazzy
+  https://github.com/ros2/rcl_interfaces/tree/jazzy
+- tf2_ros and tf2_ros_py 0.36.21 (BSD).
+  https://github.com/ros2/geometry2/tree/jazzy
+- rmw_fastrtps_cpp 8.4.4 and eProsima Fast DDS 2.14.6 (Apache-2.0).
+  https://github.com/ros2/rmw_fastrtps/tree/jazzy
+  https://github.com/eProsima/Fast-DDS/tree/v2.14.6
+
 Copyright Notice and License Texts
 Software: openjiuwen 0.1.17
 Copyright notice:

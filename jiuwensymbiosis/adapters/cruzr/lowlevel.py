@@ -571,6 +571,8 @@ class CruzrLowLevel:
             "ok": True,
             "targets": targets,
             "readback": readback,
+            # In the legacy open-loop mode ok only acknowledges publication.
+            "reached": not open_loop,
             "open_loop": open_loop,
             "ramp_from_state": ramp_ok,
         }
@@ -677,6 +679,8 @@ class CruzrLowLevel:
     def _targets_reached(self, targets: dict[str, float], state: dict[str, float] | None = None) -> bool:
         if state is None:
             state = self.get_joint_positions()
+        if not state or not targets:
+            return False
         tol = float(self.cfg.reach_tolerance_rad)
         try:
             return all(

@@ -79,6 +79,9 @@ def test_known_open_loop_move_is_explicit(monkeypatch):
     out = ll.move_joints_blocking({"head_yaw_joint": 0.2}, timeout_s=0)
     assert sent[-1] == {"head_yaw_joint": 0.2}
     assert out["ok"] and out["open_loop"] and not out["ramp_from_state"]
+    assert out["reached"] is False
+    assert not ll._targets_reached({}, {})
+    assert not ll._targets_reached({"head_yaw_joint": 0.2}, {})
 
 
 def test_failed_initial_read_does_not_start_a_ramp(monkeypatch):
@@ -133,6 +136,7 @@ def test_measured_move_verifies_all_targets_after_settling(monkeypatch):
     out = ll.move_joints_blocking(targets)
     assert sent[-1] == out["readback"] == targets
     assert out["ok"] and out["ramp_from_state"] and not out["open_loop"]
+    assert out["reached"] is True
 
 
 @pytest.mark.parametrize("final", [0.0, True, None])

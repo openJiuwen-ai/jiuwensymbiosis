@@ -180,6 +180,58 @@ Cruzr 的 `move_joints_blocking` 在当前连接从未收到状态帧时才允�
 
 `reset()` 和软件 `emergency_stop()` 默认无操作。物理急停始终属于硬件安全系统。
 
+### 运动反馈与已知地图导航
+
+驱动应区分命令发布、到达和停稳。Cruzr 保留开环模式的发布回执，调用方应检查 `reached`。没有关节反馈时，即使 `ok=True`，也会返回 `open_loop=True` 和 `reached=False`。通过 `parse_chain_xml(xml, root_link, leaf_link).limits()` 可以直接读取 URDF 文本中声明的关节范围。原有文件入口 `parse_chain` 仍可使用。缺少关节名、类型或父子链接时，解析会抛出 `ValueError`。
+
+主进程可安装 `pip install -e ".[navigation]"` 读取地图图像。下例仅核验本地地图和生成速度配置，不会启动 ROS 或下发运动。将 `run_dir` 指向包含 `map/map.yaml` 和其 `image` 字段指定的灰度图 的目录。
+
+```python
+from jiuwensymbiosis.motion.exploration.options import SPEEDS
+from jiuwensymbiosis.motion.navigation.map_binding import MapBinding
+
+binding = MapBinding.from_run_dir(run_dir, scene_id="room")
+parameters = SPEEDS["standard"].navigation(rate="1x")
+```
+
+将下例保存为地图目录旁的 `nav2.yaml`，按实际场景和采集批次修改标识。构建器相对会话文件解析地图 YAML，图像必须位于地图目录内。创建会话时不会连接设备。三值图像的 205 像素按 Nav2 Jazzy 的闭区间阈值处理，`free_thresh: 0.25` 时为空闲，0.196 时为未知。
+
+```yaml
+adapter: nav2
+scene_id: room
+source_run_id: survey_01
+map_reference_yaml: map/map.yaml
+ros_domain_id: 0
+use_sim_time: true
+endpoints:
+  base_frame: base_footprint
+  camera_frame: camera_optical_frame
+  odom_topic: /odom
+  amcl_topic: /amcl_pose
+  initial_pose_topic: /initialpose
+  rgb_topic: /camera/color/image_raw
+  depth_topic: /camera/depth/image_raw
+  camera_info_topic: /camera/color/camera_info
+  camera_info_qos: sensor
+  e_stop_topic: /e_stop
+```
+
+```python
+from jiuwensymbiosis.adapters.nav2 import build_nav2_session
+
+session = build_nav2_session.from_yaml("nav2.yaml")
+```
+
+独立解释器需安装 ROS 2 Jazzy、Nav2、TF2、NumPy、PyYAML 和 Pillow。另行启动地图服务与导航栈，系统时钟使用 `use_sim_time: false`。worker 加载 Fast DDS 配置时会选择对应中间件。里程计、AMCL 和相机订阅默认采用 best-effort、volatile。如果 CameraInfo 发布端使用 reliable、transient-local，可设 `camera_info_qos: latched`。收到缺少样本的提示时，请核对话题名和发布端 QoS。
+
+显式连接会话。StepAgent 在每轮首次调用模型前登记地图和定位版本，不会为此启动未连接的环境。定位不可用时可继续对话，导航返回 `missing_navigation_plan`。若回合内重新定位，旧目标会被拒绝。下一轮会重新登记，普通观测不能解除本轮拒绝。
+
+FastAgent 调用 `prepare_navigation(snapshot=world)` 绑定规划时的 `WorldState`，缺少定位数据会报告 `missing_planning_localization`。重规划前的状态探测失败时，动作仍须独立通过实时定位校验。定位版本改变时会在预算内重规划。只有通过校验的非空替代计划才能使用新版本，重规划失败或预算耗尽时仍会拒绝过期目标。
+
+直接调用 API 时，在规划前调用 `session.api.prepare_navigation()`。首次有效观测也会登记，后续普通观测不会刷新已有计划。三参数动作 `session.api.navigate_to_pose(x_m, y_m, yaw_rad)` 拒绝缺少登记或版本过期的计划。重新定位后需要重新登记并规划。已有显式计划可通过 `session.api.navigate_with_plan_guard` 传入 `expected_map_binding` 和 `expected_localization_epoch`。在 `finally` 中执行 `session.disconnect()` 并保留清理异常，断连后必须显式重连。
+
+只有目标成功、存在最终位姿且里程计连续停稳，导航才会返回成功。取消任务会中止后续自动恢复；已确认持物的运动故障会跳过释放。若收到 `stop_confirmation="unknown"`，停止追加动作。显式调用 `cancel_navigation()` 并取得新的实测停稳回执后，才可继续运动。急停锁存不会因取消而解除。
+
 ## 5. Api、`@implements` 与覆写规则
 
 Api 子类化 `BaseRobotApi`，用 `@implements(SPEC)` 绑定每条动作。内置默认行为由 `api/defaults` 提供，覆盖常见运动、关节、抓取、取图和视觉流程。

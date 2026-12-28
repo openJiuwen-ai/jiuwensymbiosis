@@ -206,15 +206,18 @@ class ResidentWorker:
         label: str,
         env_fn: Callable[[list[str]], dict[str, str] | None] | None = None,
         retry_after_write: bool = True,
+        read_reply: Callable[[subprocess.Popen[str], float], str | None] | None = None,
     ) -> None:
         """
         Args:
             make_cmd: builds the full ``--serve`` argv; called again on each restart.
             label: log prefix identifying the caller.
             env_fn: optional environment for the subprocess, derived from the argv.
+            read_reply: optional reply loop for transports with in-band interrupts.
             retry_after_write: allow fallback after an attempted write with no usable reply.
                 Disable for relative motion, which may already have been executed.
         """
+        self._read_reply = read_reply
         self._make_cmd = make_cmd
         self._label = label
         self._env_fn = env_fn
@@ -277,7 +280,7 @@ class ResidentWorker:
         try:
             proc.stdin.write(line if line.endswith("\n") else line + "\n")
             proc.stdin.flush()
-            reply = read_line(proc, timeout_s)
+            reply = (self._read_reply or read_line)(proc, timeout_s)
         except Exception as exc:  # noqa: BLE001 - broken pipe / dead worker → drop and report
             if isinstance(exc, (EOFError, BrokenPipeError)):
                 self._channel_closed = True
