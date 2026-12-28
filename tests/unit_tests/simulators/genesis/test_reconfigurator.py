@@ -367,12 +367,39 @@ def test_precheck_scene_validates_urdf_and_materials(monkeypatch, tmp_path):
         preview_path=tmp_path / "robot.urdf",
     )
     calls = []
-    monkeypatch.setattr(reconfigurator, "resolve_scene", lambda scene_id: asset)
-    monkeypatch.setattr(reconfigurator, "validate_material_bundle", lambda item: calls.append(("bundle", item)))
+    from jiuwensymbiosis.simulators.common import scene_catalog
     from jiuwensymbiosis.simulators.genesis import urdf_compat
 
+    monkeypatch.setattr(scene_catalog, "resolve_scene", lambda scene_id, backend=None: asset)
+    monkeypatch.setattr(scene_catalog, "validate_material_bundle", lambda item: calls.append(("bundle", item)))
     monkeypatch.setattr(urdf_compat, "validate_urdf", lambda path: calls.append(("urdf", path)))
 
-    reconfigurator.precheck_scene("scene-a", tmp_path)
+    reconfigurator.precheck_scene("scene-a", tmp_path, backend="genesis")
 
     assert calls == [("urdf", asset.preview_path), ("bundle", asset)]
+
+
+def test_precheck_scene_dispatches_to_the_selected_backend(monkeypatch, tmp_path):
+    calls = []
+
+    def backend_for(name):
+        calls.append(name)
+        return SimpleNamespace(precheck_scene=lambda scene_id, directory: calls.append((scene_id, directory)))
+
+    monkeypatch.setattr(reconfigurator, "backend_for", backend_for)
+
+    reconfigurator.precheck_scene("scene-a", tmp_path, backend="mujoco")
+
+    assert calls == ["mujoco", ("scene-a", tmp_path)]
+
+
+def test_native_precheck_resolves_the_scene_without_engine_validators(monkeypatch, tmp_path):
+    from jiuwensymbiosis.simulators.common import scene_catalog
+    from jiuwensymbiosis.simulators.common.runtime import backend_for
+
+    resolved = []
+    monkeypatch.setattr(scene_catalog, "resolve_scene", lambda scene_id, backend=None: resolved.append(scene_id))
+
+    backend_for("mujoco").precheck_scene("scene-a", tmp_path)
+
+    assert resolved == ["scene-a"]

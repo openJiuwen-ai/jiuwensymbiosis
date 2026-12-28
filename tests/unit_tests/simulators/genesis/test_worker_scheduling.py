@@ -61,6 +61,7 @@ def worker_loop(monkeypatch, tmp_path):
         steps=0,
         cycle=0,
         selection_snapshot=lambda: None,
+        object_positions=lambda: [],
         close=lambda: None,
     )
 
