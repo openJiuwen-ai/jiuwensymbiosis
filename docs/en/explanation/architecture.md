@@ -37,6 +37,13 @@ See [section 5](#capability-gating) for action-tool capability gating and [secti
 
 `agent/abstractions.py` selects the Core backend at import time. See [Switch between Python Core and Rust Core](../how-to/switch-agent-core.md).
 
+Shared modules and optional features follow these import boundaries.
+
+- `contracts.py` and `limits.py` import no other project modules. Hosts can read shared limits from `limits.py` without loading the rails or `openjiuwen`.
+- The preview parent process and its standalone worker share `simulators/common/protocol.py`, which uses only the Python standard library. Keep `simulators/common/` importable without Genesis, MuJoCo or Torch. Preview selects a backend through `simulators/common/runtime.py`. The two engine backends must not import each other.
+- `calibration/` may import core modules. Core modules must never import the calibration package. The workbench imports calibration features on demand.
+- GUI code lives in the top-level `jiuwensymbiosis_gui/` package. `jiuwensymbiosis/gui/` only forwards the legacy launch command.
+
 <a id="task-lifecycle"></a>
 
 ## 2. Complete task lifecycle
@@ -137,7 +144,9 @@ Contracts state preconditions and effects, from which the planner organizes acti
 
 ### Execution memory: bookings, invalidation, and persistent evidence
 
-`BaseRobotApi.memory` holds `ExecutionMemory`. Before tool dispatch, `action_scope` invalidates state and locations as specified by the action. Failure, exceptions and cancellation leave those facts invalidated. `record_action` records successful effects and per-target timestamps. A held payload requires confirmation. When an action invalidates locations without producing a new one, `invalidate_sensing_cache()` also clears the API sensing cache.
+`BaseRobotApi` stores cached sensing results in `last_detection` and `last_surface`. The `ExecutionMemory` instance in `BaseRobotApi.memory` tracks location freshness across actions.
+
+Before tool dispatch, `action_scope` invalidates state and locations as specified by the action. When an action invalidates locations without producing a new one, `invalidate_sensing_cache()` also clears the API sensing cache. Failure, exceptions and cancellation leave those facts invalidated. `record_action` records successful effects and per-target timestamps. A held payload requires confirmation.
 
 A recording failure is logged without turning a successful hardware action into a failure. Code that directly calls API/Env must not assume it passes through this recording path. Location validity depends on action declarations and cannot automatically detect objects moving independently; tasks that need fresh perception must still schedule sensing actions.
 
@@ -273,7 +282,9 @@ Configuration and applicable capabilities determine which Rails are enabled. Eac
 
 Live instructions reuse the same Runtime session lease. Streaming motion uses `ServoBinding` to call `SafetyRail.validate_pose` for every target and uses shared recovery. See [Live instruction configuration](../reference/agent-config.md#live-instruction-configuration).
 
-`SafetyRail` checks the Z floor, XY workspace, joint soft limits, per-command base translation/rotation limits, lift range, and waist rotation according to motion capabilities. Exceeding a limit aborts that tool call from `before_tool_call` with openjiuwen's `AbortError` (whose `cause` is the `SafetyViolationError`, still a `ValueError` subclass), so the tool body does not run. Passing `watch_tools` replaces the derived watch set entirely; an empty set watches nothing. Leaving `move_direction` out disables its rail-side absolute envelope check. `stepagent` can feed tool exceptions back to the model; `fastagent` follows the executor's failure policy and does not guarantee model correction at each step.
+By default, `SafetyRail` watches the tools derived from `env.capabilities ∪ api.capabilities` plus a fixed set of tools independent of declared capabilities (see `jiuwensymbiosis/rails/safety.py`). Passing `watch_tools` replaces the entire set, including the fixed entries. An empty set watches no tools. Leaving `move_direction` out disables its rail-side absolute envelope check.
+
+`SafetyRail` checks the Z floor, XY workspace, joint soft limits, per-command base translation/rotation limits, lift range, and waist rotation according to motion capabilities. Direct calls to `validate_motion` or `validate_pose` raise `SafetyViolationError` (a `ValueError` subclass) when a limit is exceeded. In the callback path, `before_tool_call` raises openjiuwen's `AbortError` with that exception as its `cause`, preventing the tool body from running. `stepagent` can feed tool exceptions back to the model. `fastagent` follows the executor's failure policy and does not guarantee model correction at each step.
 
 Coverage also depends on the action name and parameter format. For example, SO-101's `goto_pose` places `x` / `y` / `z` inside a nested `pose` object; SafetyRail extracts these fields for Z/XY checks. Piper currently accepts tool-tip XYZ/R targets through `goto_xyzr` with a calibrated tilt and does not implement `goto_pose`. `move_direction` is watched under `motion.cartesian` as well. It only carries a direction and a distance, so SafetyRail resolves one absolute target from a single flange sample and `api.flange_to_tip` (the base default rotates `tool_offset_mm` along the flange's local +Z; a hanging tool is still `z - tool_offset_mm`; a body with a different tool axis or Euler convention must override it), applies the Z floor and XY bounds to that same `target.tip`, and hands the same target to the action when the body goes through `defaults.move_direction` (or is given `resolved_target=`). If the pose is unreadable (including a converter or shape error), the call is refused; the same happens when a tool offset is set and no callable `flange_to_tip` is available at all, so a rail limit tighter than the env is not crossed before the tool starts, and a separate `api.get_pose()` sample is not used for the check. The action function keeps its own precheck for direct calls that never enter the rail; those refusals carry `skip_recovery` and do not home or release a gripper that never moved.
 

@@ -92,6 +92,8 @@ Protocol 定义在 `jiuwensymbiosis/env/protocol.py`，**按能力切片**——
 
 关键语义：
 
+- 用 `isinstance(env.low_level, HandGuidingDriver)` 判断驱动是否支持手引导。夹持标定板示教时保持 `include_end_effector=False`，只释放机械臂力矩。**设为 `True` 会同时释放支持该操作的末端执行器，所持物体会掉落。**
+- `ManualGuidance` 和 `GuidanceHold` 是 `calibration/domain/ports.py` 中的可选标定端口。需要手动示教或中途保持姿态时，由 `jiuwensymbiosis/calibration/adapters/<name>.py` 中的标定包装器调用驱动实现相应端口。不要向 Env 添加这些接口。
 - `navigate_relative` 和 `navigate_arc` 用 `dispatched` 报告非零运动命令的下发情况。`True` 表示确认已下发，`False` 表示确认未下发（如进程启动失败），`None` 表示无法确认。该字段与执行结果 `ok`、实测停车状态 `settled` 相互独立。只有 `True` 能作为自动恢复的派发依据。
 - Cruzr 内置轮速 worker 的结果必须包含布尔型 `ok` 和 `dispatched`。字段缺失或类型错误时，适配器返回 `ok=False` 和 `reason="wheel_bad_output"`，保留有效的派发标记以及 `skip_recovery`、`recovery_managed`，无法确认派发时用 `None`。通用 `ResidentWorker.request_json()` 仅在坏回包中提供 `ok` 和 `reason`，由 Cruzr 适配器补齐派发状态。`MeasuredBaseMotionResult` 允许旧驱动省略派发标记。
 - 常驻轮速 worker 在尝试写入请求前不可用时，Cruzr 可以回退到单次执行。尝试写入后不重发。回包无法解析，或丢失回包后已确认 worker 停止时，返回 `wheel_bad_output` 和 `dispatched=None`。无法确认停止时，当前请求抛出 `RuntimeError`，后续运动和 `close()` 抛出 `HardwareCleanupError`。
@@ -326,7 +328,8 @@ GroundingDINO/SAM2 提供 HTTP 推理服务。`make_detector_sidecar(cfg_attr="d
 `remote` 通过 `detector.endpoint` 连接外部管理的 HTTP 服务，包含独立运行的 `localhost`
 服务；Session 只关闭自己的客户端，不停止该服务。`disabled` 不发起推理请求。
 三个构造入口均接受 `include_sidecars=False`：维护连接跳过本地进程启动和客户端凭据解析，
-仍注册客户端清理，显式推理时才按需连接。配置示例见[远程推理指南](../how-to/remote-inference.md)。
+仍注册客户端清理，显式推理时才按需连接。若适配器提供了 `decorate(session, cfg)`，构造器在维护模式下仍会调用它。
+配置示例见[远程推理指南](../how-to/remote-inference.md)。
 
 资源键与实际连接必须使用同一份有效配置。Cruzr 的 `ros_domain_id` 可在 YAML 中显式指定；
 省略时在 Config 构建时捕获 `ROS_DOMAIN_ID`（默认 0）。ROS 初始化和命令 worker 使用该值，
@@ -415,7 +418,7 @@ xyz_final, description = apply_xy_correction(
 4. Env 声明能力，Api 实现动作；
 5. 更新 `capability_spec.py`、验证器和工具生成测试；
 6. 涉及动作安全时增加对应 Rail 检查或明确由控制器负责；
-7. 同步能力清单类文档：`AGENTS.md`（Known Capabilities）、`docs/en/reference/robot-api.md`、`docs/zh/reference/robot-api.md`，以及 `docs/en/explanation/architecture.md` 与 `docs/zh/explanation/architecture.md` 的能力表。
+7. 按 `KNOWN_CAPABILITIES` 更新[机器人 API 参考](robot-api.md#已知-capability)中的能力表，并同步[英文版](../../en/reference/robot-api.md#known-capabilities)。架构说明直接引用这份表。
 
 不要为了绕过未知能力错误而随意增加字符串。标记能力可以没有动作，但应有明确消费者。
 

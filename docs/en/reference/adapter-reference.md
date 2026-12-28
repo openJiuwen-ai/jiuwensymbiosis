@@ -92,6 +92,8 @@ Protocols are defined in `jiuwensymbiosis/env/protocol.py`, **sliced by capabili
 
 Key semantics:
 
+- Check hand-guiding support with `isinstance(env.low_level, HandGuidingDriver)`. Keep `include_end_effector=False` when teaching with a clamped calibration board so only the arm loses torque. **Setting it to `True` also releases the end effector on drivers that support release. Anything it holds will drop.**
+- `ManualGuidance` and `GuidanceHold` are optional calibration ports in `calibration/domain/ports.py`. For manual teaching or holding a pose during a pause, implement the corresponding port in the wrapper at `jiuwensymbiosis/calibration/adapters/<name>.py` by delegating to the driver. Keep these interfaces off the Env.
 - For `navigate_relative` and `navigate_arc`, `dispatched=True` confirms a nonzero motion command was sent, `False` confirms none was sent (for example, launch failed), and `None` means dispatch is unknown. This is independent of operation success (`ok`) and measured stopping (`settled`). Only `True` supplies dispatch evidence for automatic recovery.
 - The bundled Cruzr wheel worker must return boolean `ok` and `dispatched`. For missing or mistyped fields, the adapter returns `ok=False` and `reason="wheel_bad_output"`. It preserves `skip_recovery`, `recovery_managed` and any valid dispatch flag, using `None` for unknown dispatch. The generic `ResidentWorker.request_json()` reports only `ok` and `reason` for unreadable replies. Cruzr adds the dispatch state. Legacy drivers using `MeasuredBaseMotionResult` may omit the flag.
 - Cruzr can fall back to a one-shot worker only before attempting to write a request to the resident wheel worker. An unreadable reply or a lost reply followed by a confirmed stop returns `wheel_bad_output` and `dispatched=None`. An unconfirmed stop raises `RuntimeError` on the current request and `HardwareCleanupError` on later motion requests and `close()`.
@@ -329,6 +331,7 @@ Session closes only its own client, never that external service. `disabled` send
 inference requests. All three construction forms accept `include_sidecars=False`:
 maintenance skips local process startup and inference credential resolution, retains
 client cleanup, and opens the client lazily only for an explicit inference request.
+The builder still calls `decorate(session, cfg)` in maintenance mode if the adapter supplies it.
 See the [remote inference guide](../how-to/remote-inference.md) for configuration.
 
 Resource keys and actual connections must use the same effective configuration. Cruzr accepts an explicit
@@ -425,7 +428,7 @@ Extend the vocabulary only when no existing string describes the hardware's real
 4. Env declares the capability, Api implements the action;
 5. Update `capability_spec.py`, the validator, and the tool-generation tests;
 6. Add the corresponding Rail check when the action carries motion risk, or state explicitly that the controller is responsible;
-7. Sync the capability-list documents: `AGENTS.md` (Known Capabilities), `docs/en/reference/robot-api.md`, `docs/zh/reference/robot-api.md`, and the capability tables in `docs/en/explanation/architecture.md` and `docs/zh/explanation/architecture.md`.
+7. Update the capability table in the [Chinese Robot API reference](../../zh/reference/robot-api.md#已知-capability) and its [English counterpart](robot-api.md#known-capabilities) to match `KNOWN_CAPABILITIES`. The architecture guide links to this table.
 
 Do not add strings casually to dodge an unknown-capability error. A marker capability may have no action, but it should have a clear consumer.
 
