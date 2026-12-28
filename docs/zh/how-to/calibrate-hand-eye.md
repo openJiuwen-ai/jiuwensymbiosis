@@ -22,6 +22,8 @@
 4. [复验](#4-复验)
 5. [常见问题](#5-常见问题)
 6. [常用参数速查](#6-常用参数速查)
+7. [eye-to-hand 通用标定（桌面固定相机）](#7-eye-to-hand-通用标定桌面固定相机)
+8. [接入标定工作流和工作台向导](#8-接入标定工作流和工作台向导)
 
 ---
 
@@ -241,10 +243,6 @@ calibration 是根项目内的独立边界：它拥有模型、求解、归档�
 Agent Rail。标定模块测试位于 `tests/unit_tests/calibration/`，可用
 `pytest tests/unit_tests/calibration/` 运行。
 
-三个工作流可脱离 CLI 单独调用：`collect_waypoints(device, ...)`、
-`execute_calibration(device, archive, ...)` 和 `replay_calibration(archive, ...)`。
-它们就是标定子系统的直接调用边界。
-
 ### 7.1 SO-101 的轨迹和相机挂载
 
 - **SO-101**（5-DoF）：默认 `trajectory.space: joint`（关节空间）。`--collect-poses`
@@ -314,3 +312,20 @@ adapter `load_calibration` reload round-trip smoke test** 后才写出。REVIEW/
 同名 CLI 参数优先级更高）：相对旋转 ≥5°、≥2 根有效相对旋转轴、两轴夹角 ≥15°、
 最大相对旋转 ≥20°、最大平移基线 ≥30mm、重复姿态（旋转 <2° 且平移 <5mm）即 REVIEW。
 SVD 条件数只作报告项，不直接控制 ACCEPT。
+
+## 8. 接入标定工作流和工作台向导
+
+依赖方向为 `calibration → core`。核心模块和硬件适配器不得导入 `jiuwensymbiosis.calibration`。
+工作台只在使用标定工具时导入标定模块，确保未安装标定依赖时页面仍可加载。
+
+宿主可以直接调用 `jiuwensymbiosis.calibration` 的三个入口，无需启动 CLI。
+
+- `collect_waypoints(device, ...)` 默认从终端读取示教指令。无终端运行时注入 `prompt_fn`，让回调接收提示文本，
+  返回空字符串记录当前姿态，返回 `"q"` 或 `None` 结束采集。
+- `execute_calibration(device, waypoint_archive, ...)` 按示教点归档执行标定。
+  `replay_calibration(station_archive, ...)` 用已采集的站点归档离线重算。两者都不读取终端输入。
+
+接入新机型时，在 `jiuwensymbiosis/calibration/adapters/<name>.py` 中导出 `CALIBRATION_ADAPTER_SPEC`。
+要让机型出现在工作台向导中，还需在 [calibration_profiles.yaml](../../../jiuwensymbiosis_gui/workbench/data/calibration_profiles.yaml)
+的 `profiles.<name>` 下声明轨迹空间 `profile.trajectory.space`。
+`env_overrides` 只覆盖本次标定会话的硬件或 Env 配置，例如放宽关节限位、将初始位姿用作 home，或清空旧标定路径。

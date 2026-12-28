@@ -2,7 +2,7 @@
 
 本文档面向新加入仓库的开发者，覆盖：Git/GitCode 协作流程、开发行为规则、提交前的格式化 / 扫描 / 测试 / 文档更新。
 
-> 项目约定以 `AGENTS.md` 为跨工具（Cursor / Copilot / Claude）共享的唯一事实来源，`pyproject.toml` 是 Python/工具链配置的唯一事实来源。本指南是二者在"日常开发流"上的浓缩，遇冲突以 `AGENTS.md` 与 `pyproject.toml` 为准。
+> 本指南说明日常开发流程。跨工具共享的开发约束见 [AGENTS.md](AGENTS.md)，Python 和工具链配置以 [pyproject.toml](pyproject.toml) 为准。
 
 ---
 
@@ -28,7 +28,10 @@ pip install -e ".[cruzr]"                                        # + Cruzr（ROS
 
 ### 1.2 关键依赖与代理清理
 
-`clear_proxy_env()`（`jiuwensymbiosis/utils/proxy.py`，由 `jiuwensymbiosis.utils` / `jiuwensymbiosis` 导出）**必须在 `import openjiuwen` 之前调用**。HTTP 代理环境变量会导致 `httpx` 依赖 `socksio`，并把 localhost 流量绕到代理，破坏本地 vLLM / 检测调用。`tests/conftest.py` 已为测试自动处理；自写入口脚本时需自行调用。
+`clear_proxy_env()`（`jiuwensymbiosis/utils/proxy.py`，由 `jiuwensymbiosis.utils` / `jiuwensymbiosis` 导出）**必须在 `import openjiuwen` 之前调用**。HTTP 代理环境变量会导致 `httpx` 依赖 `socksio`，并把 localhost 流量绕到代理，破坏本地 vLLM / 检测调用。自写入口脚本时需自行调用。
+
+Core 和工作台测试分别由 `tests/unit_tests/conftest.py` 和 `tests/gui/workbench/conftest.py` 自动清理代理。
+根目录的 `tests/conftest.py` 保持共享 fixture 惰性加载，让 GUI 启动器测试无需导入 Core。
 
 ---
 
@@ -172,7 +175,7 @@ git push origin feat/<short-description>
 - **物理安全（最重要）**：
   - 永不绕过 `SafetyRail`：Z 下限 `z_min_safe`、XY 工作空间边界、关节软限位 `joint_limits` 分别在 `goto_xyzr` / `goto_pose` / `move_joint` 前运行，禁止直接调驱动运动方法跳过 rail。
   - `z_min_safe` 是硬下限，env 子类须如实反映真实机械臂碰撞极限，**不得**为"让测试过"而设宽松值。`joint_limits` 同理：限位值以官方手册为准，未配置 `joint_limits`（`env.joint_limits is None`）时 SafetyRail 跳过越限检查但保留 q 缺失/类型/finite 检查；映射中缺键的关节同样不做越限检查（URDF 派生的映射只含声明了 `<limit>` 的关节）——**不要**为"让测试过"而硬编码未核实的宽限位。
-  - 保留 `RecoveryRail`（失败自动回零 + 释放末端）；不要以吞异常方式跳过恢复。
+  - 保留 `RecoveryRail` 的恢复条件，禁止吞掉异常。运动失败时保留已确认的持物。取消、`stop_confirmation="unknown"` 或环境、驱动锁存 `_stop_unconfirmed` 时，两种执行模式均禁止自动释放和回零。
   - 速度 / 力限放驱动层（`lowlevel.py`）在硬件边界强制，而非 Python 层"尽力而为"。
 - **`.env` 与代理**：`.env` / `.env.*` 不得提交（已 gitignore）；`clear_proxy_env()` 必须在 `import openjiuwen` 前调用。
 - **依赖审查**：新增依赖前评审 `pyproject.toml` 与安全影响；新网络面依赖需评审；合并前跑 `pip-audit`。
@@ -226,6 +229,23 @@ make test-gui CONDA_ENV=
 不会随 GUI 是否安装而改变，也不会将缺少 GUI 依赖当作 GUI 测试通过。
 同时验证两套无硬件测试时，安装 `.[dev,gui]` 后运行 `make test test-gui`。
 裸 `pytest` 与 `make test-all` 仍会收集 GUI 和集成测试，不适用于仅装 `dev` 的核心 CI。
+
+### 双 Core 共享行为测试
+
+修改两个 Core 共用的行为时，按[切换 Core 后端](docs/zh/how-to/switch-agent-core.md)准备好 Python Core 和 Rust Core。
+后端在导入时确定，因此每个后端都要在独立进程中运行同一组测试。
+
+```bash
+(
+    set -e
+    for backend in python rust; do
+        SYMBIOSIS_CORE_BACKEND="$backend" python -m pytest -q \
+            tests/unit_tests/agent/test_core_behavior_contracts.py \
+            tests/unit_tests/agent/test_abstractions.py \
+            tests/unit_tests/scripts/test_mock_piper_motion.py
+    done
+)
+```
 
 ---
 
@@ -300,8 +320,11 @@ git push origin <branch>
 
 提交前自检：是否需要同步文档？
 
-- **用户可见行为变更**（新 `ActionSpec`、新 `@implements` 绑定、新 env 属性、capability 增减、CLI/配置项变化）→ 同步更新 `examples/`、`docs/`，并视情况更新 `AGENTS.md` 与 `CLAUDE.md` 的相关章节。
-- **新 adapter** → 更新 `AGENTS.md` "Source Tree Layout"，并同步更新 `docs/zh/tutorial/02-build-first-adapter.md` 及相关 How-to/Reference。
+- **用户可见行为变更**（动作、能力、CLI、配置等）同步更新相关测试和 `examples/`。先更新 `docs/zh/`，再同步 `docs/en/` 下的同路径页面。新增、改名或删除页面时，在同一提交中更新双语索引与对应类别导读。
+- 配置示例沿用 [configs/README.md](configs/README.md) 的 `configs/robots/<body>/` 布局。标定产物放在 YAML 同级的 `calibration/` 目录，复验后在本地 YAML 中显式选用，保留随仓基线。
+- 运行 `python scripts/check_docs.py` 验证文档。提交后可加 `--pr-base upstream/main` 检查 PR 相对主干的文档覆盖。
+- **新增 adapter** 时，同步更新中英文的 `tutorial/02-build-first-adapter.md` 及相关 How-to 和 Reference。
+- 仅当全局不变量、通用开发流程或任务路由入口变化时更新 `AGENTS.md`。仅当 Claude 专属工作流变化时更新 `CLAUDE.md`。
 - **新安全/物理安全相关** → 复核 `.claude/rules/security.md` 与 `skills/security-review` 是否需要补充。
 - 深参考手册从 [`docs/README.md`](docs/README.md) 进入，按 Tutorial、How-to、Reference、Explanation 分类查读。
 

@@ -5,10 +5,13 @@
 
 ## 通用能力与机型配置
 
+禁止在 `robot_model`、`collision_preparation` 和 `collision_audit` 中硬编码机型名称、默认排除项或控制器增益。
+机型专属的碰撞策略示例放在 `configs/simulators/collision/`。
+
 | 模块 | 职责 |
 | --- | --- |
 | `robot_model` | URDF 结构、资源解析、哈希与派生清单 |
-| `collision_preparation` | 按显式策略分解几何、验证缓存，不包含机型名称或默认排除项 |
+| `collision_preparation` | 按显式策略分解几何、验证缓存 |
 | `collision_audit` | 加载后的几何、处理参数和碰撞过滤读回 |
 | `configs/simulators/collision/moz1_*_collision.yaml` | MOZ1 示例策略，须由 CLI 或代码显式加载 |
 | `Moz1Base` | MOZ1 底盘及上身控制器的准备和准入接入点 |

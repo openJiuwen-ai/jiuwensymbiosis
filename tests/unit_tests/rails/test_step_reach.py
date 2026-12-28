@@ -260,7 +260,6 @@ def test_a_cap_that_is_not_a_positive_number_is_refused(cap):
 
 # Every page that states the conversation's default step cap.
 _DOCS_STATING_THE_DEFAULT_CAP = (
-    "AGENTS.md",
     "docs/en/how-to/configure-gui.md",
     "docs/zh/how-to/configure-gui.md",
     "docs/en/reference/agent-config.md",

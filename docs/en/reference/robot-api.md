@@ -173,7 +173,9 @@ build_robot_tools(api, *, env=None, allow=None, deny=None, planner_only=False) -
 list_tool_meta(api, *, env=None) -> list[dict]
 ```
 
-When an Env is supplied, generated tools are gated by `api.capabilities ∩ env.effective_capabilities`. `allow` and `deny` filter by tool name. `planner_only=True` emits only shared-vocabulary actions whose specs are `planner_visible`; both agent paths use this setting. The capability comes from the action's own `ActionSpec`, never from whichever class declares the method.
+When an Env is supplied, generated tools are gated by `api.capabilities ∩ env.effective_capabilities`. `allow` and `deny` filter by tool name. Each action's `ActionSpec` declares its required capability.
+
+The `fastagent` planning index and `stepagent` standalone action tools use `planner_only=True` to select actions visible to the planner. Setting `planner_visible=False` hides an action from the planner without restricting execution. `RobotControlTool` can still dispatch a hidden action that passes the capability gate.
 
 `effective_capabilities` includes declared and derived capabilities. The gate reads `env.capabilities` only when the effective set is missing or `None`. An explicitly empty set excludes all actions and skills that require a capability.
 

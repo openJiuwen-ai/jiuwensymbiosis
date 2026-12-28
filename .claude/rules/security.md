@@ -30,6 +30,8 @@ paths:
   Calibration and manual-control paths need their own explicit validation
   and recovery responsibilities, even when they do not use agent callbacks.
 - Preserve payload-aware recovery in `jiuwensymbiosis/rails/recovery.py`.
+  In both modes, block automatic release and homing on cancellation,
+  `stop_confirmation="unknown"` or an Env/driver `_stop_unconfirmed` latch.
   Do not replace it with unconditional home/release or recover twice after
   another layer has already handled the failure.
 - Preserve hand-guiding target resynchronization before torque restoration
@@ -56,8 +58,10 @@ paths:
 - Load credentials at runtime; do not commit them in source, configs, or
   `.env` files. Device addresses are configuration, not credentials: keep
   deployment-specific values configurable and real devices out of unit tests.
-- Preserve `clear_proxy_env()` before importing `openjiuwen`; follow the
-  existing entry-point pattern and `tests/conftest.py`.
+- Call `clear_proxy_env()` before importing `openjiuwen`. Keep test cleanup in
+  `tests/unit_tests/conftest.py` and `tests/gui/workbench/conftest.py`.
+  Keep shared fixtures in `tests/conftest.py` lazy so launcher tests can run
+  without importing the core.
 - Check actual bind addresses and transport requirements for network changes.
   Local loopback HTTP and remote exposure have different trust assumptions.
   Moving a URL literal to evade a checker does not improve transport security.

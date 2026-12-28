@@ -155,6 +155,10 @@ class MyDriver:
     def grab_frames(self): ...  # (rgb_uint8, depth_m_float32) or None
 ```
 
+For `joint_ik`, implement `JointTransport.read_arm_joints()` and `send_arm_joints(q)` in the SDK's native units.
+Use the joint order defined by `KinematicSpec` and keep the end effector on a separate channel.
+`send_arm_joints(q)` returns the targets the SDK accepted. Confirm arrival with `read_arm_joints()`.
+
 The `joint_ik` generator uses `close()`. The manual template and the standard SDK generator use the low-level teardown method
 `disconnect()`. A generated adapter is internally consistent because its Env calls that method, but it does not satisfy
 the formal `RobotDriver.close()` lifecycle member. Before treating generated code as a production `RobotDriver`, rename
@@ -418,6 +422,9 @@ Run static and generated-tool checks first:
 python scripts/validate_adapter.py --module jiuwensymbiosis.adapters.my_robot
 python scripts/smoke_test_adapter.py --module jiuwensymbiosis.adapters.my_robot
 ```
+
+If you change the adapter generator, run `python -m pytest tests/integration/test_new_adapter.py`.
+This suite generates temporary adapters in the repository and runs validation and smoke checks without hardware.
 
 ### Tests and staged acceptance
 

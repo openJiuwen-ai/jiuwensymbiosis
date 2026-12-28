@@ -19,6 +19,7 @@ The Piper workflow uses [calibrate_hand_eye.py](../../../scripts/calibrate/calib
 
 Prepare the camera, board, and robot; collect diverse poses; solve and assess the transform; then verify it before use.
 Section 7 covers the body-agnostic eye-to-hand workflow for a desk-fixed camera.
+Section 8 explains how to integrate the workflows and the workbench wizard.
 
 ## 1. Prepare the system
 
@@ -259,10 +260,6 @@ artifact read-back validation. Calibration executes an operator-confirmed contro
 trajectory or home automatically, nor attaches Agent Rails. The calibration module's tests live in
 `tests/unit_tests/calibration/` and run with `pytest tests/unit_tests/calibration/`.
 
-The three workflows can be called without the CLI: `collect_waypoints(device, ...)`,
-`execute_calibration(device, archive, ...)` and `replay_calibration(archive, ...)`. They are the calibration
-subsystem's direct call boundary.
-
 ### 7.1 Two device families, two trajectory spaces
 
 - **SO-101** (5-DoF): `trajectory.space: joint` by default (joint space). `--collect-poses` teaches manually with
@@ -338,3 +335,25 @@ The first version uses fixed thresholds (override them under `calibration.observ
 relative rotation axes, ≥15° between the two axes, maximum relative rotation ≥20°, maximum translation baseline
 ≥30 mm, and a duplicate pose (rotation <2° and translation <5 mm) means REVIEW. The SVD condition number is reported
 only and does not gate ACCEPT.
+
+## 8. Integrate calibration workflows and the workbench wizard
+
+Dependencies run one way (`calibration → core`). Core modules and hardware adapters must not import
+`jiuwensymbiosis.calibration`. The workbench defers calibration imports until the tool is used so pages can load
+without calibration dependencies.
+
+Hosts can call three functions from `jiuwensymbiosis.calibration` without starting the CLI.
+
+- `collect_waypoints(device, ...)` reads teaching commands from the terminal by default. To run without a terminal, pass a
+  `prompt_fn` callback that accepts the prompt text. Return an empty string to record the current pose.
+  Return `"q"` or `None` to finish.
+- `execute_calibration(device, waypoint_archive, ...)` follows the waypoints in an archive.
+  `replay_calibration(station_archive, ...)` recomputes the solution offline from a station archive.
+  Neither reads terminal input.
+
+For a new robot, export `CALIBRATION_ADAPTER_SPEC` from `jiuwensymbiosis/calibration/adapters/<name>.py`.
+To make it available in the workbench wizard, add a `profiles.<name>` entry to
+[calibration_profiles.yaml](../../../jiuwensymbiosis_gui/workbench/data/calibration_profiles.yaml).
+Declare `profile.trajectory.space` there. Settings in `env_overrides` apply to the hardware or Env only during
+the calibration session. For example, you can widen joint limits, use the initial pose as home, or clear the
+previous calibration path.
