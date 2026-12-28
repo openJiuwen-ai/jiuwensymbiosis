@@ -51,8 +51,44 @@ def runner():
 
 @pytest.mark.parametrize("adapter", SHIPPED)
 def test_shipped_adapter_has_a_default_config(adapter):
-    cfg = REPO_ROOT / "configs" / adapter / f"{adapter}.yaml"
-    assert yaml.safe_load(cfg.read_text(encoding="utf-8"))["adapter"] == adapter
+    cfg = REPO_ROOT / "configs" / "robots" / adapter / f"{adapter}.yaml"
+    data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    assert data["adapter"] == adapter
+    low_level = data["env"]["cfg"]["low_level"]
+    calibration = cfg.parent / (low_level.get("camera_calib_path") or low_level["calib_path"])
+    assert calibration.parent == cfg.parent / "calibration"
+    assert calibration.is_file()
+
+
+@pytest.mark.parametrize(("adapter", "field"), [("piper", "calib_path"), ("cruzr", "camera_calib_path")])
+def test_local_config_selects_cli_calibration_without_overwriting_baseline(tmp_path, adapter, field):
+    from jiuwensymbiosis.adapters.cruzr.config import CruzrConfig
+    from jiuwensymbiosis.adapters.piper.config import PiperConfig
+    from scripts.calibrate import calibrate_hand_eye
+    from scripts.cruzr import calibrate_extrinsic
+
+    if adapter == "piper":
+        output = Path(calibrate_hand_eye._parse_args([]).out)
+        config_type = PiperConfig
+    else:
+        output = Path(calibrate_extrinsic._parse_args([]).output)
+        config_type = CruzrConfig
+
+    directory = Path("configs/robots") / adapter
+    shipped = REPO_ROOT / directory / f"{adapter}.yaml"
+    data = yaml.safe_load(shipped.read_text(encoding="utf-8"))
+    low_level = data["env"]["cfg"]["low_level"]
+    baseline = directory / low_level[field]
+    assert output == baseline.with_suffix(".local.json")
+    assert Path(getattr(config_type.from_yaml(shipped), field)) == REPO_ROOT / baseline
+
+    local = tmp_path / directory / f"{adapter}.local.yaml"
+    artifact = tmp_path / output
+    artifact.parent.mkdir(parents=True)
+    artifact.write_bytes((REPO_ROOT / baseline).read_bytes())
+    low_level[field] = output.relative_to(directory).as_posix()
+    local.write_text(yaml.safe_dump(data), encoding="utf-8")
+    assert Path(getattr(config_type.from_yaml(local), field)) == artifact
 
 
 @pytest.mark.parametrize("adapter", SHIPPED)

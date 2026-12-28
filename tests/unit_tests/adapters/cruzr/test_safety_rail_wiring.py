@@ -35,7 +35,7 @@ def rail():
 
 def test_config_enables_the_rail():
     root = Path(__file__).resolve().parents[4]
-    cfg = yaml.safe_load((root / "configs" / "cruzr" / "cruzr.yaml").read_text(encoding="utf-8"))
+    cfg = yaml.safe_load((root / "configs" / "robots" / "cruzr" / "cruzr.yaml").read_text(encoding="utf-8"))
     assert cfg["agent"]["modules"]["safety"]["enabled"] is True
 
 

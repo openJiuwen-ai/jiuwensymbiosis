@@ -5,8 +5,8 @@
 ## jiuwensymbiosis-run (generic task runner)
 
 ```bash
-jiuwensymbiosis-run --config configs/cruzr/cruzr.yaml --query "把箱子搬到桌上"
-jiuwensymbiosis-run --config configs/piper/piper.yaml   --query "把瓶子放到左边"
+jiuwensymbiosis-run --config configs/robots/cruzr/cruzr.yaml --query "把箱子搬到桌上"
+jiuwensymbiosis-run --config configs/robots/piper/piper.yaml   --query "把瓶子放到左边"
 ```
 
 `--config` is required; the YAML's top-level `adapter:` field selects the robot (`--robot` overrides). Tasks normally come from `--query` (configs do not embed tasks, although the YAML retains an optional `env.cfg.prompt` fallback); startup fails when both are empty. Other common overrides:
@@ -29,13 +29,7 @@ See the [complete agent configuration](agent-config.md) for fields and shared de
 The CLI builds `ModelSpec` from the top-level `model:` block and explicit LLM arguments; Python callers must supply `model_spec`.
 `--mode`, `--max-iter`, `--control-hz` and `--servo-step-mm` override YAML only when explicitly supplied.
 
-## piper-pick-demo
-
-```bash
-piper-pick-demo --config PATH [--query TEXT | --voice ...] [--mock]
-```
-
-Back-compat alias pointing at the same generic `run_task.py` (`jiuwensymbiosis-run`).
+`piper-pick-demo` remains an alias for `jiuwensymbiosis-run` with the same arguments.
 
 ## jiuwensymbiosis-replay
 
@@ -50,7 +44,7 @@ default browser; `--text` outputs a terminal timeline.
 
 ```bash
 jiuwensymbiosis-gui --list-guis
-jiuwensymbiosis-gui --gui workbench --config configs/piper/piper.yaml
+jiuwensymbiosis-gui --gui workbench --config configs/robots/piper/piper.yaml
 python -m jiuwensymbiosis_gui --gui workbench
 ```
 
@@ -60,7 +54,7 @@ settings when that plugin supports them. The launcher loads only the selected pl
 that plugin and its documented dependencies in the same Python environment; the `.[gui]` extra supplies the current
 workbench's NiceGUI dependencies.
 
-`python -m jiuwensymbiosis.gui` remains as a temporary compatibility shim and forwards to the unified launcher.
+`python -m jiuwensymbiosis.gui` remains a compatibility entry point for the unified launcher.
 
 ## Hand-eye calibration
 
@@ -82,10 +76,10 @@ The GUI's 「工具 → 手眼标定」 wizard drives these same workflows and a
 
 ```bash
 jiuwensymbiosis-actions --vocabulary [--json]                       # shared action vocabulary (no robot)
-jiuwensymbiosis-actions --config configs/cruzr/cruzr.yaml [--json]  # that vocabulary gated to one body
+jiuwensymbiosis-actions --config configs/robots/cruzr/cruzr.yaml [--json]  # that vocabulary gated to one body
 jiuwensymbiosis-skills  [--json]                                    # skill library + contracts
 jiuwensymbiosis-skills  --recall "task text" [--recall-k N] [--config YAML] [--json]  # lexical skill shortlist with scores
-jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # live world state (connects!)
+jiuwensymbiosis-state   --config configs/robots/cruzr/cruzr.yaml [--json]  # live world state (connects!)
 ```
 
 These three are the machine-readable views a planner / coding agent reads (see [Architecture: two-tier planning](../explanation/architecture.md#two-tier-planning)): what an action is, what a skill's pre-conditions are, and where the current world stands. `--recall` does not call a model. It scores registered skills against the task text and prints the selected names with their scores. The text form is tab-separated `name`, `score`, `description` under a `# recalled skills (n)` header. `--json` prints a JSON array of objects with those three fields. Success exits 0, including when the array is empty.

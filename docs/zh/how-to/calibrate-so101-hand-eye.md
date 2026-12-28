@@ -1,6 +1,6 @@
 # SO-101 固定相机手眼标定使用指南
 
-[English](../../en/how-to/calibrate-so101-eye-to-hand.md) | 中文
+[English](../../en/how-to/calibrate-so101-hand-eye.md) | 中文
 
 本指南只适用于以下组合：
 
@@ -345,8 +345,8 @@ jiuwensymbiosis-calibrate-eye-to-hand \
 先备份正式标定文件到稳定位置，例如：
 
 ```bash
-mkdir -p configs/so101/calibration
-cp tmp/so101_eye_to_hand.json configs/so101/calibration/so101_eye_to_hand.json
+mkdir -p configs/robots/so101/calibration
+cp tmp/so101_eye_to_hand.json configs/robots/so101/calibration/so101_eye_to_hand.json
 ```
 
 把以下字段写入 SO-101 运行配置中已有的硬件参数层（非空的 `env.cfg.low_level` 或平铺配置的顶层）。
@@ -354,13 +354,13 @@ cp tmp/so101_eye_to_hand.json configs/so101/calibration/so101_eye_to_hand.json
 ```yaml
 camera_mount: "eye_to_hand"
 camera_serial: "<与标定时相同的固定相机序列号>"
-calib_path: "configs/so101/calibration/so101_eye_to_hand.json"
+calib_path: "calibration/so101_eye_to_hand.json"
 ```
 
 使用前检查正式 JSON：
 
 ```bash
-python -c 'import json; p=json.load(open("configs/so101/calibration/so101_eye_to_hand.json")); assert p.get("schema_version")==2 and "T_base_cam" in p; print("calibration artifact OK")'
+python -c 'import json; p=json.load(open("configs/robots/so101/calibration/so101_eye_to_hand.json")); assert p.get("schema_version")==2 and "T_base_cam" in p; print("calibration artifact OK")'
 ```
 
 标定文件与物理安装是一一对应的。以下任一情况发生后都必须重新标定：

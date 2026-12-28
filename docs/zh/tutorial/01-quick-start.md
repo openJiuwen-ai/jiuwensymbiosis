@@ -19,7 +19,7 @@ python -m pip install -e .
 
 ```bash
 python examples/run_task.py \
-  --config configs/piper/piper.yaml \
+  --config configs/robots/piper/piper.yaml \
   --mock \
   --max-iter 1 \
   --no-visual-feedback \
@@ -92,7 +92,7 @@ cu130 索引重装 `torch`、`torchvision`、`torchaudio`（不要混装 cu128/c
 CUDA 13.0 的 NVIDIA 驱动（见 [CUDA 13.0 release notes](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html#cuda-13-0)）。
 可用 `python -c "import torch; print(torch.__version__, torch.version.cuda)"` 验证。
 
-Genesis / MuJoCo 仿真按需使用独立环境，安装、资产接入与运行见 [仿真指南](../how-to/simulaiton-guide.md)。
+Genesis / MuJoCo 仿真按需使用独立环境，安装、资产接入与运行见 [仿真指南](../how-to/simulation-guide.md)。
 
 ## 6. 安装固定版本的运行依赖
 

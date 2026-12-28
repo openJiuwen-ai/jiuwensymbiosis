@@ -2,13 +2,13 @@
 
 把一个新机器人的「本体适配」从头手写 2K+ 适配代码，简化成一次问答式生成和少量 SDK 对接。通常只需要补齐 `lowlevel.py` / `api.py` 里真正依赖硬件的函数，最终手写代码可以控制在 **200 行以内**。
 
-生成程序：[scripts/new_adapter/main.py](main.py)，会产出 `jiuwensymbiosis/adapters/<name>/` 和 `configs/<name>/default.yaml`。
+生成程序：[scripts/new_adapter/main.py](main.py)，会产出 `jiuwensymbiosis/adapters/<name>/` 和 `configs/robots/<name>/default.yaml`。
 
 **它主要做什么**
 
 - 自动生成符合框架契约的 `config.py`、`lowlevel.py`、`env.py`、`api.py`、`session.py`、`__init__.py`；
 - 根据自由度、夹爪/吸盘、相机、检测、连接方式，自动声明能力并用 `@implements` 绑定动作；
-- 把 `configs/<name>/default.yaml` 的连接参数一路传到 low-level driver；
+- 把 `configs/robots/<name>/default.yaml` 的连接参数一路传到 low-level driver；
 - 给每个待接入函数放入可运行 mock 和参考形状，让新本体能先离线通过结构校验；
 - 用 `GENERATED-MOCK` 标记剩余待填项，重跑命令即可继续扫描和复检。
 
@@ -140,7 +140,7 @@ PYTHONPATH=$PWD conda run -n jiuwensymbiosis python -m scripts.new_adapter.main 
 先打开：
 
 ```text
-configs/<name>/default.yaml
+configs/robots/<name>/default.yaml
 ```
 
 CAN 模板会包含：
@@ -248,7 +248,7 @@ PYTHONPATH=$PWD conda run -n jiuwensymbiosis python -m scripts.new_adapter.main 
 | `api.py` | 对外工具 API，处理 tip/flange 几何、视觉抓取等高层语义 |
 | `session.py` | 一行从 YAML 构建 session 的入口 |
 | `__init__.py` | 包导出 |
-| `configs/<name>/default.yaml` | 真实部署时优先修改的配置文件 |
+| `configs/robots/<name>/default.yaml` | 真实部署时优先修改的配置文件 |
 
 **经验顺序**
 
@@ -267,7 +267,7 @@ PYTHONPATH=$PWD conda run -n jiuwensymbiosis python -m scripts.new_adapter.main 
 这些是故意留下的待填标记。生成器负责框架胶水和可运行 mock，真实 SDK 调用仍需要你按机器人实际接口补齐。
 
 **Q：`can_port` 应该在哪里改？**
-改 `configs/<name>/default.yaml`。`lowlevel.py` 里的默认值只是离线/mock 兜底，避免空配置时程序直接崩。
+改 `configs/robots/<name>/default.yaml`。`lowlevel.py` 里的默认值只是离线/mock 兜底，避免空配置时程序直接崩。
 
 **Q：非 CAN 连接能用吗？**
 可以生成，但目前 `serial` / `tcp` / `usb` / `ros` 先是空连接模板，后续会实现更完整模板。现在需要你按硬件 SDK 手动补 `config.py` / YAML / `lowlevel.py`。

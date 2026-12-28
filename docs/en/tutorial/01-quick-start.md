@@ -19,7 +19,7 @@ python -m pip install -e .
 
 ```bash
 python examples/run_task.py \
-  --config configs/piper/piper.yaml \
+  --config configs/robots/piper/piper.yaml \
   --mock \
   --max-iter 1 \
   --no-visual-feedback \
@@ -97,7 +97,7 @@ PyTorch CUDA 13.0 extra index shown above. Upgrading from a cu128 environment re
 driver compatible with CUDA 13.0 (see the [CUDA 13.0 release notes](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html#cuda-13-0)).
 Verify with `python -c "import torch; print(torch.__version__, torch.version.cuda)"`.
 
-Genesis / MuJoCo simulation uses a separate environment; installation, asset setup and operation are in the [Simulation Guide](../how-to/simulaiton-guide.md).
+Genesis / MuJoCo simulation uses a separate environment; installation, asset setup and operation are in the [Simulation Guide](../how-to/simulation-guide.md).
 
 ## 6. Install version-pinned runtime dependencies
 

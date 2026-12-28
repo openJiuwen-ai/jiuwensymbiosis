@@ -5,8 +5,8 @@
 ## jiuwensymbiosis-run（通用任务运行器）
 
 ```bash
-jiuwensymbiosis-run --config configs/cruzr/cruzr.yaml --query "把箱子搬到桌上"
-jiuwensymbiosis-run --config configs/piper/piper.yaml   --query "把瓶子放到左边"
+jiuwensymbiosis-run --config configs/robots/cruzr/cruzr.yaml --query "把箱子搬到桌上"
+jiuwensymbiosis-run --config configs/robots/piper/piper.yaml   --query "把瓶子放到左边"
 ```
 
 `--config` 必填；YAML 顶层 `adapter:` 字段从注册表选中机器人（`--robot` 覆盖）。任务默认由 `--query` 给出（config 不内置任务；YAML 保留了可选的 `env.cfg.prompt` 回退），两者皆空时启动报错。其他常用覆盖项：
@@ -29,13 +29,7 @@ Agent 字段与默认值见 [全量配置参考](agent-config.md)。fastagent �
 CLI 从顶层 `model:` 和显式 LLM 参数构造 `ModelSpec`；Python 调用者需自行提供 `model_spec`。
 `--mode`、`--max-iter`、`--control-hz`、`--servo-step-mm` 仅在显式传入时覆盖 YAML。
 
-## piper-pick-demo
-
-```bash
-piper-pick-demo --config PATH [--query TEXT | --voice ...] [--mock]
-```
-
-向后兼容别名，指向同一个通用 `run_task.py`（`jiuwensymbiosis-run`）。
+`piper-pick-demo` 是 `jiuwensymbiosis-run` 的兼容别名，参数相同。
 
 ## jiuwensymbiosis-replay
 
@@ -49,7 +43,7 @@ jiuwensymbiosis-replay TRACE_JSON [--open] [--text]
 
 ```bash
 jiuwensymbiosis-gui --list-guis
-jiuwensymbiosis-gui --gui workbench --config configs/piper/piper.yaml
+jiuwensymbiosis-gui --gui workbench --config configs/robots/piper/piper.yaml
 python -m jiuwensymbiosis_gui --gui workbench
 ```
 
@@ -58,7 +52,7 @@ python -m jiuwensymbiosis_gui --gui workbench
 是否支持取决于所选插件。启动器只加载所选插件的应用入口。插件及其依赖需安装在同一 Python 环境；
 `.[gui]` 提供当前工作台使用的 NiceGUI 依赖。
 
-`python -m jiuwensymbiosis.gui` 暂时作为兼容转发入口保留，转发到统一启动器。
+`python -m jiuwensymbiosis.gui` 保留为兼容入口，转发到统一启动器。
 
 ## 手眼标定
 
@@ -80,10 +74,10 @@ jiuwensymbiosis-calibrate-hand-eye --replay STATION_ARCHIVE [--config RUNTIME_YA
 
 ```bash
 jiuwensymbiosis-actions --vocabulary [--json]                       # 共享动作词表（无机器人）
-jiuwensymbiosis-actions --config configs/cruzr/cruzr.yaml [--json]  # 门控到一个本体的动作词表
+jiuwensymbiosis-actions --config configs/robots/cruzr/cruzr.yaml [--json]  # 门控到一个本体的动作词表
 jiuwensymbiosis-skills  [--json]                                    # 技能库 + 契约
 jiuwensymbiosis-skills  --recall "任务描述" [--recall-k N] [--config YAML] [--json]  # 按任务词面召回技能，打印名字和分数
-jiuwensymbiosis-state   --config configs/cruzr/cruzr.yaml [--json]  # 实时世界状态（会连接硬件）
+jiuwensymbiosis-state   --config configs/robots/cruzr/cruzr.yaml [--json]  # 实时世界状态（会连接硬件）
 ```
 
 这三者是规划器 / 编码智能体读取的机器可读视图（见[架构指南：两级自主规划](../explanation/architecture.md#two-tier-planning)）：一个动作是什么、一条技能有什么前置条件、当前世界都在哪个位置。`--recall` 不调用模型，按任务文本给已注册技能打词面分，并打印选中的名字和分数。文本是表头 `# recalled skills (n)` 下面的制表符分隔 `name`、`score`、`description`。`--json` 打印由这三个字段组成的 JSON 数组。成功时退出码为 0，打出 0 条时也是 0。

@@ -305,7 +305,7 @@ class TestDefaultOrientationPolicyReachesThePrompt:
 
         for name in ("piper", "so101", "cruzr"):
             mod = importlib.import_module(f"jiuwensymbiosis.adapters.{name}")
-            session = getattr(mod, f"build_{name}_session").from_yaml(f"configs/{name}/{name}.yaml")
+            session = getattr(mod, f"build_{name}_session").from_yaml(f"configs/robots/{name}/{name}.yaml")
             has_cartesian = "motion.cartesian" in session.env.capabilities
             stated = session.env.default_orientation_policy
             assert bool(stated) == has_cartesian, name
@@ -317,7 +317,7 @@ class TestDefaultOrientationPolicyReachesThePrompt:
         import importlib
 
         mod = importlib.import_module("jiuwensymbiosis.adapters.so101")
-        session = mod.build_so101_session.from_yaml("configs/so101/so101.yaml")
+        session = mod.build_so101_session.from_yaml("configs/robots/so101/so101.yaml")
         session.env.cfg.cartesian_orientation_policy = "top_down"
         assert session.env.default_orientation_policy == "top_down"
 
@@ -351,7 +351,7 @@ class TestReachEnvelopeReachesThePlanner:
         import importlib
 
         session = importlib.import_module("jiuwensymbiosis.adapters.piper").build_piper_session.from_yaml(
-            "configs/piper/piper.yaml"
+            "configs/robots/piper/piper.yaml"
         )
         state = WorldState.snapshot(session)
         assert state.workspace_bounds is not None, "a config box does not depend on a URDF"

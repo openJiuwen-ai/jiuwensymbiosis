@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 
@@ -18,11 +19,11 @@ from jiuwensymbiosis.api.actions import ACTIONS
 from jiuwensymbiosis.introspect import build_session
 from jiuwensymbiosis.tools.robot_control_tool import _build_action_index
 
-CONFIGS = ["configs/piper/piper.yaml", "configs/so101/so101.yaml", "configs/cruzr/cruzr.yaml"]
+CONFIGS = ["configs/robots/piper/piper.yaml", "configs/robots/so101/so101.yaml", "configs/robots/cruzr/cruzr.yaml"]
 
 
 def _ids(path: str) -> str:
-    return path.split("/")[1]
+    return Path(path).parent.name
 
 
 @pytest.mark.parametrize("config", CONFIGS, ids=_ids)

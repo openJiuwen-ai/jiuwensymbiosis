@@ -1,0 +1,61 @@
+name: docs-check
+
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  repository: read
+
+jobs:
+  docs-check:
+    runs-on: [ubuntu-latest, x64, small]
+    steps:
+      - name: Check documentation at the event commit
+        env:
+          REPOSITORY: ${{ atomgit.repository }}
+          EVENT: ${{ atomgit.event_name }}
+          EVENT_SHA: ${{ atomgit.sha }}
+          EVENT_REF: ${{ atomgit.ref }}
+          PR_NUMBER: ${{ atomgit.event.pull_request.number }}
+          PR_HEAD: ${{ atomgit.event.pull_request.head.sha }}
+          PR_BASE: ${{ atomgit.event.pull_request.base.sha }}
+          BASE_BRANCH: ${{ atomgit.event.pull_request.base.ref }}
+          PR_TITLE: ${{ atomgit.event.pull_request.title }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -eu
+          # Prefer 3.12 even when the runner's default python3 points elsewhere.
+          python=""
+          for candidate in python3.12 python3.11 python3.13 python3; do
+            if command -v "$candidate" >/dev/null && "$candidate" -c 'import sys; sys.exit(not (3, 11) <= sys.version_info < (3, 14))'; then
+              python="$candidate"
+              break
+            fi
+          done
+          "${python:?Documentation checks require Python 3.11 through 3.13}" --version
+          # Use the public target repository, never a fork URL or a write token.
+          # Fetch advertised refs with full history, then check the exact event commits.
+          git init -q source
+          cd source
+          git remote add origin "https://gitcode.com/${REPOSITORY:?}.git"
+          case "$EVENT" in
+            pull_request|MR)
+              git fetch -q --tags origin "refs/merge-requests/${PR_NUMBER:?}/head" "refs/heads/${BASE_BRANCH:?}"
+              git checkout -q --detach "${PR_HEAD:?}"
+              git merge-base "${PR_BASE:?}" HEAD
+              "$python" scripts/check_docs.py --pr-base "$PR_BASE" --pr-title="$PR_TITLE"
+              ;;
+            push|Push|PUSH|workflow_dispatch|Manual|MANUAL)
+              case "${EVENT_REF:?}" in
+                refs/heads/*|refs/tags/*) git fetch -q --tags origin "$EVENT_REF" ;;
+                *) exit 2 ;;
+              esac
+              git checkout -q --detach "${EVENT_SHA:?}"
+              "$python" scripts/check_docs.py
+              ;;
+            *) exit 2 ;;
+          esac

@@ -7,7 +7,7 @@ Public entry point::
 
     from jiuwensymbiosis.adapters.piper import build_piper_session
 
-    session = build_piper_session.from_yaml("configs/piper/piper.yaml")
+    session = build_piper_session.from_yaml("configs/robots/piper/piper.yaml")
     with session:
         ...
 

@@ -47,29 +47,31 @@ home() -> None
 
 ## 已知 Capability
 
-- `motion.cartesian`
-- `motion.joint`
-- `motion.tool_pose`
-- `motion.servo`
-- `motion.base`
-- `motion.base_servo`
-- `motion.lift`
-- `motion.waist`
-- `motion.goal`
-- `motion.dual_arm`
-- `grasp.suction`
-- `grasp.parallel`
-- `grasp.paddle`
-- `vision.camera`
-- `vision.depth`
-- `vision.detection`
-- `vision.eye_to_hand`
-- `vision.search`
-- `planning.reachability`
-- `sorting.command`
-- `speech.tts`
-- `simulation.truth`
-- `manipulation.access` — 打开或关闭屏障（门、抽屉、盖）。声明该能力即声明本体有真实开合机构；泛型默认 fail-closed（`reason="no mechanism"`），必须覆盖。
+| 能力字符串 | 含义 |
+|---|---|
+| `motion.cartesian` | 基座坐标系下的末端位姿运动 |
+| `motion.joint` | 关节空间运动 |
+| `motion.tool_pose` | 组内多工具联合位姿规划 |
+| `motion.servo` | 非阻塞伺服位姿命令 |
+| `motion.base` | 平面底盘相对运动。机型声明 `supports_lateral` 时，`navigate_relative` 接受非零 `dy_m`（如 MOZ1），否则拒绝该请求（如 Cruzr） |
+| `motion.base_servo` | 非阻塞连续底盘驱动 |
+| `motion.lift` | 升降位置控制 |
+| `motion.waist` | 腰部偏航旋转 |
+| `motion.goal` | 通过导航接口驶向目标区域 |
+| `motion.dual_arm` | 双臂协同运动；末端类型另由 `grasp.*` 声明 |
+| `grasp.suction` | 吸盘控制 |
+| `grasp.parallel` | 平行夹爪控制 |
+| `grasp.paddle` | 双夹板夹持 |
+| `vision.camera` | 图像读取 |
+| `vision.depth` | 深度读取 |
+| `vision.detection` | 目标检测 |
+| `vision.eye_to_hand` | 使用固定相机的手眼几何关系 |
+| `vision.search` | 目标方位搜索；是否移动机器人由具体动作决定 |
+| `planning.reachability` | 基于机器人模型的可达性检查；由实现和模型派生 |
+| `sorting.command` | 设备专用分拣协议 |
+| `speech.tts` | 文本转语音 |
+| `manipulation.access` | 开关门、抽屉等遮挡机构，以接近其后的目标。 |
+| `simulation.truth` | 仿真器快照真值；返回显式标注 `simulation_ground_truth` 的快照，不替代传感证据 |
 
 实际词表以 `jiuwensymbiosis.env.base.KNOWN_CAPABILITIES` 为准。
 

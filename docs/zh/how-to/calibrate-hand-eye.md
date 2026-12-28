@@ -4,7 +4,7 @@
 
 让装在机械臂腕部的相机「知道」自己相对机械臂的位置——标定后，相机看到的物体能被准确换算成机械臂坐标，视觉抓取才会准。
 
-标定程序：[scripts/calibrate/calibrate_hand_eye.py](../../../scripts/calibrate/calibrate_hand_eye.py)，产出标定文件 `configs/piper/piper_calib.json`。
+标定程序：[scripts/calibrate/calibrate_hand_eye.py](../../../scripts/calibrate/calibrate_hand_eye.py)，产出标定文件 `configs/robots/piper/calibration/piper_calib.local.json`。
 
 **什么时候需要做标定**
 
@@ -70,7 +70,7 @@ Piper 也可以临时设置 `export CAMERA_SERIAL=你的序列号`，覆盖 YAML
 
 工作台标定向导显示当前生效的相机序列号。标定参数与适配器读取同一层硬件配置。优先使用非空的 `env.cfg.low_level`，平铺 YAML 则直接使用顶层字段。
 
-> 这份配置专为标定准备，**不要**用 `piper.yaml`——那会指向正在生成的标定文件。
+> 采集时使用这份标定专用配置。运行配置 `piper.yaml` 指向随仓基线，不会自动切换到新产物。
 
 ---
 
@@ -113,7 +113,7 @@ jiuwensymbiosis-calibrate-eye-in-hand --config scripts/calibrate/calibrate.yaml 
 
 ### 第 3 步：求解并写文件
 
-按 `s` 后程序自动求解、打印精度报告（见下一节），确认覆盖后写入 `configs/piper/piper_calib.json`（旧文件自动备份成 `.bak`）。
+按 `s` 后程序自动求解、打印精度报告（见下一节），确认覆盖后写入 `configs/robots/piper/calibration/piper_calib.local.json`（旧文件自动备份成 `.bak`）。
 
 ---
 
@@ -156,10 +156,20 @@ jiuwensymbiosis-calibrate-eye-in-hand --config scripts/calibrate/calibrate.yaml 
 - 悬停余量可用 `--verify-hover-mm` 调整（默认 30mm，越大越保守）。
 - 不想动机械臂、只看数字：把 `--verify-touch` 换成 `--verify`，它只打印换算出的机械臂坐标供你目测（零运动）。
 
-也可以直接跑抓取演示看整体效果：
+**启用复验通过的标定。** 运行时只读取配置指定的文件。首次使用时，将 `configs/robots/piper/piper.yaml`
+复制为同目录的 `piper.local.yaml`。已有本地配置时直接使用，保留本机设置。按标定方式选择以下一种操作。
+
+- **工作台**：先选中本地 YAML。默认保存位置是该文件旁的 `calibration/piper_eye_in_hand.json`。
+  仅保存不会更改配置。若 `env.cfg.low_level` 下已有 `calib_path`，点击「启用这份标定」即可写回实际保存路径。
+  wheel 随包的安全模板省略了这个键，此时请在本地副本的 `env.cfg.low_level` 下手动添加
+  `calib_path: "calibration/piper_eye_in_hand.json"`。自定义保存位置时填实际路径。
+- **命令行**：手动将本地配置的 `env.cfg.low_level.calib_path` 设为 `calibration/piper_calib.local.json`。
+  指定了 `--out` 时，填写产物相对 YAML 所在目录的路径或绝对路径。
+
+确认本地配置指向本次复验的文件，再用它运行抓取演示。
 
 ```bash
-piper-pick-demo --config configs/piper/piper.yaml --query "抓取桌面上的黑色盒子"
+jiuwensymbiosis-run --config configs/robots/piper/piper.local.yaml --query "抓取桌面上的黑色盒子"
 ```
 
 ---
@@ -194,7 +204,7 @@ piper-pick-demo --config configs/piper/piper.yaml --query "抓取桌面上的黑
 | `--marker-size-mm` | ChArUco 的 marker 边长（mm） |
 | `--auto` | 自动驱动机械臂采集（注意安全） |
 | `--calibrate-intrinsics` | 顺便标定相机内参（非 RealSense 用） |
-| `--out <path>` | 输出标定文件（默认 `configs/piper/piper_calib.json`） |
+| `--out <path>` | 输出标定文件（默认 `configs/robots/piper/calibration/piper_calib.local.json`） |
 | `--verify` / `--verify-touch` | 标定后真机复验（仅打印坐标 / 指尖悬停目视） |
 | `--verify-tool-offset-mm` | verify-touch 用的法兰→指尖长度（mm，装了工具必填） |
 | `--verify-hover-mm` | verify-touch 指尖悬停余量（mm，默认 30，不接触） |
@@ -216,7 +226,7 @@ archive 的 `--auto` 和 `--replay` 使用本体无关统一工作流。
 对应 piper + `calibrate_hand_eye.py`。
 
 使用 SO-101 和固定相机的操作者可直接阅读
-[SO-101 固定相机手眼标定使用指南](calibrate-so101-eye-to-hand.md)，按完整的硬件准备、
+[SO-101 固定相机手眼标定使用指南](calibrate-so101-hand-eye.md)，按完整的硬件准备、
 示教、自动采集、离线重解和运行配置流程操作。
 
 本节讲 **eye-to-hand**：相机固定在桌面/基座，求 `T_base_cam`（相机在 base
@@ -275,8 +285,8 @@ jiuwensymbiosis-calibrate-eye-to-hand \
 # 3) 离线重解（两层语义）
 #   无 --config：只输出不可被运行时加载的 REVIEW/candidate 报告（不发布正式标定）
 #   有 --config：额外校验 adapter module/挂载/frame + adapter reload smoke，通过才发布
-jiuwensymbiosis-calibrate-eye-to-hand --replay tmp/stations.npz
-jiuwensymbiosis-calibrate-eye-to-hand --replay tmp/stations.npz \
+jiuwensymbiosis-calibrate-eye-to-hand --replay tmp/so101_eye_to_hand.stations.npz
+jiuwensymbiosis-calibrate-eye-to-hand --replay tmp/so101_eye_to_hand.stations.npz \
     --config scripts/calibrate/so101_calibrate.yaml --out tmp/so101_eye_to_hand.json
 ```
 

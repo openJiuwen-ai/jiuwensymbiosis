@@ -47,29 +47,31 @@ The action vocabulary is in `jiuwensymbiosis/api/actions.py`. Each action declar
 
 ## Known capabilities
 
-- `motion.cartesian`
-- `motion.joint`
-- `motion.tool_pose`
-- `motion.servo`
-- `motion.base`
-- `motion.base_servo`
-- `motion.lift`
-- `motion.waist`
-- `motion.goal`
-- `motion.dual_arm`
-- `grasp.suction`
-- `grasp.parallel`
-- `grasp.paddle`
-- `vision.camera`
-- `vision.depth`
-- `vision.detection`
-- `vision.eye_to_hand`
-- `vision.search`
-- `planning.reachability`
-- `sorting.command`
-- `speech.tts`
-- `simulation.truth`
-- `manipulation.access` — open or close a barrier (door, drawer, or lid). Declaring it declares a real mechanism; the generic default fails closed (`reason="no mechanism"`) and must be overridden.
+| Capability string | Meaning |
+|---|---|
+| `motion.cartesian` | End-effector pose motion in the base coordinate frame |
+| `motion.joint` | Joint-space motion |
+| `motion.tool_pose` | Joint planning for all tool poses in a group |
+| `motion.servo` | Nonblocking servo pose commands |
+| `motion.base` | Relative planar base motion. `navigate_relative` accepts a nonzero `dy_m` when the body declares `supports_lateral` (MOZ1) and rejects it otherwise (Cruzr) |
+| `motion.base_servo` | Nonblocking continuous base control |
+| `motion.lift` | Lift position control |
+| `motion.waist` | Waist yaw rotation |
+| `motion.goal` | Navigate to a target region through a navigation interface |
+| `motion.dual_arm` | Coordinated dual-arm motion; end-effectors are declared separately through `grasp.*` |
+| `grasp.suction` | Suction control |
+| `grasp.parallel` | Parallel-gripper control |
+| `grasp.paddle` | Clamping with two flat paddles |
+| `vision.camera` | Image acquisition |
+| `vision.depth` | Depth acquisition |
+| `vision.detection` | Target detection |
+| `vision.eye_to_hand` | Fixed-camera hand-eye geometry |
+| `vision.search` | Target bearing search; whether the robot moves depends on the action |
+| `planning.reachability` | Model-based reachability checks, derived from the implementation and model |
+| `sorting.command` | Device-specific sorting protocol |
+| `speech.tts` | Text-to-speech |
+| `manipulation.access` | Open or close a barrier to reach behind it. |
+| `simulation.truth` | Simulator snapshot ground truth, explicitly marked `simulation_ground_truth`; not a substitute for sensor evidence |
 
 The source of truth is `jiuwensymbiosis.env.base.KNOWN_CAPABILITIES`.
 

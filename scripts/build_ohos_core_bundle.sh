@@ -65,7 +65,7 @@ python scripts/ohos_bundle.py "$work"
 cp scripts/benchmark_agent_core.py "$stage/sym/scripts/"
 mkdir -p "$stage/sym/tests/unit_tests/scripts"
 cp tests/unit_tests/scripts/{__init__,test_mock_piper_motion}.py "$stage/sym/tests/unit_tests/scripts/"
-git archive HEAD configs/piper/piper.yaml | tar -C "$stage/sym" -xf -
+git archive HEAD configs/robots/piper/piper.yaml | tar -C "$stage/sym" -xf -
 cat > "$stage/run.sh" <<'SH'
 #!/bin/sh
 set -eu
