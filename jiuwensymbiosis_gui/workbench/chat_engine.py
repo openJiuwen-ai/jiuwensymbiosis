@@ -69,11 +69,10 @@ fragments still in the stream (a whole answer shown before its own fragments, a 
 landing after the step it preceded). So the conversation's rail keeps each hook's facts as one
 batch in an engine-owned queue (``_FactQueue``) and writes only a marker naming that batch into
 the stream (``_FACT_CHUNK``); ``_drive`` releases the batches as it reaches their markers, in
-stream order. After writing a marker the rail yields once, so the step is on the page before its
-action starts; a stop that lands in that yield, after the step was announced and before its action
-started, skips the action and reports the step as not run. Batches whose
-markers are never read — the turn stopped or failed first, or a hook ran without a session stream,
-or the agent was driven by ``invoke``, whose own session stream nobody reads — are delivered when
+stream order. Before a streamed tool call the rail waits for the reader to deliver the step
+announcement to the page queue. A stop while waiting skips the action and reports the step as
+not run. Batches can lose their markers when a turn stops or fails, a hook runs without a
+session stream, or no reader drains an ``invoke`` stream. The rail delivers those batches when
 the turn ends, before ``turn_finished``. A stop that lets the turn run on (an action was executing)
 leaves ``_drive`` reading the stream to its end, so the agent can wind down, but it shows nothing
 from it; the rail then delivers its facts directly, behind whatever is still held. One flag decides
@@ -108,7 +107,13 @@ from threading import Lock, Thread
 from typing import Any
 
 from jiuwensymbiosis.agent import ModelSpec, RobotAgentConfig, build_robot_agent
-from jiuwensymbiosis.agent.abstractions import force_finish_requested, tool_calls_run_one_at_a_time, write_stream_chunk
+from jiuwensymbiosis.agent.abstractions import (
+    force_finish_requested,
+    is_streaming_invocation,
+    model_response_text,
+    tool_calls_run_one_at_a_time,
+    write_stream_chunk,
+)
 from jiuwensymbiosis.agent.config import body_motion_constraints
 from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
 from jiuwensymbiosis.agent.session import CancelToken, RunCancelled
@@ -162,6 +167,8 @@ CHAT_PROMPT_TEMPLATE = (
 
 # Stream marker naming one batch of the conversation's rail facts (see "One ordered channel per turn").
 _FACT_CHUNK = "jiuwensymbiosis.chat_fact"
+# A streaming agent that loses the marker must never leave a motion waiting indefinitely.
+_ANNOUNCEMENT_TIMEOUT_S = 5.0
 # What an announced step that a stop kept from running reports instead of a result.
 _NOT_RUN = "对话已结束，这一步没有执行。"
 # What a step whose action was running when the stop landed reports: the stop does not wait for its result.
@@ -224,25 +231,30 @@ class _FactQueue:
 
     def __init__(self, deliver: Callable[[tuple[str, Any]], None]) -> None:
         self._deliver = deliver
-        self._batches: deque[tuple[int, list[tuple[str, Any]]]] = deque()
+        self._batches: deque[tuple[int, list[tuple[str, Any]], asyncio.Event | None]] = deque()
         self._next = 0
 
-    def hold(self, facts: list[tuple[str, Any]]) -> int:
+    def hold(self, facts: list[tuple[str, Any]], delivered: asyncio.Event | None = None) -> int:
         """Keep one hook's facts; returns the batch number its stream marker names."""
         number = self._next
         self._next += 1
-        self._batches.append((number, facts))
+        self._batches.append((number, facts, delivered))
         return number
 
     def release(self, number: int) -> None:
         """Deliver every batch up to and including ``number``; a batch that got no marker goes with it."""
         while self._batches and self._batches[0][0] <= number:
-            self.deliver(self._batches.popleft()[1])
+            _, facts, delivered = self._batches.popleft()
+            try:
+                self.deliver(facts)
+            finally:
+                # On failure the reader sets the stop token before the waiting hook resumes.
+                if delivered is not None:
+                    delivered.set()
 
     def flush(self) -> None:
         """Deliver everything still held, oldest first."""
-        while self._batches:
-            self.deliver(self._batches.popleft()[1])
+        self.release(self._next)
 
     def deliver(self, facts: list[tuple[str, Any]]) -> None:
         """Put ``facts`` on the page queue now."""
@@ -415,9 +427,7 @@ class _ChatRail(TaskEventRail):
         """Capture this call's prose and thought, then forward both to the view."""
         try:
             await super().after_model_call(ctx)
-            response = getattr(getattr(ctx, "inputs", None), "response", None)
-            reasoning = getattr(response, "reasoning_content", None)
-            self.emitter.assistant_text(self._turn_text, reasoning.strip() if isinstance(reasoning, str) else "")
+            self.emitter.assistant_text(self._turn_text, model_response_text(ctx, "reasoning_content"))
         finally:
             await self._publish(ctx)
 
@@ -440,11 +450,15 @@ class _ChatRail(TaskEventRail):
                 name = getattr(inputs, "tool_name", "") or ""
                 self.emitter.narration(narration(name, getattr(inputs, "tool_args", None)))
         finally:
-            await self._publish(ctx)
-        if self.acting and self._stopped():
-            self._skip(ctx)
-            self.acting = False
-            await self._publish(ctx)
+            try:
+                await self._publish(ctx, announce=self.acting)
+            finally:
+                # Closing a failed reader can cancel this hook during the write. At this
+                # point dispatch has not started, so an interrupted outcome would mislead.
+                if self.acting and self._stopped():
+                    self._skip(ctx)
+                    self.acting = False
+                    await self._publish(ctx)
 
     def _skip(self, ctx: Any) -> None:
         """Keep the opened step's action from running and close the step as not run."""
@@ -495,7 +509,7 @@ class _ChatRail(TaskEventRail):
         finally:
             await self._publish(ctx)
 
-    async def _publish(self, ctx: Any) -> None:
+    async def _publish(self, ctx: Any, *, announce: bool = False) -> None:
         """Queue this hook's facts as one batch and mark its place in the agent session's stream.
 
         See "One ordered channel per turn" in the module docstring for what happens to a batch whose
@@ -508,12 +522,24 @@ class _ChatRail(TaskEventRail):
             self._facts.flush()
             self._facts.deliver(facts)
             return
-        number = self._facts.hold(facts)
-        if not await write_stream_chunk(ctx, _FACT_CHUNK, {"batch": number}):
+        # The reader may run several event-loop turns after a cross-thread write. A plain
+        # invoke has no reader even when the session accepts writes.
+        delivered = asyncio.Event() if announce and is_streaming_invocation(ctx) else None
+        number = self._facts.hold(facts, delivered)
+        if delivered is None:
+            await write_stream_chunk(ctx, _FACT_CHUNK, {"batch": number})
             return
-        # The stream's reader runs as soon as this task yields; a synchronous action started next would
-        # block the loop (and the page's view of this step) until it returns.
-        await asyncio.sleep(0)
+        try:
+            async with asyncio.timeout(_ANNOUNCEMENT_TIMEOUT_S):
+                if not await write_stream_chunk(ctx, _FACT_CHUNK, {"batch": number}):
+                    raise RuntimeError("Missing session stream")
+                if not self._stopped():
+                    await delivered.wait()
+        except Exception as exc:
+            # An ordinary hook error need not stop Core. The shared token and the force-finish
+            # request in before_tool_call keep a broken stream from authorizing dispatch.
+            self.session.cancel_token.set()
+            logger.error("对话步骤通知未送达，已停止执行 (%s)", type(exc).__name__)
 
 
 class ChatEngine:
@@ -985,7 +1011,10 @@ class ChatEngine:
             async for chunk in stream:
                 kind = getattr(chunk, "type", None)
                 payload = getattr(chunk, "payload", None)
-                if self._cancel.is_set() or not isinstance(payload, dict):
+                if self._cancel.is_set():
+                    self._facts.flush()
+                    continue
+                if not isinstance(payload, dict):
                     continue
                 content = payload.get("content")
                 if kind == _FACT_CHUNK:

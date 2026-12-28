@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from jiuwensymbiosis.agent.abstractions import AgentRail
+from jiuwensymbiosis.agent.abstractions import AgentRail, model_response_text
 from jiuwensymbiosis.agent.observation import action_observation, begin_action_observation, tool_call_outcome
 from jiuwensymbiosis.api.actions import ACTIONS
 from jiuwensymbiosis.runtime.log_capture import MAX_TEXT, TRUNCATED, Sanitizer, truncate_text
@@ -116,9 +116,7 @@ class TaskEventRail(AgentRail):
 
     async def after_model_call(self, ctx: Any) -> None:
         """Attach the latest textual model response to subsequent step facts."""
-        response = getattr(getattr(ctx, "inputs", None), "response", None)
-        content = getattr(response, "content", None)
-        self._turn_text = content.strip() if isinstance(content, str) else ""
+        self._turn_text = model_response_text(ctx, "content")
 
     async def before_tool_call(self, ctx: Any) -> None:
         """Emit a step-start fact, or request the agent to stop before a step."""

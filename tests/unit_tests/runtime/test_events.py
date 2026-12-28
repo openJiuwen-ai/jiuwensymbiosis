@@ -212,10 +212,14 @@ async def test_a_dispatch_is_shown_as_the_tool_runs_it(params, shown):
     assert emitter.events[0][1]["params"] == (args if expected is None else expected)
 
 
-async def test_assistant_text_is_attached_without_presentation_event():
+@pytest.mark.parametrize(
+    "response",
+    [type("Response", (), {"content": "  inspect first  "})(), {"content": "  inspect first  "}],
+    ids=["message", "wire"],
+)
+async def test_assistant_text_is_attached_without_presentation_event(response):
     emitter = _Emitter()
     rail = TaskEventRail(emitter, _Session())
-    response = type("Response", (), {"content": "  inspect first  "})()
     await rail.after_model_call(_Ctx(_Inputs("", None, response=response)))
 
     await _run_step(rail, name="get_pose", result="pose")

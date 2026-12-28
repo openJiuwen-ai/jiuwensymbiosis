@@ -250,7 +250,7 @@ def test_entrypoint_owns_teardown(tmp_path, monkeypatch, mode, fail):
     def capture(**kwargs):
         agent = create(**kwargs)
         agents.append(agent)
-        if mode == "fastagent" and abstractions.CORE_BACKEND == "python":
+        if mode == "fastagent":
             engine = agent.react_agent.context_engine
             monkeypatch.setattr(engine, "clear_context", AsyncMock(wraps=engine.clear_context))
         if fail and mode == "stepagent":
@@ -297,7 +297,7 @@ def test_entrypoint_owns_teardown(tmp_path, monkeypatch, mode, fail):
         assert session.cleanup_report().connected
         assert not agent.ability_manager.list()
         assert not agent.conversations.owned
-        if mode == "fastagent" and abstractions.CORE_BACKEND == "python":
+        if mode == "fastagent":
             agent.react_agent.context_engine.clear_context.assert_not_awaited()
             store = abstractions.CheckpointerFactory.get_checkpointer()
             assert not asyncio.run(store.session_exists(task.get_session_id()))

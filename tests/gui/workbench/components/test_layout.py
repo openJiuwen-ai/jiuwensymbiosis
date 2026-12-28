@@ -1318,9 +1318,8 @@ class TestChatPage:
         Two channels let a whole answer overtake its own fragments (shown twice) and a thought land
         after the step it preceded; one ordered channel keeps every row where it happened.
         """
-        from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk as Chunk
-        from openjiuwen.core.foundation.llm.schema.tool_call import ToolCall
-
+        from jiuwensymbiosis.agent.abstractions import AssistantMessageChunk as Chunk
+        from jiuwensymbiosis.agent.abstractions import ToolCall
         from tests.gui.workbench.scripted_agent import script, scripted_chat, until
         from tests.helpers import make_mock_session
 
