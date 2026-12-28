@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -9,8 +10,11 @@ from typing import TYPE_CHECKING, Any
 from jiuwensymbiosis.agent import ModelSpec, RobotAgentConfig, run_robot_task
 from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled
 from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
+from jiuwensymbiosis.api.outcome_result import preflight_failure
+from jiuwensymbiosis.api.outcome_spec import env_preflight_error, parse_outcome
 from jiuwensymbiosis.errors import error_code
 from jiuwensymbiosis.runtime.log_capture import LogCapture, Sanitizer
+from jiuwensymbiosis.runtime.results import WrappedResult, prepare_publication, wrap_task_result
 from jiuwensymbiosis.runtime.session_cleanup import (
     redacted_report,
     settle_deferred,
@@ -112,6 +116,7 @@ class JobRequest:
     options: dict
     lease: ResourceLease
     token: CancelToken
+    outcome: dict[str, object] | None = None
 
 
 def run_job(request: JobRequest) -> None:
@@ -125,7 +130,6 @@ def run_job(request: JobRequest) -> None:
         request.token,
     )
     from jiuwensymbiosis.runtime.events import TaskEventRail
-    from jiuwensymbiosis.runtime.results import normalize_result
 
     sanitize = Sanitizer(binding.config_data())
     emitter = EventEmitter(runtime, job_id, token, sanitize)
@@ -141,9 +145,11 @@ def run_job(request: JobRequest) -> None:
         try:
             runtime.store.update(
                 job_id,
-                {"phase": phase if report.released else "blocked", "result": sanitize(outcome)},
+                {"phase": phase if report.released else "blocked", "result": published_result},
                 event_kind="run_finished" if report.released else "blocked",
-                event_data=sanitize(outcome if report.released else {"cleanup": {**asdict(report), "released": False}}),
+                event_data=published_result
+                if report.released
+                else sanitize({"cleanup": {**asdict(report), "released": False}}),
             )
         except Exception as exc:
             runtime.storage_failed(exc)
@@ -152,19 +158,15 @@ def run_job(request: JobRequest) -> None:
             detach_log()
         runtime.record_cleanup(job_id, lease, report, sanitize=sanitize)
 
-    session = None
-    config = None
-    unrecoverable_cleanup: tuple[str, ...] = ()
-    outcome = {"ok": False, "error": "execution did not start"}
-    log.addHandler(handler)
-    try:
-        token.raise_if_set()
-        config = build_agent_config(binding, options)
-        handler.setLevel(config.logging.level.upper())
-        config.logging.configure()
-        session = binding.build_session()
-        session.cancel_token = token
-        config.prepare_session(session)
+    def execute(session, config):
+        task_options = {}
+        if spec is not None:
+            token.raise_if_set()
+            environment = getattr(session, "environment", "unknown")
+            code = env_preflight_error(spec, environment=environment, env=getattr(session, "env", None))
+            if code:
+                return preflight_failure(spec, run_id=job_id, environment=environment, code=code)
+            task_options["outcome"] = request.outcome
         config.extra_rails = [TaskEventRail(emitter, session, should_stop=token.is_set, redact=sanitize)]
         runtime.store.update(job_id, {"phase": "connecting"}, event_kind="connecting", event_data={})
         session.connect()
@@ -191,15 +193,32 @@ def run_job(request: JobRequest) -> None:
                 runtime.store.update(job_id, {"start_pose": pose}, event_kind="start_pose", event_data=pose)
             if observation.rgb is not None:
                 emitter.frame(observation.rgb)
-        result = run_robot_task(session, query, config, conversation_id=f"gui-{job_id}", cancel_token=token)
-        outcome = {
-            "ok": True,
-            "result": sanitize(result),
-            "conversation_id": f"gui-{job_id}",
-            "workspace": str(binding.workspace),
-        }
-    except RunCancelled:
-        outcome = {
+        return run_robot_task(
+            session, query, config, conversation_id=f"gui-{job_id}", cancel_token=token, **task_options
+        )
+
+    spec = None
+    session = None
+    config = None
+    unrecoverable_cleanup: tuple[str, ...] = ()
+    wrapped_result: WrappedResult = {"ok": False, "error": "execution did not start"}
+    log.addHandler(handler)
+    try:
+        token.raise_if_set()
+        if request.outcome is not None:
+            spec = parse_outcome(request.outcome)
+        config = build_agent_config(binding, options)
+        handler.setLevel(config.logging.level.upper())
+        config.logging.configure()
+        session = binding.build_session()
+        session.cancel_token = token
+        config.prepare_session(session)
+        result = execute(session, config)
+        wrapped_result = wrap_task_result(result, outcome_requested=request.outcome is not None)
+        wrapped_result["conversation_id"] = f"gui-{job_id}"
+        wrapped_result["workspace"] = str(binding.workspace)
+    except (RunCancelled, asyncio.CancelledError):
+        wrapped_result = {
             "ok": True,
             "result": {"result_type": "stopped", "output": "cancelled"},
             "workspace": str(binding.workspace),
@@ -208,9 +227,9 @@ def run_job(request: JobRequest) -> None:
         if isinstance(exc, HardwareCleanupError):
             unrecoverable_cleanup = (str(exc),)
         logger.exception("Task execution failed")
-        outcome = {
+        wrapped_result = {
             "ok": False,
-            "error": sanitize(f"{type(exc).__name__}: {exc}"),
+            "error": f"{type(exc).__name__}: {exc}",
             "error_type": type(exc).__name__,
             "error_code": error_code(exc),
         }
@@ -235,8 +254,12 @@ def run_job(request: JobRequest) -> None:
                     runtime.store.update(
                         job_id, {"artifacts": references}, event_kind="artifacts", event_data={"references": references}
                     )
-            outcome["log_tail"] = "\n".join(handler.tail)
-            phase = normalize_result(outcome)
+            if request.outcome is not None:
+                wrapped_result["outcome_requested"] = True
+                wrapped_result["workspace"] = str(binding.workspace)
+                wrapped_result["conversation_id"] = f"gui-{job_id}"
+            wrapped_result["log_tail"] = "\n".join(handler.tail)
+            published_result, phase = prepare_publication(wrapped_result, sanitize, spec=spec)
             publish_outcome(report, phase)
             if report.pending_work:
                 report = settle_deferred(session, token, errors=unrecoverable_cleanup)

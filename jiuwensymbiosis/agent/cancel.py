@@ -24,7 +24,7 @@ from collections.abc import Awaitable, Callable
 from contextvars import copy_context
 from typing import Any, TypeVar
 
-from jiuwensymbiosis._cancel_context import CancellationSignal, bind_cancel_token, current_cancel_token
+from jiuwensymbiosis._cancel_context import CancellationSignal, RunCancelled, bind_cancel_token, current_cancel_token
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -39,24 +39,6 @@ __all__ = [
     "cancellable_await",
     "sleep_cancellable",
 ]
-
-
-class RunCancelled(Exception):
-    """Raised on the worker thread when the user cancels the active run.
-
-    Subclasses ``Exception`` (NOT ``RuntimeError`` / ``BaseException``) on
-    purpose: ``except RuntimeError`` sites pass it through untouched, while the
-    few ``except Exception`` sites that must not swallow it guard with an
-    explicit ``except RunCancelled: raise``. Modelling it on ``BaseException``
-    would slip past those teardown/emit sites and leak resources.
-
-    ``skip_recovery`` is the same opt-out marker adapter errors use: a user
-    stop must not be followed by RecoveryRail's release/home. The fast runner
-    also refuses to retreat once its token is set, but the rail sees the
-    failure first and must not act on its own.
-    """
-
-    skip_recovery = True
 
 
 class CancelToken:
@@ -77,6 +59,7 @@ class CancelToken:
         self._closers: list[Callable[[], None]] = []
         self._next_work_id = 0
         self._work: dict[int, str] = {}
+        self._idle_callbacks: list[Callable[[], None]] = []
 
     def set(self) -> None:
         """Flip the flag and fire all registered closers (idempotent)."""
@@ -120,10 +103,27 @@ class CancelToken:
                     return
                 finished = True
                 self._work.pop(work_id, None)
-                if not self._work:
-                    self._condition.notify_all()
+                if self._work:
+                    return
+                callbacks, self._idle_callbacks = self._idle_callbacks, []
+                self._condition.notify_all()
+            # Session teardown may inspect this token again. Never call it under the token lock.
+            for callback in callbacks:
+                try:
+                    callback()
+                except Exception:
+                    logger.exception("Idle callback failed")
 
         return _finish
+
+    def notify_when_idle(self, callback: Callable[[], None]) -> bool:
+        """Register once on the last helper's thread. False means already idle and no callback."""
+        with self._condition:
+            if not self._work:
+                return False
+            if callback not in self._idle_callbacks:
+                self._idle_callbacks.append(callback)
+            return True
 
     def wait_for_idle(self, timeout: float | None = None) -> bool:
         """Wait until every registered operation has completed."""

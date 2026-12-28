@@ -15,6 +15,7 @@ jiuwensymbiosis-run --config configs/piper/piper.yaml   --query "把瓶子放到
 |---|---|
 | `--robot` | 覆盖 config 的 `adapter:` 字段（piper / so101 / cruzr） |
 | `--mock` | 仅 Piper 内存干跑：MockArmEnv + 离线模型；隐含 `--stepagent` |
+| `--outcome PATH` | 单次文本任务的验收文件（`.json`、`.yaml` 或 `.yml`），与语音输入模式互斥 |
 | `--stepagent` | 强制逐 step LLM（单步调试）；默认 `fastagent`（编译一次、无逐 step LLM） |
 | `--voice` / `--voice-text` / `--voice-audio-file` / `--voice-once` / `--no-wake` / `--tts` / `--asr-device` | 语音模式 |
 | `--no-skill` | 关闭技能知识；fastagent 直接组合动作 |
@@ -28,6 +29,17 @@ jiuwensymbiosis-run --config configs/piper/piper.yaml   --query "把瓶子放到
 Agent 字段与默认值见 [全量配置参考](agent-config.md)。fastagent 默认开启技能规划；`--no-skill` 改为直接组合动作，动作分派器始终保留。
 CLI 从顶层 `model:` 和显式 LLM 参数构造 `ModelSpec`；Python 调用者需自行提供 `model_spec`。
 `--mode`、`--max-iter`、`--control-hz`、`--servo-step-mm` 仅在显式传入时覆盖 YAML。
+
+### 带验收条件的退出码
+
+文件只包含根键 `outcome`，例如 `{"outcome":{"requires":["body.home"]}}`。至少声明一项 `requires`、`forbids` 或 `entities` 条件。状态依赖 Env 的测量能力，实体仅可使用已授权的仿真真值。见[验收任务的最终状态](../how-to/check-task-outcomes.md)。
+
+| 退出码 | 使用 `--outcome` 时的含义 |
+|---|---|
+| 0 | 验收通过。没有可打印答复时输出“任务验收通过。” |
+| 1 | 能力预检拒绝、执行或清理失败、条件未满足、证据不足或结果无效 |
+| 2 | 命令行或配置错误，包括不合法的验收文件及与语音模式混用 |
+| 130 | 任务取消 |
 
 ## piper-pick-demo
 

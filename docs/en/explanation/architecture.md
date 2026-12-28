@@ -35,6 +35,10 @@ API, Env, and Driver are responsibility groups; each robot's `api.py`, `env.py`,
 
 See [section 5](#capability-gating) for action-tool capability gating and [section 6](#tool-strategies) for the boundaries of direct calls within in-process Python. The [feature matrix](../reference/feature-matrix.md) lists each adapter's current capabilities.
 
+Actions return `MotionResult` directly to the model or executor. `api/defaults.py` converts blocking driver feedback. `ExecutionMemory` tracks planning assumptions. Neither action success nor a remembered state certifies the final task result.
+
+For [final checks](../how-to/check-task-outcomes.md), `api/outcome_spec.py` validates the conditions and available evidence. After execution, recovery and callbacks finish, `agent/run.py` checks for cancellation, outstanding work and interrupted tool calls. It sets a new sampling boundary before `agent/outcome.py` reads the optional `FinalStateProvider` in the same session. `agent/truth_evidence.py` binds the authorized scene and reads one paginated final snapshot through `TruthReader`. The pure `evaluate` function and the host share the checks in `api/outcome_result.py`.
+
 `agent/abstractions.py` selects the Core backend at import time. See [Switch between Python Core and Rust Core](../how-to/switch-agent-core.md).
 
 <a id="task-lifecycle"></a>

@@ -116,6 +116,14 @@ The named `VisionDriver` Protocol currently covers only eye-in-hand calibration.
 
 A multi-capability driver may define a composite Protocol to tighten `low_level`'s type; `PiperFullDriver` is `CartesianDriver + JointDriver + CameraDriver + GripperDriver + VisionDriver`.
 
+### Blocking motion receipts
+
+`CartesianDriver.home()` and `move_to_pose_blocking(pose)` return `MotionSample | None` from `jiuwensymbiosis.env.protocol`. Env forwards the value through `home` and `move_to_flange`. With measured feedback, return `MotionSample(flange=observed, goal_reached=reached, dispatched=True)` with the observed flange pose (mm, degrees) and arrival verdict. Legacy drivers without feedback may return `None`. Never substitute the commanded target or SDK acknowledgment for a measurement.
+
+`MotionResult` requires only `ok`, according to the action's own success criteria. Dispatch (`dispatched`), arrival (`goal_reached`), stopping (`settled`, `stop_confirmation`) and the source of arrival feedback (`evidence`) are independent. Use `goal_reached=False` for a measured miss and `None` for missing feedback. A failed action with `stop_confirmation="unknown"` or `skip_recovery=True` vetoes automatic recovery.
+
+Use `defaults.motion_result` for actions that require confirmed arrival. `defaults.motion_receipt(api, sample)` converts a driver's sample to an observed TIP `actual_pose` in the base frame (mm, degrees) via `api.flange_to_tip` without another command or read. The evidence is `measured` for device feedback and `simulated` for the in-memory arm. The converter passes through `RunCancelled`. Other conversion exceptions yield `ok=False`, `goal_reached=None`, `evidence="unknown"` and `skip_recovery=True`. A `None` sample returns `None`.
+
 ## 4. BaseRobotEnv contract
 
 Abstract methods on `BaseRobotEnv`:
@@ -173,11 +181,39 @@ Pass `move_joint(targets)` a nonempty map of joint names to absolute positions. 
 
 For an indexed driver, the Env can skip readback when `joint_names` explicitly declares the complete order and the targets cover every joint. Partial targets require a complete, finite, one-dimensional vector from `get_angles()` to hold omitted joints. Legacy adapters that rely on `joint_limits` key order must read back the vector to check its length even when the command covers all limit keys. An unreadable or wrong-length vector or an unknown name prevents dispatch.
 
-Cruzr's `move_joints_blocking` permits open-loop motion only for known joints when the current connection has never received a state frame. A result with `open_loop=True` gives no evidence of arrival. Once feedback has been received, every target joint needs a valid starting position. An empty frame, duplicate names or mismatched name and position counts prevent starting a move. Arrival requires a new frame after the ramp. Missing, invalid or out-of-tolerance final readings raise errors.
+Cruzr's `move_joints_blocking` permits open-loop motion only for known joints when the current connection has never received a state frame. A successful open-loop publication reports `dispatched=True`, `goal_reached=None` and `evidence="unknown"`. Once feedback has been received, every target joint needs a valid starting position. An empty frame, duplicate names or mismatched name and position counts prevent starting a move. Arrival requires a new frame after the ramp. Missing, invalid or out-of-tolerance final readings raise errors.
 
 **Piper configuration migration**　You can omit `joint_limits`, use `null` or an empty map, or list only joints that have limits. Legacy keys `J1` through `J6` normalize to `j1` through `j6`. Remove duplicate case aliases and correct unknown names. Each pair needs finite bounds with lower ≤ upper. Invalid entries that older versions skipped now fail configuration loading.
 
 `reset()` and software `emergency_stop()` default to no-ops. Physical E-stop always belongs to the hardware safety system.
+
+### Final evidence
+
+[Task outcomes](../how-to/check-task-outcomes.md) use the original session and two evidence interfaces in `jiuwensymbiosis.env.final_state`.
+
+The optional `FinalStateProvider` protocol requires a declaration of measurable states and a callable reader. No registration or base class change is needed. Supply the declaration before connecting. This example shows just the declarations for one measurement and a configurable roster.
+
+```python
+class MyEnv(BaseRobotEnv):
+    final_state_tokens = frozenset({"payload.held"})
+
+    def __init__(self, cfg):
+        self._cfg = cfg
+
+    @property
+    def final_state_effectors(self) -> frozenset[str] | None:
+        names = self._cfg.effector_names
+        return frozenset(names) if names is not None else None
+```
+
+- Declare only measurable tokens in `final_state_tokens`. If the complete roster is known, declare `final_state_effectors` so preflight can reject unknown names. Otherwise omit it or return `None`.
+- Implement `read_final_state(tokens, *, effector, deadline, sampled_after) -> FinalState`. Preflight rejects missing declarations or an unavailable reader. The evaluator may request declared, mutually exclusive states as supporting evidence. It ignores returned tokens outside that request. Never resend an action to obtain a reading.
+- Return `FinalState(samples, effectors)` with the complete effector roster or `None` if unknown. A supplied roster must match the one known at preflight, even for a single-effector check. Each named sample must belong to that roster. One confirmed grasp establishes holding for the whole body. Confirming that the body is empty requires measurements for every effector.
+- Each `StateSample` supplies a `token`, `effector`, boolean or unknown `value`, measurement `basis`, `sampled_at` and `valid_until`, optionally a `sequence`. Both `device_observation` and `action_feedback` samples must come through this reader and satisfy `sampled_after < sampled_at <= now <= valid_until` on the host monotonic clock in seconds. The runner sets the same lower bound for all effectors after execution, recovery and callbacks. It rechecks expiry after entity pagination. Never re-stamp a cached frame. Return empty samples or an unknown value if no fresh measurement is available by `deadline`.
+- For task acceptance the simulator waits for fresh measurements in the same scene. A scene or reset generation change ends the read immediately. If a mock pose shares the sampling boundary timestamp, the mock retries once within the remaining budget. Discard readings at or beyond the deadline or after cancellation.
+- For **entity truth**, the session must explicitly set `environment="simulation"` or `"mock"`. The Env must also provide `simulation.truth`, `truth_authorized=True` and `TruthReader.query_truth`. Pin the final snapshot to the same scene and reset generation. The response uses `simulation_ground_truth`, the world frame and lengths in metres. Checks use millimetres. Hardware cannot supply entity evidence through this interface.
+
+`query_truth(operation, params) -> SimulationSnapshotResult` reuses `list_entities` and `entity_state`. Bind `scene_instance_id` and `reset_generation` before execution. The first final query must return a different `snapshot_id` from preflight. Neither `step` nor the provider's `captured_at` may go backwards. A new snapshot at the same step is valid. All final pages and details share those three fields, with `frame="world"` and `units.length="m"`. A lone `unknown_entity_id` cannot establish absence. Check the complete inventory. On `snapshot_expired_or_scene_reset`, never combine evidence across scenes or snapshots.
 
 ## 5. Api, `@implements`, and override rules
 

@@ -16,12 +16,13 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Literal, cast
+from typing import Any, Literal, TypeGuard, cast
 
+from jiuwensymbiosis._cancel_context import current_cancel_token
 from jiuwensymbiosis.agent import build_robot_agent
 from jiuwensymbiosis.agent.abstractions import LocalFunction, ToolCard
 from jiuwensymbiosis.agent.config import ModelSpec, RobotAgentConfig, build_model
-from jiuwensymbiosis.agent.session import RobotSession
+from jiuwensymbiosis.agent.session import RobotSession, RunCancelled
 from jiuwensymbiosis.api import defaults
 from jiuwensymbiosis.api.actions import (
     ACTIONS,
@@ -50,6 +51,7 @@ from jiuwensymbiosis.contracts import (
     SimulationSnapshotResult,
 )
 from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
+from jiuwensymbiosis.env.final_state import FinalState, StateSample
 from jiuwensymbiosis.perception.config import DetectorConfig
 from jiuwensymbiosis.perception.frame import CameraFrame
 from jiuwensymbiosis.simulators._paths import simulator_root
@@ -127,6 +129,9 @@ class SimulationDriver:
         self._stop_unconfirmed = True
         self._abort_motion("无法从最新仿真测量确认机器人停稳，本轮已中止。")
 
+    def matches_truth_binding(self, binding: tuple[str, int]) -> bool:
+        return self._truth_binding is None or binding == self._truth_binding
+
     def query_truth(self, operation: str, params: dict) -> dict:
         if self.observation_mode != "ground_truth":
             raise RuntimeError("Simulation truth is disabled in visual mode")
@@ -134,7 +139,7 @@ class SimulationDriver:
             raise RuntimeError("任务已取消。")
         result = self.preview.query_scene(operation, params, cancelled=self.cancelled)
         binding = (result["scene_instance_id"], result["reset_generation"])
-        if self._truth_binding is not None and binding != self._truth_binding:
+        if not self.matches_truth_binding(binding):
             self._abort_motion("仿真场景已切换或重置，本轮已中止。")
             raise RuntimeError("Scene reset or changed during the Agent turn")
         self._truth_binding = binding
@@ -260,6 +265,39 @@ class SimulationDriver:
         }
 
 
+_EFFECTOR_FRESHNESS_S = 2.0
+_EFFECTOR_POLL_S = 0.05
+
+
+def _fresh_stamp(stamp: object, now: float) -> TypeGuard[float]:
+    return (
+        isinstance(stamp, (float, int))
+        and not isinstance(stamp, bool)
+        and max(0.0, now - _EFFECTOR_FRESHNESS_S) <= stamp <= now
+    )
+
+
+def _effector_scene(state: dict) -> tuple[str, int] | None:
+    scene = state.get("scene")
+    if not isinstance(scene, dict):
+        return None
+    instance = scene.get("instance_id")
+    generation = state.get("cycle", scene.get("reset_generation"))
+    if (
+        state.get("state") != "ready"
+        or scene.get("arm_planning_ready") is not True
+        or scene.get("effectors_ready") is not True
+    ):
+        return None
+    if not isinstance(instance, str) or not instance:
+        return None
+    if not isinstance(generation, int) or isinstance(generation, bool) or generation < 0:
+        return None
+    if scene.get("reset_generation", generation) != generation:
+        return None
+    return instance, generation
+
+
 class SimulationEnv(BaseRobotEnv):
     low_level: SimulationDriver
     name = "symbiosis_sim"
@@ -268,15 +306,19 @@ class SimulationEnv(BaseRobotEnv):
     cameras = ("head_cam",)
     _base_step_limits = (1.0, 3.141592653589793)
 
-    def __init__(self, driver: SimulationDriver):
+    def __init__(self, driver: SimulationDriver, *, initial_state: dict | None = None):
         self.driver = driver
         self.low_level = driver
         self._last_frame: CameraFrame | None = None
         self.on_rgbd_frame: Callable | None = None
         self.on_detection: Callable | None = None
         self.capabilities = type(self).capabilities if driver.actions_enabled else frozenset()
+        self._effector_scene: tuple[str, int] | None = None
+        self._effectors: frozenset[str] = frozenset()
         if driver.observation_mode == "ground_truth":
             self.capabilities |= {"simulation.truth"}
+            # Reuse the existing capability check or the host's read-only snapshot.
+            state = initial_state or {}
             if driver.actions_enabled:
                 self.capabilities |= {"motion.goal"}
                 read_status = getattr(driver.preview, "status", None)
@@ -286,12 +328,129 @@ class SimulationEnv(BaseRobotEnv):
                     self.joint_units = "rad"
                     if state.get("scene", {}).get("effectors_ready"):
                         self.capabilities |= {"grasp.parallel"}
+            self._effector_scene = _effector_scene(state)
+            if isinstance(state.get("effectors"), dict):
+                self._effectors = frozenset(state["effectors"])
 
     def connect(self) -> None:
         self.driver.connect()
 
     def disconnect(self) -> None:
         self.driver.close()
+
+    @property
+    def truth_authorized(self) -> bool:
+        return self.driver.observation_mode == "ground_truth"
+
+    def query_truth(self, operation: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Read entity snapshots without acknowledging a pending motion recovery."""
+        if operation not in {"list_entities", "entity_state"}:
+            raise ValueError("Only entity queries are allowed for task evidence")
+        try:
+            result = self.low_level.query_truth(operation, params)
+        except Exception as exc:
+            if self.driver.cancelled.is_set():
+                raise RunCancelled("仿真任务已取消。") from exc
+            raise
+        if self.driver.cancelled.is_set():
+            raise RunCancelled("仿真任务已取消。")
+        return result
+
+    @property
+    def final_state_tokens(self) -> frozenset[str]:
+        if self.truth_authorized and self._effector_scene is not None and self._effectors:
+            return frozenset({"payload.held", "payload.clear"})
+        return frozenset()
+
+    @property
+    def final_state_effectors(self) -> frozenset[str]:
+        return self._effectors
+
+    def read_final_state(
+        self,
+        tokens: frozenset[str],
+        *,
+        effector: str | None = None,
+        deadline: float,
+        sampled_after: float | None = None,
+    ) -> FinalState:
+        """Wait for the next physical sample when a cached frame predates the action."""
+        requested = tokens & self.final_state_tokens
+        if not requested or (effector is not None and effector not in self._effectors):
+            return FinalState()
+        token = current_cancel_token()
+        now = time.monotonic()
+        deadline = min(deadline, now + _EFFECTOR_FRESHNESS_S)
+        for _ in range(math.ceil(_EFFECTOR_FRESHNESS_S / _EFFECTOR_POLL_S)):
+            if token is not None:
+                token.raise_if_set()
+            if self.driver.cancelled.is_set():
+                raise RunCancelled("仿真任务已取消。")
+            if now >= deadline:
+                break
+            state = self.driver.preview.status()
+            now = time.monotonic()
+            if token is not None:
+                token.raise_if_set()
+            if self.driver.cancelled.is_set():
+                raise RunCancelled("仿真任务已取消。")
+            if now >= deadline:
+                break
+            # Losing the original scene is terminal. An incomplete publication in
+            # that same scene can be replaced by a fresh sample on the next tick.
+            binding = _effector_scene(state)
+            if binding is None or binding != self._effector_scene or not self.driver.matches_truth_binding(binding):
+                return FinalState()
+            frame = self._effector_frame(state, requested, effector, now, sampled_after)
+            if sampled_after is None or frame.samples:
+                return frame
+            self.driver.cancelled.wait(min(_EFFECTOR_POLL_S, deadline - now))
+            now = time.monotonic()
+        return FinalState()
+
+    def _effector_frame(
+        self, state: dict, requested: frozenset[str], effector: str | None, now: float, sampled_after: float | None
+    ) -> FinalState:
+        reports = state.get("effectors")
+        measurements = state.get("final_effector_samples")
+        published = state.get("measured_at")
+        if not _fresh_stamp(published, now) or not isinstance(reports, dict):
+            return FinalState()
+        if reports.keys() != self._effectors or not all(isinstance(name, str) and name for name in reports):
+            return FinalState()
+        if not isinstance(measurements, dict) or not measurements.keys() <= reports.keys():
+            return FinalState()
+        samples = []
+        observed = 0
+        any_held = False
+        for name, report in reports.items():
+            if effector is not None and name != effector:
+                continue
+            sample = measurements.get(name)
+            if not isinstance(sample, dict) or not isinstance(report, dict):
+                continue
+            held, at, sequence = sample.get("holding_payload"), sample.get("sampled_at"), sample.get("sequence")
+            if not isinstance(held, bool) or held is not report.get("holding_payload"):
+                continue
+            if not _fresh_stamp(at, now) or at > published:
+                continue
+            if sampled_after is not None and at <= sampled_after:
+                continue
+            if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 1:
+                continue
+            observed += 1
+            if held:
+                any_held = True
+            basis = "simulation.grasp_contact" if held else "simulation.supported_release"
+            for token in sorted(requested):
+                value = held if token == "payload.held" else not held
+                samples.append(StateSample(token, name, value, basis, at, at + _EFFECTOR_FRESHNESS_S, sequence))
+        # One fresh grasp settles both payload predicates. Empty requires every
+        # hand in scope, while a single snapshot may still report partial evidence.
+        expected = len(reports) if effector is None else 1
+        if sampled_after is not None and not any_held and observed < expected:
+            return FinalState()
+        return FinalState(tuple(samples), tuple(reports))
 
     def navigate_relative(self, dx_m: float, dy_m: float = 0.0, dyaw_rad: float = 0.0) -> dict:
         from jiuwensymbiosis.simulators.common.base_motion import validate_move
@@ -731,7 +890,8 @@ def make_session(
         raise ValueError("Jumper/Microduck 当前支持 RGB 相机观察；RGB-D 感知和真值导航尚未接入。")
     if observation_mode == "perception" and state.get("runtime_backend") == "genesis_raster":
         raise ValueError("Mac Genesis 仅支持动态演示，RGB-D 机器人感知尚未接入；请使用 Linux / NVIDIA。")
-    env = JumperEnv(driver) if {"jump", "set_gripper"} <= set(policy_actions) else SimulationEnv(driver)
+    env_type = JumperEnv if {"jump", "set_gripper"} <= set(policy_actions) else SimulationEnv
+    env = env_type(driver, initial_state=state)
     if native:
         driver.policy_actions = tuple(policy_actions)
         if (state.get("robot") or {}).get("relative_navigation") is False:
@@ -774,7 +934,7 @@ def make_session(
     else:
         # Policy-only bodies use the same motion lease through simulation_tools.
         api = BaseRobotApi(env)
-    return RobotSession(env=env, api=api, name=env.name, sidecar_starters=starters)
+    return RobotSession(env=env, api=api, name=env.name, sidecar_starters=starters, environment="simulation")
 
 
 def _simulation_model(spec: ModelSpec, cancelled: threading.Event):

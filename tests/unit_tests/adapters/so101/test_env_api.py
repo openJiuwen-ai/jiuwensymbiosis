@@ -26,6 +26,7 @@ from jiuwensymbiosis.adapters.so101.config import So101Config
 from jiuwensymbiosis.adapters.so101.env import So101Env
 from jiuwensymbiosis.adapters.so101.geometry import So101Pose
 from jiuwensymbiosis.adapters.so101.lowlevel import ARM_JOINT_ORDER, So101PreDispatchError
+from jiuwensymbiosis.env.protocol import MotionSample
 from jiuwensymbiosis.errors import PreDispatchRefusal, error_code
 
 _ARM_LIMITS = {
@@ -449,7 +450,7 @@ class TestSo101ApiDelegates:
 
     def test_goto_pose_routes_to_move_to_flange_so101pose(self):
         api, _env, driver = _build_api()
-        api.goto_pose(So101Pose(100.0, 200.0, 300.0, 180.0, 0.0, 45.0))
+        assert api.goto_pose(So101Pose(100.0, 200.0, 300.0, 180.0, 0.0, 45.0)) is None
         assert any(c[0] == "move" for c in driver.log)
         move = [c for c in driver.log if c[0] == "move"][0]
         pose = move[1]
@@ -484,6 +485,20 @@ class TestSo101ApiDelegates:
         assert pose.rz == 45.0
         assert pose.rx == 135.0
         assert pose.ry == -8.0
+
+    def test_goto_xyzr_reports_measured_pose_with_best_effort_orientation(self):
+        api, _env, driver = _build_api()
+        actual = So101Pose(10.0, 20.0, 30.5, 177.0, 1.0, 37.0)
+        driver.move_to_pose_blocking = MagicMock(return_value=MotionSample(actual, goal_reached=True, dispatched=True))
+        driver.get_pose = MagicMock(side_effect=AssertionError("the receipt must reuse the convergence sample"))
+
+        result = api.goto_xyzr(10.0, 20.0, 30.0, r=45.0, orientation_policy="top_down")
+
+        driver.move_to_pose_blocking.assert_called_once_with(So101Pose(10.0, 20.0, 30.0, 180.0, 0.0, 45.0))
+        driver.get_pose.assert_not_called()
+        assert result is not None and result["ok"] and result["goal_reached"]
+        assert result["evidence"] == "measured" and result["dispatched"] is True
+        assert result["actual_pose"] == {"x": 10.0, "y": 20.0, "z": 30.5, "rx": 177.0, "ry": 1.0, "rz": 37.0}
 
     @pytest.mark.parametrize("sample", [OSError("read failed"), None, So101Pose(1, 2, 3, 4, 5, float("nan"))])
     def test_goto_xyzr_refuses_unavailable_orientation_before_motion(self, sample):

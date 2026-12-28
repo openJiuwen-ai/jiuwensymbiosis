@@ -26,7 +26,7 @@ from jiuwensymbiosis.adapters.so101.geometry import So101Pose
 from jiuwensymbiosis.adapters.so101.lowlevel import ARM_JOINT_ORDER
 from jiuwensymbiosis.agent.lifecycle import HardwareCleanupError
 from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
-from jiuwensymbiosis.env.protocol import HandGuidingDriver
+from jiuwensymbiosis.env.protocol import HandGuidingDriver, MotionSample
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from jiuwensymbiosis.adapters.so101.lowlevel import So101Driver
@@ -309,7 +309,7 @@ class So101Env(BaseRobotEnv):
         return driver.hand_guiding(include_end_effector=include_end_effector)
 
     # --- cartesian entry point: normalize any pose-like object to So101Pose -----
-    def move_to_flange(self, pose: Any) -> None:
+    def move_to_flange(self, pose: Any) -> MotionSample | None:
         """Dispatch a flange-frame Cartesian move to the driver.
 
         ``So101Driver.move_to_pose_blocking`` requires a :class:`So101Pose`; the
@@ -348,4 +348,4 @@ class So101Env(BaseRobotEnv):
                 ry=float(ry),
                 rz=float(rz),
             )
-        self._require_driver().move_to_pose_blocking(target)
+        return self._require_cartesian().move_to_pose_blocking(target)

@@ -42,11 +42,21 @@ Env without its own implementation forwards to the driver under the same name.
 from __future__ import annotations
 
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 
 from jiuwensymbiosis.contracts import MeasuredBaseMotionResult
+
+
+@dataclass(frozen=True, slots=True)
+class MotionSample:
+    """A blocking driver's measured flange pose and verdict for this command."""
+
+    flange: object
+    goal_reached: bool
+    dispatched: bool | None = None
 
 
 @runtime_checkable
@@ -91,13 +101,13 @@ class CartesianDriver(RobotDriver, Protocol):
     def tool_offset_mm(self) -> float:
         """Tool-tip offset in mm; the adapter declares the axis/frame convention."""
 
-    def home(self) -> None:
-        """Move the robot to its home pose (blocking)."""
+    def home(self) -> MotionSample | None:
+        """Move home, optionally returning the sample used to confirm arrival."""
 
     def get_pose(self) -> Any:
         """Return the current pose as the vendor's Pose dataclass."""
 
-    def move_to_pose_blocking(self, pose: Any, *args: Any, **kwargs: Any) -> None:
+    def move_to_pose_blocking(self, pose: Any, *args: Any, **kwargs: Any) -> MotionSample | None:
         """Move to a FLANGE-frame target pose, blocking until motion completes.
 
         ``pose`` is the structured vendor Pose object (``x,y,z,rx,ry,rz`` for

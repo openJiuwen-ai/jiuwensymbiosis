@@ -117,6 +117,14 @@ Protocol 定义在 `jiuwensymbiosis/env/protocol.py`，**按能力切片**——
 多能力驱动可定义组合 Protocol 收紧 `low_level` 类型；`PiperFullDriver` 是
 `CartesianDriver + JointDriver + CameraDriver + GripperDriver + VisionDriver` 的现有示例。
 
+### 阻塞运动回执
+
+`CartesianDriver.home()` 和 `move_to_pose_blocking(pose)` 返回 `MotionSample | None`（`jiuwensymbiosis.env.protocol`）。Env 的 `home`、`move_to_flange` 原样转交该值。驱动有实测反馈时，用 `MotionSample(flange=observed, goal_reached=reached, dispatched=True)` 记录实测法兰位姿（mm、度）和是否到位。没有反馈通道的旧驱动可以返回 `None`。不要把指令目标或 SDK 接收确认当成测量值。
+
+`MotionResult` 仅要求 `ok`，其含义由各动作的成功条件决定。命令下发（`dispatched`）、到位（`goal_reached`）、停稳（`settled`、`stop_confirmation`）和到位证据来源（`evidence`）各自独立。`goal_reached=False` 表示实测未到位，`None` 表示缺少反馈。动作失败且 `stop_confirmation="unknown"` 或 `skip_recovery=True` 时禁止自动恢复。
+
+需要确认到位的动作可用 `defaults.motion_result` 构造结果。`defaults.motion_receipt(api, sample)` 通过 `api.flange_to_tip` 把驱动样本转换为基坐标系下实测的 TIP 位姿 `actual_pose`（mm、度），无需再次下发命令或读取。实测证据标为 `measured`，内存模拟臂为 `simulated`。转换函数透传 `RunCancelled`。其他转换异常返回 `ok=False`、`goal_reached=None`、`evidence="unknown"` 和 `skip_recovery=True`。传入 `None` 时返回 `None`。
+
 ## 4. BaseRobotEnv 契约
 
 `BaseRobotEnv` 的抽象方法：
@@ -174,11 +182,39 @@ Env 属性：
 
 索引式驱动显式声明了完整的 `joint_names` 且目标覆盖全部关节时，Env 无需先读回。部分目标需要先用 `get_angles()` 读取完整的一维有限向量，保留其余关节的位置。沿用 `joint_limits` 键序的旧适配器即使目标覆盖全部限位键，也要读回并核对向量长度。读回失败、长度不符或名称未知时拒绝下发。
 
-Cruzr 的 `move_joints_blocking` 在当前连接从未收到状态帧时才允许已知关节开环，`open_loop=True` 不能证明已到位。收到过状态帧后，所有目标关节都必须有有效初始读数。空帧、名称重复或名称与位置数量不匹配时拒绝启动。到位判断需要在渐变运动结束后收到新的反馈帧。最终反馈缺失、无效或超出容差会报错。
+Cruzr 的 `move_joints_blocking` 在当前连接从未收到状态帧时才允许已知关节开环，成功发布开环指令时返回 `dispatched=True`、`goal_reached=None` 和 `evidence="unknown"`。收到过状态帧后，所有目标关节都必须有有效初始读数。空帧、名称重复或名称与位置数量不匹配时拒绝启动。到位判断需要在渐变运动结束后收到新的反馈帧。最终反馈缺失、无效或超出容差会报错。
 
 **Piper 配置迁移**　`joint_limits` 可以省略、设为 `null` 或空映射，也可以只列部分关节。旧键 `J1` 至 `J6` 会归一为 `j1` 至 `j6`。请删除重复的大小写别名并修正未知关节。上下界须为有限数值且下界不大于上界。旧版会跳过的错误条目现在会导致配置加载失败。
 
 `reset()` 和软件 `emergency_stop()` 默认无操作。物理急停始终属于硬件安全系统。
+
+### 终态证据
+
+任务在原会话内验收，条件声明见[任务验收指南](../how-to/check-task-outcomes.md)。两种证据接口定义在 `jiuwensymbiosis.env.final_state`。
+
+可选的 `FinalStateProvider` 协议要求 Env 在连接前声明可测状态并提供读取方法，无需注册或修改基类。下面的例子仅展示可测状态声明和依赖配置的执行器名单。
+
+```python
+class MyEnv(BaseRobotEnv):
+    final_state_tokens = frozenset({"payload.held"})
+
+    def __init__(self, cfg):
+        self._cfg = cfg
+
+    @property
+    def final_state_effectors(self) -> frozenset[str] | None:
+        names = self._cfg.effector_names
+        return frozenset(names) if names is not None else None
+```
+
+- 在 `final_state_tokens` 中只声明能实际测量的状态。已知完整执行器名单时，提供 `final_state_effectors`，便于预检拒绝名单外的名称。名单未知时可省略此属性或返回 `None`。
+- 实现 `read_final_state(tokens, *, effector, deadline, sampled_after) -> FinalState`。缺少声明或可调用的读取方法会导致预检拒绝。验收可能请求 Env 已声明的互斥状态作为辅助证据，忽略本次请求范围外的返回值。不要通过重发动作获得读数。
+- 返回 `FinalState(samples, effectors)`，其中 `effectors` 为执行器全名单，未知时为 `None`。即使只验收单个执行器，返回的名单也须与预检时已知的名单一致。样本标注的执行器必须在名单中。单手确认持物即可证明整机持物，确认整机空载须测量所有执行器。
+- 每条 `StateSample` 给出 `token`、`effector`、布尔值或未知值 `value`、测量依据 `basis`、`sampled_at` 和 `valid_until`，可带 `sequence`。`device_observation` 和 `action_feedback` 两种来源都须通过该接口返回，并在宿主单调时钟（秒）上满足 `sampled_after < sampled_at <= now <= valid_until`。框架在执行、恢复和回调结束后为所有执行器设置同一采样下界，并在实体分页完成后复检样本有效期。不能给缓存帧重写时间。若在 `deadline` 前无法获取新测量，返回空样本或未知值。
+- 任务验收会在同一场景中等待更新的仿真测量。场景或重置代次变化会立即终止读取。Mock 位姿读数与采样下界时间相等时，会在剩余时间内再测一次。截止时间已到或收到取消信号后，不再接受读数。
+- 只有显式 `environment="simulation"` 或 `"mock"` 的会话才能使用**实体真值**。Env 还须具备 `simulation.truth`、`truth_authorized=True` 并实现 `TruthReader.query_truth`。读取同一场景、同一重置代次中的终态快照，使用 `simulation_ground_truth`、世界坐标系和米制长度，按毫米验收。硬件不能通过此接口为实体条件提供证据。
+
+`query_truth(operation, params) -> SimulationSnapshotResult` 复用 `list_entities` 和 `entity_state`。执行前绑定 `scene_instance_id` 和 `reset_generation`。首次终态查询须返回与预检不同的 `snapshot_id`，`step` 和提供方的 `captured_at` 均不得倒退。同一步内可以生成新快照。终态各页和详情须共用这三个字段，返回 `frame="world"`、`units.length="m"`。仅收到 `unknown_entity_id` 不能证明实体不存在，还须核对完整清单。收到 `snapshot_expired_or_scene_reset` 时不得跨场景或快照拼接证据。
 
 ## 5. Api、`@implements` 与覆写规则
 

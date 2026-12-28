@@ -41,7 +41,7 @@ from jiuwensymbiosis.adapters.so101.lowlevel import (
     _check_lerobot_version,
 )
 from jiuwensymbiosis.agent.lifecycle import HardwareCleanupError
-from jiuwensymbiosis.env.protocol import HandGuidingDriver, HandGuidingRecoveryError
+from jiuwensymbiosis.env.protocol import HandGuidingDriver, HandGuidingRecoveryError, MotionSample
 from jiuwensymbiosis.errors import (
     SAFETY_REJECTED,
     PreDispatchRefusal,
@@ -2066,7 +2066,8 @@ class TestPoseConvergence:
     (re-solving NO IK).
     """
 
-    def test_convergence_compensates_constant_offset(self, tmp_path):
+    @pytest.mark.parametrize("max_iters", [1, 3], ids=["final-read", "in-loop"])
+    def test_convergence_compensates_constant_offset(self, tmp_path, monkeypatch, max_iters):
         """A constant joint steady-state offset (elbow 2 deg -> 20 mm z residual
         under FakeKinematics FK=joint*10mm) must be compensated by the convergence
         loop: after the first planned move the arm is 20 mm short, the loop
@@ -2076,7 +2077,7 @@ class TestPoseConvergence:
         cfg = _make_cfg(
             joint_tolerance_deg=3.0,  # > 2.0 deg offset so settle converges
             z_min_safe_mm=10.0,
-            pose_convergence_max_iters=3,
+            pose_convergence_max_iters=max_iters,
             pose_convergence_tolerance_mm=1.0,
             max_joint_step_deg=2.0,
             cartesian_interp_step_mm=10.0,
@@ -2089,10 +2090,14 @@ class TestPoseConvergence:
         follower.steady_offset = [0.0, 0.0, 2.0, 0.0, 0.0]
 
         target = So101Pose(0.0, 0.0, 300.0, 0, 0, 0)
-        driver.move_to_pose_blocking(target)
+        get_pose = Mock(wraps=driver.get_pose)
+        monkeypatch.setattr(driver, "get_pose", get_pose)
+        sample = driver.move_to_pose_blocking(target)
+        assert get_pose.call_count == 2  # Before and after one compensation, no extra read for the receipt.
 
         # After convergence the real pose (FK of encoder joints) is within tol of target.
         actual = driver.get_pose()
+        assert sample == MotionSample(flange=actual, goal_reached=True, dispatched=True)
         assert position_error_mm(actual, target) <= cfg.pose_convergence_tolerance_mm + 1e-6, (
             f"convergence failed: residual {position_error_mm(actual, target):.3f} mm"
         )
@@ -2123,7 +2128,7 @@ class TestPoseConvergence:
             return orig_move_joint(q, *a, **kw)
 
         driver.move_joint_blocking = counting_move_joint
-        driver.move_to_pose_blocking(target)
+        assert driver.move_to_pose_blocking(target) is None
 
         # No convergence compensation: residual stays at the full 20 mm.
         actual = driver.get_pose()
@@ -2164,9 +2169,11 @@ class TestPoseConvergence:
         driver.move_joint_blocking = counting_move_joint
 
         target = So101Pose(0.0, 0.0, 300.0, 0, 0, 0)
-        driver.move_to_pose_blocking(target)
+        sample = driver.move_to_pose_blocking(target)
 
         actual = driver.get_pose()
+        assert actual.z != target.z
+        assert sample == MotionSample(flange=actual, goal_reached=True, dispatched=True)
         assert position_error_mm(actual, target) <= 1.0
         # Residual already within tol on iteration 1 -> no compensation move fired.
         assert comp_calls == 0, f"expected no compensation for within-tol residual, got {comp_calls} comp moves"

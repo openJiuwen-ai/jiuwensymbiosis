@@ -144,9 +144,9 @@ class BaseRobotApi:
     # ``BaseRobotEnv.home()`` is part of the base hardware contract. A mobile body
     # with no Cartesian arm needs it just as much as a 6-DoF one.
     @implements(HOME)
-    def home(self) -> None:
-        """Return to the home pose (delegates to the Env verb)."""
-        defaults.home(self)
+    def home(self) -> Mapping[str, Any] | None:
+        """Home the body. Adapters with feedback can return a motion receipt."""
+        return defaults.home(self)
 
     @property
     def capabilities(self) -> frozenset[str]:

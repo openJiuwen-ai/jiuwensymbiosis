@@ -569,6 +569,9 @@ class CruzrLowLevel:
             raise TimeoutError(f"[Cruzr] joint target not reached: {targets}")
         return {
             "ok": True,
+            "dispatched": True,
+            "goal_reached": None if open_loop else True,
+            "evidence": "unknown" if open_loop else "measured",
             "targets": targets,
             "readback": readback,
             "open_loop": open_loop,

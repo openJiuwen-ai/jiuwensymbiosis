@@ -22,7 +22,8 @@ from jiuwensymbiosis.agent.abstractions import (
 )
 from jiuwensymbiosis.agent.cancel import cancellable_call
 from jiuwensymbiosis.agent.trace import TraceRail
-from jiuwensymbiosis.tools.dispatch import ActionDispatch, begin_dispatch, dispatch_scope, end_dispatch
+from jiuwensymbiosis.errors import SafetyViolationError
+from jiuwensymbiosis.tools.dispatch import ActionDispatch, begin_dispatch, dispatch_for, dispatch_scope, end_dispatch
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,57 @@ class _Conversations:
         return create_turn_session(card, self.session_id(public_id), inputs)
 
 
+class _ToolRefusal(AbortError):
+    """An explicit guard rejection, distinct from an arbitrary callback abort."""
+
+
+class _ToolEntryRail(AgentRail):
+    def __init__(self, completion: ToolCompletionRail) -> None:
+        super().__init__()
+        self.completion = completion
+
+    async def before_tool_call(self, ctx):
+        self.completion.unfinished += 1
+
+    async def on_tool_exception(self, ctx):
+        # Core can still fire after_tool_call if a recovery hook aborts.
+        self.completion.unfinished += 1
+
+
+class ToolCompletionRail(AgentRail):
+    """Count unresolved calls and interrupted recovery callbacks for one task."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.unfinished = 0
+
+    def surround(self, rails: list[AgentRail]) -> list[AgentRail]:
+        """Observe before any veto and finish after recovery, just before guard cleanup."""
+        priorities = [rail.priority for rail in rails]
+        entry = _ToolEntryRail(self)
+        entry.priority = max([TraceRail.priority, *priorities]) + 1
+        self.priority = min([0, *priorities]) - 1
+        return [entry, *rails, self]
+
+    async def on_tool_exception(self, ctx):
+        self.unfinished -= 1
+
+    async def after_tool_call(self, ctx):
+        # Core also fires this hook for aborted calls and may synthesize a
+        # message. Only an explicit refusal can settle a call before admission.
+        state = dispatch_for(ctx)
+        if state is None:
+            if not isinstance(ctx.exception, (_ToolRefusal, SafetyViolationError)):
+                return
+        elif not state.finished:
+            # Schema refusals and non-adapter tools can finish entirely in Core.
+            if state.started or (
+                ctx.exception is None and ctx.inputs.tool_msg is None and ctx.inputs.tool_result is None
+            ):
+                return
+        self.unfinished -= 1
+
+
 class _ToolGuard(AgentRail):
     """Reject global resource IDs and malformed JSON before Core's fallback/repair."""
 
@@ -104,13 +156,13 @@ class _ToolGuard(AgentRail):
             return
         name = ctx.inputs.tool_name
         if getattr(ctx, "retry_attempt", 0):
-            raise AbortError("Implicit robot tool retries are disabled")
+            raise _ToolRefusal("Implicit robot tool retries are disabled")
         if (
             not isinstance(name, str)
             or name not in self.names
             or not any(card.name == name for card in ctx.agent.ability_manager.list())
         ):
-            raise AbortError(f"Unregistered tool: {name}")
+            raise _ToolRefusal(f"Unregistered tool: {name}")
         args = ctx.inputs.tool_args
         try:
             if isinstance(args, str):
@@ -118,7 +170,7 @@ class _ToolGuard(AgentRail):
             if not isinstance(args, dict):
                 raise ValueError("expected a JSON object")
         except (ValueError, RecursionError) as exc:
-            raise AbortError(f"Invalid tool arguments: {exc}") from exc
+            raise _ToolRefusal(f"Invalid tool arguments: {exc}") from exc
         begin_dispatch(ctx, ActionDispatch(self._run_sync if self.robot_session is not None else None))
 
     async def _run_sync(self, call):

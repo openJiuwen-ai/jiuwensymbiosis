@@ -118,6 +118,7 @@ class Runtime:
         query: str,
         *,
         agent_options: dict[str, Any] | None = None,
+        outcome: Mapping[str, object] | None = None,
     ) -> dict[str, Any]:
         from jiuwensymbiosis.runtime.worker import JobRequest, build_agent_config, run_job
 
@@ -127,14 +128,21 @@ class Runtime:
             raise ValueError("query must be non-empty")
         # Strict JSON excludes callable rails, driver objects and non-finite data.
         options = json.loads(json.dumps(agent_options or {}, allow_nan=False))
+        conditions = None
+        if outcome is not None:
+            from jiuwensymbiosis.api.outcome_spec import outcome_data, parse_outcome
+
+            # Rebuild every container from the immutable spec before admission.
+            conditions = outcome_data(parse_outcome(outcome))
         with self._lock, (self.directory / "submit.lock").open("a+") as submission:
             fcntl.flock(submission, fcntl.LOCK_EX)
             self._prune_finished_operations()
             binding = self._bindings[binding_id]
             build_agent_config(binding, options)  # validate before admission/acceptance
-            fingerprint = hashlib.sha256(
-                json.dumps([binding.fingerprint, query, options], sort_keys=True, allow_nan=False).encode()
-            ).hexdigest()
+            identity = [binding.fingerprint, query, options]
+            if conditions is not None:
+                identity.append(conditions)
+            fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True, allow_nan=False).encode()).hexdigest()
             existing = self.store.find_request(request_id, fingerprint)
             if existing is not None:
                 return existing
@@ -154,6 +162,8 @@ class Runtime:
                 "workspace": str(self.workspace),
             }
             try:
+                if conditions is not None:
+                    initial["outcome_spec"] = Sanitizer(binding.config_data())(conditions)
                 snapshot, created = self.store.create(request_id, fingerprint, initial)
             except BaseException:
                 self.resources.finish(lease, CleanupReport())
@@ -163,7 +173,7 @@ class Runtime:
                 return snapshot
             thread = threading.Thread(
                 target=run_job,
-                args=(JobRequest(self, job_id, binding, query, options, lease, token),),
+                args=(JobRequest(self, job_id, binding, query, options, lease, token, conditions),),
                 name=f"jiuwen-task-{job_id[:8]}",
                 daemon=True,
             )

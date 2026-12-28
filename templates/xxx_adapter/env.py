@@ -17,6 +17,7 @@ from __future__ import annotations
 from jiuwensymbiosis.adapters.xxx.lowlevel import XxxDriver
 
 from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
+from jiuwensymbiosis.env.protocol import MotionSample
 
 
 class XxxEnv(BaseRobotEnv):
@@ -51,6 +52,14 @@ class XxxEnv(BaseRobotEnv):
     )
     name: str = "xxx"
     # For planning.reachability, expose urdf_path and arm_chains and implement Api.check_reachable.
+
+    # Optional FinalStateProvider (env/final_state.py). Only advertise tokens that
+    # read_final_state can measure strictly after sampled_after and by deadline.
+    # final_state_tokens = frozenset({"payload.held"})
+    # final_state_effectors = frozenset({"hand"})
+    # Declare final_state_effectors only for a complete roster. Use properties for
+    # configurable declarations that depend on self._cfg.
+    # See docs/en/reference/adapter-reference.md.
 
     def __init__(self, cfg) -> None:
         """Store config reference; do NOT connect yet (deferred to connect())."""
@@ -115,7 +124,7 @@ class XxxEnv(BaseRobotEnv):
 
     # ------------------------------------------------------------- safe posture
 
-    def home(self) -> None:
+    def home(self) -> MotionSample | None:
         """Return the body to its safe home posture (blocking) — REQUIRED.
 
         ``home`` is the one unconditional action (``capability=None`` in the vocabulary),
@@ -123,7 +132,7 @@ class XxxEnv(BaseRobotEnv):
         arm delegates to the driver, as below; a body whose safe posture is composite
         (straighten a torso, square a waist, then fold the arms) writes that sequence here.
         """
-        self._require_cartesian().home()
+        return self._require_cartesian().home()
 
     # ----------------------------------------------------------- optional overrides
 

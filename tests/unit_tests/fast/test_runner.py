@@ -16,21 +16,28 @@ runner is task-agnostic, so the ops are just whatever the index provides.
 from __future__ import annotations
 
 import types
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
+from jiuwensymbiosis.agent.cancel import RunCancelled
 from jiuwensymbiosis.agent.fast import runner as runner_module
 from jiuwensymbiosis.agent.fast.realtime.binding import ServoBinding
 from jiuwensymbiosis.agent.fast.realtime.mask_tracking import MaskTargetFilter, MaskTrackingConfig, MaskTrackingState
 from jiuwensymbiosis.agent.fast.realtime.servo import ServoConfig, ServoResult
 from jiuwensymbiosis.agent.fast.runner import TrackingConfig, run_sequence
-from jiuwensymbiosis.agent.fast.sequence import TRACK_DETECT, ActionStep, LoopStep, parse_sequence
-from jiuwensymbiosis.api.actions import GET_GRASP_INFO_SIMPLE, implements
+from jiuwensymbiosis.agent.fast.sequence import TRACK_DETECT, TRACK_GRASP, ActionStep, LoopStep, parse_sequence
+from jiuwensymbiosis.api.actions import CLOSE_GRIPPER, GET_GRASP_INFO_SIMPLE, HOME, implements
 from jiuwensymbiosis.api.base import BaseRobotApi
+from jiuwensymbiosis.api.world_state import current_tokens
 from jiuwensymbiosis.env.mock import MockArmEnv
+from jiuwensymbiosis.env.protocol import MotionSample
 from jiuwensymbiosis.errors import error_code
+from jiuwensymbiosis.tools import robot_control_tool
 from jiuwensymbiosis.tools.robot_control_tool import record_action
+from tests.mocks.mock_suction import make_suction_session
+from tests.mocks.scripted_agent import counts, robot
 
 
 class _FakeApi:
@@ -123,6 +130,68 @@ def _index(api):
 _GRASP_OBJ = {"box": {"ok": True, "position": [250.0, 90.0, 70.0], "grasp_z": 50.0, "place_z": 80.0, "score": 0.9}}
 
 
+@pytest.mark.parametrize("route", ["direct", "tool", "awaitable"])
+async def test_grasp_confirmation_probes_once_and_preserves_result(route):
+    result = {"ok": True, "width_mm": 15}
+
+    async def completed():
+        return result
+
+    class Gripper(BaseRobotApi):
+        is_grasp_confirmed = Mock(return_value=True)
+
+        @implements(CLOSE_GRIPPER)
+        def grip(self, force_n=None, *, effector=None):
+            return completed() if route == "awaitable" else result
+
+    api = Gripper(MockArmEnv())
+    params = {"effector": "left"}
+    if route == "direct":
+        response = runner_module.direct_executor(api)("close_gripper", params)
+        assert response == {"ok": True, "result": result}
+    else:
+        output = await robot_control_tool.RobotControlTool(api).invoke({"action": "close_gripper", "params": params})
+        assert output.success and output.data == {"action": "close_gripper", "result": result}
+    api.is_grasp_confirmed.assert_called_once_with(result)
+    assert "payload.held:left" in api.memory.self_state
+
+
+def test_record_without_memory_never_probes_the_gripper():
+    api = types.SimpleNamespace(is_grasp_confirmed=Mock())
+
+    @implements(CLOSE_GRIPPER)
+    def close(force_n=None, *, effector=None):
+        return None
+
+    record_action(api, close, {}, None)
+    api.is_grasp_confirmed.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["missed", "unreadable", "raised"])
+def test_home_dispatch_forgets_previous_success_even_when_it_fails(failure):
+    env = MockArmEnv()
+    api = BaseRobotApi(env)
+    session = _session(api)
+    execute = runner_module.direct_executor(api)
+    assert execute("home", {})["ok"]
+    assert "body.home" in current_tokens(session)
+
+    during_dispatch = []
+
+    def home():
+        during_dispatch.append(current_tokens(session))
+        if failure == "raised":
+            raise OSError("stalled")
+        pose = None if failure == "unreadable" else env.home_pose
+        return MotionSample(pose, goal_reached=False, dispatched=True)
+
+    env.home = home
+    assert not execute("home", {})["ok"]
+    (tokens,) = during_dispatch
+    assert "body.home" not in tokens
+    assert "body.home" not in current_tokens(session)
+
+
 class TestPrescanRecordsWhatItDid:
     """The pre-scan homes the body and senses positions before the first step dispatches.
 
@@ -161,6 +230,18 @@ class TestPrescanRecordsWhatItDid:
     def test_the_prescan_home_reaches_the_memory(self):
         api, _ = self._prescan()
         assert "body.home" in api.memory.self_state
+
+    def test_prescan_preserves_a_returned_home_failure(self):
+        result = {"ok": False, "reason": "goal_not_reached", "goal_reached": False}
+
+        class NotHome(TestPrescanRecordsWhatItDid._Api):
+            @implements(HOME)
+            def home(self):
+                return result
+
+        api = NotHome(MockArmEnv(), found=False)
+        runner_module._prescan(_session(api), [ActionStep(op=TRACK_DETECT, params={"object_name": "box"})])
+        assert "body.home" not in api.memory.self_state
 
     def test_a_failed_prescan_home_still_invalidates_what_was_sensed_before(self):
         class HalfMovedEnv(MockArmEnv):
@@ -239,6 +320,50 @@ class _ContactAwareApi(_FakeApi):
 
     def is_grasp_confirmed(self, result):
         return isinstance(result, dict) and result.get("state") == "contact"
+
+
+def test_grasp_lost_during_settle_requires_redetection_and_retry(monkeypatch):
+    session = robot()
+    # The initial close loses contact at settle time. The retry gains it.
+    confirm = Mock(side_effect=[True, False, False, True, True])
+    session.api.is_grasp_confirmed = confirm
+    track = Mock(return_value={"position": [100, 20, 70], "grasp_z": 40})
+    monkeypatch.setattr(runner_module, "_track_grasp", track)
+    steps = [ActionStep(TRACK_GRASP, {"object_name": "box", "approach_mm": 30}), ActionStep("close_gripper")]
+    with session:
+        result = run_sequence(session, steps, config=TrackingConfig(settle_grip_s=0, max_grasp_retries=1))
+    assert result["ok"] and result["steps_done"] == 2
+    assert result["steps"][1]["result"] == {"ok": True, "state": "closed", "grasp_retry_attempts": 1}
+    assert counts(session) == (0, 3, 1)
+    assert track.call_count == 2 and confirm.call_count == 5
+
+
+@pytest.mark.parametrize("settled", [None, RuntimeError("sensor offline"), RunCancelled()])
+def test_suction_recheck_cannot_reuse_immediate_success(settled):
+    session = make_suction_session()
+    session.api.trust_command_grasp = False
+    session.api.is_grasp_confirmed = Mock(side_effect=[True, settled])
+    with session:
+
+        def run():
+            return run_sequence(
+                session,
+                [ActionStep("activate_suction")],
+                config=TrackingConfig(settle_grip_s=0),
+                recovery_enabled=False,
+            )
+
+        if isinstance(settled, RunCancelled):
+            with pytest.raises(RunCancelled):
+                run()
+        else:
+            result = run()
+            assert not result["ok"]
+            if settled is not None:
+                assert "sensor offline" in result["steps"][0]["reason"]
+    assert session.api.is_grasp_confirmed.call_count == 2
+    assert session.api._call_log == ["activate_suction"]
+    assert "payload.held" in session.api.memory.self_state
 
 
 def test_unconfirmed_track_grasp_homes_redetects_and_retries_once(monkeypatch):
@@ -1201,6 +1326,7 @@ def test_runner_reports_unknown_op_on_robot():
         ({"dispatched": False}, False),
         ({"dispatched": True}, True),
         ({"dispatched": True, "skip_recovery": True}, False),
+        ({"dispatched": True, "stop_confirmation": "unknown"}, False),
         ({"dispatched": True, "recovery_managed": True}, False),
     ],
 )

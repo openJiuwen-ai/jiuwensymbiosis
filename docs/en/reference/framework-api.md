@@ -94,8 +94,11 @@ RobotSession(
     sidecar_starters=[],
     extra_globals={},
     strict_capabilities=False,
+    environment="unknown",
 )
 ```
+
+The keyword-only `environment` accepts `hardware`, `simulation`, `mock` or `unknown` (default). To query entity truth, custom sessions must explicitly pass `simulation` or `mock` and satisfy the Env capability and authorization requirements.
 
 | Method | Purpose |
 | --- | --- |
@@ -164,6 +167,7 @@ run_robot_task(
     *,
     conversation_id=None,
     cancel_token=None,
+    outcome=None,
 ) -> Any
 
 run_fast_task(
@@ -173,6 +177,7 @@ run_fast_task(
     *,
     conversation_id=None,
     cancel_token=None,
+    outcome=None,
 ) -> dict
 ```
 
@@ -183,6 +188,23 @@ Both task runners close the agent on exit. Core manages each `stepagent` task co
 - Both entry points use an explicit `cancel_token` for one task and restore the host binding on exit. Omitting the argument or passing `None` inherits `session.cancel_token`. While the session has an active task or pending work, starting another task raises `RuntimeError` and `disconnect()` defers cleanup. Leave the session token unchanged during the run.
 
 The caller owns Session connection; use `with session:` to guarantee cleanup.
+
+### Task outcomes and Runtime
+
+Both entry points accept an optional `outcome: Mapping[str, object]`. Pass the inner mapping such as `{"requires": ["body.home"]}`. Omitting it preserves the original result. See [Check the final state of a task](../how-to/check-task-outcomes.md) for the schema, scope and supported environments.
+
+A normal result with requested checks includes an `outcome` (`TaskOutcome`). Cancellation can instead return `stopped` or raise a cancellation exception.
+
+| Field | Meaning |
+|---|---|
+| `run_id`, `environment` | Invocation identifier and session environment |
+| `execution_ok` | Executor status. `None` if execution did not start or its status is unknown |
+| `status`, `task_success` | `passed`, `failed` or `insufficient_evidence`. Only successful execution with every check passed sets `task_success` to true |
+| `checks` | Each `Check` carries `check`, `status`, `source`, `expected` and `actual`. Additional fields may include `code`, `reason`, effector, sample time or snapshot identifiers |
+
+`Runtime.submit_task(binding_id, request_id, query, *, agent_options=None, outcome=None)` accepts the same inner mapping. Runtime sets `outcome_requested=True` on the outer result. If cleanup fails or release remains unconfirmed, Runtime records `blocked` and keeps the resources reserved. Once release is confirmed, a host failure yields `failed` and a stopped task yields `cancelled`. When checks were requested, `succeeded` requires successful execution and a valid `passed` verdict. Other normal returns, including failed checks, insufficient evidence and a missing verdict, yield `incomplete`.
+
+Runtime checks the sanitized verdict against the original conditions before publication. A missing check or a changed target cannot yield `succeeded`. The public `normalize_result` function validates incoming mappings independently.
 
 ### Minimal fast-path configuration
 

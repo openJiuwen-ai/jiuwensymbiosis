@@ -365,7 +365,10 @@ def schema_from_typeddict(annotation: Any) -> dict[str, Any]:
     schemas = [_typeddict_schema(m) for m in members if typing.is_typeddict(m)]
     if not schemas:
         return {}
-    return schemas[0] if len(schemas) == 1 else _merge_schemas(schemas)
+    schema = schemas[0] if len(schemas) == 1 else _merge_schemas(schemas)
+    if type(None) in get_args(annotation):
+        schema["type"] = ["object", "null"]
+    return schema
 
 
 def _merge_schemas(schemas: list[dict[str, Any]]) -> dict[str, Any]:
@@ -420,7 +423,13 @@ def _schema_from_signature(func: Callable) -> dict[str, Any]:
 def _typeddict_schema(td: Any) -> dict[str, Any]:
     """JSON-Schema fragment for one ``TypedDict`` class."""
     hints = get_type_hints(td)
-    properties = {key: _annotation_to_schema(ann) or {"type": "string"} for key, ann in hints.items()}
+    properties = {}
+    for key, ann in hints.items():
+        prop = _annotation_to_schema(ann) or {"type": "string"}
+        # A missing input has different semantics from an explicit null in a receipt.
+        if type(None) in get_args(ann) and isinstance(prop.get("type"), str):
+            prop["type"] = [prop["type"], "null"]
+        properties[key] = prop
     schema: dict[str, Any] = {"type": "object", "properties": properties}
     required = sorted(getattr(td, "__required_keys__", frozenset()))
     if required:

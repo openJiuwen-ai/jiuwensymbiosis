@@ -334,7 +334,34 @@ def test_fast_pose_failure_skips_motion_and_recovery(tmp_path, monkeypatch, acti
     assert counts(session) == (0, 0, 0)
 
 
-@pytest.mark.parametrize("failure", ["adapter", "inner", "unmarked", "conversion", "skipped"])
+@pytest.mark.parametrize("mode", ["fastagent", "stepagent"])
+def test_post_motion_conversion_failure_never_recovers(tmp_path, monkeypatch, mode):
+    from jiuwensymbiosis.api import defaults
+    from jiuwensymbiosis.api.actions import GOTO_XYZR, implements
+    from jiuwensymbiosis.env.protocol import MotionSample
+
+    class ConversionError(Exception):
+        pass
+
+    @implements(GOTO_XYZR)
+    def goto_xyzr(self, x: float, y: float, z: float, r: float | None = None, orientation_policy: str = "top_down"):
+        return defaults.motion_receipt(self, self.env.move(x, y, z, r))
+
+    session = robot()
+    monkeypatch.setattr(type(session.api), "goto_xyzr", goto_xyzr)
+    session.env.move.return_value = MotionSample(MOVE, goal_reached=True, dispatched=True)
+    session.api.flange_to_tip = Mock(side_effect=ConversionError("bad calibration"))
+    if mode == "fastagent":
+        result = _fast_step(tmp_path, session, ActionStep("goto_xyzr", MOVE))
+        assert not result["ok"]
+    else:
+        (entry,) = Script(tmp_path, ("goto_xyzr", MOVE)).run(session)
+        assert not entry.success and entry.error == "feedback_unavailable"
+    session.api.flange_to_tip.assert_called_once_with(MOVE)
+    assert counts(session) == (1, 0, 0)
+
+
+@pytest.mark.parametrize("failure", ["adapter", "inner", "unmarked", "conversion", "skipped", "stop_unknown"])
 def test_fast_recovery_exactly_once(tmp_path, monkeypatch, failure):
     from jiuwensymbiosis.agent.fast import ability_exec
     from jiuwensymbiosis.errors import PreDispatchRefusal
@@ -342,7 +369,7 @@ def test_fast_recovery_exactly_once(tmp_path, monkeypatch, failure):
     session = robot()
     if failure == "adapter":
         session.env.move.side_effect = TypeError("driver failure")
-    elif failure in {"inner", "unmarked"}:
+    elif failure in {"inner", "unmarked", "stop_unknown"}:
         from jiuwensymbiosis.api.actions import GOTO_XYZR, implements
 
         @implements(GOTO_XYZR)
@@ -350,6 +377,8 @@ def test_fast_recovery_exactly_once(tmp_path, monkeypatch, failure):
             if failure == "unmarked":
                 return {"ok": False, "reason": "unreachable"}
             self.env.move(x, y, z, r)
+            if failure == "stop_unknown":
+                return {"ok": False, "dispatched": True, "stop_confirmation": "unknown"}
             return {"ok": False, "reason": "motion failed", "dispatched": True}
 
         monkeypatch.setattr(type(session.api), "goto_xyzr", goto_xyzr)
@@ -361,6 +390,22 @@ def test_fast_recovery_exactly_once(tmp_path, monkeypatch, failure):
     assert result["ok"] is False
     recover = int(failure in {"adapter", "inner"})
     assert counts(session) == (int(failure != "unmarked"), recover, recover)
+
+
+def test_each_close_has_immediate_and_settled_confirmation(tmp_path):
+    session = robot()
+    checks = []
+
+    def confirm(result):
+        checks.append(session.env.set_suction.call_count)
+        return True
+
+    session.api.is_grasp_confirmed = confirm
+    steps = [ActionStep(op) for op in ("close_gripper", "open_gripper", "close_gripper")]
+    with _fast_executor(tmp_path, session) as execute:
+        result = run_sequence(session, steps, executor=execute, config=TrackingConfig(settle_grip_s=0))
+    assert result["ok"] and counts(session) == (0, 3, 0)
+    assert checks == [1, 1, 3, 3]
 
 
 @pytest.mark.parametrize("state", ["unknown", "holding", "disabled", "skipped", "cancel"])

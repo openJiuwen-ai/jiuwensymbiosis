@@ -90,8 +90,11 @@ RobotSession(
     sidecar_starters=[],
     extra_globals={},
     strict_capabilities=False,
+    environment="unknown",
 )
 ```
+
+仅关键字参数 `environment` 接受 `hardware`、`simulation`、`mock` 或 `unknown`（默认）。自定义会话查询实体真值时必须显式传入 `simulation` 或 `mock`，并满足 Env 的能力和授权要求。
 
 | 方法 | 作用 |
 | --- | --- |
@@ -126,6 +129,7 @@ run_robot_task(
     *,
     conversation_id=None,
     cancel_token=None,
+    outcome=None,
 ) -> Any
 
 run_fast_task(
@@ -135,6 +139,7 @@ run_fast_task(
     *,
     conversation_id=None,
     cancel_token=None,
+    outcome=None,
 ) -> dict
 ```
 
@@ -149,6 +154,23 @@ run_fast_task(
 两个 builder 省略 `config` 时均使用 stepagent 默认值；显式配置必须满足 `execution.mode="stepagent"`。
 `RobotAgentConfig()` 默认是 fastagent，直接传给这两个 builder 会在构建模型和工具前抛 `ValueError`。
 模块开关按传入值生效，不会因 builder 的用途而重新计算；需要按模式分发时使用 `run_robot_task`。
+
+### 任务验收与 Runtime
+
+两个入口的 `outcome` 均为可选的 `Mapping[str, object]`。传入 `{"requires": ["body.home"]}` 这样的内层对象，省略时保留原有结果。声明格式、作用域和支持矩阵见[验收任务的最终状态](../how-to/check-task-outcomes.md)。
+
+请求验收后，正常返回的任务结果附带 `outcome`（`TaskOutcome`）。取消可能先返回 `stopped` 或抛出取消异常。
+
+| 字段 | 含义 |
+|---|---|
+| `run_id`、`environment` | 本次调用标识及会话环境 |
+| `execution_ok` | 执行器报告的执行状态。未执行或无法确定时为 `None` |
+| `status`、`task_success` | `passed`、`failed` 或 `insufficient_evidence`。仅执行成功且全部检查通过时 `task_success` 为真 |
+| `checks` | 每个 `Check` 含 `check`、`status`、`source`、`expected`、`actual`。可另含 `code`、`reason`、执行器、采样时间或快照标识 |
+
+`Runtime.submit_task(binding_id, request_id, query, *, agent_options=None, outcome=None)` 接收相同的内层对象。Runtime 将 `outcome_requested=True` 放在外层结果中。清理失败或尚未确认释放时，Runtime 记录 `blocked`，资源仍被占用。确认释放后，宿主异常为 `failed`，停止为 `cancelled`。请求验收时，仅成功的执行结果和有效的 `passed` 判定一起产生 `succeeded`。其他正常返回（含验收未通过、证据不足或判定缺失）为 `incomplete`。
+
+Runtime 在发布前根据原始条件核对清洗后的验收结果。检查项缺失或目标被改写时不能报告 `succeeded`。公共函数 `normalize_result` 仍独立校验外部传入的映射。
 
 ### 多机器人子 Agent 的配置范围
 
