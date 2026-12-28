@@ -36,6 +36,29 @@ def test_wait_for_idle_times_out_until_registered_work_finishes() -> None:
     assert token.wait_for_idle(timeout=0) is True
 
 
+def test_idle_notification_runs_once_after_last_helper_even_if_another_callback_fails() -> None:
+    token = CancelToken()
+    notifications = []
+
+    def fail():
+        raise ValueError("failed callback")
+
+    def record():
+        notifications.append(token.pending_work)
+
+    assert not token.notify_when_idle(record)
+    first, last = token.register_work(), token.register_work()
+    assert token.notify_when_idle(fail)
+    assert token.notify_when_idle(record)
+    assert token.notify_when_idle(record)
+    first()
+    assert not notifications
+    last()
+    finish_next = token.register_work()
+    finish_next()
+    assert notifications == [()]
+
+
 def test_abandoned_cancellable_helper_remains_pending_until_it_finishes() -> None:
     token = CancelToken()
     helper_entered = threading.Event()

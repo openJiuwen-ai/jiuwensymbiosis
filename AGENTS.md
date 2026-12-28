@@ -71,6 +71,9 @@ python examples/run_task.py --config configs/piper/piper.yaml --mock --query "<�
 # CLI entry point (after pip install)
 jiuwensymbiosis-run --config configs/piper/piper.yaml --mock --query "<任务>"
 
+# Add --outcome PATH to a single text task to request final checks.
+# See docs/en/how-to/check-task-outcomes.md for file syntax and evidence requirements.
+
 # Introspection — the machine-readable view a planner / coding agent reads
 # instead of adapter source or SKILL.md prose (see the architecture guide's two-tier planning section, docs/zh/explanation/architecture.md)
 jiuwensymbiosis-actions --vocabulary [--json]                       # the SHARED action vocabulary (no robot)
@@ -201,6 +204,8 @@ Rails respond to invocation, tool and model events. Skills feed planning through
 
 The CLI calls `run_robot_task` directly. Hardware runs use an admitted session. Piper `--mock` uses an in-memory session. Workbench runs use Runtime jobs. Chat keeps a maintenance lease and a stepagent across sentences. Before asking idle chat to yield, the workbench checks the instruction, settings, Runtime availability and device binding. Submission checks availability again. A stop request signals cooperative cancellation. It cannot recall commands already sent. Wait for pending work and confirmed disconnection before reusing hardware, even after a storage fault.
 
+For single text tasks, `run_robot_task`, `run_fast_task` and `Runtime.submit_task` accept the inner `outcome` mapping. The CLI file wraps it under `outcome`. For state checks the Env implements the optional `FinalStateProvider` protocol. After execution, recovery and callbacks finish, check cancellation, pending work and unresolved tool calls before setting `sampled_after`. Only accept `read_final_state` samples with `sampled_after < sampled_at <= now <= valid_until`. Action results and `ExecutionMemory` cannot certify final state. Entity checks require authorized simulation truth and an explicit mock or simulation session. Keep `execution_ok` separate from `task_success`. Workbench hosts can pass conditions programmatically. The built-in task page has no editor for them. See [task outcomes](docs/en/how-to/check-task-outcomes.md) ([中文](docs/zh/how-to/check-task-outcomes.md)).
+
 ### Key Architectural Patterns
 
 **Shared Action Vocabulary**: an action's contract — name, capability gate, params, result shape, pre-conditions and effects — is declared **once** in `api/actions.py` as an `ActionSpec`; a body supplies only an *implementation* via `@implements(SPEC)`. So the same action name means the same thing on every robot, and a plan or SKILL.md written for one body is meaningful on the next. There is no second way in: bring-up, calibration and debug views are not actions — they are plain methods driven from `scripts/`. `jiuwensymbiosis-actions --vocabulary` prints the whole vocabulary; `--config <yaml>` prints the subset one body's capabilities admit.
@@ -236,7 +241,7 @@ The fastagent planning index and stepagent standalone action tools use `planner_
 ### Safety & Auxiliary Rails
 
 1. **SafetyRail** — Pre-motion boundary check, with the watch set **derived from declared capabilities** (plus a small always-watched set) rather than only hard-coded tool names: `motion.cartesian` → Z floor (`z_min_safe`) + XY workspace bounds on `goto_xyzr`/`goto_pose`/`move_direction` (relative `move_direction` is resolved to one absolute target from a single flange sample and `api.flange_to_tip`, then checked against the same envelope; that same target is handed to the action only through `defaults.move_direction` (or an explicit `resolved_target=`); an unreadable pose (including a converter or shape error) is refused; `flange_to_tip` defaults to an orientation-aware conversion of `tool_offset_mm` (local +Z into the base frame; a hanging tool with rx=180/ry=0 is still `z - tool_offset_mm`). `watch_tools`, when given, replaces the derived set entirely — an empty set watches nothing, and leaving `move_direction` out disables its rail-side absolute envelope check); `motion.joint` → joint soft limits on `move_joint(targets)` in the body’s `joint_units` and `move_named_joint(joint_name, position_rad)` in radians; `motion.base` → per-command translation/turn caps (`base_step_limits`) on `navigate_relative`/`rotate_base`/`drive_arc`; `motion.lift` → `lift_limits` on `set_lift_pose`; `motion.waist` → `waist_step_limit_rad` on `turn_waist`. Every envelope property defaults to `None` = **no range check** (type/finite checks still run); a non-`None` but malformed or non-finite value is refused (fail-closed), not degraded to a skip. Declaring a capability never invents a limit the hardware never stated. A present `joint_limits` mapping still skips any joint whose key is missing (URDF-derived maps only include joints that declared `<limit>`). When dispatched through the callback chain (`before_tool_call`), rejects with openjiuwen's `AbortError` (cause `SafetyViolationError`, still a `ValueError` subclass; per-failure message: missing or empty targets / wrong type / invalid name / non-finite / out of range) so the tool body is skipped and the LLM can self-correct; direct `validate_motion`/`validate_pose` callers receive the `SafetyViolationError` itself.
-2. **RecoveryRail** — Checks failed motion, grasp and manipulation actions for recovery eligibility. Cancellation and pre-dispatch refusals skip recovery. When enabled, recovery can release the effector and home the body. A confirmed payload suppresses release for a `motion` failure. Homing still runs unless home itself failed. Fastagent also has a failure retreat governed by the recovery switch.
+2. **RecoveryRail** — Checks failed motion, grasp and manipulation actions for recovery eligibility. Cancellation, pre-dispatch refusals and `stop_confirmation="unknown"` skip recovery. When enabled, recovery can release the effector and home the body. A confirmed payload suppresses release for a `motion` failure. Homing still runs unless home itself failed. Fastagent also has a failure retreat governed by the recovery switch.
 3. **VisualFeedbackRail** — Captures a camera frame after every motion, grasp, or manipulation action, and injects it into agent context for VLM result verification.
 4. **DiagnosisRail** — Online failure-feedback (Trace Feedback Loop P1): after a failed step, stages a compact diagnosis (current params + relevant recent history + system state) and flushes it into the next LLM turn via `before_model_call`; gated by `modules.diagnosis.enabled` (requires `modules.tracing.enabled`). Lives in `jiuwensymbiosis/rails/diagnosis.py`.
 5. **SkillUseRail** — `agent/harness/skill_rail.py` provides read-only `list_skill` and `skill_tool` for stepagent with skills enabled. The builder registers `RobotControlTool` separately. The catalogue lists all eligible skills, and the model reads Markdown on demand. Fastagent reads the shared registry directly.
@@ -403,11 +408,16 @@ jiuwensymbiosis/          # Main package
     harness/              # Local single-robot orchestration, skill rail and result contract
     abstractions.py       # Core backend bindings
     logging_bridge.py     # Upstream logging configuration
+    outcome.py            # Collect final measurements and evaluate the requested checks
+    truth_evidence.py     # Bind simulation scenes and read entities from one snapshot
   api/                    # BaseRobotApi, actions.py (shared ActionSpec vocabulary),
                           #   decorators.py (ActionSpec + ToolMeta), @implements,
-                          #   defaults.py (generic forwarders), reachability.py (planning-time judge),
+                          #   defaults.py (generic forwarders and motion feedback), reachability.py (planning-time judge),
                           #   state.py (state vocabulary), memory.py (ExecutionMemory), world_state.py
+    outcome_spec.py       # Parse final conditions and check evidence support
+    outcome_result.py     # TaskOutcome and per-check results
   env/                    # BaseRobotEnv, MockArmEnv, KNOWN_CAPABILITIES, protocol.py (driver Protocols)
+    final_state.py        # Optional FinalStateProvider and TruthReader protocols
     joints.py             # Joint target validation shared by SafetyRail, Env and adapters
   tools/                  # build_robot_tools, RobotControlTool, InProcessCodeTool
     dispatch.py           # Task-local action dispatch and recovery state

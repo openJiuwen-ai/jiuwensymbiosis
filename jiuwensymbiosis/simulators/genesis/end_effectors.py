@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from importlib import import_module
 
 import numpy as np
@@ -19,6 +20,8 @@ class EndEffectors:
     def __init__(self, entity, root, configurations):
         self.entity, self.configurations = entity, configurations
         self.evidence = {}
+        self._sample_sequence = 0
+        self._samples = {}
         self.targets, self.ids, self.groups = {}, {}, {}
         self.opening, self.latched, self.support_geoms = {}, {}, {}
         joints = {joint.get("name"): joint for joint in root.findall("joint")}
@@ -118,6 +121,11 @@ class EndEffectors:
         return vertical > 0.05
 
     def measure(self, dt):
+        # Publish only a completed frame. A skipped hand, an invalid read or a
+        # shared-object error must not refresh a previous payload conclusion.
+        self._samples = {}
+        measured = {}
+        sampled_at = time.monotonic()
         array = sibling("arm_collision").array
         bodies = self.bodies()
         for name, evidence in self.evidence.items():
@@ -177,9 +185,21 @@ class EndEffectors:
                 angular_speed=float(np.linalg.norm(array(body.get_ang()))),
                 opened=opened,
             )
+            # Holding can remain latched during the contact-loss grace period.
+            # Likewise a default or previously released "clear" is not a read.
+            if evidence.holding is True and evidence.contact_time >= evidence.contact_s:
+                measured[name] = True
+            elif evidence.holding is False and evidence.released_time >= evidence.release_s:
+                measured[name] = False
         owners = [e.object_id for e in self.evidence.values() if e.object_id is not None and e.state != "clear"]
         if len(owners) != len(set(owners)):
             raise ValueError("shared-object multi-effector grasp requires a coupled controller")
+        if measured:
+            self._sample_sequence += 1
+            self._samples = {
+                name: {"holding_payload": value, "sampled_at": sampled_at, "sequence": self._sample_sequence}
+                for name, value in measured.items()
+            }
 
     def start(self, name, *, opened):
         if name not in self.evidence or not isinstance(opened, bool):
@@ -254,7 +274,11 @@ class EndEffectors:
     def report(self):
         return {name: evidence.report() for name, evidence in self.evidence.items()}
 
+    def final_samples(self):
+        return {name: dict(sample) for name, sample in self._samples.items()}
+
     def invalidate(self):
+        self._samples = {}
         for evidence in self.evidence.values():
             evidence.state = "unknown"
             evidence.support_time = evidence.contact_time = 0.0

@@ -29,8 +29,7 @@ already the JSON-like dict the LLM and the validator read; a dataclass would onl
 add a construction step with no runtime benefit.
 """
 
-from __future__ import annotations
-
+# TypedDict needs evaluated NotRequired annotations for the planner's required keys.
 from typing import Literal, NotRequired, TypedDict
 
 __all__ = [
@@ -53,12 +52,29 @@ __all__ = [
     "ApproachFailure",
     "SearchResult",
     "TargetApproachResult",
+    "MotionEvidence",
+    "StopConfirmation",
+    "MotionResult",
+    "PlannedMotionResult",
+    "MoveDirectionResult",
     "MeasuredBaseMotionResult",
     # Frame projection
     "BasePoint",
     "SimulationSnapshotResult",
+    "TRUTH_SOURCE",
+    "TRUTH_WORLD_FRAME",
+    "TRUTH_LENGTH_UNIT",
+    "TRUTH_UNKNOWN_ENTITY",
+    "TRUTH_EXPIRED_SNAPSHOT",
     "NavigationResult",
 ]
+
+# The standalone simulator worker keeps its own copy in simulators/truth_protocol.py.
+TRUTH_SOURCE: Literal["simulation_ground_truth"] = "simulation_ground_truth"
+TRUTH_WORLD_FRAME = "world"
+TRUTH_LENGTH_UNIT = "m"
+TRUTH_UNKNOWN_ENTITY = "unknown_entity_id"
+TRUTH_EXPIRED_SNAPSHOT = "snapshot_expired_or_scene_reset"
 
 
 class SimulationSnapshotResult(TypedDict):
@@ -80,6 +96,49 @@ class SimulationSnapshotResult(TypedDict):
     next_offset: NotRequired[int | None]
 
 
+MotionEvidence = Literal["measured", "simulated", "unknown"]
+StopConfirmation = Literal["measured", "unknown"]
+
+
+class MotionResult(TypedDict):
+    """Action success, dispatch, arrival and stopping are independent.
+
+    goal_reached=False means a measured miss, None means unknown. actual_pose
+    is the observed TIP in the base frame (mm/deg), never the target.
+    """
+
+    ok: bool
+    dispatched: NotRequired[bool | None]
+    goal_reached: NotRequired[bool | None]
+    settled: NotRequired[bool]
+    stop_confirmation: NotRequired[StopConfirmation]
+    evidence: NotRequired[MotionEvidence]
+    actual_pose: NotRequired[dict[str, float]]
+    reason: NotRequired[str]
+    skip_recovery: NotRequired[bool]
+
+
+class PlannedMotionResult(TypedDict):
+    """Plan execution with optional arrival, stopping and payload observations."""
+
+    ok: bool
+    plan_success: NotRequired[bool]
+    goal_reached: NotRequired[bool | None]
+    settled: NotRequired[bool]
+    stop_confirmation: NotRequired[StopConfirmation]
+    reason: NotRequired[str | None]
+    holding_payload: NotRequired[bool | None]
+    grasp_confirmed: NotRequired[bool]
+
+
+class MoveDirectionResult(MotionResult):
+    """Relative command and resolved TIP target, with optional measured feedback."""
+
+    direction: str
+    distance_mm: float
+    pose: dict[str, float]
+
+
 class MeasuredBaseMotionResult(TypedDict):
     """Blocking base step with observed stopping, including a zero-distance step.
 
@@ -93,7 +152,7 @@ class MeasuredBaseMotionResult(TypedDict):
     ok: bool
     dispatched: NotRequired[bool | None]
     settled: bool
-    stop_confirmation: Literal["measured", "unknown"]
+    stop_confirmation: StopConfirmation
     reason: NotRequired[str]
 
 
@@ -103,7 +162,7 @@ class NavigationResult(TypedDict):
     ok: bool
     goal_reached: bool
     settled: bool
-    stop_confirmation: Literal["measured", "unknown"]
+    stop_confirmation: StopConfirmation
     reason: str
     position_error_m: NotRequired[float]
     yaw_error_rad: NotRequired[float]
@@ -202,7 +261,7 @@ class CloseEffectorResult(TypedDict, total=False):
     plan_success: bool
     goal_reached: bool
     settled: bool
-    stop_confirmation: Literal["measured", "unknown"]
+    stop_confirmation: StopConfirmation
     reason: str | None
     width_mm: float | None  # measured finger opening (mm) of a gripper that measures one; None: unknown
     contact_confirmed: bool
@@ -400,6 +459,3 @@ class BasePoint(TypedDict):
     x: float
     y: float
     z: float
-
-
-PlannedMotionResult = CloseEffectorResult  # Shared optional motion and payload evidence fields.

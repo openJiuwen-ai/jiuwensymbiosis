@@ -30,6 +30,7 @@ from jiuwensymbiosis.agent.cancel import bind_cancel_token
 from jiuwensymbiosis.agent.lifecycle import CleanupReport, HardwareCleanupError
 from jiuwensymbiosis.api.base import BaseRobotApi
 from jiuwensymbiosis.env.base import DERIVED_CAPABILITIES, BaseRobotEnv, env_capabilities
+from jiuwensymbiosis.env.final_state import Environment
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +94,7 @@ class RobotSession:
     sidecar_starters: list[Callable[[], Any]] = field(default_factory=list)
     extra_globals: dict[str, Any] = field(default_factory=dict)
     strict_capabilities: bool = False
+    environment: Environment = field(default="unknown", kw_only=True)
 
     # A host can bind a token before connect. The task entry points borrow
     # this slot during execution and retain abandoned work separately.
@@ -104,11 +106,13 @@ class RobotSession:
     motion_log_dir: str | None = field(default=None, init=False, repr=False)
 
     _stack: ExitStack | None = field(default=None, init=False, repr=False)
+    _connecting: bool = field(default=False, init=False, repr=False)
     _connected: bool = field(default=False, init=False, repr=False)
     _env_needs_disconnect: bool = field(default=False, init=False, repr=False)
     _cleanup_errors: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     _cleanup_error_lock: Lock = field(default_factory=Lock, init=False, repr=False)
     _disconnect_lock: RLock = field(default_factory=RLock, init=False, repr=False)
+    _close_requested: bool = field(default=False, init=False, repr=False)
     _task_active: bool = field(default=False, init=False, repr=False)
     _pending_token: CancelToken | None = field(default=None, init=False, repr=False)
     # Optional TraceRail (set by build_robot_agent when modules.tracing.enabled). Flushed
@@ -122,30 +126,34 @@ class RobotSession:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        """Exit context: disconnect."""
-        self.disconnect()
+        """Exit the context and release resources once all work finishes."""
+        self.close()
 
     # ----------------------------------------------------------------- lifecycle
     def connect(self) -> None:
         """Connect the env and start all sidecars. Idempotent."""
-        if self._connected:
-            with self._cleanup_error_lock:
-                if not self._cleanup_errors:
-                    return
-        report = self.cleanup_report()
-        if not report.released:
-            raise RuntimeError(f"RobotSession[{self.name}] has unresolved cleanup state: {report}")
-        from jiuwensymbiosis.utils.logging import begin_run
+        with self._disconnect_lock:
+            if self._close_requested:
+                raise RuntimeError(f"RobotSession[{self.name}] is closing")
+            if self._connected and not self._connecting:
+                with self._cleanup_error_lock:
+                    if not self._cleanup_errors:
+                        return
+            report = self.cleanup_report()
+            if not report.released:
+                raise RuntimeError(f"RobotSession[{self.name}] has unresolved cleanup state: {report}")
+            self._connecting = True
 
-        # Establish this run's output directory before the env driver attaches a
-        # command log (piper) or any grasp-debug dump lands, so all of one run's
-        # motion artifacts share one folder.
-        begin_run(self.motion_log_dir or "./jiuwen_motion_log")
-        self._stack = ExitStack()
-        # The starter loop is inside the try so a cancel raised between starters
-        # (or inside a token-aware sidecar wait) still closes the stack, tearing
-        # down any sidecar already started instead of leaking its subprocess.
+        # The helper can finish before its owner publishes the connection. Keep
+        # ownership through admission without holding the lock across a join.
         try:
+            from jiuwensymbiosis.utils.logging import begin_run
+
+            # Establish this run's output directory before the env driver attaches a
+            # command log (piper) or any grasp-debug dump lands, so all of one run's
+            # motion artifacts share one folder.
+            begin_run(self.motion_log_dir or "./jiuwen_motion_log")
+            self._stack = ExitStack()
             for index, starter in enumerate(self.sidecar_starters):
                 if self.cancel_token is not None:
                     self.cancel_token.raise_if_set()
@@ -172,17 +180,19 @@ class RobotSession:
                     raise
             self._env_needs_disconnect = True
             self._connect_env()
-        except BaseException as exc:
-            # disconnect() defers teardown when a cancelled helper is still in
-            # flight; otherwise it cleans partial env and sidecar setup now. The
-            # original exception is re-raised after this lifecycle rollback.
-            if isinstance(exc, HardwareCleanupError):
-                self._record_cleanup_error("driver.cleanup", str(exc))
-            self.disconnect()
+            self._check_capabilities()
+            self._connected = True
+            logger.info("RobotSession[%s] connected", self.name)
+        except HardwareCleanupError as exc:
+            self._record_cleanup_error("driver.cleanup", str(exc))
             raise
-        self._connected = True
-        logger.info("RobotSession[%s] connected", self.name)
+        finally:
+            with self._disconnect_lock:
+                self._connecting = False
+                if not self._connected or self._close_requested:
+                    self.disconnect()
 
+    def _check_capabilities(self) -> None:
         env_caps = env_capabilities(self.env)
         api_caps = set(self.api.capabilities)
         env_only = env_caps - api_caps
@@ -214,7 +224,6 @@ class RobotSession:
                     f"capabilities not in env: {sorted(api_only)}. "
                     f"These capabilities lack hardware support. {fix_hint}"
                 )
-                self.disconnect()
                 raise ValueError(message)
             logger.warning(
                 "RobotSession[%s]: api declares capabilities not in env: %s. "
@@ -352,16 +361,28 @@ class RobotSession:
         with self._cleanup_error_lock:
             self._cleanup_errors.pop(key, None)
 
-    def _pending_work(self) -> tuple[str, ...]:
+    def _pending_work(self, *, include_task: bool = True) -> tuple[str, ...]:
         """Read under the disconnect lock so restoring a binding cannot hide work."""
         pending = () if self.cancel_token is None else self.cancel_token.pending_work
+        if self._connecting:
+            pending = ("connecting", *pending)
         if self._pending_token is not None:
             abandoned = self._pending_token.pending_work
             if not abandoned:
                 self._pending_token = None
             elif self._pending_token is not self.cancel_token:
                 pending += abandoned
-        return ("active task", *pending) if self._task_active else pending
+        return ("active task", *pending) if include_task and self._task_active else pending
+
+    def register_evidence_read(self) -> Callable[[], None]:
+        """Keep ownership through a timed-out read, without changing action cancellation."""
+        with self._disconnect_lock:
+            if self._close_requested or self._pending_work(include_task=False):
+                raise RuntimeError("Cannot sample while device work is pending")
+            token = self.cancel_token
+            if token is None:
+                self._pending_token = token = CancelToken()
+            return token.register_work("evidence read")
 
     @contextmanager
     def task_scope(self, token: CancelToken | None) -> Iterator[CancelToken | None]:
@@ -370,7 +391,7 @@ class RobotSession:
             previous = self.cancel_token
             if token is None:
                 token = previous
-            if self._pending_work() or (token is not None and token.pending_work):
+            if self._close_requested or self._pending_work() or (token is not None and token.pending_work):
                 raise RuntimeError(f"RobotSession[{self.name}] is busy with an active task or pending work")
             self._task_active = True
             self.cancel_token = token
@@ -385,6 +406,7 @@ class RobotSession:
                     self._pending_token = token
                 self.cancel_token = previous
                 self._task_active = False
+                self._resume_close()
 
     def cleanup_report(self) -> CleanupReport:
         """Return conservative evidence about pending work and released resources."""
@@ -395,11 +417,29 @@ class RobotSession:
             errors = tuple(self._cleanup_errors[key] for key in sorted(self._cleanup_errors))
         return CleanupReport(pending_work=pending_work, errors=errors, connected=connected)
 
+    def close(self) -> None:
+        """Request teardown now or after the active task and its helpers finish."""
+        with self._disconnect_lock:
+            self._close_requested = True
+            self.disconnect()
+
+    def _resume_close(self) -> None:
+        with self._disconnect_lock:
+            if self._close_requested:
+                self.disconnect()
+
     def _disconnect_resources(self, *, allow_pending: bool = False) -> None:
         """Attempt teardown; only the joined-connect reaper may bypass pending work."""
         with self._disconnect_lock:
             if not allow_pending and self._pending_work():
-                return
+                if self._connecting or self._task_active or not self._close_requested:
+                    return
+                # A task can leave work on a borrowed token after restoring the host's.
+                for token in (self.cancel_token, self._pending_token):
+                    if token is not None and token.notify_when_idle(self._resume_close):
+                        return
+                # All helpers finished between checking and subscribing.
+            self._close_requested = False
 
             # Last best-effort save. TraceRail logs write failures and releases
             # the handler. Only exceptions escaping close() require a cleanup retry.
@@ -449,7 +489,7 @@ class RobotSession:
                     self._stack = None
 
     def disconnect(self) -> None:
-        """Disconnect env and sidecars; defer teardown while work remains in flight.
+        """Try to disconnect once. Use :meth:`close` for automatic teardown after pending work.
 
         Cleanup failures stay visible through :meth:`cleanup_report`. A later call
         retries env/trace cleanup; an ExitStack sidecar failure remains blocked

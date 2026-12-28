@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -101,6 +102,64 @@ def test_cleanup_report_tracks_connected_session_and_idempotent_disconnect(tmp_p
     assert report.released is True
     assert report.errors == ()
     assert env.disconnect_calls == 1
+
+
+@pytest.mark.parametrize("with_token", [False, True])
+def test_context_exit_releases_session_after_timed_out_final_read(tmp_path, monkeypatch, with_token):
+    from jiuwensymbiosis.agent import outcome, run_robot_task
+    from jiuwensymbiosis.env.final_state import FinalState
+    from tests.mocks.scripted_agent import Script, robot
+
+    session = robot()
+    session.cancel_token = None
+    session.motion_log_dir = str(tmp_path / "motion")
+    token = CancelToken() if with_token else None
+    started, release, closed = threading.Event(), threading.Event(), threading.Event()
+    session.sidecar_starters.append(lambda: closed.set)
+
+    def read(*args, **kwargs):
+        started.set()
+        assert release.wait(5)
+        return FinalState()
+
+    monkeypatch.setattr(outcome, "DEFAULT_READ_TIMEOUT_S", 0.1)
+    monkeypatch.setattr(session.env, "read_final_state", read)
+    try:
+        with session:
+            result = run_robot_task(
+                session, "test", Script(tmp_path).config, cancel_token=token, outcome={"requires": ["body.home"]}
+            )
+        assert started.is_set() and result["outcome"]["checks"][0]["code"] == "read_timeout"
+        report = session.cleanup_report()
+        assert report.connected and report.pending_work == ("evidence read",)
+        assert not closed.is_set()
+        with pytest.raises(RuntimeError, match="closing"):
+            session.connect()
+    finally:
+        release.set()
+    assert closed.wait(2)
+    assert session.cleanup_report().released
+
+
+def test_close_waits_for_host_and_borrowed_work_then_preserves_disconnect_failure(tmp_path):
+    session, env = _make_session(tmp_path)
+    host, task = CancelToken(), CancelToken()
+    session.cancel_token = host
+    session.connect()
+    env.disconnect_failures = 1
+    with session.task_scope(task):
+        finish_task = task.register_work("driver")
+        finish_host = host.register_work("host")
+        session.close()
+        assert env.disconnect_calls == 0
+    session.close()
+    finish_host()
+    assert env.disconnect_calls == 0
+    finish_task()
+    report = session.cleanup_report()
+    assert env.disconnect_calls == 1 and not report.released and report.errors
+    session.disconnect()
+    assert env.disconnect_calls == 2 and session.cleanup_report().released
 
 
 def test_env_disconnect_error_is_reported_and_successful_retry_clears_it(tmp_path: Path) -> None:
@@ -258,6 +317,28 @@ def test_detector_lifecycle_reports_actual_child_exit(tmp_path, monkeypatch, can
     # Neither a second disconnect nor a vanished ExitStack may erase uncertainty.
     session.disconnect()
     assert session.cleanup_report().released is (shutdown != "failed")
+
+
+@pytest.mark.parametrize("with_token", [False, True])
+def test_close_during_connect_waits_for_connection_owner(tmp_path, with_token):
+    session, env = _make_session(tmp_path)
+    env.connect_entered, env.connect_release = threading.Event(), threading.Event()
+    if with_token:
+        session.cancel_token = CancelToken()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        caller = pool.submit(session.connect)
+        try:
+            assert env.connect_entered.wait(2)
+            pool.submit(session.close).result(timeout=2)
+            assert env.disconnect_calls == 0
+            assert not session.cleanup_report().released
+        finally:
+            env.connect_release.set()
+        caller.result(timeout=2)
+    assert not env.connected and env.disconnect_calls == 1
+    assert session.cleanup_report().released
+    with session:
+        assert env.connected and env.connect_calls == 2
 
 
 def test_cancelled_connect_reaper_stays_pending_through_cleanup(tmp_path: Path) -> None:

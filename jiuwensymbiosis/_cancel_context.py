@@ -11,6 +11,16 @@ from contextvars import ContextVar
 from typing import Protocol
 
 
+class RunCancelled(Exception):
+    """Signal task cancellation across the agent, action and device layers.
+
+    Ordinary vendor-error handlers must propagate this exception. A stop
+    must never trigger recovery actions, even if the caller has no token.
+    """
+
+    skip_recovery = True
+
+
 class CancellationSignal(Protocol):
     """Read-only view of the run token available to cooperative operations."""
 

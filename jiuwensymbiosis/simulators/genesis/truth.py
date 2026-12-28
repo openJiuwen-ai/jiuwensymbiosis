@@ -17,6 +17,14 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from ..truth_protocol import (
+    TRUTH_EXPIRED_SNAPSHOT,
+    TRUTH_LENGTH_UNIT,
+    TRUTH_SOURCE,
+    TRUTH_UNKNOWN_ENTITY,
+    TRUTH_WORLD_FRAME,
+)
+
 if TYPE_CHECKING:
     from .navigation import NavigationMap
 
@@ -89,7 +97,7 @@ class EntityRegistry:
             "quaternion_wxyz": list(quaternion),
             "position_reference": "authored_origin",
             "bounds_m": bounds,
-            "frame": "world",
+            "frame": TRUTH_WORLD_FRAME,
         }
         if body is not None:
             self.bodies[entity_id] = body
@@ -160,7 +168,7 @@ class EntityRegistry:
                 del self.snapshots[key]
         if snapshot_id:
             if snapshot_id not in self.snapshots:
-                raise ValueError("snapshot_expired_or_scene_reset")
+                raise ValueError(TRUTH_EXPIRED_SNAPSHOT)
             return self.snapshots[snapshot_id]
         entities = copy.deepcopy(self.entities)
         for key, body in self.bodies.items():
@@ -199,15 +207,15 @@ class EntityRegistry:
                 )
 
         result = {
-            "source": "simulation_ground_truth",
+            "source": TRUTH_SOURCE,
             "scene_instance_id": runtime.info["instance_id"],
             "reset_generation": runtime.cycle,
             "snapshot_id": uuid.uuid4().hex,
             "step": runtime.steps,
             "sim_time": runtime.steps * runtime.settings.dt,
             "captured_at": now,
-            "frame": "world",
-            "units": {"length": "m", "angle": "rad", "time": "s"},
+            "frame": TRUTH_WORLD_FRAME,
+            "units": {"length": TRUTH_LENGTH_UNIT, "angle": "rad", "time": "s"},
             "robot": robot,
             "entities": entities,
         }
@@ -248,7 +256,7 @@ class EntityRegistry:
         if operation == "entity_state":
             entity = snapshot["entities"].get(params.get("entity_id"))
             if entity is None:
-                raise ValueError("unknown_entity_id")
+                raise ValueError(TRUTH_UNKNOWN_ENTITY)
             frame = params.get("frame", "world")
             if frame not in {"world", "base"}:
                 raise ValueError("frame_must_be_world_or_base")

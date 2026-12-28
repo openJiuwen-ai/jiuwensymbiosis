@@ -29,11 +29,15 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Callable, Mapping
+from numbers import Real
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 
+from jiuwensymbiosis._cancel_context import RunCancelled
+from jiuwensymbiosis.contracts import MotionEvidence, MotionResult, MoveDirectionResult
+from jiuwensymbiosis.env.protocol import MotionSample
 from jiuwensymbiosis.errors import POSE_FEEDBACK_UNAVAILABLE, PreDispatchRefusal, pre_dispatch_feedback
 
 logger = logging.getLogger(__name__)
@@ -276,9 +280,94 @@ def _check_translation_bounds(env: Any, x: float, y: float, z: float) -> None:
 # =============================================================================
 # Posture / Cartesian motion
 # =============================================================================
-def home(api: Any) -> None:
+def _copy_pose(value: object) -> dict[str, float] | None:
+    """Keep the entire sample or discard it. Never fill gaps from the target."""
+    if not isinstance(value, Mapping) or not value:
+        return None
+    pose = {}
+    for key, coord in value.items():
+        if not isinstance(key, str) or isinstance(coord, bool) or not isinstance(coord, Real):
+            return None
+        try:
+            number = float(coord)
+        except (OverflowError, ValueError):
+            return None
+        if not math.isfinite(number):
+            return None
+        pose[key] = number
+    return pose
+
+
+def motion_result(
+    *,
+    goal_reached: bool | None,
+    evidence: MotionEvidence,
+    actual_pose: Mapping[str, float] | None = None,
+    dispatched: bool | None = None,
+    reason: str | None = None,
+    skip_recovery: bool = False,
+) -> MotionResult:
+    """Package an adapter's verdict. Only use this for motions requiring confirmation."""
+    pose = _copy_pose(actual_pose)
+    invalid_pose = actual_pose is not None and pose is None
+    if not isinstance(goal_reached, bool) or evidence not in ("measured", "simulated") or invalid_pose:
+        goal_reached, evidence, pose = None, "unknown", None
+        skip_recovery = True
+        reason = reason or "feedback_unavailable"
+    elif not goal_reached:
+        reason = reason or "goal_not_reached"
+
+    result: MotionResult = {"ok": goal_reached is True, "goal_reached": goal_reached, "evidence": evidence}
+    if pose is not None:
+        result["actual_pose"] = pose
+    if dispatched is not None:
+        result["dispatched"] = dispatched
+    if reason is not None:
+        result["reason"] = reason
+    if skip_recovery:
+        result["skip_recovery"] = True
+    return result
+
+
+def _sample_pose(pose: object) -> dict[str, float]:
+    """Require finite XYZ and retain only angles supplied by the sample."""
+    actual = {axis: _finite_reading(pose_coord(pose, axis, None)) for axis in ("x", "y", "z")}
+    for axis in ("rx", "ry", "rz", "r"):
+        value = pose_coord(pose, axis, None)
+        if value is not None:
+            actual[axis] = _finite_reading(value)
+    return actual
+
+
+def motion_receipt(
+    api: Any,
+    sample: MotionSample | None,
+    *,
+    flange_to_tip: Callable[[Any], dict[str, float]] | None = None,
+) -> MotionResult | None:
+    """Convert the blocking driver's own sample without another read or command."""
+    if not isinstance(sample, MotionSample):
+        return None
+    try:
+        # Validate before a converter can silently turn a boolean into a coordinate.
+        actual = _sample_pose(sample.flange)
+        convert = flange_to_tip if flange_to_tip is not None else getattr(api, "flange_to_tip", None)
+        if callable(convert):
+            actual.update(_sample_pose(convert(sample.flange)))
+        return motion_result(
+            goal_reached=sample.goal_reached, evidence="measured", actual_pose=actual, dispatched=sample.dispatched
+        )
+    except RunCancelled:
+        raise
+    except Exception:
+        # The command already returned. A bad sample must not authorize recovery.
+        logger.debug("Unable to convert motion feedback", exc_info=True)
+        return motion_result(goal_reached=None, evidence="unknown", dispatched=sample.dispatched)
+
+
+def home(api: Any) -> MotionResult | None:
     """Return to the home pose (delegates to the Env verb)."""
-    api.env.home()
+    return motion_receipt(api, api.env.home())
 
 
 def get_pose(api: Any) -> dict:
@@ -324,7 +413,7 @@ def goto_xyzr(
     r: float | None = None,
     *,
     orientation_policy: str = "top_down",
-) -> None:
+) -> MotionResult | None:
     """Move to an absolute Cartesian pose (tip == flange), tilt chosen by ``orientation_policy``.
 
     ``top_down`` commands rx=180 / ry=0; ``preserve`` keeps the tilt the arm is already in, so
@@ -350,7 +439,7 @@ def goto_xyzr(
     else:
         rx, ry = 180.0, 0.0
     target = SimpleNamespace(x=x, y=y, z=z, rx=rx, ry=ry, rz=r)
-    api.env.move_to_flange(target)
+    return motion_receipt(api, api.env.move_to_flange(target))
 
 
 def move_direction(
@@ -360,7 +449,7 @@ def move_direction(
     *,
     flange_to_tip: Callable[[Any], dict[str, float]] | None = None,
     resolved_target: Any | None = None,
-) -> dict:
+) -> MoveDirectionResult:
     """Relative Cartesian nudge with a self-contained bounds check.
 
     SafetyRail also watches this action: it turns direction and distance into an
@@ -382,9 +471,11 @@ def move_direction(
     if target is None:
         target = direction_target(api, direction, distance_mm, flange_to_tip=flange_to_tip)
     _check_translation_bounds(api.env, **target.tip)
-    api.env.move_to_flange(target.flange)
+    sample = api.env.move_to_flange(target.flange)
+    receipt = motion_receipt(api, sample, flange_to_tip=flange_to_tip)
+    status: MotionResult = receipt if receipt is not None else {"ok": True}
     return {
-        "ok": True,
+        **status,
         "direction": target.direction,
         "distance_mm": target.distance_mm,
         "pose": target.tip,

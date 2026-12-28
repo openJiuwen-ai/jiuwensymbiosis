@@ -613,6 +613,15 @@ def test_home_safely_refuses_when_no_safe_path(monkeypatch):
     assert out == {"ok": False, "reason": "home_path_self_collision"}
 
 
+def test_home_arm_refusal_does_not_erase_prior_lifter_motion(monkeypatch):
+    api, env = _api(monkeypatch)
+    env.low_level.get_joint_positions = lambda: {"lifter_pitch_1_joint": 0.5}
+    failure = {"ok": False, "reason": "home_path_self_collision"}
+    monkeypatch.setattr(api, "_safe_home_arms", lambda: failure)
+    out = api.home()
+    assert out is failure and len(env.low_level.lifter_calls) == 1
+
+
 def test_home_safely_refuses_on_partial_ready_ik(monkeypatch):
     """Direct path collides and the ready-pose IK converges for only ONE arm ->
     the reroute would command a single arm (other arm's segment unverified), so refuse."""

@@ -89,6 +89,8 @@ Rails, or `RobotSession` itself. Different GUIs share task state and local resou
 Official CLI entry points that have joined admission currently share only local resource admission; they keep
 their own execution and output flow and do not write Runtime job records.
 
+Pass the inner [outcome declaration](check-task-outcomes.md) to `Runtime.submit_task(..., outcome=...)`, for example `{"requires": ["body.home"]}` on a body with that measurement. The conditions participate in request identity. Use a new `request_id` when changing them. Display the final job phase and checks, including `incomplete` when evidence is insufficient. The built-in workbench supports programmatic host input and result display. Its task page has no condition editor.
+
 In the example below, `start_ui_event_loop` represents the plugin's own UI lifetime. Its page callbacks call
 `submit`, `read_job`, and `cancel`, while Runtime stays open for the full UI lifetime:
 
@@ -100,11 +102,12 @@ from jiuwensymbiosis.runtime import Runtime
 runtime = Runtime(workspace=options.workspace)
 try:
     binding = runtime.prepare_binding(options.config_path)
-    def submit(query, request_id=None):
+    def submit(query, request_id=None, *, outcome=None):
         return runtime.submit_task(
             binding.binding_id,
             request_id=request_id or uuid4().hex,
             query=query,
+            outcome=outcome,
         )
 
     def read_job(job_id, after_seq):

@@ -67,6 +67,8 @@ python -m jiuwensymbiosis_gui --gui example \
 
 界面应把用户命令交给统一 Runtime，而不是自己构建 Agent、Planner、Rails 或 `RobotSession`。不同 GUI 通过 Runtime 共享任务状态和本机资源准入；已接入的官方 CLI 目前只共享本机资源准入，仍保留各自执行和输出，不会写入 Runtime 的 job 记录。
 
+可用 `Runtime.submit_task(..., outcome=...)` 传入[验收条件](check-task-outcomes.md)的内层对象，如 `{"requires": ["body.home"]}`（需要相应状态测量能力）。条件参与请求去重，改变条件时应使用新的 `request_id`。请求验收后，显示任务的最终阶段和各项判定，证据不足时为 `incomplete`。内置工作台仅提供宿主编程传参和结果展示，任务页面尚无条件编辑入口。
+
 下面用 `start_ui_event_loop` 表示插件自己的 UI 生命周期；实际页面回调调用 `submit`、`read_job`、`cancel`，而 Runtime 在整个 UI 存活期间保持打开：
 
 ```python
@@ -77,11 +79,12 @@ from jiuwensymbiosis.runtime import Runtime
 runtime = Runtime(workspace=options.workspace)
 try:
     binding = runtime.prepare_binding(options.config_path)
-    def submit(query, request_id=None):
+    def submit(query, request_id=None, *, outcome=None):
         return runtime.submit_task(
             binding.binding_id,
             request_id=request_id or uuid4().hex,
             query=query,
+            outcome=outcome,
         )
 
     def read_job(job_id, after_seq):

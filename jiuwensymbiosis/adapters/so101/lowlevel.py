@@ -44,7 +44,7 @@ from jiuwensymbiosis.adapters.so101.geometry import (
 )
 from jiuwensymbiosis.agent.lifecycle import HardwareCleanupError
 from jiuwensymbiosis.env.joints import starting_joint_positions
-from jiuwensymbiosis.env.protocol import HandGuidingRecoveryError
+from jiuwensymbiosis.env.protocol import HandGuidingRecoveryError, MotionSample
 from jiuwensymbiosis.errors import (
     JOINT_FEEDBACK_UNAVAILABLE,
     JiuwenSymbiosisError,
@@ -1630,7 +1630,7 @@ class So101Driver:
         pose: Any,
         *args: Any,
         **kwargs: Any,
-    ) -> None:
+    ) -> MotionSample | None:
         """Move to a Cartesian pose (mm/deg XYZ-Euler) via IK, blocking until settled.
 
         ``pose`` is a :class:`So101Pose`. Generates SE(3) waypoints along the
@@ -1672,8 +1672,11 @@ class So101Driver:
             raise TypeError(f"pose must be a So101Pose, got {type(pose).__name__}.")
 
         q_target = self._dispatch_pose_move(pose, timeout_s=kwargs.get("timeout_s"))
-        if self._cfg.pose_convergence_max_iters > 0:
-            self._converge_to_pose(pose, q_target, timeout_s=kwargs.get("timeout_s"))
+        if self._cfg.pose_convergence_max_iters <= 0:
+            # Joint settle alone cannot confirm the control frame's position.
+            return None
+        actual = self._converge_to_pose(pose, q_target, timeout_s=kwargs.get("timeout_s"))
+        return MotionSample(flange=actual, goal_reached=True, dispatched=True)
 
     def servo_to_pose(self, pose: Any) -> bool:
         """Issue one non-blocking Cartesian servo command.
@@ -2201,7 +2204,7 @@ class So101Driver:
         q_target: np.ndarray,
         *,
         timeout_s: float | None,
-    ) -> None:
+    ) -> So101Pose:
         """Joint-space integral trim to compensate STS3215 PD steady-state error.
 
         ``q_target`` is the IK endpoint from the first planned move (solved ONCE —
@@ -2224,7 +2227,8 @@ class So101Driver:
         accum_e = np.zeros(len(ARM_JOINT_ORDER), dtype=float)
         final_residual = float("nan")  # set each iteration; read post-loop
         for n in range(1, self._cfg.pose_convergence_max_iters + 1):
-            final_residual = position_error_mm(self.get_pose(), target)
+            actual = self.get_pose()
+            final_residual = position_error_mm(actual, target)
             _logger.info(
                 "SO-101 pose convergence iter %d/%d: residual %.3f mm",
                 n,
@@ -2232,7 +2236,7 @@ class So101Driver:
                 final_residual,
             )
             if final_residual <= self._cfg.pose_convergence_tolerance_mm:
-                return
+                return actual
             q_actual = np.asarray(self.get_angles(), dtype=float)
             accum_e = accum_e + (q_target - q_actual)
             cmd_q = q_target + accum_e
@@ -2303,7 +2307,8 @@ class So101Driver:
                 ) from exc
         # Re-read once more so the exhaustion message reflects the real final
         # state (the last compensation move may have actually converged).
-        final_residual = position_error_mm(self.get_pose(), target)
+        actual = self.get_pose()
+        final_residual = position_error_mm(actual, target)
         if final_residual > self._cfg.pose_convergence_tolerance_mm:
             _logger.warning(
                 "SO-101 pose convergence: %d iterations did not converge "
@@ -2317,6 +2322,7 @@ class So101Driver:
                 residual_mm=final_residual,
                 tolerance_mm=self._cfg.pose_convergence_tolerance_mm,
             )
+        return actual
 
     def _plan_cartesian_waypoints(
         self,

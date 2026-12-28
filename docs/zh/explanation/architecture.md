@@ -35,6 +35,10 @@ API、Env 和 Driver 是职责分组，具体本体的 `api.py`、`env.py`、`lo
 
 动作工具的能力过滤见[第五节](#capability-gating)，进程内 Python 的直接调用边界见[第六节](#tool-strategies)。当前各适配器支持的能力见[特性矩阵](../reference/feature-matrix.md)。
 
+动作直接向模型或执行器返回 `MotionResult`，由 `api/defaults.py` 转换阻塞驱动的反馈。`ExecutionMemory` 保存规划所需的状态。动作成功和执行记忆都不能证明任务终态。
+
+请求[终态验收](../how-to/check-task-outcomes.md)时，`api/outcome_spec.py` 预检条件和证据来源。执行、恢复和回调结束后，`agent/run.py` 检查取消、后台工作和未决工具调用，再设置新的采样时间下界。`agent/outcome.py` 在原会话内通过可选的 `FinalStateProvider` 读取状态。`agent/truth_evidence.py` 负责绑定已授权的场景，并通过 `TruthReader` 分页读取同一份终态快照。纯函数 `evaluate` 和宿主共用 `api/outcome_result.py` 中的单项判定规则。
+
 `agent/abstractions.py` 在导入时选择 Core 后端。详见[切换 Python Core 和 Rust Core](../how-to/switch-agent-core.md)。
 
 <a id="task-lifecycle"></a>

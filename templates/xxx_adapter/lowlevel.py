@@ -22,6 +22,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+from jiuwensymbiosis.env.protocol import MotionSample
+
 from .config import XxxConfig
 
 
@@ -87,13 +89,15 @@ class XxxDriver:
             rz=p["rz"],
         )
 
-    def home(self) -> None:
+    def home(self) -> MotionSample | None:
         """Execute homing sequence. Blocking."""
         # TODO: Send home command to hardware
         hp = self.home_pose
         self._pose = {"x": hp.x, "y": hp.y, "z": hp.z, "rx": hp.rx, "ry": hp.ry, "rz": hp.rz}
 
-    def move_to_pose_blocking(self, pose: Any) -> None:
+        return None  # A cached target does not establish arrival.
+
+    def move_to_pose_blocking(self, pose: Any) -> MotionSample | None:
         """Blocking Cartesian move to <pose>. pose has x,y,z,rx,ry,rz attributes."""
         # TODO: Send motion command to hardware, wait for completion
         self._pose["x"] = float(pose.x)
@@ -102,6 +106,10 @@ class XxxDriver:
         self._pose["rx"] = float(getattr(pose, "rx", 0.0))
         self._pose["ry"] = float(getattr(pose, "ry", 90.0))
         self._pose["rz"] = float(getattr(pose, "rz", 0.0))
+
+        # Return MotionSample(flange=measured_pose, goal_reached=observed, dispatched=True)
+        # only when this operation has actual feedback.
+        return None
 
     def get_angles(self) -> list[float]:
         """Read measured joint positions in the configured driver-vector order."""

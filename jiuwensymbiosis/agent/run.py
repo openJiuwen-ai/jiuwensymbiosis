@@ -22,7 +22,9 @@ import logging
 import uuid
 from collections.abc import Mapping
 from contextlib import contextmanager
-from typing import Any
+from dataclasses import dataclass, replace
+from time import monotonic
+from typing import Any, cast
 
 from jiuwensymbiosis.agent.abstractions import (
     AgentCallbackContext,
@@ -34,9 +36,23 @@ from jiuwensymbiosis.agent.builder import _build_fast_agent, build_robot_agent
 from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled, cancellable_await
 from jiuwensymbiosis.agent.config import RobotAgentConfig
 from jiuwensymbiosis.agent.fast.sequence import qualifiers_for, special_ops_for_capabilities
+from jiuwensymbiosis.agent.harness.robot_agent import ToolCompletionRail
+from jiuwensymbiosis.agent.outcome import (
+    EvidenceUnavailable,
+    ExecutionFacts,
+    FinalEvidence,
+    RunEvidence,
+    attach_outcome,
+    bind_scene,
+    collect_evidence,
+    evaluate,
+)
 from jiuwensymbiosis.agent.session import RobotSession
+from jiuwensymbiosis.api.outcome_result import preflight_failure
+from jiuwensymbiosis.api.outcome_spec import declared_effectors, parse_outcome
 from jiuwensymbiosis.api.state import CONTAINMENT_RELATIONS
 from jiuwensymbiosis.env.base import env_capabilities
+from jiuwensymbiosis.env.final_state import FinalState
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +81,7 @@ def run_robot_task(
     *,
     conversation_id: str | None = None,
     cancel_token: CancelToken | None = None,
+    outcome: Mapping[str, object] | None = None,
 ) -> Any:
     """Run a task on ``session`` using the mechanism selected by ``config.execution.mode``.
 
@@ -74,14 +91,87 @@ def run_robot_task(
     An explicit token applies only to this task. Passing None or omitting
     it inherits the host's session token. The host retains the hardware lease
     until outstanding driver work has finished, even after cancellation.
+
+    Pass the unwrapped outcome mapping to request final checks in this session.
+    Without it the original executor result is returned unchanged.
     """
     config = config or RobotAgentConfig()
     config.validate(for_execution=True)
+    return _run_task(session, query, config, conversation_id, cancel_token, outcome)
+
+
+@dataclass
+class _SequenceResult:
+    """Set only at the return from run_sequence, before callbacks see its result."""
+
+    ok: bool | None = None
+
+
+def _run_task(
+    session: RobotSession,
+    query: str,
+    config: RobotAgentConfig,
+    conversation_id: str | None,
+    cancel_token: CancelToken | None,
+    outcome: Mapping[str, object] | None,
+) -> Any:
+    spec = parse_outcome(outcome) if outcome is not None else None
     with session.task_scope(cancel_token) as token:
-        if config.execution.mode == "fastagent":
-            return _run_fast_task(session, query, config, conversation_id, token)
-        conv_id = conversation_id or f"task-{uuid.uuid4().hex[:8]}"
-        return _run_step_task(session, query, config, conv_id)
+        fast = config.execution.mode == "fastagent"
+        if spec is None:
+            if fast:
+                return _run_fast_task(session, query, config, conversation_id, token)
+            return _run_step_task(session, query, config, conversation_id or f"task-{uuid.uuid4().hex[:8]}")
+
+        run_id = uuid.uuid4().hex
+        environment = session.environment
+        try:
+            scene = bind_scene(session, spec, token)
+            effectors = declared_effectors(spec, session.env)
+        except EvidenceUnavailable as exc:
+            _check_cancel(token)
+            return preflight_failure(spec, run_id=run_id, environment=environment, code=exc.code)
+
+        _check_cancel(token)
+        calls = ToolCompletionRail()
+        config = replace(config, extra_rails=calls.surround(config.extra_rails or []))
+        conv_id = conversation_id or f"task-{run_id}"
+        raw: Any
+        if fast:
+            sequence = _SequenceResult()
+            raw = _run_fast_task(session, query, config, conv_id, token, sequence=sequence)
+            # Planning can fail before a sequence exists. A callback cannot certify execution.
+            ok = sequence.ok
+            if ok is None and raw.get("ok") is False:
+                ok = False
+            execution = ExecutionFacts(ok, sequence.ok)
+        else:
+            raw = _run_step_task(session, query, config, conv_id)
+            kind = raw.get("result_type") if isinstance(raw, Mapping) else getattr(raw, "result_type", None)
+            if kind == "stopped":
+                return raw
+            reported = raw.get("ok", True) if isinstance(raw, Mapping) else getattr(raw, "ok", True)
+            ok = True if kind == "answer" else None
+            if kind == "error" or reported is not True:
+                ok = False
+            execution = ExecutionFacts(ok, None)
+
+        _check_cancel(token)
+        run = RunEvidence(run_id, environment, scene, effectors=effectors)
+        if execution.execution_ok is not True:
+            evidence = FinalEvidence(run, FinalState(), (), ("not_executed",))
+        elif token is not None and token.pending_work:
+            evidence = FinalEvidence(run, FinalState(), (), ("pending_work",))
+        elif calls.unfinished:
+            evidence = FinalEvidence(run, FinalState(), (), ("unfinished_change",))
+        else:
+            # Both executors have completed recovery, callbacks and agent cleanup.
+            sampled_after = monotonic()
+            evidence = collect_evidence(session, spec, run, token, sampled_after=sampled_after)
+        task_outcome = evaluate(spec, execution, evidence)
+        result = attach_outcome(raw, task_outcome)
+        _check_cancel(token)
+        return result
 
 
 def _run_step_task(session: RobotSession, query: str, config: RobotAgentConfig, conv_id: str) -> Any:
@@ -390,6 +480,7 @@ def run_fast_task(
     *,
     conversation_id: str | None = None,
     cancel_token: CancelToken | None = None,
+    outcome: Mapping[str, object] | None = None,
 ) -> dict:
     """Fast path: plan the task into an action sequence, then run it through the
     SAME agent + rails the slow path uses — no per-step LLM.
@@ -410,13 +501,13 @@ def run_fast_task(
     subdir). The runner initializes the rails and shares one callback context
     across BEFORE_INVOKE and AFTER_INVOKE, even when tracing is disabled.
     The sequence result is available to AFTER_INVOKE on success.
-    Token lifetime and hardware ownership are the same as for run_robot_task.
+    Token lifetime, optional outcome checks and hardware ownership are the
+    same as for run_robot_task.
     """
     config.validate(for_execution=True)
     if config.execution.mode != "fastagent":
         raise ValueError("run_fast_task requires agent.execution.mode=fastagent")
-    with session.task_scope(cancel_token) as token:
-        return _run_fast_task(session, query, config, conversation_id, token)
+    return cast(dict, _run_task(session, query, config, conversation_id, cancel_token, outcome))
 
 
 def _run_fast_task(
@@ -425,6 +516,8 @@ def _run_fast_task(
     config: RobotAgentConfig,
     conversation_id: str | None,
     cancel_token: CancelToken | None,
+    *,
+    sequence: _SequenceResult | None = None,
 ) -> dict:
     # Imported lazily so the slow path never pulls in the realtime stack.
     from jiuwensymbiosis.agent.fast import (
@@ -624,6 +717,8 @@ def _run_fast_task(
                     max_replans=config.execution.fastagent.max_replans,
                     recovery_enabled=config.modules.recovery.enabled,
                 )
+                if sequence is not None and isinstance(result.get("ok"), bool):
+                    sequence.ok = result["ok"]
                 ctx.inputs.result = result
     _check_cancel(cancel_token)
     result["sequence"] = raw

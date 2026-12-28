@@ -129,6 +129,8 @@ Start with an in-memory driver. Replace the method bodies with serial or CAN cal
 ```python
 from types import SimpleNamespace
 
+from jiuwensymbiosis.env.protocol import MotionSample
+
 
 class MockScaraDriver:
     def __init__(self):
@@ -146,15 +148,19 @@ class MockScaraDriver:
     def get_pose(self):
         return SimpleNamespace(**self._pose)
 
-    def home(self) -> None:
+    def home(self) -> MotionSample | None:
         self._pose = {"x": 200.0, "y": 0.0, "z": 250.0, "rz": 0.0}
+        return None
 
-    def move_to_pose_blocking(self, pose) -> None:
+    def move_to_pose_blocking(self, pose) -> MotionSample | None:
         self._pose.update(x=pose.x, y=pose.y, z=pose.z, rz=getattr(pose, "rz", 0.0))
+        return None
 
     def set_suction(self, on: bool) -> None:
         pass
 ```
+
+The mock stores the commanded target, so both blocking methods return `None`. A driver with arrival feedback can return a `MotionSample`. The Env forwards it and the Api converts it to a `MotionResult`. To check final states, implement the [adapter evidence contract](../reference/adapter-reference.md) for the states the body can measure.
 
 ## 3. Define Config
 
@@ -190,6 +196,7 @@ class ScaraConfig:
 ```python
 from jiuwensymbiosis.adapters.my_scara.lowlevel import MockScaraDriver
 from jiuwensymbiosis.env.base import BaseRobotEnv, RobotObservation
+from jiuwensymbiosis.env.protocol import MotionSample
 
 
 class ScaraEnv(BaseRobotEnv):
@@ -217,8 +224,8 @@ class ScaraEnv(BaseRobotEnv):
         pose = self.low_level.get_pose()
         return RobotObservation(pose={"x": pose.x, "y": pose.y, "z": pose.z, "r": pose.rz})
 
-    def home(self) -> None:
-        self._require_cartesian().home()
+    def home(self) -> MotionSample | None:
+        return self._require_cartesian().home()
 
     @property
     def z_min_safe(self) -> float:
@@ -260,6 +267,7 @@ from jiuwensymbiosis.api.actions import (
     implements,
 )
 from jiuwensymbiosis.api.base import BaseRobotApi
+from jiuwensymbiosis.contracts import MotionResult
 
 
 class ScaraApi(BaseRobotApi):
@@ -272,7 +280,7 @@ class ScaraApi(BaseRobotApi):
         z: float,
         r: float | None = None,
         orientation_policy: Literal["top_down", "preserve"] = "top_down",
-    ) -> None:
+    ) -> MotionResult | None:
         return defaults.goto_xyzr(
             self, x, y, z, r, orientation_policy=orientation_policy
         )
