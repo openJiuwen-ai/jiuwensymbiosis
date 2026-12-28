@@ -1158,15 +1158,32 @@ def _op_contracts(session: Any, action_index: Mapping[str, Callable[..., Any]] |
 def _drift(step: ActionStep, metas: Mapping[str, ToolMeta], session: Any, env: Mapping[str, Any]) -> str | None:
     """Why the world contradicts this step's pre-conditions, or ``None``.
 
-    Two independent pre-conditions, the same two the plan-time validator checks:
-    robot self-state, and whether the sensed position the step acts on is still
-    current. Only a *contradiction* counts in either — never a fact we merely do
-    not know.
+    Check navigation epochs, robot self-state and sensed positions. Only
+    a contradiction counts, never a fact we merely do not know.
     """
     meta = metas.get(step.op)
     if meta is None:
         return None
+    if meta.capability in {"motion.goal", "motion.base"}:
+        reason = _navigation_drift(session)
+        if reason:
+            return reason
     return _self_state_drift(step, meta, session) or _location_drift(step, meta, session, env)
+
+
+def _navigation_drift(session: Any) -> str | None:
+    """Probe for replanning only. Dispatch still requires a fresh, valid preflight."""
+    check = getattr(getattr(session, "env", None), "navigation_plan_drift", None)
+    if not callable(check):
+        return None
+    try:
+        reason = check()
+    except RunCancelled:
+        raise
+    except Exception as exc:
+        logger.warning("[runner] navigation drift check unavailable: %s", exc)
+        return None
+    return reason if isinstance(reason, str) else None
 
 
 def _self_state_drift(step: ActionStep, meta: ToolMeta, session: Any) -> str | None:

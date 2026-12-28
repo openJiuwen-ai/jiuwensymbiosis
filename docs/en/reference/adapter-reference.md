@@ -179,6 +179,58 @@ Cruzr's `move_joints_blocking` permits open-loop motion only for known joints wh
 
 `reset()` and software `emergency_stop()` default to no-ops. Physical E-stop always belongs to the hardware safety system.
 
+### Motion feedback and known-map navigation
+
+Drivers distinguish command publication, arrival and a measured stop. Cruzr keeps the open-loop publication acknowledgement. Check `reached` for arrival. Without joint feedback, `open_loop=True` and `reached=False` even when `ok=True`. Use `parse_chain_xml(xml, root_link, leaf_link).limits()` for declared joint ranges in URDF text. The file-based `parse_chain` remains available. A missing joint name, type, parent link or child link raises `ValueError`.
+
+Install `pip install -e ".[navigation]"` on the host to read map images. This example fingerprints local files and prepares speed settings without starting ROS or issuing motion. Set `run_dir` to a directory containing `map/map.yaml` and its referenced grayscale image.
+
+```python
+from jiuwensymbiosis.motion.exploration.options import SPEEDS
+from jiuwensymbiosis.motion.navigation.map_binding import MapBinding
+
+binding = MapBinding.from_run_dir(run_dir, scene_id="room")
+parameters = SPEEDS["standard"].navigation(rate="1x")
+```
+
+Save the following defaults as `nav2.yaml` next to the map directory, adjusting the scene and survey identifiers. The builder resolves the YAML relative to the session file and requires the image to stay inside the map directory. It builds a disconnected session. A trinary pixel of 205 is free at `free_thresh: 0.25` and unknown at 0.196, following Nav2 Jazzy's inclusive thresholds.
+
+```yaml
+adapter: nav2
+scene_id: room
+source_run_id: survey_01
+map_reference_yaml: map/map.yaml
+ros_domain_id: 0
+use_sim_time: true
+endpoints:
+  base_frame: base_footprint
+  camera_frame: camera_optical_frame
+  odom_topic: /odom
+  amcl_topic: /amcl_pose
+  initial_pose_topic: /initialpose
+  rgb_topic: /camera/color/image_raw
+  depth_topic: /camera/depth/image_raw
+  camera_info_topic: /camera/color/camera_info
+  camera_info_qos: sensor
+  e_stop_topic: /e_stop
+```
+
+```python
+from jiuwensymbiosis.adapters.nav2 import build_nav2_session
+
+session = build_nav2_session.from_yaml("nav2.yaml")
+```
+
+Install ROS 2 Jazzy, Nav2, TF2, NumPy, PyYAML and Pillow for the worker interpreter. Start the external map server and navigation stack separately. Use `use_sim_time: false` for system time. The worker selects Fast DDS when installing its profile. Odometry, AMCL and camera subscriptions default to best-effort, volatile delivery. Set `camera_info_qos: latched` for a reliable transient-local CameraInfo publisher. Check the topic and publisher QoS if the worker reports missing samples.
+
+Connect the session explicitly. StepAgent records the map and localization epoch before the first model call of each turn without starting a disconnected environment. If localization is unavailable, conversation can continue and navigation returns `missing_navigation_plan`. Relocalization during a turn invalidates its goals. The next turn prepares a new plan. Passive observations cannot authorize a failed turn.
+
+FastAgent calls `prepare_navigation(snapshot=world)` with the planning `WorldState`. Missing localization data produces `missing_planning_localization`. If the drift probe fails, the action still requires a fresh localization check. FastAgent can replan within its budget when the epoch changes. Only a validated, nonempty replacement plan can use a new epoch. Stale goals remain blocked if replanning fails or the budget runs out.
+
+For direct API calls, run `session.api.prepare_navigation()` before planning. The first valid observation also registers a guard. Later passive observations leave it unchanged. The three-argument `session.api.navigate_to_pose(x_m, y_m, yaw_rad)` rejects missing or stale guards. After relocalization, prepare and plan again. For explicit plans, pass `expected_map_binding` and `expected_localization_epoch` to `session.api.navigate_with_plan_guard`. Call `session.disconnect()` in a `finally` block and propagate cleanup errors. A closed environment requires an explicit reconnect.
+
+Success requires a successful goal, a final pose and a continuous stationary odometry window. Cancellation stops subsequent automatic recovery. Motion failure with a confirmed payload skips release. On `stop_confirmation="unknown"`, stop issuing motion. Resume only after an explicit `cancel_navigation()` returns fresh measured stop evidence. Cancellation leaves an emergency stop latched.
+
 ## 5. Api, `@implements`, and override rules
 
 The Api subclasses `BaseRobotApi` and binds each action with `@implements(SPEC)`. Built-in default behavior lives in `api/defaults`, covering common motion, joints, grasp, image, and visual procedures.

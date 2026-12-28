@@ -330,6 +330,8 @@ SafetyRail 在下发前检查笛卡尔 Z、XY 工作空间和关节软限位，�
 
 如果适配器以 `ok=False` 返回业务失败，且已向设备下发命令，请在同一结果字典中返回 `dispatched=True`。未下发的拒绝应返回 `dispatched=False`。缺少派发证据时，单凭业务失败不会自动释放或归位。主动禁止恢复时用 `skip_recovery=True`，已自行接管恢复时用 `recovery_managed=True`。归位失败不会再次触发归位。
 
+动作返回 `stop_confirmation="unknown"`，或环境、驱动锁存 `_stop_unconfirmed=True` 时，RecoveryRail 和 FastAgent 均禁止自动释放与归位。启用追踪后，RecoveryRail 检测到锁存会记录 `locked_unknown_stop` 事件。取得新的实测停稳证据后才能解除锁存。
+
 连续底盘的 `stop_base_drive(handle)` 无论成功还是失败，都要返回布尔字段 `ok` 和 `dispatched`。从本次启动到停车，只要下发过非零运动命令，`dispatched` 就为 `True`。仅保持或停车时为 `False`。请在实际发出命令时记录，停车成功、轮询次数和里程都无法区分这两种情况。旧驱动缺少派发标记或返回非布尔值时，接近流程会告警并将其记为 `None`（未知）。该次驱动无法单独触发自动恢复，同一动作中先前已确认的派发仍然有效。
 
 ### 边界配置与责任分层

@@ -367,6 +367,8 @@ For a violation observed after dispatch, explicitly set both `skip_recovery = Fa
 
 When an adapter returns `ok=False` after sending a command, include `dispatched=True` in the same result dictionary. Use `dispatched=False` for a refusal before dispatch. A business failure alone does not trigger automatic release or homing. Set `skip_recovery=True` to prohibit recovery or `recovery_managed=True` if the adapter handles it. A failed home command never triggers another home attempt.
 
+An action result with `stop_confirmation="unknown"` or an environment or driver with `_stop_unconfirmed=True` blocks automatic release and homing in RecoveryRail and FastAgent. A detected latch produces the `locked_unknown_stop` rail event when tracing is enabled. Clear the latch only after confirming a stop with fresh feedback.
+
 For a continuous drive, return boolean `ok` and `dispatched` from `stop_base_drive(handle)` on both success and failure. Record `dispatched=True` when the first nonzero motion command is sent for that handle. Return `False` if the drive only held position or stopped. Stop success, poll count and odometry cannot distinguish those cases. If a legacy driver omits the flag or supplies a non-boolean value, approach logs a warning and records `None` (unknown). That drive alone cannot trigger automatic recovery. An earlier confirmed command in the same action still counts.
 
 ### Boundary configuration and ownership

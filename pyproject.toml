@@ -22,6 +22,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Host-side Nav2 map raster loading. Install ROS packages separately in the worker interpreter.
+navigation = ["pillow>=13.0.0"]
 # Offline report and snapshot export; follows the project-wide Pillow 13 floor.
 spatial-memory = ["pillow>=13.0.0", "matplotlib>=3.10"]
 # Local CLIP or DINOv3 descriptors. Select PyTorch wheels for the host.
@@ -257,6 +259,7 @@ jiuwensymbiosis = [
     "simulators/genesis/data/*.yaml",
     "simulators/common/web/assets/*",
     "spatial/inspection/viewer.html",
+    "ros2/data/fastdds_shm.xml",
 ]
 jiuwensymbiosis_gui = [
     "workbench/data/*.yaml",

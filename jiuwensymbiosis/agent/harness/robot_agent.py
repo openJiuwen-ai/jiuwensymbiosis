@@ -20,9 +20,12 @@ from jiuwensymbiosis.agent.abstractions import (
     create_turn_session,
     release_agent_session,
 )
-from jiuwensymbiosis.agent.cancel import cancellable_call
+from jiuwensymbiosis.agent.cancel import RunCancelled, cancellable_call
 from jiuwensymbiosis.agent.trace import TraceRail
 from jiuwensymbiosis.tools.dispatch import ActionDispatch, begin_dispatch, dispatch_scope, end_dispatch
+from jiuwensymbiosis.utils.logging import get_logger
+
+logger = get_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -82,6 +85,21 @@ class _ToolGuard(AgentRail):
     def _cancelled(self):
         token = getattr(self.robot_session, "cancel_token", None)
         return token is not None and token.is_set()
+
+    async def prepare_turn(self) -> None:
+        """Freeze navigation state once per stepagent turn, before the model chooses a tool."""
+        api = getattr(self.robot_session, "api", None)
+        prepare = getattr(api, "prepare_navigation", None)
+        if not callable(prepare) or self._cancelled():
+            return
+        try:
+            await self._run_sync(lambda: prepare(connected_only=True))
+        except RunCancelled:
+            raise
+        except Exception as exc:
+            # The adapter invalidates its previous plan before any I/O. Keep
+            # conversation available while navigation tools reject this turn.
+            logger.warning("Navigation unavailable for this turn: %s", exc)
 
     async def before_model_call(self, ctx):
         if self._cancelled():
@@ -221,6 +239,7 @@ class RobotReActAgent:
 
     async def invoke(self, inputs, session=None, **kwargs):
         await self.ensure_initialized()
+        await self._guard.prepare_turn()
         # Core skips AFTER_TOOL_CALL on CancelledError. Own the binding for
         # the whole invoke call without subclassing or replacing Core's AbilityManager.
         with dispatch_scope():
@@ -244,6 +263,7 @@ class RobotReActAgent:
     async def stream(self, inputs, session=None, **kwargs):
         """Keep tools and rails registered across the conversation's streamed turns."""
         await self.ensure_initialized()
+        await self._guard.prepare_turn()
         if session is None:
             # Core.stream owns pre_run, stream closure and commit for AgentSession.
             session = self.conversations.new_turn(self.react_agent.card, inputs)
