@@ -28,7 +28,7 @@ _CONTRACT = (
     "units",
 )
 # Genesis entity after snapshot fill-in, and the list_entities row.
-# simulators/genesis/truth.py
+# simulators/backends/genesis/truth.py
 _GENESIS_ENTITY_KEYS = {
     "entity_id",
     "name",

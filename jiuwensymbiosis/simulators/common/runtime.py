@@ -92,11 +92,11 @@ class SimulationBackend(Protocol):
 
 def backend_for(name: str) -> SimulationBackend:
     if name == "genesis":
-        from ..genesis import backend
+        from ..backends.genesis import backend
 
         return backend
     if name == "mujoco":
-        from ..mujoco import backend as native
+        from ..backends.mujoco import backend as native
 
         return native
     raise ValueError(f"Unsupported simulation backend: {name}")

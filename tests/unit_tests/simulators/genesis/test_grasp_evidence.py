@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from jiuwensymbiosis.simulators.genesis.arm_motion import ArmMotion
-from jiuwensymbiosis.simulators.genesis.end_effectors import EndEffectors
-from jiuwensymbiosis.simulators.genesis.grasp_evidence import GraspEvidence
+from jiuwensymbiosis.simulators.backends.genesis.arm_motion import ArmMotion
+from jiuwensymbiosis.simulators.backends.genesis.end_effectors import EndEffectors
+from jiuwensymbiosis.simulators.backends.genesis.grasp_evidence import GraspEvidence
 
 
 def observe(evidence, seconds=0.3, **changes):

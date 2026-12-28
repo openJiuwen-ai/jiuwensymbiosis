@@ -5,7 +5,7 @@ import pytest
 pytest.importorskip("pxr")
 from pxr import Sdf, Usd, UsdGeom, UsdShade
 
-from jiuwensymbiosis.simulators.genesis.material_repair import prepare_materials
+from jiuwensymbiosis.simulators.backends.genesis.material_repair import prepare_materials
 
 
 def fixture(tmp_path, family="M_BaseMaterial", **inputs):
@@ -77,7 +77,7 @@ def test_instanced_material_can_be_overridden_without_changing_source(tmp_path):
 
 
 def simple_rule(stage, preview, shader, family, report, directory):
-    from jiuwensymbiosis.simulators.genesis.material_surface import constant
+    from jiuwensymbiosis.simulators.backends.genesis.material_surface import constant
 
     constant(preview, "diffuseColor", (0.2, 0.3, 0.4))
     return True
@@ -116,7 +116,7 @@ def test_caller_rule_preserves_metadata_and_records_overlay(tmp_path):
 def test_rules_follow_the_declared_key_not_the_root_id(tmp_path, material_rules, expected):
     from types import SimpleNamespace
 
-    from jiuwensymbiosis.simulators.genesis.scene_catalog import material_rules_for_asset
+    from jiuwensymbiosis.simulators.backends.genesis.scene_catalog import material_rules_for_asset
 
     source = fixture(tmp_path)
     # The root id is deliberately unrelated to the declared key.
@@ -129,11 +129,11 @@ def test_rules_follow_the_declared_key_not_the_root_id(tmp_path, material_rules,
 def test_an_unknown_declared_key_warns_and_converts_nothing(tmp_path, caplog):
     from types import SimpleNamespace
 
-    from jiuwensymbiosis.simulators.genesis.material_rules import rules_for
-    from jiuwensymbiosis.simulators.genesis.scene_catalog import material_rules_for_asset
+    from jiuwensymbiosis.simulators.backends.genesis.material_rules import rules_for
+    from jiuwensymbiosis.simulators.backends.genesis.scene_catalog import material_rules_for_asset
 
     asset = SimpleNamespace(asset=SimpleNamespace(root_id="custom", material_rules="typo-key"))
-    with caplog.at_level("WARNING", logger="jiuwensymbiosis.simulators.genesis.material_rules"):
+    with caplog.at_level("WARNING", logger="jiuwensymbiosis.simulators.backends.genesis.material_rules"):
         assert material_rules_for_asset(asset) is None
     assert "Unknown material_rules key 'typo-key'" in caplog.text
     assert rules_for("interioragent") is not None
@@ -142,7 +142,7 @@ def test_an_unknown_declared_key_warns_and_converts_nothing(tmp_path, caplog):
 def test_one_failing_material_is_isolated_and_rolls_back_its_textures(tmp_path):
     from PIL import Image
 
-    from jiuwensymbiosis.simulators.genesis.material_surface import texture
+    from jiuwensymbiosis.simulators.backends.genesis.material_surface import texture
 
     texture_path = tmp_path / "tiny.png"
     Image.new("RGB", (4, 4), (10, 20, 30)).save(texture_path)

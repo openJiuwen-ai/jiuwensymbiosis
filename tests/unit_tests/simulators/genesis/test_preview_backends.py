@@ -15,9 +15,14 @@ from jiuwensymbiosis.simulators.common.preview_backends import (
 )
 
 
-def test_public_modes_have_exactly_one_factory():
+def test_only_control_modes_bind_a_body_factory():
     assert set(get_args(RobotMode)) == set(MODES)
-    assert all(spec.module and spec.runtime for spec in MODES.values())
+    for mode, spec in MODES.items():
+        assert bool(spec.mobile_factory) + bool(spec.policy_factory) == int(mode != "inspection")
+        if spec.mobile_factory:
+            assert spec.engines == ("genesis",)
+        if spec.policy_factory:
+            assert spec.engines == ("mujoco",)
 
 
 @pytest.mark.parametrize("platform", ["darwin", "linux"])

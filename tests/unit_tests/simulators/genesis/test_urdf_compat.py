@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from jiuwensymbiosis.simulators.genesis.urdf_compat import (
+from jiuwensymbiosis.simulators.backends.genesis.urdf_compat import (
     finish_export,
     iter_link_geometry,
     prepare_export_stage,

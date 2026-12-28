@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from jiuwensymbiosis.simulators.genesis.exploration.spatial_capture import (
+from jiuwensymbiosis.simulators.backends.genesis.exploration.spatial_capture import (
     GenesisMemoryRecorder,
     observation_from_capture,
 )

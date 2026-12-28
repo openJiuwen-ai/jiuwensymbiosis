@@ -66,7 +66,7 @@ def test_native_glass_sets_supported_double_sided_material(tmp_path, monkeypatch
         quaternion=lambda *v: v,
     )
     monkeypatch.setitem(sys.modules, "gs_nyx", SimpleNamespace(nyx_py_sdk=nps))
-    from jiuwensymbiosis.simulators.genesis.native_glass import append_glass_instances
+    from jiuwensymbiosis.simulators.backends.genesis.native_glass import append_glass_instances
 
     asset = nps.SceneAsset()
     append_glass_instances(
@@ -101,7 +101,7 @@ def test_real_nyx_double_sided_material(tmp_path):
             "-c",
             """
 from gs_nyx import nyx_py_sdk as sdk
-from jiuwensymbiosis.simulators.genesis.native_glass import append_glass_instances
+from jiuwensymbiosis.simulators.backends.genesis.native_glass import append_glass_instances
 
 sdk.startup()
 scene = sdk.SceneAsset()

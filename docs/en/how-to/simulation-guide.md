@@ -460,7 +460,7 @@ Install CPU scene inspection and surface picking without Genesis/Torch:
 
 ```bash
 python -m pip install -e ".[simulator-scenes]"
-python -m jiuwensymbiosis.simulators.genesis.usd_probe --inventory --output outputs/usd-inventory
+python -m jiuwensymbiosis.simulators.backends.genesis.usd_probe --inventory --output outputs/usd-inventory
 ```
 
 Build the asset index first. The probe accepts indexed `library://...` IDs and does not
@@ -473,7 +473,7 @@ Use a dedicated Python 3.12 environment for GPU rendering:
 
 ```bash
 python -m pip install -e ".[genesis]" --extra-index-url https://download.pytorch.org/whl/cu130
-python -m jiuwensymbiosis.simulators.genesis.usd_probe --scene <asset-id> --output outputs/usd-preview
+python -m jiuwensymbiosis.simulators.backends.genesis.usd_probe --scene <asset-id> --output outputs/usd-preview
 ```
 
 This pins Torch 2.11.0+cu130, Genesis 1.4.4, Nyx plugin 0.1.9/Nyx 0.1.7 and Pillow 13.0.0.
@@ -504,7 +504,7 @@ report (it also runs in the CPU `.[simulator-scenes]` environment).
 **Robot model preparation and admission**
 
 Use `.[simulator-collision]` for CPU preparation (POSIX locking, Linux x86_64); load auditing also needs Genesis 1.4.4.
-Run `python jiuwensymbiosis/simulators/genesis/robot_model.py <source.urdf> --output outputs/robot-audit/example`;
+Run `python jiuwensymbiosis/simulators/backends/genesis/robot_model.py <source.urdf> --output outputs/robot-audit/example`;
 `--load-audit` builds and reads back without stepping. Assets require single-root URDF trees, acyclic mimic,
 fixed/revolute/continuous/prismatic joints, positive scales and box/sphere/cylinder or OBJ/STL/PLY collisions.
 The runtime supplies no package URI mapping: resolve resource paths before admission. Unsupported assets fail startup;
@@ -515,8 +515,8 @@ reports are in the state directory’s `robot-models/<robot_model_instance_id>/l
 ## Python interfaces and controller integration
 
 `jiuwensymbiosis.simulators.common` owns hosting, IPC, video, camera interfaces and the Agent bridge.
-Genesis-specific USD/material/collision code stays in `simulators.genesis`; native MJCF and policy
-runtimes stay in `simulators.mujoco`. The two engine packages use shared contracts in `common` and do not import each other. `PreviewSettings.backend` selects `genesis` (default) or
+Genesis-specific USD/material/collision code stays in `simulators.backends.genesis`; native MJCF and rendering
+live in `simulators.backends.mujoco`. The two engine packages use shared contracts in `common` and do not import each other. `PreviewSettings.backend` selects `genesis` (default) or
 `mujoco`; `robot_mode` selects a controller and the indexed asset supplies body identity.
 Only the selected engine is imported by the worker. The preview worker reaches an engine only
 through `common.runtime` (`backend_for`, `SimulationBackend`, `SimulationRuntime`): its
@@ -524,6 +524,33 @@ scene precheck, render synchronization, RGB-D base-frame binding and state reads
 there, so importing any common module loads no engine SDK or Torch.
 `tests/unit_tests/simulators/test_import_boundaries.py` imports every common module with the
 engine SDKs blocked and checks the sources for direct engine imports.
+
+### Migrating simulator imports
+
+Move engine imports from `simulators.genesis` and `simulators.mujoco` to
+`simulators.backends.genesis` and `simulators.backends.mujoco`. The old packages keep
+`genesis.OrbitCamera`, `genesis.PreviewSettings` and `genesis.preview.GenesisPreview`.
+The following former imports still forward to the same implementations with a deprecation warning.
+
+| Former module | Use instead |
+|---|---|
+| `genesis.robot_model` | `backends.genesis.robot_model` |
+| `genesis.collision_audit` | `backends.genesis.collision_audit` |
+| `mujoco.policy_actions` | `common.policy_actions` |
+
+Other internal paths have been removed without forwarding modules. Update scripts and extensions
+before upgrading. Body controllers now live in `adapters.moz1`, `adapters.jumper` and
+`adapters.microduck`. The mode registry supplies lazy factories to each backend. Engine modules
+do not import body adapters. Host and adapter code share the SDK-free policy schemas in
+`common.policy_actions`. Only the `common.agent` compatibility facade imports adapters directly.
+
+Use `common.agent.make_session` to bind tools from one ready snapshot. Shared arm and gripper
+bindings in `adapters._common.manipulation` follow scene capabilities. Constructing a Jumper API
+directly does not grant policy actions. Legacy workers without `robot_mode` must report an
+unambiguous action set. Explicit navigation restrictions apply even without a mode.
+Inspection sessions never acquire a motion lease.
+
+### Runtime interfaces
 
 | Entry | Purpose |
 |---|---|
@@ -534,7 +561,7 @@ engine SDKs blocked and checks the sources for direct engine imports.
 | `common.runtime.SimulationBackend` | The engine lifecycle and engine-specific steps the worker dispatches to. |
 | `common.protocol` | Parent/worker request and reply fields with builders and validation; wire changes belong here. |
 | `common.reconfigurator` | One preview switch: precheck assets, replace renderer/runtime/encoder, commit or roll back. |
-| `mujoco.mujoco_runtime.MujocoPolicyRuntime` | Shares native policy clocks, observations, cameras and rendering lifecycle. |
+| `backends.mujoco.mujoco_runtime.MujocoPolicyRuntime` | Shares native policy clocks, observations, cameras and rendering lifecycle. |
 
 `genesis.preview.GenesisPreview` and `/genesis` remain compatibility forwards; new callers use
 neutral interfaces and `/simulation`. Disconnecting video retains the world; the owning host
@@ -552,8 +579,8 @@ and settings, while an unconfirmed cleanup or old-world release never publishes 
 - Model inspection: register MJCF and rebuild the index, then select it under MuJoCo. Physics,
   named cameras and reset are available; registering a model alone grants no movement tools.
 - Agent control: implement the body runtime with measured pose, motion, stopping and capability
-  reporting, then register its mode and scanner. See `mujoco/jumper_runtime.py`,
-  `mujoco/microduck_runtime.py` and `common/preview_backends.py`. Reuse shared `ActionSpec`
+  reporting, then register its mode and scanner. See `adapters/jumper/runtime.py`,
+  `adapters/microduck/runtime.py` and `common/preview_backends.py`. Reuse shared `ActionSpec`
   contracts, capability gating, one control lease, scene binding and cancellation.
 - Manual control: the runtime declares `command_limits`; both UI and backend consume those
   values. Undeclared bodies retain the default rates and limits. Parameters belong to the

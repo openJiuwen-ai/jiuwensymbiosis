@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from jiuwensymbiosis.simulators.genesis.robot_materials import (
+from jiuwensymbiosis.simulators.backends.genesis.robot_materials import (
     material_parameters,
     rendering_urdf,
     restore_materials,

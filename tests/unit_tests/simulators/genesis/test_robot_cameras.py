@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from jiuwensymbiosis.simulators.genesis.robot_cameras import RobotCamera, load_robot_cameras
+from jiuwensymbiosis.simulators.backends.genesis.robot_cameras import RobotCamera, load_robot_cameras
 
 
 @pytest.fixture

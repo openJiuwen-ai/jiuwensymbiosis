@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
+
+from .. import _controllers
 
 RobotMode = Literal["inspection", "moz1_wheels", "jumper", "microduck"]
 PhysicsBackend = Literal["genesis", "mujoco"]
@@ -15,23 +18,33 @@ MUJOCO_VERSION = "4.0.1"
 @dataclass(frozen=True)
 class PreviewMode:
     label: str
-    module: str
-    runtime: str
+    engines: tuple[PhysicsBackend, ...]
+    mobile_factory: Callable[..., Any] | None = None
+    policy_factory: Callable[..., Any] | None = None
     extra: str = ""
     modules: tuple[str, ...] = ()
+    planning: bool = False
 
 
 MODES = {
-    "inspection": PreviewMode("姿态检视（无控制）", "scene_runtime", "RuntimeScene"),
-    "moz1_wheels": PreviewMode("MOZ1 底盘物理", "scene_runtime", "RuntimeScene"),
+    "inspection": PreviewMode("姿态检视（无控制）", ("genesis", "mujoco")),
+    "moz1_wheels": PreviewMode("MOZ1 底盘物理", ("genesis",), mobile_factory=_controllers.moz1_base, planning=True),
     "jumper": PreviewMode(
-        "Jumper 六足步态物理", "jumper_runtime", "JumperRuntime", "jumper", ("mujoco", "onnxruntime")
+        "Jumper 六足步态物理",
+        ("mujoco",),
+        policy_factory=_controllers.jumper_world,
+        extra="jumper",
+        modules=("mujoco", "onnxruntime"),
     ),
     "microduck": PreviewMode(
-        "Microduck 双足步态物理", "microduck_runtime", "MicroduckRuntime", "microduck", ("mujoco", "onnxruntime", "bam")
+        "Microduck 双足步态物理",
+        ("mujoco",),
+        policy_factory=_controllers.microduck_world,
+        extra="microduck",
+        modules=("mujoco", "onnxruntime", "bam"),
     ),
 }
-POLICY_MODES = tuple(mode for mode, spec in MODES.items() if spec.extra)
+POLICY_MODES = tuple(mode for mode, spec in MODES.items() if spec.policy_factory is not None)
 
 
 @dataclass(frozen=True)
@@ -59,10 +72,9 @@ NYX = PreviewBackend("genesis_nyx", "Nyx", False, True, True, True)
 
 def validate_backend(backend: str, mode: str) -> None:
     """Validate the explicitly selected engine and controller combination."""
-    if backend not in {"genesis", "mujoco"} or mode not in MODES:
+    if backend not in ("genesis", "mujoco") or not isinstance(mode, str) or mode not in MODES:
         raise ValueError("Unsupported simulation backend or robot mode")
-    unsupported = POLICY_MODES if backend == "genesis" else ("moz1_wheels",)
-    if mode in unsupported:
+    if backend not in MODES[mode].engines:
         raise ValueError(f"{mode} is not supported by {backend}")
 
 

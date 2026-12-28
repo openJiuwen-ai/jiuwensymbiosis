@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from jiuwensymbiosis.simulators.genesis import indoor, scene_cache
+from jiuwensymbiosis.simulators.backends.genesis import indoor, scene_cache
 
 OPTIONS = {"sim": {"dt": 1 / 120, "substeps": 4, "gravity": [0, 0, -9.81]}, "rigid": {"enable_self_collision": False}}
 

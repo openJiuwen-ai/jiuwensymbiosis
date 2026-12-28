@@ -3,8 +3,8 @@
 import numpy as np
 import pytest
 
-from jiuwensymbiosis.simulators.genesis.indoor import RoomMesh
-from jiuwensymbiosis.simulators.genesis.occupancy import build_occupancy
+from jiuwensymbiosis.simulators.backends.genesis.indoor import RoomMesh
+from jiuwensymbiosis.simulators.backends.genesis.occupancy import build_occupancy
 
 # build_occupancy rasterizes through OpenCV, which the CPU test extras do not
 # install (opencv lives in the genesis extra only).
@@ -87,7 +87,7 @@ def test_free_space_agrees_with_the_runtime_navigation_map():
     ]
     rooms = [{"polygon": [[-2, -2], [2, -2], [2, 2], [-2, 2]]}]
     exported = build_occupancy(meshes, rooms)
-    from jiuwensymbiosis.simulators.genesis.navigation import NavigationMap
+    from jiuwensymbiosis.simulators.backends.genesis.navigation import NavigationMap
 
     runtime = NavigationMap.from_meshes(meshes, floor_z=exported.floor_z, radius=0)
     for world_x, world_y in ((-1, -1), (0, 1), (-1.4, 1.4)):

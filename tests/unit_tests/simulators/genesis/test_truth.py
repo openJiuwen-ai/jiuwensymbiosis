@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from jiuwensymbiosis.simulators.genesis import truth
+from jiuwensymbiosis.simulators.backends.genesis import truth
 
 
 @pytest.fixture

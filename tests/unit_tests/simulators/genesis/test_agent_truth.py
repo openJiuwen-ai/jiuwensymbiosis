@@ -7,10 +7,10 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
+from jiuwensymbiosis.simulators.backends.genesis.truth import EntityRegistry
 from jiuwensymbiosis.simulators.common import base_motion
 from jiuwensymbiosis.simulators.common.agent import SimulationDriver, make_session
 from jiuwensymbiosis.simulators.common.observation_policy import allowed_tools, history_for, policy_id
-from jiuwensymbiosis.simulators.genesis.truth import EntityRegistry
 from jiuwensymbiosis.tools.builder import list_tool_meta
 
 
@@ -90,7 +90,9 @@ def test_reset_expiry_and_registry_rebuild(registry, monkeypatch):
     with pytest.raises(ValueError, match="expired_or_scene_reset"):
         registry.query("robot_state", {"snapshot_id": snapshot["snapshot_id"]})
     snapshot = registry.query("robot_state", {})
-    monkeypatch.setattr("jiuwensymbiosis.simulators.genesis.truth.time.monotonic", lambda: snapshot["captured_at"] + 61)
+    monkeypatch.setattr(
+        "jiuwensymbiosis.simulators.backends.genesis.truth.time.monotonic", lambda: snapshot["captured_at"] + 61
+    )
     with pytest.raises(ValueError, match="expired_or_scene_reset"):
         registry.query("robot_state", {"snapshot_id": snapshot["snapshot_id"]})
 

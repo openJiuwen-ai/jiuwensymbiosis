@@ -7,7 +7,7 @@ def test_texture_bake_applies_rotation_and_linear_gloss_inversion(tmp_path):
     import numpy as np
     from PIL import Image
 
-    from jiuwensymbiosis.simulators.genesis.material_baking import bake_texture
+    from jiuwensymbiosis.simulators.backends.genesis.material_baking import bake_texture
 
     pixels = np.zeros((8, 8, 3), dtype=np.uint8)
     pixels[:, :4, 0] = 255
@@ -30,7 +30,7 @@ def test_hdr_scalar_texture_is_decoded_without_pillow(tmp_path):
     import numpy as np
     from PIL import Image
 
-    from jiuwensymbiosis.simulators.genesis.material_baking import bake_texture
+    from jiuwensymbiosis.simulators.backends.genesis.material_baking import bake_texture
 
     cv2 = pytest.importorskip("cv2")
     source = tmp_path / "roughness.hdr"
