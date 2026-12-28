@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- FastDDS local shared-memory profile for ROS 2 Jazzy RGB-D + LiDAR transport.
+     Default Jazzy SHM segment_size is 512 KB, causing >900 KB uncompressed rgb8/32FC1
+     BEST_EFFORT images to fall back to fragmented UDP and overflow Linux's 208 KB
+     rmem_default buffer. Raising SHM segment_size to 16 MB enables zero-loss local
+     BEST_EFFORT delivery while keeping UDPv4 fallback for remote hosts. -->
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+    <transport_descriptors>
+        <transport_descriptor>
+            <transport_id>shm_16m</transport_id>
+            <type>SHM</type>
+            <segment_size>16777216</segment_size>
+            <maxMessageSize>8388608</maxMessageSize>
+            <port_queue_capacity>1024</port_queue_capacity>
+        </transport_descriptor>
+        <transport_descriptor>
+            <transport_id>udp_v4</transport_id>
+            <type>UDPv4</type>
+        </transport_descriptor>
+    </transport_descriptors>
+    <participant profile_name="jiuwen_shm_participant" is_default_profile="true">
+        <rtps>
+            <useBuiltinTransports>false</useBuiltinTransports>
+            <userTransports>
+                <transport_id>shm_16m</transport_id>
+                <transport_id>udp_v4</transport_id>
+            </userTransports>
+        </rtps>
+    </participant>
+</profiles>

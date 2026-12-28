@@ -278,6 +278,8 @@ Rails 由配置和适用能力决定是否启用，各自在不同事件上工�
 
 `RecoveryRail` 根据动作标签和持物状态决定是否释放末端并尝试归位。确认持物的运动失败会保留夹持；恢复优先调用 `recovery_home()`，没有时退回 `home()`。归位本身失败时不会再次重试归位（这是 rail 的 `skip_home` 规则）。`RobotControlTool` 会把适配器异常转成 `ToolOutput(success=False)`，这类失败由 `after_tool_call` 处理；进入动作体且异常链上没有 `skip_recovery` 标记的失败（`data["dispatched"]`）才恢复，预检拒绝、声明无需恢复的动作、以及用户取消（取消令牌已置位）不会触发释放或归位。fast 执行器通过 `ctx.extra` 的 `jiuwensymbiosis.recovery_performed` 标记判断 rail 是否已处理该失败；恢复是否成功要看 trace 中的 `home_ok`/`released_ok`。恢复属于尽力执行，不能保证设备最终处于安全状态。
 
+动作返回 `stop_confirmation="unknown"`，或环境、驱动锁存 `_stop_unconfirmed=True` 时，RecoveryRail 和 FastAgent 均禁止自动释放与归位。启用追踪后，RecoveryRail 检测到锁存会记录 `locked_unknown_stop` 事件。取得新的实测停稳证据后才能解除锁存。
+
 fastagent 在一次跟踪尝试中累计已下发的运动。若首条指令被预检拒绝，机器人保持原位。若先前已运动，后续指令在下发前被拒绝，启用恢复时仍会尝试回位一次。用户取消或适配器明确要求整次尝试保持原位时跳过恢复。适配器的异常标记见[适配器参考](../reference/adapter-reference.md)。
 
 `VisualFeedbackRail` 需要相机能力，图像在下一次模型调用前注入；没有逐步模型调用的 `fastagent` 不会因此自动获得逐步 VLM 核验。`DiagnosisRail` 依赖启用 Trace，详见 [Trace Feedback Loop](../how-to/use-trace-feedback.md)。

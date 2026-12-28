@@ -9,9 +9,12 @@
 
 from __future__ import annotations
 
-import numpy as np
+from typing import TYPE_CHECKING
 
-from jiuwensymbiosis.kinematics.urdf_chain import Chain
+if TYPE_CHECKING:
+    from .urdf_chain import Chain
+
+import numpy as np
 
 
 def rpy_to_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:

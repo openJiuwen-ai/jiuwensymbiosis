@@ -530,7 +530,10 @@ def _run_fast_task(
     _check_cancel(cancel_token)
     world = WorldState.snapshot(session)
     _check_cancel(cancel_token)
+    prepare_navigation = getattr(session.api, "prepare_navigation", None)
     try:
+        if callable(prepare_navigation):
+            prepare_navigation(snapshot=world)
         planned = plan_task(
             query,
             world_block=world.as_prompt_block(),
@@ -588,7 +591,12 @@ def _run_fast_task(
             **fresh_kwargs,
         )
         logger.info("[fast] re-planned at %s-tier → %d steps", again.tier, len(again.sequence))
-        return parse_plan(again.sequence, measured, fresh_kwargs)
+        replacement = parse_plan(again.sequence, measured, fresh_kwargs)
+        # A rejected or empty re-plan falls back to the original steps. Never
+        # give those steps a new epoch, or sample a newer pose after planning.
+        if replacement and callable(prepare_navigation):
+            prepare_navigation(snapshot=measured)
+        return replacement
 
     # The trace filename and frames directory derive from this conversation ID.
     conv_id = conversation_id or f"task-{uuid.uuid4().hex[:8]}"
