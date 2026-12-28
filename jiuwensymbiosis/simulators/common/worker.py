@@ -61,7 +61,8 @@ from .protocol import (
     parse_scene_query_request,
     pick_binding_error,
 )
-from .reconfigurator import ReconfigurationCleanupError, Reconfigurator, SwitchResources, precheck_scene
+from .reconfigurator import ReconfigurationCleanupError, Reconfigurator, SwitchResources
+from .rgbd_geometry import base_body_bounds, base_from_camera
 from .runtime import backend_for, create_runtime, reset_runtime
 from .scheduling import PhysicsClock
 from .startup_diagnostics import StartupDiagnostics
@@ -164,8 +165,11 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
     # Single-robot stepping on Apple Silicon is dominated by Metal dispatch
     # overhead. CPU keeps the same solver/timestep and leaves the GPU to GL.
     physics_backend = os.environ.get("JIUWEN_GENESIS_MACOS_BACKEND", "cpu") if macos else "cuda"
+    # The engine is fixed for the lifetime of this worker process; every
+    # engine-specific step below goes through this one backend object.
+    backend = backend_for(settings.backend)
     reconfigurator = Reconfigurator(
-        precheck=precheck_scene,
+        precheck=backend.precheck_scene,
         runtime_factory=create_runtime,
         encoder_factory=lambda config, *, resolution: _encoder_type(config)(config, resolution=resolution),
     )
@@ -197,7 +201,7 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
     try:
         import numpy as np
 
-        sdk.enter_context(backend_for(settings.backend).engine_session(startup))
+        sdk.enter_context(backend.engine_session(startup))
         with startup.phase("runtime_scene"):
             runtime = create_runtime(settings, directory, startup=startup)
         logger.info("Simulation world and %s renderer ready", renderer_name)
@@ -464,8 +468,6 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                     try:
                         name = capture.get("camera_name", "observer")
                         if capture.get("include_depth", False):
-                            from ..genesis.rgbd import base_body_bounds, base_from_camera
-
                             arm_active = getattr(runtime, "arm_motion", None) is not None and runtime.arm_motion.active
                             memory_capture = capture.get("capture_mode") == "spatial_memory"
                             base_busy = runtime.motion is not None and runtime.motion.active and not memory_capture
@@ -555,10 +557,8 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                 started = time.monotonic()
                 with loading.phase("initial_render") if not loading.finished else nullcontext():
                     rgb = runtime.renderer.read_rgb(settings.camera_name)
-                    if not preview_backend(settings.backend).software_encoding:
-                        import torch
-
-                        torch.cuda.current_stream().synchronize()
+                    if not profile.software_encoding:
+                        backend.synchronize_render()
                 startup.mark_first_frame()
                 loading.mark_first_frame()
                 loading.finish()
@@ -698,7 +698,7 @@ def run_preview(mailbox: Mailbox, directory: Path) -> None:
                         else {},
                         "base_observation": (measure(runtime.robot) if runtime.motion is not None else None),
                         "streaming": streaming,
-                        "object_positions": [body.get_pos()[0].cpu().tolist() for body in runtime.bodies],
+                        "object_positions": runtime.object_positions(),
                         "robot": runtime.robot.snapshot() if runtime.robot is not None else None,
                         "scene_contacts": runtime.indoor.contacts(runtime.robot)
                         if runtime.indoor is not None and runtime.robot is not None

@@ -518,7 +518,12 @@ reports are in the state directory’s `robot-models/<robot_model_instance_id>/l
 Genesis-specific USD/material/collision code stays in `simulators.genesis`; native MJCF and policy
 runtimes stay in `simulators.mujoco`. The two engine packages use shared contracts in `common` and do not import each other. `PreviewSettings.backend` selects `genesis` (default) or
 `mujoco`; `robot_mode` selects a controller and the indexed asset supplies body identity.
-Only the selected engine is imported by the worker.
+Only the selected engine is imported by the worker. The preview worker reaches an engine only
+through `common.runtime` (`backend_for`, `SimulationBackend`, `SimulationRuntime`): its
+scene precheck, render synchronization, RGB-D base-frame binding and state reads are dispatched
+there, so importing any common module loads no engine SDK or Torch.
+`tests/unit_tests/simulators/test_import_boundaries.py` imports every common module with the
+engine SDKs blocked and checks the sources for direct engine imports.
 
 | Entry | Purpose |
 |---|---|
@@ -526,6 +531,7 @@ Only the selected engine is imported by the worker.
 | `common.resident.ResidentPreview` | Attaches to the user's resident service shared by workbenches. |
 | `common.stream.PreviewStream` | Owns one WebRTC viewer lease without binding an HTTP listener. |
 | `common.runtime.SimulationRuntime` | Defines the world interface consumed by the worker. |
+| `common.runtime.SimulationBackend` | The engine lifecycle and engine-specific steps the worker dispatches to. |
 | `common.protocol` | Parent/worker request and reply fields with builders and validation; wire changes belong here. |
 | `common.reconfigurator` | One preview switch: precheck assets, replace renderer/runtime/encoder, commit or roll back. |
 | `mujoco.mujoco_runtime.MujocoPolicyRuntime` | Shares native policy clocks, observations, cameras and rendering lifecycle. |

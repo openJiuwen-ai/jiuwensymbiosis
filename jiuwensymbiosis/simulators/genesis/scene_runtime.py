@@ -406,6 +406,9 @@ class RuntimeScene:
             )
         return self.selection
 
+    def object_positions(self) -> list[list[float]]:
+        return [body.get_pos()[0].cpu().tolist() for body in self.bodies]
+
     def query_truth(self, operation: str, params: dict) -> dict:
         if self.truth is None:
             from .truth import EntityRegistry

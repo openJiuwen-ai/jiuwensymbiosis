@@ -286,6 +286,31 @@ class Moz1Base:
     def bounds(self) -> list:
         return list(self.entity.get_AABB()[0].cpu().tolist())
 
+    def observe_base(self) -> dict:
+        """Read the live root state; yaw describes the body front, not URDF root +X."""
+        import torch
+
+        entity = self.entity
+        # Queue all authored-root readings before one device-to-host synchronization.
+        # No step runs between these getters: every field belongs to the same state.
+        tensor = torch.cat((entity.get_pos()[0], entity.get_quat()[0], entity.get_vel()[0], entity.get_ang()[0]))
+        values = tensor.cpu().tolist()
+        pos, quat, vel, ang = values[:3], values[3:7], values[7:10], values[10:13]
+        w, x, y, z = quat
+        # Rotate body front (root -Y) into world coordinates, including tilt.
+        yaw = math.atan2(-(1 - 2 * (x * x + z * z)), -2 * (x * y - w * z))
+        if not all(math.isfinite(v) for v in values):
+            raise RuntimeError("Non-finite physical base observation")
+        return {
+            "position_m": pos,
+            "quaternion_wxyz": quat,
+            "body_yaw_rad": yaw,
+            "linear_velocity_m_s": vel,
+            "angular_velocity_rad_s": ang,
+            "frame": "world",
+            "command_frame": "body_forward_left_up",
+        }
+
     def command(self, vx: float, vy: float, wz: float, duration_s: float = 0.25) -> None:
         """Command body forward, body left (m/s), and CCW yaw (rad/s)."""
         validate_twist(vx, vy, wz)

@@ -784,6 +784,10 @@ MOZ1 示例策略在 [collision/](../../../configs/simulators/collision/README.m
 Genesis 的 USD、材质和碰撞准备留在 `simulators.genesis`，原生 MJCF 与策略机器人留在 `simulators.mujoco`。
 `PreviewSettings.backend` 为 `genesis` 或 `mujoco`，缺省 `genesis`；`robot_mode` 选择控制器，
 机器人身份来自索引。worker 按需导入选中的引擎。两个引擎包通过 common 使用共享契约，禁止相互导入。
+预览 worker 只经 `common.runtime`（`backend_for`、`SimulationBackend`、`SimulationRuntime`）到达某个引擎：
+它的场景预检、渲染同步、RGB-D 基座坐标绑定与状态读取都分发到该接口，因此导入任何 common 模块
+都不会加载物理引擎 SDK 或 Torch。`tests/unit_tests/simulators/test_import_boundaries.py` 会在屏蔽
+引擎 SDK 的解释器里导入全部 common 模块，并检查源码中的直接引擎导入。
 
 | 入口 | 用途 |
 |---|---|
@@ -791,6 +795,7 @@ Genesis 的 USD、材质和碰撞准备留在 `simulators.genesis`，原生 MJCF
 | `common.resident.ResidentPreview` | 接入本用户的常驻仿真服务，工作台复用该服务。 |
 | `common.stream.PreviewStream` | 单观看者 WebRTC 信令和租约；不自行绑定 HTTP 端口。 |
 | `common.runtime.SimulationRuntime` | worker 消费的公共世界接口。 |
+| `common.runtime.SimulationBackend` | 引擎生命周期，以及 worker 分发到的引擎专属步骤。 |
 | `common.protocol` | 父进程与 worker 的请求/回包字段，含构造与校验；改 wire 契约只改这里。 |
 | `common.reconfigurator` | 一次预览切换：预检候选资产、替换 renderer/runtime/encoder、提交或回滚。 |
 | `mujoco.mujoco_runtime.MujocoPolicyRuntime` | 原生策略世界的时钟、观测、相机与渲染生命周期。 |
