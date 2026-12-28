@@ -34,7 +34,7 @@ description: 基于 JiuwenSymbiosis 的冻结 base/head 重建系统模型，检
 用户未指定格式时，在对话中输出 Markdown；要求独立文件而未指定位置时，写入：
 
 ```text
-<repo-root>/tmp/review-reports/review-architecture-change-<scope>-<short-sha-or-timestamp>.md
+<repo-root>/outputs/review-reports/review-architecture-change-<scope>-<short-sha-or-timestamp>.md
 ```
 
 围绕职责变化组织，不按文件顺序罗列。正文包含：
@@ -55,7 +55,7 @@ description: 基于 JiuwenSymbiosis 的冻结 base/head 重建系统模型，检
 路径优先；否则写入：
 
 ```text
-<repo-root>/tmp/review-reports/review-architecture-change-<scope>-<short-sha-or-timestamp>.html
+<repo-root>/outputs/review-reports/review-architecture-change-<scope>-<short-sha-or-timestamp>.html
 ```
 
 - 使用 UTF-8 自包含 HTML5，内嵌 CSS，不加载远程脚本、字体、样式或图片。
