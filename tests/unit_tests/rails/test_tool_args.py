@@ -10,6 +10,7 @@ from importlib import metadata
 
 import pytest
 
+from jiuwensymbiosis.agent.abstractions import CORE_BACKEND, AbilityManager
 from jiuwensymbiosis.rails.tool_args import coerce_tool_args, dispatched_action
 
 _SAMPLES = [
@@ -30,11 +31,11 @@ _SAMPLES = [
 ]
 
 
+@pytest.mark.skipif(CORE_BACKEND != "python", reason="Compares against Python Core's private argument repair parser")
 @pytest.mark.parametrize("raw", _SAMPLES)
 def test_matches_the_executor_parser(raw):
     """Drift guard: the rails must read exactly what openjiuwen's executor will run."""
-    ability_manager = pytest.importorskip("openjiuwen.core.single_agent.ability_manager")
-    parse = getattr(ability_manager.AbilityManager, "_parse_tool_arguments_with_repair", None)
+    parse = getattr(AbilityManager, "_parse_tool_arguments_with_repair", None)
     if parse is None:
         # Seen on 0.1.15 and 0.1.17. If a newer release renames or drops it, the rails may no longer
         # read what the executor runs: re-check coerce_tool_args against that release, then update this.
@@ -66,7 +67,9 @@ def test_deep_nesting_never_raises():
     assert coerce_tool_args("[" * 100_000) == {}
 
 
-_CALLS = [("open_gripper", params) for params in (None, "", 0, [], {}, {"width_mm": 40}, "not an object", ["x"], 5)]
+_CALLS: list[tuple[object, object]] = [
+    ("open_gripper", params) for params in (None, "", 0, [], {}, {"width_mm": 40}, "not an object", ["x"], 5)
+]
 _CALLS += [(action, {}) for action in (None, "", 5, ["open_gripper"])]
 
 

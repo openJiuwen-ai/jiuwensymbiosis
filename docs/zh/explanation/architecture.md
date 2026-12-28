@@ -35,6 +35,8 @@ API、Env 和 Driver 是职责分组，具体本体的 `api.py`、`env.py`、`lo
 
 动作工具的能力过滤见[第五节](#capability-gating)，进程内 Python 的直接调用边界见[第六节](#tool-strategies)。当前各适配器支持的能力见[特性矩阵](../reference/feature-matrix.md)。
 
+`agent/abstractions.py` 在导入时选择 Core 后端。详见[切换 Python Core 和 Rust Core](../how-to/switch-agent-core.md)。
+
 <a id="task-lifecycle"></a>
 
 ## 二、完整任务主线

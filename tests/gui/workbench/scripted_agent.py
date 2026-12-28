@@ -13,8 +13,7 @@ from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
-from openjiuwen.core.foundation.llm.model_clients.base_model_client import BaseModelClient
-from openjiuwen.core.foundation.llm.schema.message_chunk import AssistantMessageChunk
+from jiuwensymbiosis.agent.abstractions import AssistantMessageChunk, BaseModelClient
 
 # A script item that keeps the model call waiting, as on a slow endpoint, until the turn is cancelled.
 HANG = object()

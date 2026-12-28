@@ -45,6 +45,9 @@ def _recording(api: Any, bound: Callable[..., Any]) -> Callable[..., Any]:
         signature.bind(*args, **kwargs)
         return await invoke_action(api, bound, args, kwargs, current_dispatch())
 
+    # wraps can copy a decorator's unbound __signature__ (including self).
+    # Expose the same bound parameters that run() validates above.
+    run.__signature__ = signature  # type: ignore[attr-defined]
     return run
 
 

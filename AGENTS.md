@@ -12,9 +12,11 @@ Claude-specific pointers only.
 
 JiuwenSymbiosis is an embodied agent framework built on `openjiuwen` for robotics. It provides hardware-agnostic tools and safety policies for single-robot tasks. Multi-robot delegation is pending. The core design principle is **a shared action vocabulary (ActionSpec) + capability gating**: a single codebase adapts to different robot form factors (6-DoF arm, mobile dual-arm, suction cup, gripper) through one contract per action and per-body `@implements` bindings — the generator starts a new adapter with six Python files and one YAML config.
 
-The verified backend is Python Core (`openjiuwen==0.1.17`). Set `SYMBIOSIS_CORE_BACKEND=python` before import or leave it unset. The `rust` branch is reserved for S5 integration. This project does not install the Rust bindings or silently fall back to Python.
+Python Core (`openjiuwen==0.1.17`) is the default. To run Rust Core, install compatible `openjiuwen-py` bindings from `agent-core-rust/crates/ffi/py` separately and set `SYMBIOSIS_CORE_BACKEND=rust` before import. Each process loads one backend and fails if it is unavailable. Run the shared behavior tests once per backend. See [Switch between Python Core and Rust Core](docs/en/how-to/switch-agent-core.md) ([中文](docs/zh/how-to/switch-agent-core.md)).
 
 ## Build & Test Commands
+
+For offline measurements, see [the Core benchmark](scripts/benchmark_agent_core.py). Before sharing an [OHOS bundle](scripts/build_ohos_core_bundle.sh), follow the [notice and archive checks](scripts/ohos-bundle-notices.md).
 
 ```bash
 # One-stop entry points (see Makefile); defaults to conda env "jiuwensymbiosis",
@@ -48,6 +50,17 @@ pytest tests/gui/                                          # GUI tests (install 
 pytest -m integration                                      # integration tests (needs hardware/GPU)
 pytest tests/unit_tests/agent/test_builder.py              # single test file
 pytest -k "test_capabilities"                              # filter by test name
+
+# Run the shared Core behavior tests in fresh processes with both backends installed.
+(
+    set -e
+    for backend in python rust; do
+        SYMBIOSIS_CORE_BACKEND="$backend" python -m pytest -q \
+            tests/unit_tests/agent/test_core_behavior_contracts.py \
+            tests/unit_tests/agent/test_abstractions.py \
+            tests/unit_tests/scripts/test_mock_piper_motion.py
+    done
+)
 
 # Validate a hardware adapter
 python scripts/validate_adapter.py --module jiuwensymbiosis.adapters.my_robot
@@ -165,7 +178,7 @@ own documented contracts.
 
 `jiuwensymbiosis.utils.logging` provides one choke point for all logging:
 
-- `configure_logging(level="INFO", *, log_dir=None, openjiuwen_level=None)` — idempotent setup on `jiuwensymbiosis` and `jiuwensymbiosis_gui`, sharing one stderr handler and one optional rotating `<log_dir>/jiuwensymbiosis.log` (5 MB / 3 backups). Both namespace roots have `propagate=False`; logger and handler thresholds enforce Symbiosis severity. Root level/handlers and foreign handlers remain untouched. Collectors (including pytest `caplog`) attach directly to the framework namespaces. File preparation failure preserves prior policy; old-file cleanup errors are reported after the new configuration is active and retried on the next call. An explicit upstream level also configures the plain `openjiuwen.*` namespace and its separate console fallback; omitted/null settings leave them untouched.
+- `configure_logging(level="INFO", *, log_dir=None, openjiuwen_level=None)` — idempotent setup on `jiuwensymbiosis` and `jiuwensymbiosis_gui`, sharing one stderr handler and one optional rotating `<log_dir>/jiuwensymbiosis.log` (5 MB / 3 backups). Both namespace roots have `propagate=False`; logger and handler thresholds enforce Symbiosis severity. Root level/handlers and foreign handlers remain untouched. Collectors (including pytest `caplog`) attach directly to the framework namespaces. File preparation failure preserves prior policy; old-file cleanup errors are reported after the new configuration is active and retried on the next call. An explicit upstream level configures the selected Core, including the Rust binding’s managed `openjiuwen_py.managed.*` loggers. The separate console fallback only covers the plain `openjiuwen.*` namespace; omitted/null settings leave them untouched.
 - `RobotAgentConfig.logging.configure()` applies both levels; official hosts call it before connection/planning via `prepare_session`, with builder/fast-runner fallbacks. `logging.level` defaults to INFO; `logging.openjiuwen_level` defaults to None: omission/null preserves current upstream policy, including host configuration or a prior explicit override. Importing the package does not apply an upstream logging policy. An explicit level controls upstream console and files together, after entry-point configuration; NOTSET is an explicit level, not a request to leave upstream untouched. `_openjiuwen_logging.py` forwards to `agent/logging_bridge.py`, which uses only public `get_log_config_snapshot()` / `configure_log_config()` APIs, unifying logger and sink levels while preserving backend, formats, destinations and rotation. A changed upstream configuration may reopen its files; identical settings skip the reset. Later explicit upstream configuration wins until an explicit upstream level is reapplied through Symbiosis. The former console-only `openjiuwen_console_level` field is no longer accepted.
 - `get_logger(name=None)` is a thin alias over `logging.getLogger`; new code should use it. Existing `logging.getLogger(__name__)` inside either framework namespace already reaches the shared handlers; business code must not invoke handlers directly or configure root. Standalone entry points use stable namespace names instead of `__main__`. Calibration loggers use `jiuwensymbiosis.calibration.*`, task CLI uses `jiuwensymbiosis.cli.run_task`. Context, full plans, tool parameters/results and servo ticks belong at DEBUG; INFO carries progress summaries. CLI `--debug` only changes Symbiosis verbosity. CLI checks for a missing query before initializing logging; adapter import failures still reach the configured log file. Successful fastagent results without text produce a stdout step-count summary; voice commands print/speak it once. Compatibility notes are in the [English logging guide](docs/en/how-to/configure-logging.md#compatibility-and-migration) and [Chinese logging guide](docs/zh/how-to/configure-logging.md#兼容性与迁移).
 - Piper `commands.log` has its own shared DEBUG FileHandler, released by the last owning driver on close. It restores its logger-level override without overwriting subsequent external changes; failed cleanup is retained for retry. The driver must not reconfigure root. `JIUWEN_PIPER_CMD_LOG=0` also detaches an existing command handler; directory comes from `agent.logging.motion_dir` (default `./jiuwen_motion_log`).

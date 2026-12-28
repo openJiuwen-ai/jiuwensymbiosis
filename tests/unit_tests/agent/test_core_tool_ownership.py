@@ -1,4 +1,4 @@
-"""Python Core stores tool objects globally. Verify the actual owner registrations."""
+"""Tool ownership and session isolation on both Core backends."""
 
 import asyncio
 from uuid import uuid4
@@ -10,10 +10,11 @@ from jiuwensymbiosis.agent.abstractions import AgentRail, LocalFunction, ToolCar
 from jiuwensymbiosis.agent.mock_model import build_mock_model
 from tests.mocks.scripted_agent import Script, robot
 
-if abstractions.CORE_BACKEND != "python":
-    pytest.skip("Runner.resource_mgr is specific to Python Core", allow_module_level=True)
 
-Runner = abstractions.Runner
+def _registered(agent, name, tool_id):
+    if abstractions.CORE_BACKEND == "python":
+        return abstractions.Runner.resource_mgr.get_tool(tool_id)
+    return agent.ability_manager.get_tool(name)
 
 
 @pytest.mark.parametrize(
@@ -56,16 +57,16 @@ def test_shared_tool_has_independent_registrations(tmp_path, stateless, source, 
             second_id = next(card.id for card in second.ability_manager.list() if card.name == name)
             assert first_id != second_id
             assert shared.card.id == original_id
-            assert Runner.resource_mgr.get_tool(first_id) is not None
+            assert _registered(first, name, first_id) is not None
             asyncio.run(first.close())
-            assert not Runner.resource_mgr.get_tool(first_id)
-            assert Runner.resource_mgr.get_tool(second_id) is not None
+            assert not _registered(first, name, first_id)
+            assert _registered(second, name, second_id) is not None
             asyncio.run(second.invoke({"query": "echo", "conversation_id": uuid4().hex}))
             assert calls == [name]
         finally:
             asyncio.run(first.close())
             asyncio.run(second.close())
-        assert not Runner.resource_mgr.get_tool(second_id)
+        assert not _registered(second, name, second_id)
 
 
 async def test_unregister_skill_rail_removes_only_its_tools_and_hint():
@@ -83,9 +84,9 @@ async def test_unregister_skill_rail_removes_only_its_tools_and_hint():
         await core.unregister_rail(rail)
         assert "list_skill" not in core.system_prompt_builder.build()
         assert [card.name for card in core.ability_manager.list()] == ["hello"]
-        assert Runner.resource_mgr.get_tool(ids["hello"])
+        assert _registered(agent, "hello", ids["hello"])
         for name in ("list_skill", "skill_tool"):
-            assert not Runner.resource_mgr.get_tool(ids[name])
+            assert not _registered(agent, name, ids[name])
     finally:
         await agent.close()
 
@@ -104,7 +105,7 @@ async def test_legacy_factory_defaults():
 
 
 async def test_tool_lifecycle_emitted_once(tmp_path, monkeypatch):
-    framework = Runner.callback_framework
+    framework = abstractions.Runner.callback_framework
     trigger = framework.trigger
     events = []
 
@@ -191,20 +192,36 @@ async def test_private_storage_id_is_not_a_prompt_field(tmp_path, monkeypatch, s
     requests = []
     inputs = {"query": "test", "conversation_id": "public-id", "parent_session_id": "parent-id"}
     expected = inputs.copy()
-    store = abstractions.CheckpointerFactory.get_checkpointer()
-    pre_run = store.pre_agent_execute
 
-    async def capture(session, inputs):
+    def record(session, inputs):
         requests.append((inputs.copy(), session.config().get_env(abstractions.KV_CACHE_AFFINITY_PARENT_SESSION_ID_ENV)))
-        await pre_run(session, inputs)
 
     async def chunks(messages, **kwargs):
         script.requests.append([m.content for m in messages])
         yield AssistantMessageChunk(content="done")
 
-    monkeypatch.setattr(store, "pre_agent_execute", capture)
     monkeypatch.setattr(script.config.model._client, "stream", chunks)
     agent = create_deep_agent(script.config.model, system_prompt="Session {{conversation_id}}")
+    if abstractions.CORE_BACKEND == "python":
+        store = abstractions.CheckpointerFactory.get_checkpointer()
+        pre_run = store.pre_agent_execute
+
+        async def checkpoint(session, inputs):
+            record(session, inputs)
+            await pre_run(session, inputs)
+
+        monkeypatch.setattr(store, "pre_agent_execute", checkpoint)
+    else:
+        # Rust owns checkpointing inside the native stream. Inspect the session and
+        # inputs at the last public Python boundary before they enter Core.
+        method = "stream" if stream else "invoke"
+        run = getattr(agent.react_agent, method)
+
+        def capture(inputs, *, session, **kwargs):
+            record(session, inputs)
+            return run(inputs, session=session, **kwargs)
+
+        monkeypatch.setattr(agent.react_agent, method, capture)
     try:
         if stream:
             async for _ in agent.stream(inputs):

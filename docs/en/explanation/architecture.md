@@ -35,6 +35,8 @@ API, Env, and Driver are responsibility groups; each robot's `api.py`, `env.py`,
 
 See [section 5](#capability-gating) for action-tool capability gating and [section 6](#tool-strategies) for the boundaries of direct calls within in-process Python. The [feature matrix](../reference/feature-matrix.md) lists each adapter's current capabilities.
 
+`agent/abstractions.py` selects the Core backend at import time. See [Switch between Python Core and Rust Core](../how-to/switch-agent-core.md).
+
 <a id="task-lifecycle"></a>
 
 ## 2. Complete task lifecycle
