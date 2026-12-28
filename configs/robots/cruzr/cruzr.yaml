@@ -1,4 +1,4 @@
-# configs/cruzr/cruzr.yaml — Cruzr 双臂机器人配置（与任务无关，对标 configs/piper/piper.yaml）。
+# configs/robots/cruzr/cruzr.yaml — Cruzr 双臂机器人配置（与任务无关，对标 configs/robots/piper/piper.yaml）。
 #
 # 描述“这台机器人”：ROS 工作区、腰部相机、标定、URDF/运动学、真机调优的抓取参数、
 # 检测服务、编排 LLM 端点、执行/护栏。**不含任务**——任务由 jiuwensymbiosis-run 的
@@ -52,7 +52,7 @@ model:
 # 服务可在本机手动启动，再用 remote + 127.0.0.1 模拟远程 HTTP；框架不会启停该服务。
 # 模型依赖和权重安装在服务运行环境，Agent 可使用独立的精简环境。
 # 部署说明（含视觉/ASR/TTS 安装、启动命令、Compose 和 smoke）：
-# [服务部署 README](../../deploy/inference/README.md)（仓库路径 deploy/inference/README.md）
+# [服务部署 README](../../../deploy/inference/README.md)（仓库路径 deploy/inference/README.md）
 detector:
   mode: local  # 显式选择本地 GPU 模型；远程调用无需本机模型依赖。
   local:
@@ -93,7 +93,7 @@ env:
       waist_depth_topic: /sensor/camera/waist_front_rgbd/depth/raw
       waist_camera_info_topic: /sensor/camera/waist_front_rgbd/color/info
       nav_python: ~/.local/bin/cruzr_ros_python
-      camera_calib_path: cruzr_camera_calib.json  # 相对本 YAML 所在目录
+      camera_calib_path: calibration/cruzr_camera_calib.json  # 相对本 YAML 所在目录
       # 机器人描述（ROS 包，在本仓之外）。`~` 与 `$VAR` 会被展开，所以同一份配置
       # 可以在不同机器上用；工作区不在 ~/Robot/Cruzr_ws 时改这两行即可。
       # urdf_path 供 FK / IK；urdf_package_dir 是 package:// 碰撞网格的根，
@@ -157,8 +157,7 @@ env:
       base_safe_dist_m: 0.05
       base_lidar_self_floor_m: 0.04
       # 抓取带 / 停车距离（真机调）：落点约比 target 远 ~0.11m；放宽带上限避免复检再顶箱子。
-      # 铁律：max 必须 > target，否则箱子收敛到 target(=max) 时检测噪声让 rng 略超上界，
-      # plan_grasp_pose_goal 永远停在"远→径向"相位，Phase-2 绕正(按箱角对正身体)永不触发。
+      # 抓取带上限应高于目标距离，给测距噪声留出余量，避免到位后复检仍判定距离过远。
       grasp_target_forward_m: 0.6
       grasp_forward_max_m: 0.66
       # 抓取正对 square 容差(rad,≈15°)。approach_object 迟滞锁面后用它判"够正→前进"。必须 > footprint yaw

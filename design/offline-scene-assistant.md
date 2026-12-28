@@ -969,7 +969,7 @@ M2a 准备两个不同路径的场景，主场景含两个房间、三把椅子�
 | 步骤事实与依赖守卫先例 | [TaskEventRail](../jiuwensymbiosis/runtime/events.py)、[calibration 依赖测试](../tests/unit_tests/calibration/test_dependency_direction.py) |
 | 结果与清理 | [results.py](../jiuwensymbiosis/runtime/results.py)、[lifecycle.py](../jiuwensymbiosis/agent/lifecycle.py) |
 | 目标与位置记忆 | [actions.py](../jiuwensymbiosis/api/actions.py)、[memory.py](../jiuwensymbiosis/api/memory.py)、[scene3d.py](../jiuwensymbiosis/perception/scene3d.py) |
-| GUI 与配置入口 | [plugin.py](../jiuwensymbiosis_gui/plugin.py)、[launcher.py](../jiuwensymbiosis_gui/launcher.py)、[ConfigModel](../jiuwensymbiosis_gui/workbench/config_model.py)、[workbench app](../jiuwensymbiosis_gui/workbench/app.py)、[Piper YAML](../configs/piper/piper.yaml) |
+| GUI 与配置入口 | [plugin.py](../jiuwensymbiosis_gui/plugin.py)、[launcher.py](../jiuwensymbiosis_gui/launcher.py)、[ConfigModel](../jiuwensymbiosis_gui/workbench/config_model.py)、[workbench app](../jiuwensymbiosis_gui/workbench/app.py)、[Piper YAML](../configs/robots/piper/piper.yaml) |
 | HOVSG 格式及来源图片 | `PAI/HOVSG/HOV-SG-main/hovsg/export/schema.py`、`PAI/HOVSG/HOV-SG-main/application/export_object_views.py` |
 | PAI 抽取与分块 | `PAI/3d_chat/backend_real/app/rag_workflow/core/extractor.py`、`PAI/3d_chat/backend_real/app/rag_workflow/core/chunker.py`、`PAI/3d_chat/backend_real/app/rag_workflow/core/image_chunker.py` |
 | PAI 检索与缓存 | `PAI/3d_chat/backend_real/app/rag_workflow/core/retriever.py`、`PAI/3d_chat/backend_real/app/rag_workflow/interfaces/vector_store.py`、`PAI/3d_chat/backend_real/script/scripts_build_scene_index.py` |

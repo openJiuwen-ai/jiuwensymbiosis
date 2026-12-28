@@ -260,7 +260,7 @@ jiuwensymbiosis = [
 ]
 jiuwensymbiosis_gui = [
     "workbench/data/*.yaml",
-    "workbench/data/configs/*/*.yaml",
+    "workbench/data/configs/robots/*/*.yaml",
     "workbench/assets/*",
 ]
 

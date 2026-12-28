@@ -15,7 +15,7 @@ Public surface mirrors the other adapters::
 
 
     async def run_turn(query, conversation_id):
-        session = build_so101_session.from_yaml("configs/so101/so101.yaml")
+        session = build_so101_session.from_yaml("configs/robots/so101/so101.yaml")
         with session:
             agent = build_robot_agent(session)
             try:

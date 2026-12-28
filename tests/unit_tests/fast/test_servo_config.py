@@ -17,7 +17,7 @@ from jiuwensymbiosis.runtime.worker import build_agent_config
 @pytest.mark.parametrize("body, expected", [("so101", (20.0, 3.0)), ("piper", (10.0, 5.0))])
 def test_shipped_body_servo_tuning_is_explicit_and_preserved_by_runtime(config_root, body, expected, tmp_path):
     root = Path(__file__).resolve().parents[3]
-    data = yaml.safe_load((root / config_root / body / f"{body}.yaml").read_text())
+    data = yaml.safe_load((root / config_root / "robots" / body / f"{body}.yaml").read_text())
     explicit = data["agent"]["execution"]["fastagent"]["tracking"]["servo"]
     assert (explicit["control_hz"], explicit["max_lin_step_mm"]) == expected
     binding = SimpleNamespace(workspace=tmp_path, config_data=lambda: data)

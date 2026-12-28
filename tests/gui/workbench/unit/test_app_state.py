@@ -24,7 +24,7 @@ from jiuwensymbiosis_gui.workbench.config_model import ConfigModel
 def test_workbench_preserves_shipped_body_servo_tuning(config_root, body, expected):
     root = Path(__file__).resolve().parents[4]
     state = AppState()
-    state.current_config_file = str(root / config_root / body / f"{body}.yaml")
+    state.current_config_file = str(root / config_root / "robots" / body / f"{body}.yaml")
     model = state.config_for(body, "pick_box")
     model.validate_agent()
     servo = model.get("agent.execution.fastagent.tracking.servo")

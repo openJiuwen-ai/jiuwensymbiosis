@@ -14,7 +14,11 @@
     source /opt/ros/<distro>/setup.bash
     source <Cruzr_ws>/install/setup.bash
     /usr/bin/python3 scripts/cruzr/calibrate_extrinsic.py \
-        --output configs/cruzr/cruzr_camera_calib.json
+        --output configs/robots/cruzr/calibration/cruzr_camera_calib.local.json
+
+随仓 cruzr.yaml 仍使用基线。首次使用时在同目录复制为 cruzr.local.yaml，复验后把其中的
+env.cfg.low_level.camera_calib_path 设为 calibration/cruzr_camera_calib.local.json
+（自定义 --output 时填相对 YAML 的路径或绝对路径），运行时选择这份本地配置。
 """
 
 from __future__ import annotations
@@ -38,8 +42,7 @@ def _quat_to_rot(x: float, y: float, z: float, w: float) -> list:
     ]
 
 
-def main(argv=None) -> int:
-    """Look up base->camera via tf2, optionally grab intrinsics, write calib JSON."""
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Cruzr waist-camera extrinsic calibration from TF.")
     parser.add_argument("--base-frame", default="base_link")
     parser.add_argument("--camera-frame", default="waist_front_rgbd_color_optical_frame")
@@ -48,9 +51,14 @@ def main(argv=None) -> int:
         default="/sensor/camera/waist_front_rgbd/color/info",
         help="CameraInfo topic for intrinsics; empty string to skip.",
     )
-    parser.add_argument("--output", default="configs/cruzr/cruzr_camera_calib.json")
+    parser.add_argument("--output", default="configs/robots/cruzr/calibration/cruzr_camera_calib.local.json")
     parser.add_argument("--timeout-s", type=float, default=10.0)
-    args = parser.parse_args(argv)
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    """Look up base->camera via tf2, optionally grab intrinsics, write calib JSON."""
+    args = _parse_args(argv)
 
     import rclpy
     from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -127,6 +135,11 @@ def main(argv=None) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
     logger.info("wrote %s", out)
+    logger.warning(
+        "cruzr.yaml 仍使用基线。复验后，在同目录的 cruzr.local.yaml 副本中将 "
+        "env.cfg.low_level.camera_calib_path 设为 %s，运行时选用该副本。",
+        out.resolve(),
+    )
     logger.info("  translation (m): %.4f %.4f %.4f", t.x, t.y, t.z)
     logger.info("  intrinsics: %s", "from camera_info" if intrinsics else "skipped")
 

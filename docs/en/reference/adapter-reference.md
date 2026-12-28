@@ -404,8 +404,25 @@ Common validation outcomes (the validator prints numbered Chinese messages; thes
 | Vendor driver | `adapters/piper/lowlevel.py` | `adapters/so101/lowlevel.py` | `adapters/cruzr/lowlevel.py` |
 | Geometry | `adapters/piper/geometry.py` | `adapters/so101/geometry.py` | `adapters/cruzr/geometry.py` |
 | Calibration | `adapters/piper/_calibration.py` + `calibration/adapters/piper.py` | `adapters/so101/_calibration.py` + `calibration/adapters/so101.py` | `adapters/cruzr/_calibration.py` (camera calibration loading only) |
-| Api | `adapters/piper/api.py` | `adapters/so101/api.py` | `adapters/cruzr/api.py` |
+| Api (`PiperApi` / `So101Api` / `CruzrApi`) | `adapters/piper/api.py` | `adapters/so101/api.py` | `adapters/cruzr/api.py` |
 | Config | `adapters/piper/config.py` | `adapters/so101/config.py` | `adapters/cruzr/config.py` |
 | Session | `adapters/piper/session.py` | `adapters/so101/session.py` | `adapters/cruzr/session.py` |
 
 Piper's 30° tilted tool, historical nested YAML, and temporary Z correction are body-specific; a new adapter should reuse them only when the hardware genuinely has the same constraint. See [Piper Coordinates and Migration](piper-coordinates.md) for the tool-offset fix's coordinate contract, bounds, and upgrade impact. Cruzr's dual-arm + lift reachability (`Reachability` override), head/waist dual cameras, and ROS 2 driver are also body-specific — the generic mechanisms (`scene3d`/`approach`/`dual_arm` shared implementations) must not be copied elsewhere.
+
+## 11. Template and new-hardware file responsibilities
+
+`templates/xxx_adapter/` provides six Python files and a YAML template, plus an optional calibration template. Templates reduce repeated configuration and assembly code; the actual work depends on driver, geometry, sensor, and behavior differences.
+
+| File | Adapter responsibility |
+|---|---|
+| `__init__.py` | Export public adapter entry points |
+| `config.py` | Configuration structure and YAML/dict parsing |
+| `config_template.yaml` | Example hardware, perception, and safety parameters |
+| `lowlevel.py` | Vendor SDK or communication protocol; implement supported Driver protocols |
+| `env.py` | Lifecycle, observations, capability declarations, units, geometry, and safety properties |
+| `api.py` | Action bindings; reuse shared functions or implement device-specific semantics |
+| `session.py` | Assemble configuration, Env, API, clients, and optional local processes with `make_builder` |
+| `calibration.py` (optional template) | Calibration adapter wrapper; follow the template instructions to place it in `calibration/adapters/<body>.py` and expose `CALIBRATION_ADAPTER_SPEC` |
+
+Actions that satisfy shared implementation assumptions can delegate directly to `defaults`. Actions with different coordinate, sensor, end-effector, or recovery semantics need adapter implementations and validation. If the existing vocabulary cannot express a new requirement, design the shared contract before adding an implementation.

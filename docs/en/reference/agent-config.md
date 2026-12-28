@@ -5,108 +5,7 @@
 This page describes agent settings only. Hardware, detection services, speech backends and model endpoints retain their own configuration blocks.
 The canonical `RobotAgentConfig` structure is `execution`, `modules` and `logging`. The CLI, Runtime and workbench share parsing and defaults.
 
-## Minimal configuration and defaults
-
-```yaml
-agent:
-  execution:
-    mode: fastagent
-```
-
-Fastagent uses skill composition with action-composition fallback. Disabling skills selects action composition without removing the action dispatcher.
-Safety checks and recovery default on, tracking is authorized subject to available capabilities, and tracing defaults off.
-Per-step visual feedback and failure diagnosis currently support stepagent only; explicitly enabling them for fastagent is rejected.
-
-When stepagent is selected and module switches are omitted, skills defaults to false and visual_feedback to true. Other defaults stay the same.
-Changing the execution mode on an existing Python object does not reset its resolved module values; reparse or explicitly update them when switching modes.
-
-## Complete example
-
-All serializable fields are shown with fastagent defaults. `execution.stepagent` may store step-mode parameters but does not change fast planning.
-`workspace: null` shows the complete Python/CLI schema; omit this key in Runtime/workbench submissions, where the binding supplies the workspace.
-These software defaults do not replace the body's control constraints.
-
-```yaml
-agent:
-  execution:
-    mode: fastagent
-    stepagent:
-      mode: hybrid
-      max_iterations: 15
-      system_prompt: null
-      parallel_tool_calls: false
-    fastagent:
-      max_replans: 2
-      recall:
-        enabled: true
-        k: 8
-        min_score: 0.005
-      tracking:
-        enabled: true
-        detect_hz: 5.0
-        first_target_timeout_s: 8.0
-        settle_grip_s: 0.5
-        max_re_align_iters: 1
-        max_grasp_retries: 1
-        servo:
-          control_hz: 30.0
-          max_lin_step_mm: 6.0
-          max_ang_step_deg: 5.0
-          pos_tol_mm: 4.0
-          ang_tol_deg: 3.0
-          settle_ticks: 3
-          timeout_s: 20.0
-          absolute_timeout_s: 60.0
-          progress_pos_epsilon_mm: 0.5
-          progress_ang_epsilon_deg: 0.5
-          lost_target_grace_s: 3.0
-        mask_tracking:
-          enabled: true
-          min_score: 0.35
-          dilation_px: 4
-          static_containment: 0.85
-          min_visible_ratio: 0.25
-          occlusion_area_ratio: 0.98
-          max_static_centroid_shift_px: 3.0
-          max_static_depth_delta_mm: 10.0
-          max_depth_span_mm: 40.0
-          min_valid_depth_ratio: 0.5
-          motion_min_area_ratio: 0.65
-          motion_confirm_frames: 2
-          max_motion_step_mm: 35.0
-  modules:
-    skills:
-      enabled: true
-    safety:
-      enabled: true
-    recovery:
-      enabled: true
-    visual_feedback:
-      enabled: false
-    diagnosis:
-      enabled: false
-      max_chars: 1500
-      history_steps: 3
-      history_kinds:
-      - reject
-      - recover
-    tracing:
-      enabled: false
-      max_entries: 200
-      max_frames: 50
-      save_frames: false
-      console: false
-      dir: null
-      capture_loggers:
-      - jiuwensymbiosis
-  logging:
-    level: INFO
-    openjiuwen_level: null
-    dir: ./logs
-    motion_dir: null
-  workspace: null
-  strict_capabilities: false
-```
+> For copy-paste configurations, see [Agent configuration examples](agent-config-example.md). This page is the field lookup, defaults and constraints.
 
 ## Fields
 
@@ -235,7 +134,7 @@ The planner cuts only after the capability gate, and only when recall is enabled
 | `dir` | `"./logs"` | Framework log directory; null selects console-only logging |
 | `motion_dir` | `null` | Per-run motion artifact root; null uses ./jiuwen_motion_log; applied before connection |
 
-### Run metadata
+**Run metadata**
 
 | Field | Default | Meaning and constraints |
 |---|---|---|
@@ -251,7 +150,7 @@ The planner cuts only after the capability gate, and only when recall is enabled
 - Disabling tracking removes tracking special operations; ordinary actions still run. `settle_grip_s` still applies to ordinary gripper commands.
 - `max_replans` counts attempts across top-level actions, loop detection and loop bodies. Empty plans and failed attempts consume a slot. Each attempt can make multiple model calls. On failure or budget exhaustion the runner keeps the original steps and applies the usual execution checks. A successful replan replaces the entire remainder, including any active loop.
 - Tracing covers discrete actions and events, not each servo tick or fast planning before a trace is established.
-- The offline evidence CLI is available. [Spatial survey evidence](../how-to/spatial-memory.md). Agent-config spatial memory and context enhancement remain reserved. `modules.spatial_memory` and `modules.context` are rejected as unknown fields. Foundational execution memory is not optional.
+- Persistent RGB-D memory is available through `jiuwensymbiosis.spatial.evidence`. Use `.[spatial-memory]` for offline exports. The agent configuration rejects `modules.spatial_memory` and `modules.context`; execution memory is always enabled.
 
 ## Overrides and paths
 
@@ -303,14 +202,14 @@ live:
 - `cloud_request_extra` supplies provider-specific fields to the selected chat model. Wrist images go to the image-capable chat model. Object descriptions and operator instructions go to the decision service and, when used for review, to the chat model.
 - `control_hz` sets the streaming rate, `lookahead_mm` the look-ahead distance, and `pause_lead_s` the stopping-point prediction horizon. `blend_tol_mm` and `precise_tol_mm` control transit and precise arrival, `observe_tol_mm` controls arrival at the observation pose, and `stall_timeout_s` bounds the time without motion progress. See [Piper live instructions](../how-to/configure-gui.md#piper-live-instructions) for requirements and target checks.
 
-### Body-specific servo settings in shipped configurations
+**Body-specific servo settings in shipped configurations**
 
 Framework defaults remain 30 Hz / 6 mm. These YAML files explicitly override `execution.fastagent.tracking.servo`:
 
 | Body | `control_hz` | `max_lin_step_mm` | Configuration sources |
 |---|---|---|---|
-| SO-101 | 20.0 | 3.0 | `configs/so101/so101.yaml` and the corresponding packaged workbench YAML |
-| Piper | 10.0 | 5.0 | `configs/piper/piper.yaml` and the corresponding packaged workbench YAML |
+| SO-101 | 20.0 | 3.0 | `configs/robots/so101/so101.yaml` and the corresponding packaged workbench YAML |
+| Piper | 10.0 | 5.0 | `configs/robots/piper/piper.yaml` and the corresponding packaged workbench YAML |
 
 SO-101's 20 Hz / 3 mm is an explicit tuning choice aligned with the driver's default 20 Hz and 60 mm/s limits.
 The packaged Piper configuration now shares the source configuration's explicit 10 Hz / 5 mm settings.
@@ -382,4 +281,4 @@ def describe_subagent(session):
 
 Use `run_robot_task` to dispatch by `execution.mode`. These entry points do not connect the session.
 
-Related: [Framework API](framework-api.md), [Tracing](tracing.md), [CLI](cli.md).
+Related: [Framework API](framework-api.md), [Tracing](tracing.md), [CLI](cli.md), [Agent configuration examples](agent-config-example.md).
