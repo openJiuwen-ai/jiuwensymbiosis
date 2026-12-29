@@ -1,0 +1,10 @@
+instrument:
+  access: mcp
+  physical_device_id: synthetic-meter-001
+  authority: example-host
+  transport: streamable_http
+  url: http://127.0.0.1:1/mcp
+  tools:
+    - name: read_temperature
+      read_only: true
+      principals: [local]

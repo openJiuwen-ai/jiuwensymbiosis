@@ -44,6 +44,8 @@ Shared modules and optional features follow these import boundaries.
 - `calibration/` may import core modules. Core modules must never import the calibration package. The workbench imports calibration features on demand.
 - GUI code lives in the top-level `jiuwensymbiosis_gui/` package. `jiuwensymbiosis/gui/` only forwards the legacy launch command.
 
+The [instrument subsystem](../reference/instruments.md) runs InstrumentExecutor through its own CLI or MCP server. Its configuration, action bindings and execution evidence stay outside robot adapter discovery and planning. Direct hardware and robot tasks share per-resource locks and durable records in the same resource directory. Global robot status reflects hardware reservations. Admission checks the requested keys. Delegated MCP records stay private.
+
 <a id="task-lifecycle"></a>
 
 ## 2. Complete task lifecycle

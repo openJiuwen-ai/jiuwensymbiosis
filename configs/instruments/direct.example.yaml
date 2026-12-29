@@ -1,0 +1,51 @@
+instrument:
+  access: direct
+  installation:
+    config_version: '1'
+    devices:
+    - device_id: controller
+      adapter: mapped_protocol
+      operation_id: controller_read
+      operation_ids:
+      - controller_read
+      model: GenericController
+      connection:
+        base_url: http://127.0.0.1:1
+        timeout_s: 1.0
+      configured: true
+      configuration_evidence: Local test fixture only; no field hardware validation.
+      physical_device_id: synthetic-meter-001
+    extensions:
+    - extension_id: generic_controller
+      version: '1'
+      actions:
+      - name: controller_read
+        description: Read or configure a generic controller; a receipt does not prove
+          a physical outcome.
+        parameters_schema:
+          type: object
+          properties: {}
+          required: []
+          additionalProperties: false
+        read_only: true
+        completion_rule: protocol_response_verified
+        source:
+          document: generic.md
+          section: Generic controller
+          sha256: c9fdb61ed5f58e687cfafc994f404ceb3e3774d5bec766e2fabee5ce798a123b
+          excerpt: READ returns a JSON receipt.
+        mapping:
+          transport: http_json
+          method: GET
+          path: /read
+          response:
+            field: ok
+            equals: true
+      source_text: '# Generic controller
+
+        READ returns a JSON receipt. SET accepts an integer level.
+
+        '
+  permissions:
+    local:
+    - controller_c1472135__controller_read
