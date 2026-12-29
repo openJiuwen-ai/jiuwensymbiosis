@@ -10,12 +10,19 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import sys
 import xml.etree.ElementTree as ET
+from collections.abc import Mapping
 from copy import deepcopy
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
+
+if not __package__:
+    from runpy import run_path
+
+    globals().update(run_path(str(Path(__file__).resolve().parents[2] / "_standalone.py"))["entry_context"](__file__))
 
 
 def _module(name: str):
@@ -28,7 +35,7 @@ def file_hash(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def tool_versions() -> dict:
+def tool_versions() -> dict[str, str | None]:
     result: dict[str, str | None] = {}
     for package in ("genesis-world", "trimesh", "coacd", "numpy", "mujoco", "fast-simplification"):
         try:
@@ -36,6 +43,23 @@ def tool_versions() -> dict:
         except PackageNotFoundError:
             result[package] = None
     return result
+
+
+def loaded_genesis_version(versions: Mapping[str, str | None] | None = None) -> str:
+    """Return the loaded ``genesis`` SDK version without eagerly importing Genesis.
+
+    Prefers the already-imported ``genesis.__version__``; falls back to installed
+    ``genesis-world`` distribution metadata when Genesis has not been imported yet,
+    and returns ``"unknown"`` if neither is available.
+    """
+    loaded = sys.modules.get("genesis")
+    loaded_version = getattr(loaded, "__version__", None) if loaded is not None else None
+    if isinstance(loaded_version, str) and loaded_version.strip():
+        return loaded_version.strip()
+    installed = (tool_versions() if versions is None else versions).get("genesis-world")
+    if isinstance(installed, str) and installed.strip():
+        return installed.strip()
+    return "unknown"
 
 
 def _numbers(text: str, count: int, *, positive: bool = False) -> list[float]:
@@ -183,12 +207,19 @@ def inspect_structure(root: ET.Element) -> tuple[list[dict], list[dict]]:
 
 
 def prepare_robot_model(
-    source: Path, directory: Path, *, policy: dict | None = None, packages: dict[str, Path] | None = None
+    source: Path,
+    directory: Path,
+    *,
+    policy: dict | None = None,
+    packages: dict[str, Path] | None = None,
+    collision_cache: Path | None = None,
 ) -> dict:
     """Resolve resources, validate structure, apply explicit policy, write manifest.
 
     URDF dimensions are metres/radians; mesh scale is retained. Package URIs
     require an explicit package-root mapping. No guessed paths or unit conversion.
+    An optional shared collision cache retains validated content-addressed parts
+    across scene lifetimes; each model still gets its own manifest and audit.
     """
     source = Path(source).resolve(strict=True)
     directory = Path(directory).resolve()
@@ -223,7 +254,9 @@ def prepare_robot_model(
     links, joints = inspect_structure(root)
     preparation = None
     if policy is not None:
-        preparation = _module("collision_preparation").apply_collision_policy(root, directory, policy)
+        preparation = _module("collision_preparation").apply_collision_policy(
+            root, directory if collision_cache is None else collision_cache, policy
+        )
         links, joints = inspect_structure(root)
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / "robot.urdf"

@@ -12,6 +12,9 @@ import json
 import math
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from .preparation_cache import PreparationCache, atomic_write
 
 
 def bake_texture(path: Path, directory: Path, target: str, uv, color, scale, bias) -> tuple[Path, bool, dict]:
@@ -33,9 +36,24 @@ def bake_texture(path: Path, directory: Path, target: str, uv, color, scale, bia
     )
     if uv == identity and default_values and not scalar:
         return path, color and not linear_source, {}
+    if path.suffix.lower() == ".exr" and os.environ.get("OPENCV_IO_ENABLE_OPENEXR", "").lower() in {
+        "0",
+        "false",
+        "off",
+        "no",
+    }:
+        raise ValueError("OpenEXR decoding disabled by OPENCV_IO_ENABLE_OPENEXR")
     digest = hashlib.sha256(path.read_bytes())
-    # Version 2: linear sources are no longer pushed through the sRGB decode.
-    parameters = {"version": 2, "target": target, "uv": uv, "color": color, "scale": scale, "bias": bias}
+    # Include the decoder, even for identical input bytes under different extensions.
+    parameters = {
+        "version": 3,
+        "linear_source": linear_source,
+        "target": target,
+        "uv": uv,
+        "color": color,
+        "scale": scale,
+        "bias": bias,
+    }
     digest.update(json.dumps(parameters, sort_keys=True).encode())
     # HDR preserves emissive intensity beyond 1.0; other channels are bounded.
     hdr = target == "emissiveColor" and max(scale[:3]) > 1
@@ -50,8 +68,21 @@ def bake_texture(path: Path, directory: Path, target: str, uv, color, scale, bia
         "periodic_exact": bool(np.allclose(matrix, np.round(matrix), atol=1e-6)),
         "max_resolution": 2048,
     }
-    if output.is_file():
-        return output, bool(color and not scalar and not normal and not hdr), detail
+    output_color = bool(color and not scalar and not normal and not hdr)
+    cache = PreparationCache("textures")
+    cached = cache.read(output.name)
+    if cached is not None:
+        # Keep run-local reports and USD references usable after cache eviction.
+        if not output.is_file() or output.read_bytes() != cached:
+            atomic_write(output, cached)
+            detail["cache"] = "shared"
+        else:
+            detail["cache"] = "local"
+        return output, output_color, detail
+    if cache.directory is None and output.is_file():
+        detail["cache"] = "local"
+        return output, output_color, detail
+    detail["cache"] = "baked"
     if linear_source:
         # Pillow cannot decode EXR textures. OpenCV's bundled OpenEXR codec needs
         # OPENCV_IO_ENABLE_OPENEXR=1 in the environment before cv2 is FIRST
@@ -89,19 +120,20 @@ def bake_texture(path: Path, directory: Path, target: str, uv, color, scale, bia
         pixels = pixels * 0.5 + 0.5
     elif scalar:
         pixels = np.repeat(pixels[..., :1], 3, axis=-1)
-    output_color = bool(color and not scalar and not normal and not hdr)
     if output_color:
         pixels = np.where(pixels <= 0.0031308, 12.92 * pixels, 1.055 * np.maximum(pixels, 0) ** (1 / 2.4) - 0.055)
     output.parent.mkdir(parents=True, exist_ok=True)
     # Write then rename: a half-written file must never look like a valid cache
     # entry. Keep the real extension so PIL/cv2 can infer the format.
-    temporary = output.with_name(output.stem + ".tmp" + output.suffix)
-    if hdr:
-        import cv2
+    with TemporaryDirectory(dir=output.parent) as tmp:
+        temporary = Path(tmp) / output.name
+        if hdr:
+            import cv2
 
-        if not cv2.imwrite(str(temporary), pixels[..., ::-1].astype(np.float32)):
-            raise RuntimeError(f"Cannot write emissive texture: {output}")
-    else:
-        Image.fromarray(np.uint8(np.rint(np.clip(pixels, 0, 1) * 255))).save(temporary)
-    os.replace(temporary, output)
+            if not cv2.imwrite(str(temporary), pixels[..., ::-1].astype(np.float32)):
+                raise RuntimeError(f"Cannot write emissive texture: {output}")
+        else:
+            Image.fromarray(np.uint8(np.rint(np.clip(pixels, 0, 1) * 255))).save(temporary)
+        temporary.replace(output)
+    cache.write(output.name, output.read_bytes())
     return output, output_color, detail

@@ -7,21 +7,26 @@ import shlex
 import struct
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .companions import validate_material_bundle
-from .index import AssetLibrary
-from .models import AssetError
+from .models import AssetError, resolve_within_root
+
+if TYPE_CHECKING:
+    from .index import AssetLibrary
 
 
 def _dependency(path: Path, reference: str, root: Path) -> Path:
-    """URDF/OBJ/MTL 可向上引用，但必须留在该资产库内；首版不解析 package://。"""
-    if not reference or ":" in reference or Path(reference).is_absolute():
-        raise AssetError(f"仅支持本地相对文件引用：{path}: {reference}")
-    target = (path.parent / reference).resolve()
-    if not target.is_relative_to(root.resolve()) or not target.is_file():
-        raise AssetError(f"依赖缺失或越界：{path}: {reference}")
-    return target
+    """URDF/OBJ/MTL/glTF 可向上引用，但必须留在该资产库内；拒绝反斜杠和 URI 协议。"""
+    return resolve_within_root(
+        root,
+        reference,
+        base=path.parent,
+        allow_parent=True,
+        allow_absolute=False,
+        require_file=True,
+        context=str(path),
+    )
 
 
 def probe_urdf(path: Path, root: Path) -> dict[str, Any]:

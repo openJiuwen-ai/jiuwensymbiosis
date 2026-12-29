@@ -1,7 +1,7 @@
-"""Non-destructive USD material preparation using explicitly supplied rules.
+"""Only explicitly supplied material rules convert USD shaders.
 
-No asset-specific rules are selected here. With no rules, source materials stay
-unchanged and unsupported families are reported for the caller to inspect.
+Declare ``material_rules: omniglass`` to enable the portable glass rule.
+Undeclared shader families are reported in ``remaining``.
 """
 
 from __future__ import annotations
@@ -20,6 +20,8 @@ class MaterialReport(TypedDict):
     """What one ``prepare_materials`` run established; converters append to it."""
 
     source: str
+    passthrough: dict[str, int]
+    native_glass: bool
     converted: int
     textures: int
     materials: list[dict[str, str]]
@@ -46,21 +48,27 @@ class MaterialConverter(Protocol):
 MaterialRules = Mapping[str, MaterialConverter]
 
 
-def prepare_materials(source: Path, directory: Path, *, rules: MaterialRules | None = None) -> tuple[Path, dict]:
+def prepare_materials(
+    source: Path, directory: Path, *, rules: MaterialRules | None = None
+) -> tuple[Path, MaterialReport]:
     """Repair unsupported surface families before Nyx substitutes default gray.
 
     Supported materials and original files stay unchanged. Unknown graphs remain
     visible in the report and are NOT counted as repaired. The returned layer
     carries only material overrides; source transforms/geometry are referenced.
     """
-    from pxr import Sdf, Usd, UsdGeom, UsdShade
+    from pxr import Sdf, Usd, UsdShade
+
+    from ._usd_stage import create_overlay_stage, deinstance_ancestors, resolve_surface_shader, shader_family
 
     source = Path(source).resolve(strict=True)
     original = Usd.Stage.Open(str(source))
     if original is None:
         raise ValueError(f"Cannot inspect USD materials: {source}")
-    report: dict[str, Any] = {
+    report: MaterialReport = {
         "source": str(source),
+        "passthrough": {},
+        "native_glass": False,
         "converted": 0,
         "textures": 0,
         "materials": [],
@@ -69,43 +77,31 @@ def prepare_materials(source: Path, directory: Path, *, rules: MaterialRules | N
         "baked_textures": [],
         "texture_directory": str(Path(directory).resolve() / "textures"),
     }
-    stage = Usd.Stage.CreateInMemory()
-    stage.GetRootLayer().subLayerPaths = [str(source)]
-    # Stage metadata does not compose from a sublayer. Without copying units,
-    # metre-scale rooms become centimetre-scale and appear to vanish in Nyx.
-    UsdGeom.SetStageMetersPerUnit(stage, UsdGeom.GetStageMetersPerUnit(original))
-    UsdGeom.SetStageUpAxis(stage, UsdGeom.GetStageUpAxis(original))
-    if original.GetDefaultPrim():
-        stage.SetDefaultPrim(stage.GetPrimAtPath(original.GetDefaultPrim().GetPath()))
-    # Work on this disposable composition, deinstancing only when authoring an
-    # override inside an instance is necessary. Original assets stay instanceable.
-    materials = [
-        p.GetPath() for p in Usd.PrimRange.Stage(original, Usd.TraverseInstanceProxies()) if p.IsA(UsdShade.Material)
-    ]
-    for path in materials:
-        material = UsdShade.Material(stage.GetPrimAtPath(path))
-        shader, _, _ = material.ComputeSurfaceSource()
-        if not shader:
-            shader, _, _ = material.ComputeSurfaceSource("mdl")
+    # Inspect the immutable source. Native-only stages need no second composition.
+    stage = None
+    for prim in Usd.PrimRange.Stage(original, Usd.TraverseInstanceProxies()):
+        if not prim.IsA(UsdShade.Material):
+            continue
+        path = prim.GetPath()
+        material = UsdShade.Material(prim)
+        shader = resolve_surface_shader(material)
         if not shader:
             continue
-        family = str(shader.GetShaderId() or shader.GetSourceAssetSubIdentifier("mdl"))
+        family = shader_family(shader)
+        if shader.GetPrim().GetCustomDataByKey("symbiosis:nativeGlass"):
+            report["native_glass"] = True
         if family in SUPPORTED:
+            counts = report["passthrough"]
+            counts[family] = counts.get(family, 0) + 1
             continue
         convert = (rules or {}).get(family)
         if convert is None:
             report["remaining"].append({"path": str(path), "family": family})
             continue
-        ancestors = []
         shader_path = shader.GetPath()
-        parent = material.GetPrim().GetParent()
-        while parent and not parent.IsPseudoRoot():
-            ancestors.append(parent.GetPath())
-            parent = parent.GetParent()
-        for parent_path in reversed(ancestors):
-            parent = stage.GetPrimAtPath(parent_path)
-            if parent.IsInstance():
-                stage.OverridePrim(parent_path).SetInstanceable(False)
+        if stage is None:
+            stage = create_overlay_stage(source, original)
+        deinstance_ancestors(stage, path)
         # Deinstancing invalidates handles to the old instance proxies.
         material = UsdShade.Material(stage.GetPrimAtPath(path))
         shader = UsdShade.Shader(stage.GetPrimAtPath(shader_path))
@@ -129,14 +125,18 @@ def prepare_materials(source: Path, directory: Path, *, rules: MaterialRules | N
             continue
         material.CreateSurfaceOutput().ConnectToSource(preview.ConnectableAPI(), "surface")
         preview.CreateOutput("surface", Sdf.ValueTypeNames.Token)
+        if preview.GetPrim().GetCustomDataByKey("symbiosis:nativeGlass"):
+            report["native_glass"] = True
         report["converted"] += 1
         report["materials"].append({"path": str(path), "from": family, "to": "UsdPreviewSurface"})
+    from ._usd_stage import resolve_surface_shader
+
     if report["remaining"]:
         logger.warning(
             "Nyx material repair: %d unknown surface shaders remain unsupported; see material report",
             len(report["remaining"]),
         )
-    if report["converted"]:
+    if report["converted"] and stage is not None:
         directory = Path(directory).resolve()
         directory.mkdir(parents=True, exist_ok=True)
         destination = directory / "nyx-materials.usda"
@@ -152,3 +152,39 @@ def prepare_materials(source: Path, directory: Path, *, rules: MaterialRules | N
         )
         return destination, report
     return source, report
+
+
+def require_supported_materials(source: Path, report: Mapping[str, Any]) -> dict:
+    """Fail closed for SceneGen consumption; never replace unsupported optics."""
+    from pxr import Usd, UsdShade
+
+    from ._usd_stage import resolve_surface_shader
+
+    if report["remaining"]:
+        raise ValueError(f"Unsupported Nyx materials: {report['remaining']}")
+    stage = Usd.Stage.Open(str(source))
+    if stage is None:
+        raise ValueError(f"Cannot inspect material optics: {source}")
+    optical_count = 0
+    for prim in Usd.PrimRange.Stage(stage, Usd.TraverseInstanceProxies()):
+        binding = prim.GetRelationship("material:binding")
+        if binding and binding.HasAuthoredTargets():
+            targets = binding.GetTargets()
+            if not targets or any(
+                not stage.GetPrimAtPath(path) or not stage.GetPrimAtPath(path).IsA(UsdShade.Material)
+                for path in targets
+            ):
+                raise ValueError(f"Invalid material binding at {prim.GetPath()}")
+            material = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()[0]
+            if material and not resolve_surface_shader(material):
+                raise ValueError(f"Missing material surface at {material.GetPath()}")
+        if not prim.IsA(UsdShade.Material):
+            continue
+        value = prim.GetCustomDataByKey("scene_gen:optics")
+        if not value:
+            continue
+        info = json.loads(value)
+        optical_count += 1
+        if info.get("transmission", 0) or info.get("diffuse_transmission", 0) or info.get("emission_scale", 1) > 1:
+            raise ValueError(f"Unsupported Nyx optical metadata at {prim.GetPath()}: {info}")
+    return {"status": "passed", "optical_materials": optical_count, "fallback": False}

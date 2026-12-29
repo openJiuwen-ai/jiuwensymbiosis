@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -46,7 +48,7 @@ class ContentFamily(StrictModel):
 class RootSpec(StrictModel):
     id: str = Field(pattern=r"^[a-zA-Z0-9_-]+$")
     path: str = Field(min_length=1)
-    scanner: Literal["content_tree", "geniesim", "spiritai", "jumper", "microduck", "mjcf"]
+    scanner: Literal["content_tree", "geniesim", "spiritai", "jumper", "microduck", "galbot_one_golf", "mjcf"]
     entries: list[str] = Field(default_factory=list)
     content_path: str = "."
     exclude: list[str] = Field(default_factory=list)
@@ -63,6 +65,8 @@ class RootSpec(StrictModel):
 
     @model_validator(mode="after")
     def check_families(self) -> RootSpec:
+        if self.id == "generated":
+            raise ValueError("generated 已保留给工作台生成的产物")
         if self.scanner == "mjcf":
             if not self.entries:
                 raise ValueError("mjcf scanner requires explicit entries")
@@ -112,6 +116,19 @@ class AssetConfig:
 def default_config_path() -> Path:
     """Resolve the local configuration under the selected simulator data root."""
     return DEFAULT_CONFIG_PATH
+
+
+@contextmanager
+def config_write_lock(config: Path):
+    """Serialize registration and rebuilds without creating a lock in a read-only config directory."""
+    import fcntl
+
+    directory = os.open(config.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(directory)
 
 
 def initialize_config(path: Path | str | None = None) -> Path:

@@ -16,10 +16,19 @@ from pathlib import Path
 
 import yaml
 
+from ._scan_control import scan_checkpoint
+from .catalog import (
+    GIT_ROBOTS,
+    MICRODUCK_ARENA,
+    MICRODUCK_FILES,
+    MICRODUCK_MODEL_DIR,
+    MICRODUCK_POLICY_PATHS,
+    jumper_export_files,
+)
 from .companions import attach_companions
 from .config import RootSpec
 from .models import Asset, AssetError, asset_id, local_file
-from .policy_files import MICRODUCK_ARENA, MICRODUCK_FILES, jumper_export_files
+from .probe import probe_urdf
 
 USD_SUFFIXES = {".usd", ".usda", ".usdc"}
 SUPPORT_DIRS = {
@@ -60,6 +69,7 @@ ROBOT_SUPPORT_DIRS = {"payload", "payloads", "props", "parts", "detailedprops", 
 class ScanResult:
     assets: list[Asset] = field(default_factory=list)
     diagnostics: list[dict[str, str]] = field(default_factory=list)
+    watched_paths: tuple[str, ...] = ()
 
 
 def _walk_usd(directory: Path) -> Iterator[Path]:
@@ -70,8 +80,10 @@ def _walk_usd(directory: Path) -> Iterator[Path]:
         raise error
 
     for base, dirs, files in os.walk(directory, followlinks=False, onerror=fail):
+        scan_checkpoint()
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d.lower() not in SUPPORT_DIRS)
         for name in sorted(files):
+            scan_checkpoint()
             path = Path(base, name)
             if not name.startswith(".") and path.suffix.lower() in USD_SUFFIXES:
                 yield path
@@ -82,6 +94,7 @@ def _usd_variants(directory: Path) -> dict[str, dict[str, Path]]:
     if not directory.is_dir():
         return variants
     for path in sorted(directory.iterdir()):
+        scan_checkpoint()
         suffix = path.suffix.lower()
         if suffix not in USD_SUFFIXES or not path.is_file():
             continue
@@ -105,22 +118,13 @@ def _select(stem: str, variants: dict[str, Path]) -> Path | None:
 
 def _scan_microduck(spec: RootSpec, root: Path) -> ScanResult:
     # Official microduck_rl layout. Indexing MJCF does not grant control capabilities.
-    model_dir = "src/mjlab_microduck/robot/microduck"
-    microduck_paths = {
-        "source": f"{model_dir}/robot_walk.xml",
-        "scene": f"{model_dir}/scene_walk.xml",
-        "code_license": "LICENSE",
-        "model_license": "LICENSE-MODELS.md",
-    }
+    robot = GIT_ROBOTS["microduck"]
+    model_dir = MICRODUCK_MODEL_DIR
+    microduck_paths = dict(robot.required_files)
     for microduck_file in microduck_paths.values():
         if not local_file(root, microduck_file).is_file():
-            raise AssetError(f"官方 Microduck 资产缺失：{microduck_file}")
-    policy_paths = {
-        "policy_manifest": "policies/manifest.json",
-        "walking_policy": "policies/velstand.onnx",
-        "policy_reference": "scripts/infer_policy.py",
-        "runtime_scene": f"{model_dir}/scene.xml",
-    }
+            raise AssetError(f"官方 {robot.name} 资产缺失：{microduck_file}")
+    policy_paths = dict(MICRODUCK_POLICY_PATHS)
     runnable = local_file(root, policy_paths["walking_policy"]).is_file()
     if runnable:
         for role, policy_relative in policy_paths.items():
@@ -150,11 +154,11 @@ def _scan_microduck(spec: RootSpec, root: Path) -> ScanResult:
         Asset(
             id=asset_id(spec.id, microduck_paths["source"]),
             root_id=spec.id,
-            name="Microduck",
+            name=robot.name,
             kind="robot",
-            category="biped",
+            category=robot.category,
             representations={k: v for k, v in microduck_paths.items() if not k.startswith("roller")},
-            preview_mode="microduck" if runnable else None,
+            preview_mode=robot.preview_mode if runnable else None,
         )
     ]
     if "roller" in microduck_paths:
@@ -184,17 +188,52 @@ def _scan_microduck(spec: RootSpec, root: Path) -> ScanResult:
                 root_id=spec.id,
                 name="Microduck · 轮滑",
                 kind="robot",
-                category="biped",
+                category=robot.category,
                 representations=roller_paths,
-                preview_mode="microduck",
+                preview_mode=robot.preview_mode,
                 options={"rollers": True},
             )
         )
     return ScanResult(assets=assets)
 
 
+def _scan_git_robot(spec: RootSpec, root: Path) -> ScanResult:
+    robot = GIT_ROBOTS[spec.scanner]
+    paths = dict(robot.required_files)
+    for rel in dict.fromkeys(paths.values()):
+        if not local_file(root, rel).is_file():
+            raise AssetError(f"官方 {robot.name} 资产缺失：{rel}")
+    watched: tuple[str, ...] = ()
+    if robot.urdf_probe_role is not None:
+        report = probe_urdf(local_file(root, paths[robot.urdf_probe_role]), root)
+        watched = tuple(report.get("dependencies", ()))
+    if robot.has_exports:
+        for mode, filename, export_relative, _ in jumper_export_files():
+            if local_file(root, export_relative).is_file():
+                paths[f"{mode}/{filename}"] = export_relative
+        for mode in {key.split("/")[0] for key in paths if "/" in key}:
+            if any(f"{mode}/{name}" not in paths for m, name, _, _ in jumper_export_files() if m == mode):
+                raise AssetError(f"{robot.name} 策略配套文件缺失：{mode}")
+    return ScanResult(
+        assets=[
+            Asset(
+                id=asset_id(spec.id, paths["source"]),
+                root_id=spec.id,
+                name=robot.name,
+                kind="robot",
+                category=robot.category,
+                representations=paths,
+                preview_mode=robot.preview_mode,
+                options=dict(robot.options),
+            )
+        ],
+        watched_paths=watched,
+    )
+
+
 def scan_root(spec: RootSpec, root: Path) -> ScanResult:
     """读取一个已配置的库；缺失根目录/内容目录会使整个构建失败。"""
+    scan_checkpoint()
     content = local_file(root, spec.content_path)
     if not content.is_dir():
         raise AssetError(f"资产根目录不存在：{spec.id}: {content}")
@@ -217,35 +256,8 @@ def scan_root(spec: RootSpec, root: Path) -> ScanResult:
         )
     if spec.scanner == "microduck":
         return _scan_microduck(spec, root)
-    if spec.scanner == "jumper":
-        # Explicit upstream layout, not a guess based on a robot's filename.
-        jumper_paths = {
-            "source": "assets/jumper/jumper.xml",
-            "policy_bundle": "out/bundle_example/jumper/bundle.json",
-            "motor_config": "assets/jumper/motor/motor_config.yaml",
-        }
-        for jumper_file in jumper_paths.values():
-            if not local_file(root, jumper_file).is_file():
-                raise AssetError(f"官方 Jumper 资产缺失：{jumper_file}")
-        for mode, filename, export_relative, _ in jumper_export_files():
-            if local_file(root, export_relative).is_file():
-                jumper_paths[f"{mode}/{filename}"] = export_relative
-        for mode in {key.split("/")[0] for key in jumper_paths if "/" in key}:
-            if any(f"{mode}/{name}" not in jumper_paths for m, name, _, _ in jumper_export_files() if m == mode):
-                raise AssetError(f"Jumper 策略配套文件缺失：{mode}")
-        return ScanResult(
-            assets=[
-                Asset(
-                    id=asset_id(spec.id, jumper_paths["source"]),
-                    root_id=spec.id,
-                    name="Jumper",
-                    kind="robot",
-                    category="hexapod",
-                    representations=jumper_paths,
-                    preview_mode="jumper",
-                )
-            ]
-        )
+    if spec.scanner in GIT_ROBOTS:
+        return _scan_git_robot(spec, root)
     result = ScanResult()
     selected: dict[str, Asset] = {}
     # Scope the cache to this build: enumerate each directory once, never across rebuilds.
@@ -278,6 +290,7 @@ def scan_root(spec: RootSpec, root: Path) -> ScanResult:
             category=category,
             representations={"source": relative},
             preview_mode="static_usd" if kind == "environment" else None,
+            material_rules=spec.material_rules,
         )
 
     if spec.scanner == "content_tree":
@@ -313,6 +326,7 @@ def scan_root(spec: RootSpec, root: Path) -> ScanResult:
         robots = content / "robot"
         if robots.is_dir():
             for directory in sorted(robots.iterdir()):
+                scan_checkpoint()
                 if directory.is_dir() and not directory.is_symlink() and not directory.name.startswith("."):
                     candidate = select(directory, "robot")
                     if candidate:
@@ -320,6 +334,7 @@ def scan_root(spec: RootSpec, root: Path) -> ScanResult:
         backgrounds = content / "background"
         if backgrounds.is_dir():
             for directory in sorted(backgrounds.glob("*/*")):
+                scan_checkpoint()
                 if (
                     directory.is_dir()
                     and not directory.is_symlink()
@@ -338,6 +353,7 @@ def scan_root(spec: RootSpec, root: Path) -> ScanResult:
             for path in _walk_usd(content / family):
                 groups.setdefault(path.parent, []).append(path)
             for directory, paths in sorted(groups.items()):
+                scan_checkpoint()
                 aligned = select(directory, "Aligned")
                 stems = {p.stem for p in paths}
                 if aligned:
@@ -352,12 +368,14 @@ def scan_root(spec: RootSpec, root: Path) -> ScanResult:
         environment = content / "real2sim/environment_assets"
         if environment.is_dir():
             for directory in sorted(environment.iterdir()):
+                scan_checkpoint()
                 if directory.is_dir() and not directory.is_symlink() and not directory.name.startswith("."):
                     candidate = select(directory, directory.name)
                     if candidate:
                         add(candidate, "environment", "real2sim", directory.name)
     else:  # SpiritAI: robot config is authoritative; ambiguous variants are not guessed.
         for directory in sorted(content.iterdir()):
+            scan_checkpoint()
             if not directory.is_dir() or directory.is_symlink() or directory.name.startswith("."):
                 continue
             config = directory / "config.yaml"

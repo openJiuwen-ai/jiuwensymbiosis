@@ -17,6 +17,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from ._usd_stage import create_overlay_stage, is_visible_prim, range_to_zup_bounds_m, shader_family, stage_metrics
+
 MAX_PREVIEW_TRIANGLES = 5_000_000
 
 
@@ -42,34 +44,27 @@ def inspect_stage(source: Path) -> dict[str, Any]:
         intensity = prim.GetAttribute("inputs:intensity")
         if intensity and intensity.Get() is not None:
             max_light = max(max_light, float(intensity.Get()))
-        if prim.IsA(UsdGeom.Mesh) and UsdGeom.Imageable(prim).ComputeVisibility() != "invisible":
-            if UsdGeom.Imageable(prim).ComputePurpose() not in {"default", "render"}:
-                continue
+        if prim.IsA(UsdGeom.Mesh) and is_visible_prim(prim):
             counts = UsdGeom.Mesh(prim).GetFaceVertexCountsAttr().Get()
             if counts is not None:
                 triangles += sum(max(0, int(n) - 2) for n in counts)
                 meshes += 1
                 box.UnionWith(bounds.ComputeWorldBound(prim).ComputeAlignedRange())
         if prim.IsA(UsdShade.Shader):
-            shader = UsdShade.Shader(prim)
-            shaders[str(shader.GetShaderId() or shader.GetSourceAssetSubIdentifier("mdl"))] += 1
+            shaders[shader_family(UsdShade.Shader(prim))] += 1
         for attribute in prim.GetAttributes():
             if attribute.GetTypeName() != Sdf.ValueTypeNames.Asset:
                 continue
             value = attribute.Get()
             if value and value.path and not value.resolvedPath:
                 (mdl if value.path.lower().endswith(".mdl") else missing).add(value.path)
-    scale = UsdGeom.GetStageMetersPerUnit(stage)
-    up_axis = str(UsdGeom.GetStageUpAxis(stage))
-    low, high = list(box.GetMin()), list(box.GetMax())
-    if up_axis == "Y":
-        low, high = [low[0], -high[2], low[1]], [high[0], -low[2], high[1]]
+    scale, up_axis = stage_metrics(stage)
     return {
         "visible_meshes": meshes,
         "visible_triangles": triangles,
         "source_up_axis": up_axis,
         "source_meters_per_unit": scale,
-        "bounds_m": [[float(v) * scale for v in xyz] for xyz in (low, high)],
+        "bounds_m": range_to_zup_bounds_m(box, scale=scale, y_up=up_axis == "Y"),
         "shaders": dict(shaders),
         "missing_assets": sorted(missing),
         "mdl_modules": sorted(mdl),
@@ -80,8 +75,6 @@ def inspect_stage(source: Path) -> dict[str, Any]:
 
 def _apply_scene_mutations(stage: Any, config: Path) -> str:
     """Author static object edits in the composed stage's strongest layer, in Z-up world metres."""
-    from pxr import UsdGeom
-
     raw = config.read_bytes()
     try:
         mutations = json.loads(raw)
@@ -89,7 +82,7 @@ def _apply_scene_mutations(stage: Any, config: Path) -> str:
         raise ValueError(f"场景编辑文件 {config} 无法解析：{exc}") from exc
     if not isinstance(mutations, list) or not mutations:
         raise ValueError("场景编辑文件必须包含非空 JSON 数组")
-    scale = UsdGeom.GetStageMetersPerUnit(stage)
+    scale, _ = stage_metrics(stage)
     if not math.isfinite(scale) or scale <= 0:
         raise ValueError("场景单位必须为有限正数")
     paths: set[str] = set()
@@ -163,7 +156,7 @@ def _translate_prim(stage, prim, xyz, scale):
 
 def prepare_static_stage(source: Path, output: Path, *, scene_mutations_json: Path | None = None) -> dict[str, Any]:
     """Create an override layer for a bounded, collision-disabled background preview."""
-    from pxr import Usd, UsdGeom, UsdPhysics
+    from pxr import UsdPhysics
 
     source, output = source.resolve(), output.resolve()
     if source == output:
@@ -176,13 +169,8 @@ def prepare_static_stage(source: Path, output: Path, *, scene_mutations_json: Pa
             f"场景有 {report['visible_triangles']:,} 个可见三角形，超过首版预览的 "
             f"{MAX_PREVIEW_TRIANGLES:,} 上限；请先制作 LOD。"
         )
-    original = Usd.Stage.Open(str(source))
     output.parent.mkdir(parents=True, exist_ok=True)
-    stage = Usd.Stage.CreateInMemory()
-    stage.GetRootLayer().subLayerPaths = [str(source)]
-    stage.SetDefaultPrim(stage.GetPrimAtPath(original.GetDefaultPrim().GetPath()))
-    UsdGeom.SetStageUpAxis(stage, UsdGeom.GetStageUpAxis(original))
-    UsdGeom.SetStageMetersPerUnit(stage, UsdGeom.GetStageMetersPerUnit(original))
+    stage = create_overlay_stage(source)
     # Remove rigid-body discovery rather than just disabling simulation: the USD
     # importer splits links by the applied schema, including disabled rigid bodies.
     for prim in list(stage.Traverse()):

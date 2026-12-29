@@ -7,21 +7,42 @@ unchanged; ordinary surfaces keep their imported material and sidedness.
 import json
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
+
+from ._usd_stage import create_overlay_stage, deinstance_ancestors, is_visible_prim
 
 
-def prepare_glass_layers(source: Path, directory: Path) -> tuple[Path, list[dict], dict]:
+class _GlassMaterial(NamedTuple):
+    color: tuple[float, ...]
+    roughness: float
+    ior: float
+    transmission: float
+    metalness: float
+
+
+def _audit(groups: int, meshes: int, skipped: int) -> dict:
+    return {
+        "model": "double_sided_thin_transmission",
+        "group_count": groups,
+        "mesh_count": meshes,
+        "skipped_subset_meshes": skipped,
+    }
+
+
+def prepare_glass_layers(
+    source: Path, directory: Path, *, has_candidates: bool = True
+) -> tuple[Path, list[dict], dict]:
     """Return the opaque layer, native glass groups and bounded audit counts."""
+    if not has_candidates:
+        return source, [], _audit(0, 0, 0)
     from pxr import Usd, UsdGeom, UsdShade
 
     stage = Usd.Stage.Open(str(source))
-    groups: dict[tuple[tuple[Any, ...], float, float], list[str]] = {}
+    groups: dict[_GlassMaterial, list[str]] = {}
     skipped = []
     geometry = [p for p in Usd.PrimRange.Stage(stage, Usd.TraverseInstanceProxies()) if p.IsA(UsdGeom.Gprim)]
     for prim in geometry:
-        if not prim.IsA(UsdGeom.Mesh):
-            continue
-        if UsdGeom.Imageable(prim).ComputeVisibility() == "invisible":
+        if not prim.IsA(UsdGeom.Mesh) or not is_visible_prim(prim, render_only=False):
             continue
         binding = UsdShade.MaterialBindingAPI(prim)
         material = binding.ComputeBoundMaterial()[0]
@@ -38,12 +59,13 @@ def prepare_glass_layers(source: Path, directory: Path) -> tuple[Path, list[dict
         color = tuple(shader.GetInput("diffuseColor").Get())
         roughness = float(shader.GetInput("roughness").Get())
         ior = float(shader.GetInput("ior").Get())
-        groups.setdefault((color, roughness, ior), []).append(str(prim.GetPath()))
-    audit = {
-        "group_count": len(groups),
-        "mesh_count": sum(len(paths) for paths in groups.values()),
-        "skipped_subset_meshes": len(skipped),
-    }
+        transmission = shader.GetPrim().GetCustomDataByKey("symbiosis:transmission")
+        metalness = shader.GetInput("metallic").Get()
+        key = _GlassMaterial(
+            color, roughness, ior, 1.0 if transmission is None else float(transmission), float(metalness or 0)
+        )
+        groups.setdefault(key, []).append(str(prim.GetPath()))
+    audit = _audit(len(groups), sum(len(paths) for paths in groups.values()), len(skipped))
     if not groups:
         return source, [], audit
     directory.mkdir(parents=True, exist_ok=True)
@@ -51,12 +73,7 @@ def prepare_glass_layers(source: Path, directory: Path) -> tuple[Path, list[dict
 
     def layer(name: str, excluded: Iterable[str]) -> Path:
         path = directory / name
-        overlay = Usd.Stage.CreateInMemory()
-        overlay.GetRootLayer().subLayerPaths = [str(source.resolve())]
-        UsdGeom.SetStageUpAxis(overlay, UsdGeom.GetStageUpAxis(stage))
-        UsdGeom.SetStageMetersPerUnit(overlay, UsdGeom.GetStageMetersPerUnit(stage))
-        if stage.GetDefaultPrim():
-            overlay.SetDefaultPrim(overlay.GetPrimAtPath(stage.GetDefaultPrim().GetPath()))
+        overlay = create_overlay_stage(source.resolve(), stage)
         for excluded_path in sorted(excluded):
             prim = overlay.GetPrimAtPath(excluded_path)
             if not prim or not prim.IsActive():
@@ -64,10 +81,7 @@ def prepare_glass_layers(source: Path, directory: Path) -> tuple[Path, list[dict
             if prim.IsInstanceProxy():
                 # Author only in this temporary layer. Mixed glass/opaque
                 # instances need independent overrides below the instance root.
-                for prefix in prim.GetPath().GetPrefixes():
-                    ancestor = overlay.GetPrimAtPath(prefix)
-                    if ancestor.IsInstance():
-                        ancestor.SetInstanceable(False)
+                deinstance_ancestors(overlay, prim.GetPath())
                 prim = overlay.GetPrimAtPath(excluded_path)
             prim.SetActive(False)
         overlay.GetRootLayer().Export(str(path))
@@ -76,14 +90,12 @@ def prepare_glass_layers(source: Path, directory: Path) -> tuple[Path, list[dict
     geometry_paths = {str(prim.GetPath()) for prim in geometry}
     base = layer("background.usda", all_targets)
     result = []
-    for index, ((color, roughness, ior), paths) in enumerate(groups.items()):
+    for index, (material, paths) in enumerate(groups.items()):
         targets = set(paths)
         result.append(
             {
                 "path": layer(f"glass-{index}.usda", geometry_paths - targets),
-                "color": color,
-                "roughness": roughness,
-                "ior": ior,
+                **material._asdict(),
             }
         )
     # Full paths belong in the file, not in worker IPC status.
@@ -117,7 +129,7 @@ def append_glass_instances(asset: Any, groups: list[dict]) -> None:
         material.normalMode = nps.ENormalMode.Flip
         material.albedoColor = nps.float4(*group["color"], 1.0 if transmissive is not None else 0.15)
         material.perceptualRoughness = group["roughness"]
-        material.metalness = 0.0
+        material.metalness = group.get("metalness", 0.0)
         flags = (
             nps.EMaterialProperty.Opacity
             | nps.EMaterialProperty.Sidedness
@@ -127,7 +139,7 @@ def append_glass_instances(asset: Any, groups: list[dict]) -> None:
             | nps.EMaterialProperty.Metalness
         )
         if transmissive is not None:
-            material.transmission = 1.0
+            material.transmission = group.get("transmission", 1.0)
             material.ior = group["ior"]
             material.thickness = 0.0
             flags |= nps.EMaterialProperty.Transmission | nps.EMaterialProperty.IOR | nps.EMaterialProperty.Thickness

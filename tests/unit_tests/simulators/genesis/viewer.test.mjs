@@ -43,7 +43,8 @@ function viewer() {
     fetch: async () => ({ok: true, json: async () => context.state}),
     post: async (path, action, options) => { context.sent = options; return {state: 'starting'}; },
   });
-  vm.runInContext(source.slice(source.indexOf('async function poll()'), source.indexOf('poll(); setInterval')), context);
+  vm.runInContext(source.slice(source.indexOf('async function poll()'), source.indexOf('setInterval(poll,')), context);
+  vm.runInContext(source.slice(source.indexOf('let catalogRevision'), source.indexOf('Promise.all([refreshScenes')), context);
   vm.runInContext(source.slice(source.indexOf('function disconnect('), source.indexOf('const clamp =')), context);
   vm.runInContext(source.slice(source.indexOf('function fillSceneOptions('), source.indexOf("byId('scene-search').onclick")), context);
   vm.runInContext(source.slice(source.indexOf('function availableScenes()')), context);
@@ -189,4 +190,19 @@ test('engine selection filters scenes and clears the previous controller and cam
   assert.deepEqual(ui.byId('scene').options.map(option => option.value), ['demo', 'jumper']);
   assert.equal(ui.byId('robot-mode').value, 'inspection');
   assert.equal(ui.byId('camera-source').value, 'observer');
+});
+
+test('asset presets reload local scenes and only select, without starting physics', async () => {
+  const ui = viewer();
+  const preset = {backend: 'genesis', scene_id: 'library://generated/a', robot_mode: 'inspection'};
+  ui.state = [{id: preset.scene_id, label: 'Room', preview_mode: 'static_usd', backends: ['genesis']}];
+  await assert.rejects(ui.refreshScenes(preset), /停止当前仿真/);
+  ui.backendState = 'stopped';
+  await ui.refreshScenes({...preset, launch_blocker: 'missing dependencies'});
+  assert.equal(ui.byId('notice').textContent, 'missing dependencies');
+  await assert.rejects(ui.refreshScenes({...preset, backend: 'mujoco'}), /不可用/);
+  await ui.refreshScenes(preset);
+  assert.equal(ui.byId('scene').value, preset.scene_id);
+  assert.equal(ui.byId('camera-source').value, 'observer');
+  assert.equal(ui.sent, undefined);
 });

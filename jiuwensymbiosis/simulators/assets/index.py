@@ -7,18 +7,20 @@ import os
 import sqlite3
 import tempfile
 from collections import Counter
+from collections.abc import Mapping
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .config import AssetConfig, load_config, simulator_root
+from ._scan_control import scan_checkpoint
+from .config import AssetConfig, RootSpec, config_write_lock, default_config_path, load_config, simulator_root
 from .models import Asset, AssetError, AssetPage, ResolvedAsset, local_file
-from .scanners import scan_root
+from .scanners import ScanResult, scan_root
 
-SCHEMA_VERSION = 2
-SCANNER_VERSION = 2
+SCHEMA_VERSION = 3
+SCANNER_VERSION = 3
 DEFAULT_INDEX_PATH = simulator_root() / "outputs/simulator-assets/index.sqlite"
 
 
@@ -29,18 +31,47 @@ def _fingerprint(path: Path) -> dict[str, int]:
     return {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
 
 
-def build_index(config: AssetConfig | None = None) -> dict[str, Any]:
-    """失败保留旧库；不写入源资产，不从兄弟项目读取索引。"""
-    config = config or load_config()
+def build_index(config: AssetConfig | Path | str | None = None) -> dict[str, Any]:
+    """Build under the registration lock, keeping the previous database on failure."""
+    path = (
+        config.source
+        if isinstance(config, AssetConfig)
+        else Path(config or default_config_path()).expanduser().resolve()
+    )
+    if not path.parent.is_dir():
+        raise AssetError(f"资产配置目录不存在：{path.parent}")
+    with config_write_lock(path):
+        if isinstance(config, AssetConfig):
+            if path.is_file() and load_config(path).digest != config.digest:
+                raise AssetError("配置已变化，请重新加载资产配置再构建索引")
+            current = config
+        else:
+            current = load_config(config)
+        return write_asset_index(current)
+
+
+def write_asset_index(
+    config: AssetConfig,
+    *,
+    pre_scans: Mapping[str, tuple[RootSpec, Path, ScanResult]] | None = None,
+) -> dict[str, Any]:
+    """Write one complete SQLite snapshot. The publisher owns the registration lock."""
     assets: dict[str, Asset] = {}
     diagnostics = []
     for spec in config.spec.roots:
-        result = scan_root(spec, config.roots[spec.id])
+        scan_checkpoint()
+        root_path = config.roots[spec.id]
+        cached = pre_scans.get(spec.id) if pre_scans else None
+        if cached is not None and cached[0] == spec and cached[1] == root_path:
+            result = cached[2]
+        else:
+            result = scan_root(spec, root_path)
         assets.update((asset.id, asset) for asset in result.assets)
         diagnostics.extend(result.diagnostics)
     if not assets:
         raise AssetError("没有发现可索引入口；保留原索引，请检查资产目录或扫描规则")
     for identifier, asset in assets.items():
+        scan_checkpoint()
         fingerprints = {
             role: _fingerprint(local_file(config.roots[asset.root_id], relative))
             for role, relative in asset.representations.items()
@@ -100,6 +131,7 @@ def build_index(config: AssetConfig | None = None) -> dict[str, Any]:
                 raise AssetError("新索引 SQLite 完整性检查失败")
         with open(temporary, "rb") as stream:
             os.fsync(stream.fileno())
+        scan_checkpoint()
         os.replace(temporary, config.index)
     finally:
         Path(temporary).unlink(missing_ok=True)

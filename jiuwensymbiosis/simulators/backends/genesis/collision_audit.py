@@ -1,9 +1,9 @@
 """Read back built collision geometry without rendering, stepping, or driving.
 
-Genesis 1.4.4's public ``RigidGeom.init_verts/init_faces`` are the processed
-collision topology used to initialize the solver. ``get_verts()`` refreshes and
-returns world collision vertices. Neither path reads visual geometry or infers
-geometry from its metadata. Call once on the scene's owning thread after build.
+Genesis's public ``RigidGeom.init_verts/init_faces`` expose the processed collision topology
+used to initialize the solver. ``get_verts()`` refreshes and returns world
+collision vertices. Neither path reads visual geometry or infers geometry from
+its metadata. Call once on the scene's owning thread after build.
 """
 
 from __future__ import annotations
@@ -17,6 +17,172 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+_MISSING = object()
+
+# Strict morph field tiers for fail-closed collision admission:
+# - branch_required: always required; determines geometric comparison branch and
+#   convexification contract (missing/non-bool -> unverifiable).
+#   Active-branch processing gates:
+#     * convexify=True (or decimate=True) requires decompose_robot_error_threshold
+#       (non-finite, e.g. +inf) so implicit CoACD decomposition cannot fail open.
+#     * convexify=False (or decimate=True) requires watertighten (None when
+#       convexify=False) so implicit watertight wrapping cannot fail open.
+# - decimate_required: required when decimate=True.
+# - report_only: nullable metadata; ``fixed`` is purely informational, while
+#   explicit ``align=True`` or ``merge_fixed_links=True`` is rejected.
+MORPH_FIELD_CONTRACT: dict[str, tuple[str, ...]] = {
+    "branch_required": ("decimate", "convexify"),
+    "decimate_required": (
+        "decimate_face_num",
+        "decimate_aggressiveness",
+        "watertighten",
+        "decompose_robot_error_threshold",
+        "coacd_options",
+        "model_copy",
+    ),
+    "report_only": ("fixed", "align", "merge_fixed_links"),
+}
+
+
+def _require_attr(obj: Any, name: str, owner: str) -> Any:
+    value = getattr(obj, name, _MISSING)
+    if value is _MISSING:
+        raise AttributeError(f"{owner} is missing required attribute '{name}'")
+    return value
+
+
+def _require_bool(obj: Any, name: str, owner: str) -> bool:
+    value = _require_attr(obj, name, owner)
+    if not isinstance(value, bool):
+        raise TypeError(f"{owner}.{name} must be bool, got {type(value).__name__}")
+    return value
+
+
+def read_solver_flags(solver: Any) -> dict[str, bool]:
+    """Read the built solver flags, rejecting missing or non-boolean SDK fields."""
+    names = ("collision", "self_collision", "adjacent_collision", "neutral_collision")
+    return {key: _require_bool(solver, f"_enable_{key}", "robot.solver") for key in names}
+
+
+def read_valid_collision_pairs(robot_entity: Any) -> np.ndarray:
+    """Read the pinned Genesis collider table once for both admission and pair audits."""
+    raw = _require_attr(robot_entity.solver.collider, "_valid_collision_pairs", "robot.solver.collider")
+    if not hasattr(raw, "detach") and hasattr(raw, "to_numpy"):
+        raw = raw.to_numpy()
+    arr = _array(raw).astype(int)
+    if arr.size == 0:
+        return np.zeros((0, 2), dtype=int)
+    if arr.ndim != 2 or arr.shape[1] != 2:
+        raise ValueError(f"unexpected _valid_collision_pairs shape: {arr.shape}")
+    return arr
+
+
+def _robot_built(robot: Any) -> bool:
+    """Read the entity flag used by Genesis build guards, never infer from the scene."""
+    name = "is_built" if hasattr(robot, "is_built") else "_is_built"
+    return _require_bool(robot, name, "robot")
+
+
+def _require_int(obj: Any, name: str, owner: str, *, minimum: int) -> int:
+    value = _require_attr(obj, name, owner)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{owner}.{name} must be int, got {type(value).__name__}")
+    if value < minimum:
+        raise ValueError(f"{owner}.{name} must be >= {minimum}, got {value}")
+    return value
+
+
+def _optional_int(obj: Any, name: str, owner: str, *, required_attr: bool, minimum: int = 0) -> int | None:
+    value = _require_attr(obj, name, owner) if required_attr else getattr(obj, name, _MISSING)
+    if value is _MISSING or value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{owner}.{name} must be int or None, got {type(value).__name__}")
+    if value < minimum:
+        raise ValueError(f"{owner}.{name} must be >= {minimum}, got {value}")
+    return value
+
+
+def _optional_report_bool(morph: Any, name: str) -> bool | None:
+    value = getattr(morph, name, _MISSING)
+    if value is _MISSING or value is None:
+        return None
+    if not isinstance(value, bool):
+        raise TypeError(f"robot.morph.{name} must be bool or None, got {type(value).__name__}")
+    return value
+
+
+def _read_decompose_threshold(morph: Any, *, required: bool) -> float | None:
+    value = (
+        _require_attr(morph, "decompose_robot_error_threshold", "robot.morph")
+        if required
+        else getattr(morph, "decompose_robot_error_threshold", _MISSING)
+    )
+    if value is _MISSING:
+        return None
+    if value is None:
+        if required:
+            raise TypeError("robot.morph.decompose_robot_error_threshold must be float, got NoneType")
+        return None
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating)):
+        raise TypeError(f"robot.morph.decompose_robot_error_threshold must be float, got {type(value).__name__}")
+    threshold = float(value)
+    if np.isnan(threshold):
+        raise ValueError("robot.morph.decompose_robot_error_threshold must not be NaN")
+    return threshold
+
+
+def _read_morph_options(robot: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Read and validate loaded morph options without silent fail-open defaults."""
+    morph = _require_attr(robot, "morph", "robot")
+    if morph is None:
+        raise TypeError("robot.morph must not be None")
+
+    branch_flags = {name: _require_bool(morph, name, "robot.morph") for name in MORPH_FIELD_CONTRACT["branch_required"]}
+    decimate = branch_flags["decimate"]
+    convexify = branch_flags["convexify"]
+
+    if decimate:
+        decimate_face_num: int | None = _require_int(morph, "decimate_face_num", "robot.morph", minimum=1)
+        decimate_aggressiveness: int | None = _require_int(morph, "decimate_aggressiveness", "robot.morph", minimum=0)
+        watertighten = _optional_int(morph, "watertighten", "robot.morph", required_attr=True, minimum=0)
+        decompose_threshold = _read_decompose_threshold(morph, required=True)
+        _require_attr(morph, "coacd_options", "robot.morph")
+        model_copy = _require_attr(morph, "model_copy", "robot.morph")
+        if not callable(model_copy):
+            raise TypeError("robot.morph.model_copy must be callable")
+    else:
+        decimate_face_num = _optional_int(morph, "decimate_face_num", "robot.morph", required_attr=False, minimum=1)
+        decimate_aggressiveness = _optional_int(
+            morph, "decimate_aggressiveness", "robot.morph", required_attr=False, minimum=0
+        )
+        watertighten = _optional_int(morph, "watertighten", "robot.morph", required_attr=not convexify, minimum=0)
+        decompose_threshold = _read_decompose_threshold(morph, required=convexify)
+
+    implicit_wrapping = not convexify and watertighten is not None
+    implicit_decomposition = decompose_threshold is not None and np.isfinite(decompose_threshold)
+    if implicit_wrapping or implicit_decomposition:
+        raise ValueError("audit requires explicit prepared parts, without implicit wrapping/decomposition")
+
+    processing = {
+        "convexify": convexify,
+        "decimate": decimate,
+        "decimate_face_num": decimate_face_num,
+        "decimate_aggressiveness": decimate_aggressiveness,
+    }
+    import_options: dict[str, Any] = {
+        name: _optional_report_bool(morph, name) for name in MORPH_FIELD_CONTRACT["report_only"]
+    }
+    if import_options["align"] is True:
+        raise ValueError("model admission requires authored link frames; build with align=False")
+    if import_options["merge_fixed_links"] is True:
+        raise ValueError("model admission requires unmerged URDF links; build with merge_fixed_links=False")
+    import_options["watertighten"] = watertighten
+    import_options["decompose_robot_error_threshold"] = (
+        None if decompose_threshold is None else str(decompose_threshold)
+    )
+    return processing, import_options
 
 
 def _shape_support(collision: dict, directions: np.ndarray) -> np.ndarray:
@@ -62,9 +228,10 @@ def _processed_expectations(robot: Any, directions: np.ndarray) -> dict:
     from genesis.utils import mjcf
     from scipy.spatial.transform import Rotation
 
+    processing, _ = _read_morph_options(robot)
+    if not processing["decimate"]:
+        raise ValueError("_processed_expectations requires morph.decimate=True")
     morph = robot.morph
-    if (not morph.convexify and morph.watertighten is not None) or np.isfinite(morph.decompose_robot_error_threshold):
-        raise ValueError("audit requires explicit prepared parts, without implicit wrapping/decomposition")
     links, _, geometries, _ = mjcf.parse_xml(morph.model_copy(update={"visualization": False}), gs.surfaces.Default())
     result = {}
     for link, geoms in zip(links, geometries, strict=True):
@@ -96,7 +263,10 @@ def _spatial_comparison(robot: Any, manifest: dict, processing: dict) -> list[di
 
     directions = np.asarray([d for d in product((-1, 0, 1), repeat=3) if any(d)], dtype=float)
     directions /= np.linalg.norm(directions, axis=1)[:, None]
-    processed = _processed_expectations(robot, directions) if processing["decimate"] else None
+    decimate = processing["decimate"]
+    if not isinstance(decimate, bool):
+        raise TypeError(f"processing['decimate'] must be bool, got {type(decimate).__name__}")
+    processed = _processed_expectations(robot, directions) if decimate else None
     actual = {link.name: link for link in robot.links}
     results = []
     for link in manifest["links"]:
@@ -153,8 +323,11 @@ def audit_loaded_model(robot: Any, manifest: dict, destination: Path) -> dict:
     failure = None
     try:
         model_module.verify_model_files(manifest)
-        if any(getattr(link, "aligned", False) for link in robot.links):
-            raise ValueError("model admission requires authored link frames; build with align=False")
+        if not _robot_built(robot):
+            raise ValueError("collision audit requires a built robot")
+        for link in robot.links:
+            if _require_bool(link, "aligned", f"robot.link[{getattr(link, 'name', '?')}]"):
+                raise ValueError("model admission requires authored link frames; build with align=False")
         report["geometry"] = collision_geometry_audit(robot, manifest)
         geometry = report["geometry"]
         if not any(link.geoms for link in robot.links):
@@ -162,35 +335,24 @@ def audit_loaded_model(robot: Any, manifest: dict, destination: Path) -> dict:
         for key in ("missing_runtime_links", "count_mismatch_links", "source_mismatch_links"):
             if geometry[key]:
                 report["errors"].append({"check": key, "links": geometry[key]})
-        morph = getattr(robot, "morph", None)
-        processing = {
-            "convexify": bool(getattr(morph, "convexify", True)),
-            "decimate": bool(getattr(morph, "decimate", False)),
-            "decimate_face_num": int(getattr(morph, "decimate_face_num", 500)),
-            "decimate_aggressiveness": int(getattr(morph, "decimate_aggressiveness", 2)),
-        }
+        processing, import_options = _read_morph_options(robot)
         report["mesh_processing"] = processing
-        report["import_options"] = {
-            "fixed": getattr(morph, "fixed", None),
-            "align": getattr(morph, "align", None),
-            "merge_fixed_links": getattr(morph, "merge_fixed_links", None),
-            "watertighten": getattr(morph, "watertighten", None),
-            "decompose_robot_error_threshold": str(getattr(morph, "decompose_robot_error_threshold", None)),
-        }
+        report["import_options"] = import_options
         report["tool_versions"] = model_module.tool_versions()
         report["spatial"] = _spatial_comparison(robot, manifest, processing)
         if any(item["status"] != "pass" for item in report["spatial"]):
             report["errors"].append({"check": "collision_shape_or_transform"})
-        flag_names = ("collision", "self_collision", "adjacent_collision", "neutral_collision")
-        report["solver_flags"] = {key: bool(getattr(robot.solver, f"_enable_{key}")) for key in flag_names}
+        report["solver_flags"] = read_solver_flags(robot.solver)
         if not report["solver_flags"]["collision"]:
             report["errors"].append({"check": "collision_disabled"})
-        # Pinned Genesis 1.4.4: this is the collider's built pair table, not an
-        # inference from its options. Includes adjacent/neutral/mask exclusions.
-        pairs = _array(getattr(robot.solver.collider, "_valid_collision_pairs")).astype(int)  # noqa: B009 -- SDK ABI
+        # Built collider pair table (Genesis private ABI; version recorded in
+        # pair_filter.source), not an inference from options. Includes
+        # adjacent/neutral/mask exclusions.
+        genesis_version = model_module.loaded_genesis_version(report["tool_versions"])
+        pairs = read_valid_collision_pairs(robot)
         own = {g.idx: link.name for link in robot.links for g in link.geoms}
         report["pair_filter"] = {
-            "source": "Genesis 1.4.4 Collider._valid_collision_pairs",
+            "source": f"Genesis {genesis_version} Collider._valid_collision_pairs",
             "robot_geometry_links": own,
             "eligible_robot_pairs": [p.tolist() for p in pairs if p[0] in own and p[1] in own],
             "eligible_environment_pairs": [p.tolist() for p in pairs if (p[0] in own) != (p[1] in own)],
@@ -458,7 +620,7 @@ def collision_geometry_audit(robot: Any, model: Mapping[str, Any], *, link_names
     for missing or ambiguous mesh source references.
     It does not assume the importer preserves collision order.
     """
-    if not robot.is_built:
+    if not _robot_built(robot):
         raise ValueError("collision audit requires a built robot")
     if robot.solver.n_envs not in (0, 1):
         raise ValueError("collision audit supports one scene (unbatched or n_envs=1)")

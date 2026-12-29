@@ -51,7 +51,11 @@ upgrading an existing 3.x installation in place.
 On each MuJoCo startup, the simulator checks the current Python and, in a source checkout,
 tries `.venv-sim4/bin/python` if the version or selected robot's dependencies are incompatible.
 To select another environment, set `JIUWEN_MUJOCO_PYTHON` to its absolute Python path before
-starting the workbench. Genesis continues to use the workbench's interpreter.
+starting the workbench. Genesis defaults to the workbench interpreter.
+To run preflight and preview in another Genesis environment, set `JIUWEN_GENESIS_PYTHON` before
+launch to the absolute path of its Python executable. An invalid path or missing dependencies
+cause an error. Set `JIUWENSYMBIOSIS_GENESIS_SCENE_CACHE` to an absolute directory to share
+the scene cache between the host and its workers.
 
 If an existing uv environment reports `No module named pip`, use its Python to run
 `python -m ensurepip --upgrade`, or create a fresh venv as above.
@@ -99,6 +103,30 @@ If the background service is already absent, the command reports that explicitly
 
 ## Add assets
 
+Open **仿真资产** in the workbench and select Genesis or MuJoCo. Check the worker interpreter,
+import a local directory, confirm a download or cancel a job. **仅预选** selects a scene and robot
+for review before you start the simulation. The CLI also supports these checks and local registration.
+
+```bash
+python -m jiuwensymbiosis.simulators.assets profiles
+python -m jiuwensymbiosis.simulators.assets doctor
+python -m jiuwensymbiosis.simulators.assets register-scene --source ./room-package --entry room.usda --title "Room"
+```
+
+Local registration requires `usd-core`. Use a dedicated directory containing the scene and its
+dependencies. Specify the entry relative to that directory. Registration copies the entire directory
+into staging under `outputs/generated-scenes` in the simulator data root, verifies USD references
+and rejects symlinks, missing files and dependencies outside the package. Identical content and
+entry paths reuse the same `library://generated/…` ID. Verify files with
+`python -m jiuwensymbiosis.simulators.assets show <ID>` or reopen the scene in Genesis.
+The source directory and marketplace can both be offline. Use the same
+`JIUWENSYMBIOSIS_SIMULATOR_HOME` for the CLI, workbench and simulation worker.
+
+Genesis separates enabled non-kinematic rigid bodies with positive authored mass and valid mesh
+geometry from the static background, then adds them to physics in metres. Reset restores the initial
+physics snapshot. Preflight checks runtime prerequisites. See [robot collision auditing](audit-robot-models.md)
+for loaded-model verification.
+
 For a static USD scene, the worker writes the full asset audit to `asset_audit_path` in the current world’s temporary directory. Copy it before the world is replaced or closed to retain it. A write failure stops world creation. The status fields `missing_assets` and `mdl_modules` contain bounded samples. Large `shaders` maps are omitted from status. Each field reports its total and truncation with the `_count` and `_truncated` suffixes. The optional `scene_override` records SHA-256 digests of the internal edit input and exported layer.
 
 The source distribution includes integration code and scripts, without robot models, meshes,
@@ -107,6 +135,7 @@ weights or native controller binaries. Explicitly download the tested official r
 ```bash
 .venv-sim4/bin/python -m jiuwensymbiosis.simulators.assets register-robot jumper --fetch --source outputs/vendor/jumper
 .venv-sim4/bin/python -m jiuwensymbiosis.simulators.assets register-robot microduck --fetch --source outputs/vendor/microduck_rl
+.venv-sim4/bin/python -m jiuwensymbiosis.simulators.assets register-robot galbot_one_golf --fetch
 ```
 
 The scripts fetch runtime files at pinned commits, verify the Jumper bundle and its file hashes,
@@ -118,7 +147,7 @@ It verifies existing files, downloads missing official policies and rebuilds the
 Offline registration exposes the actions supported by the files present.
 Registration appends to the local asset configuration and rebuilds the index without modifying models.
 Use `--home` to select a simulator data root. Without `--source`, the destination is
-`outputs/vendor/jumper` or `outputs/vendor/microduck_rl` under that data root. Startup never downloads assets.
+`outputs/vendor/jumper`, `outputs/vendor/microduck_rl` or `outputs/vendor/galbot_one_golf` under that data root. Startup never downloads assets.
 
 Git downloads issued by `--fetch` are bounded by `JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT`, 120 seconds by default:
 
@@ -155,6 +184,24 @@ model and enable Agent control. The [Jumper](#jumper-control) and [Microduck](#m
 sections below describe the supported commands and control limits.
 Microduck STL files have CC BY-NC-SA 4.0 terms; downloading or registration does not change them.
 Code and model licensing remain separate, as recorded in the project's third-party notice.
+
+| Additional source | Revision | Checks and terms |
+|---|---|---|
+| [Galbot One Golf](https://github.com/GalaxyGeneralRobotics/galbot_one_golf_description) | `2d496b053f0d4e9e2688f59fac66022f447226be` | Apache-2.0. Verify URDF and license file digests and retain the license. |
+| [InteriorAgent](https://huggingface.co/datasets/spatialverse/InteriorAgent) | `ac599fe2d2285ed0ddfafb70ba56e489462e0650` | [Terms of Use](https://kloudsim-usa-cos.kujiale.com/InteriorAgent/InteriorAgent_Terms_of_Use.pdf) require prior approval. Noncommercial research and education only. No redistribution, even in part. Cite in publications. |
+| [MOZ1](https://docs.spirit-ai.com/zh/download/moz-resources.html) | Licensed local copy | Import an authorized directory. This project grants no redistribution rights. |
+
+From a source checkout, install the optional `huggingface-hub` client with
+`.venv-sim4/bin/python -m pip install -e '.[simulator-assets]'` or use Git LFS. After approval, run
+`.venv-sim4/bin/python -m jiuwensymbiosis.simulators.assets install-item interioragent` for the full dataset
+(about 14 GB). Run `.venv-sim4/bin/python -m jiuwensymbiosis.simulators.assets import-local moz1 --source /absolute/path/Robots`
+to register a local model. To change an existing registration, confirm the change in the workbench
+or pass `--replace` to `import-local`, `install-item` or `install-profile`. The previous files remain on disk.
+
+Workbench downloads default to `~/.jiuwensymbiosis/simulators/assets`. Preferences are stored in
+`~/.jiuwensymbiosis/simulator_assets_preferences.json`. Use `install-profile genesis_nyx` to install
+the default set and `--storage-dir` to choose a directory. Tabs share jobs. Cancel a download, retry
+a failure or rebuild the index from the workbench. Cancellation preserves previously registered items.
 
 **Other MJCF, USD and URDF assets**
 
@@ -210,7 +257,7 @@ It supports the same arguments, including `register-robot`.
 
 **Scan and reference contracts**
 
-Supported scanners are `geniesim`, `spiritai`, configurable `content_tree`, `jumper`, `microduck`, and `mjcf`.
+Supported scanners are `geniesim`, `spiritai`, configurable `content_tree`, `jumper`, `microduck`, `galbot_one_golf`, and `mjcf`.
 Each root declares `id`, `path`, `scanner`, and optionally `exclude`. A
 `content_tree` root also declares `families`, with `kind`, `min_depth`,
 `preview_depth`, and optional first-level `preview_depth_overrides`.
@@ -230,7 +277,7 @@ fingerprints; `probe` additionally validates URDF references and material hashes
 `preview_mode` describes the catalog candidate; available workbench controls depend on the selected backend and runtime.
 USD probing reports units, axes and unresolved dependencies. Neither indexing
 nor probing establishes rendering quality, collision validity or robot control.
-USD-to-URDF conversion is unavailable. Scanning never downloads assets or executes asset scripts. For `jumper` and `microduck`, `register-robot --fetch` downloads pinned assets and `register-robot --complete` downloads missing policies.
+USD-to-URDF conversion is unavailable. Scanning never downloads assets or executes asset scripts. `register-robot --fetch` downloads pinned assets for `jumper`, `microduck` and `galbot_one_golf`. The first two support `register-robot --complete` to download missing policies.
 
 ## Workbench controls
 

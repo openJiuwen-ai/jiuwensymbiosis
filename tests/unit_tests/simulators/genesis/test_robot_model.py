@@ -84,7 +84,24 @@ def test_package_resolution_and_dependency_hash(tmp_path):
         verify_model_files(model)
 
 
-def built_robot(model):
+def valid_morph(*, decimate: bool = False, convexify: bool = True, fixed: bool = True) -> SimpleNamespace:
+    return SimpleNamespace(
+        fixed=fixed,
+        align=False,
+        merge_fixed_links=False,
+        collision=True,
+        convexify=convexify,
+        decimate=decimate,
+        decimate_face_num=500,
+        decimate_aggressiveness=2,
+        watertighten=5,
+        decompose_robot_error_threshold=float("inf"),
+        coacd_options=None,
+        model_copy=Mock(return_value="copy"),
+    )
+
+
+def built_robot(model, *, morph=None):
     # ``trimesh`` is an optional simulation extra; keep the whole helper (and
     # every test that builds a robot through it) skipped when it is absent.
     trimesh = pytest.importorskip("trimesh")
@@ -113,6 +130,7 @@ def built_robot(model):
         )
     return SimpleNamespace(
         is_built=True,
+        morph=valid_morph() if morph is None else morph,
         solver=SimpleNamespace(
             n_envs=1,
             _enable_collision=True,
@@ -122,7 +140,7 @@ def built_robot(model):
             collider=SimpleNamespace(_valid_collision_pairs=np.array([[0, 1]])),
         ),
         links=[
-            SimpleNamespace(name=link["name"], idx=i, geoms=geoms if i == 1 else [])
+            SimpleNamespace(name=link["name"], idx=i, aligned=False, geoms=geoms if i == 1 else [])
             for i, link in enumerate(model["links"])
         ],
     )
@@ -153,6 +171,23 @@ def test_loaded_admission_persists_evidence_and_rejects_defects(model, tmp_path,
     else:
         robot.links[1].geoms.reverse()  # importer ordering is irrelevant
         assert audit_loaded_model(robot, model, report)["status"] == "pass"
+
+
+def test_loaded_admission_accepts_entity_build_flag(model, tmp_path):
+    pytest.importorskip("trimesh")
+    robot = built_robot(model)
+    del robot.is_built
+    robot._is_built = True
+    assert audit_loaded_model(robot, model, tmp_path / "audit.json")["status"] == "pass"
+
+
+@pytest.mark.parametrize("flags", [{}, {"_is_built": False}, {"_is_built": 1}, {"is_built": False, "_is_built": True}])
+def test_loaded_admission_requires_confirmed_build(model, tmp_path, flags):
+    robot = built_robot(model)
+    del robot.is_built
+    vars(robot).update(flags)
+    with pytest.raises(ValueError, match="admission failed"):
+        audit_loaded_model(robot, model, tmp_path / "audit.json")
 
 
 def test_failed_admission_precedes_all_motor_writes(model, tmp_path):
@@ -201,12 +236,24 @@ def test_empty_model_is_not_physical_admission(tmp_path):
     source.write_text('<robot name="empty"><link name="root"/></robot>')
     model = prepare_robot_model(source, tmp_path / "derived")
     robot = SimpleNamespace(
-        is_built=True, solver=SimpleNamespace(n_envs=1), links=[SimpleNamespace(name="root", idx=0, geoms=[])]
+        is_built=True,
+        morph=valid_morph(),
+        solver=SimpleNamespace(
+            n_envs=1,
+            _enable_collision=True,
+            _enable_self_collision=False,
+            _enable_adjacent_collision=False,
+            _enable_neutral_collision=False,
+            collider=SimpleNamespace(_valid_collision_pairs=np.zeros((0, 2), dtype=int)),
+        ),
+        links=[SimpleNamespace(name="root", idx=0, aligned=False, geoms=[])],
     )
     destination = tmp_path / "audit.json"
     with pytest.raises(ValueError):
         audit_loaded_model(robot, model, destination)
-    assert any(row["check"] == "no_collision_geometry" for row in json.loads(destination.read_text())["errors"])
+    report = json.loads(destination.read_text())
+    assert report["status"] == "error"
+    assert any(row["check"] == "no_collision_geometry" for row in report["errors"])
 
 
 def test_processed_expectations_reparse_and_transform(monkeypatch):
@@ -297,3 +344,374 @@ def test_aligned_frames_are_rejected_with_actionable_error(model):
     with pytest.raises(ValueError) as failure:
         audit_loaded_model(robot, model, Path(model["urdf"]).parent / "aligned.json")
     assert "align=False" in str(failure.value.__cause__)
+
+
+@pytest.mark.parametrize(
+    "mutate,expected_cause,expected_fragment",
+    [
+        (lambda r: delattr(r, "morph"), AttributeError, "morph"),
+        (lambda r: setattr(r, "morph", None), TypeError, "morph"),
+        (lambda r: delattr(r.morph, "decimate"), AttributeError, "decimate"),
+        (lambda r: setattr(r.morph, "decimate", None), TypeError, "decimate"),
+        (lambda r: setattr(r.morph, "decimate", 0), TypeError, "decimate"),
+        (lambda r: delattr(r.morph, "convexify"), AttributeError, "convexify"),
+        (lambda r: setattr(r.morph, "convexify", None), TypeError, "convexify"),
+        (lambda r: setattr(r.morph, "convexify", 1), TypeError, "convexify"),
+        (
+            lambda r: delattr(r.morph, "decompose_robot_error_threshold"),
+            AttributeError,
+            "decompose_robot_error_threshold",
+        ),
+        (
+            lambda r: setattr(r.morph, "decompose_robot_error_threshold", None),
+            TypeError,
+            "decompose_robot_error_threshold",
+        ),
+        (lambda r: delattr(r.links[0], "aligned"), AttributeError, "aligned"),
+        (lambda r: setattr(r.links[0], "aligned", None), TypeError, "aligned"),
+        (lambda r: setattr(r.solver, "_enable_collision", None), TypeError, "_enable_collision"),
+    ],
+)
+def test_missing_or_invalid_branch_required_fields_fail_closed(
+    model, tmp_path, mutate, expected_cause, expected_fragment
+):
+    robot = built_robot(model)
+    mutate(robot)
+    destination = tmp_path / "audit_branch_fail_closed.json"
+    with pytest.raises(ValueError, match="admission failed") as failure:
+        audit_loaded_model(robot, model, destination)
+    assert isinstance(failure.value.__cause__, expected_cause)
+    report = json.loads(destination.read_text())
+    assert report["status"] == "unverifiable"
+    assert any(expected_fragment in item for item in report["unverifiable"])
+
+
+def test_decimate_off_accepts_nullable_report_metadata_without_fabricating_defaults(model, tmp_path):
+    robot = built_robot(
+        model,
+        morph=SimpleNamespace(decimate=False, convexify=True, decompose_robot_error_threshold=float("inf")),
+    )
+    destination = tmp_path / "audit_minimal_decimate_off.json"
+    report = audit_loaded_model(robot, model, destination)
+    assert report["status"] == "pass"
+    assert report["mesh_processing"] == {
+        "convexify": True,
+        "decimate": False,
+        "decimate_face_num": None,
+        "decimate_aggressiveness": None,
+    }
+    assert report["import_options"] == {
+        "fixed": None,
+        "align": None,
+        "merge_fixed_links": None,
+        "watertighten": None,
+        "decompose_robot_error_threshold": "inf",
+    }
+
+
+@pytest.mark.parametrize(
+    "field,expected_fragment",
+    [
+        ("align", "align=False"),
+        ("merge_fixed_links", "merge_fixed_links=False"),
+    ],
+)
+def test_explicit_align_or_merge_fixed_links_true_is_rejected(model, tmp_path, field, expected_fragment):
+    morph = valid_morph(decimate=False)
+    setattr(morph, field, True)
+    robot = built_robot(model, morph=morph)
+    destination = tmp_path / f"reject_{field}.json"
+    with pytest.raises(ValueError, match="admission failed") as failure:
+        audit_loaded_model(robot, model, destination)
+    assert isinstance(failure.value.__cause__, ValueError)
+    assert expected_fragment in str(failure.value.__cause__)
+    assert json.loads(destination.read_text())["status"] == "error"
+
+
+def test_nonconvex_and_implicit_decomposition_contracts_enforced_when_decimate_off(model, tmp_path):
+    missing_wt = built_robot(model, morph=SimpleNamespace(decimate=False, convexify=False))
+    with pytest.raises(ValueError, match="admission failed") as failure:
+        audit_loaded_model(missing_wt, model, tmp_path / "missing_wt.json")
+    assert isinstance(failure.value.__cause__, AttributeError)
+    assert json.loads((tmp_path / "missing_wt.json").read_text())["status"] == "unverifiable"
+
+    wrapped = built_robot(model, morph=SimpleNamespace(decimate=False, convexify=False, watertighten=5))
+    with pytest.raises(ValueError, match="admission failed") as failure:
+        audit_loaded_model(wrapped, model, tmp_path / "wrapped.json")
+    assert isinstance(failure.value.__cause__, ValueError)
+    assert json.loads((tmp_path / "wrapped.json").read_text())["status"] == "error"
+
+    explicit_nonconvex = built_robot(model, morph=SimpleNamespace(decimate=False, convexify=False, watertighten=None))
+    assert audit_loaded_model(explicit_nonconvex, model, tmp_path / "explicit_nonconvex.json")["status"] == "pass"
+
+    implicit_decompose = built_robot(
+        model, morph=SimpleNamespace(decimate=False, convexify=True, decompose_robot_error_threshold=0.15)
+    )
+    with pytest.raises(ValueError, match="admission failed") as failure:
+        audit_loaded_model(implicit_decompose, model, tmp_path / "implicit_decompose.json")
+    assert isinstance(failure.value.__cause__, ValueError)
+    assert json.loads((tmp_path / "implicit_decompose.json").read_text())["status"] == "error"
+
+
+def test_decimate_on_passes_with_complete_morph_contract(model, monkeypatch, tmp_path):
+    import sys
+
+    robot = built_robot(model, morph=valid_morph(decimate=True))
+    slider_collisions = [
+        {
+            "contype": geom.contype,
+            "conaffinity": geom.conaffinity,
+            "mesh": SimpleNamespace(verts=geom.init_verts),
+            "pos": geom.init_pos,
+            "quat": geom.init_quat,
+        }
+        for geom in robot.links[1].geoms
+    ]
+    parse_links = [{"name": link["name"]} for link in model["links"]]
+    parse_geoms = [[] if i != 1 else slider_collisions for i in range(len(model["links"]))]
+    monkeypatch.setitem(
+        sys.modules,
+        "genesis",
+        SimpleNamespace(__version__="1.4.6", surfaces=SimpleNamespace(Default=lambda: "surface")),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "genesis.utils",
+        SimpleNamespace(
+            mesh=SimpleNamespace(postprocess_collision_geoms=lambda cols, *args: list(cols)),
+            mjcf=SimpleNamespace(parse_xml=lambda morph, surface: (parse_links, [], parse_geoms, None)),
+        ),
+    )
+    destination = tmp_path / "audit_decimate_on.json"
+    report = audit_loaded_model(robot, model, destination)
+    assert report["status"] == "pass"
+    assert report["mesh_processing"] == {
+        "convexify": True,
+        "decimate": True,
+        "decimate_face_num": 500,
+        "decimate_aggressiveness": 2,
+    }
+    assert all("processed_index" in row and row["status"] == "pass" for row in report["spatial"])
+    assert report["pair_filter"]["source"] == "Genesis 1.4.6 Collider._valid_collision_pairs"
+
+
+@pytest.mark.parametrize(
+    "mutate,expected_status,expected_cause",
+    [
+        (lambda m: delattr(m, "decimate_face_num"), "unverifiable", AttributeError),
+        (lambda m: setattr(m, "decimate_face_num", None), "unverifiable", TypeError),
+        (lambda m: setattr(m, "decimate_face_num", True), "unverifiable", TypeError),
+        (lambda m: setattr(m, "decimate_face_num", 0), "error", ValueError),
+        (lambda m: delattr(m, "decimate_aggressiveness"), "unverifiable", AttributeError),
+        (lambda m: setattr(m, "decimate_aggressiveness", None), "unverifiable", TypeError),
+        (lambda m: setattr(m, "decimate_aggressiveness", -1), "error", ValueError),
+        (lambda m: delattr(m, "watertighten"), "unverifiable", AttributeError),
+        (lambda m: setattr(m, "watertighten", "5"), "unverifiable", TypeError),
+        (lambda m: delattr(m, "decompose_robot_error_threshold"), "unverifiable", AttributeError),
+        (lambda m: setattr(m, "decompose_robot_error_threshold", None), "unverifiable", TypeError),
+        (lambda m: setattr(m, "decompose_robot_error_threshold", 0.15), "error", ValueError),
+        (lambda m: setattr(m, "decompose_robot_error_threshold", float("nan")), "error", ValueError),
+        (lambda m: delattr(m, "coacd_options"), "unverifiable", AttributeError),
+        (lambda m: delattr(m, "model_copy"), "unverifiable", AttributeError),
+        (lambda m: setattr(m, "model_copy", None), "unverifiable", TypeError),
+    ],
+)
+def test_decimate_on_rejects_missing_or_invalid_decimate_fields(
+    model, tmp_path, mutate, expected_status, expected_cause
+):
+    morph = valid_morph(decimate=True)
+    mutate(morph)
+    robot = built_robot(model, morph=morph)
+    destination = tmp_path / "audit_decimate_invalid.json"
+    with pytest.raises(ValueError, match="admission failed") as failure:
+        audit_loaded_model(robot, model, destination)
+    assert isinstance(failure.value.__cause__, expected_cause)
+    assert json.loads(destination.read_text())["status"] == expected_status
+
+
+def test_solver_collision_disabled_is_rejected(model, tmp_path):
+    robot = built_robot(model)
+    robot.solver._enable_collision = False
+    destination = tmp_path / "collision_disabled.json"
+    with pytest.raises(ValueError, match="admission failed"):
+        audit_loaded_model(robot, model, destination)
+    report = json.loads(destination.read_text())
+    assert report["status"] == "error"
+    assert any(row["check"] == "collision_disabled" for row in report["errors"])
+
+
+def _enable_decimate_without_face_num(robot) -> None:
+    robot.morph.decimate = True
+    del robot.morph.decimate_face_num
+
+
+@pytest.mark.parametrize(
+    "mutate,expected_status",
+    [
+        (lambda r: delattr(r, "morph"), "unverifiable"),
+        (lambda r: setattr(r, "morph", None), "unverifiable"),
+        (lambda r: delattr(r.morph, "decimate"), "unverifiable"),
+        (lambda r: delattr(r.morph, "decompose_robot_error_threshold"), "unverifiable"),
+        (_enable_decimate_without_face_num, "unverifiable"),
+        (lambda r: setattr(r.solver, "_enable_collision", False), "error"),
+    ],
+)
+def test_controller_init_count_is_zero_when_admission_rejects_missing_morph_or_solver_fault(
+    model, mutate, expected_status
+):
+    entity = built_robot(model)
+    mutate(entity)
+    entity.get_joint = Mock()
+    entity.set_dofs_kp = Mock()
+    entity.set_dofs_kv = Mock()
+    entity.set_dofs_force_range = Mock()
+    entity.set_dofs_position = Mock()
+    entity.control_dofs_position = Mock()
+
+    controller = Moz1Base.__new__(Moz1Base)
+    controller.entity = entity
+    controller.model_manifest = model
+    controller.path = Path(model["urdf"])
+    controller.upper_body = Mock()
+
+    with pytest.raises(ValueError, match="admission failed"):
+        controller.build()
+
+    report = json.loads((controller.path.parent / "loaded-model.json").read_text())
+    assert report["status"] == expected_status
+    assert entity.get_joint.call_count == 0
+    assert entity.set_dofs_kp.call_count == 0
+    assert entity.set_dofs_kv.call_count == 0
+    assert entity.set_dofs_force_range.call_count == 0
+    assert entity.set_dofs_position.call_count == 0
+    assert entity.control_dofs_position.call_count == 0
+    assert controller.upper_body.build.call_count == 0
+
+
+@pytest.mark.parametrize(
+    "loaded_version,dist_version,expected_source",
+    [
+        ("1.4.6", "1.4.4", "Genesis 1.4.6 Collider._valid_collision_pairs"),
+        ("1.4.4", "1.4.6", "Genesis 1.4.4 Collider._valid_collision_pairs"),
+        (None, "1.4.6", "Genesis 1.4.6 Collider._valid_collision_pairs"),
+        (None, None, "Genesis unknown Collider._valid_collision_pairs"),
+    ],
+)
+def test_pair_filter_source_uses_actual_loaded_genesis_version(
+    model, monkeypatch, tmp_path, loaded_version, dist_version, expected_source
+):
+    import sys
+
+    from jiuwensymbiosis.simulators.backends.genesis import robot_model as model_module
+
+    if loaded_version is None:
+        monkeypatch.delitem(sys.modules, "genesis", raising=False)
+    else:
+        monkeypatch.setitem(sys.modules, "genesis", SimpleNamespace(__version__=loaded_version))
+    monkeypatch.setattr(model_module, "tool_versions", lambda: {"genesis-world": dist_version})
+
+    robot = built_robot(model)
+    report = audit_loaded_model(robot, model, tmp_path / "version_audit.json")
+    assert report["status"] == "pass"
+    assert report["pair_filter"]["source"] == expected_source
+
+
+_OMIT_MORPH = object()
+
+
+def _build_minimal_audit_robot(tmp_path: Path, *, morph: object) -> tuple[SimpleNamespace, dict]:
+    trimesh = pytest.importorskip("trimesh")
+
+    source = tmp_path / "source.urdf"
+    source.write_text(
+        '<robot name="audit_bot">'
+        '<link name="root"/>'
+        '<link name="body"><collision><origin xyz="0 0 0.2" rpy="0 0 0"/>'
+        '<geometry><box size="0.2 0.2 0.2"/></geometry></collision></link>'
+        '<joint name="j1" type="fixed"><parent link="root"/><child link="body"/></joint>'
+        "</robot>",
+        encoding="utf-8",
+    )
+    manifest = prepare_robot_model(source, tmp_path / "derived")
+    collision = manifest["links"][1]["collisions"][0]
+    box = trimesh.creation.box(extents=collision["size"])
+    origin = collision["origin"]
+    quat = Rotation.from_euler("xyz", origin["rpy"]).as_quat(scalar_first=True)
+    geom = SimpleNamespace(
+        idx=0,
+        type="BOX",
+        is_convex=True,
+        contype=1,
+        conaffinity=1,
+        init_verts=box.vertices,
+        init_faces=box.faces,
+        init_pos=np.asarray(origin["xyz"]),
+        init_quat=quat,
+        n_verts=len(box.vertices),
+        n_faces=len(box.faces),
+        metadata={},
+        get_verts=lambda v=box.vertices: v[None],
+    )
+    attrs: dict[str, object] = {
+        "is_built": True,
+        "solver": SimpleNamespace(
+            n_envs=1,
+            _enable_collision=True,
+            _enable_self_collision=True,
+            _enable_adjacent_collision=False,
+            _enable_neutral_collision=False,
+            collider=SimpleNamespace(_valid_collision_pairs=np.array([[0, 1]])),
+        ),
+        "links": [
+            SimpleNamespace(name=link["name"], idx=i, aligned=False, geoms=[geom] if i == 1 else [])
+            for i, link in enumerate(manifest["links"])
+        ],
+    }
+    if morph is not _OMIT_MORPH:
+        attrs["morph"] = morph
+    return SimpleNamespace(**attrs), manifest
+
+
+def test_collision_audit_fails_closed_when_morph_is_missing(tmp_path: Path) -> None:
+    robot, manifest = _build_minimal_audit_robot(tmp_path, morph=_OMIT_MORPH)
+    report_path = tmp_path / "audit_missing_morph.json"
+    with pytest.raises(ValueError, match="admission failed"):
+        audit_loaded_model(robot, manifest, report_path)
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["status"] == "unverifiable"
+    assert any("morph" in entry for entry in report["unverifiable"])
+
+
+def test_collision_audit_fails_closed_when_decimate_attribute_is_missing(tmp_path: Path) -> None:
+    robot, manifest = _build_minimal_audit_robot(tmp_path, morph=SimpleNamespace(convexify=True))
+    report_path = tmp_path / "audit_missing_decimate.json"
+    with pytest.raises(ValueError, match="admission failed"):
+        audit_loaded_model(robot, manifest, report_path)
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["status"] == "unverifiable"
+    assert any("decimate" in entry for entry in report["unverifiable"])
+
+
+@pytest.mark.parametrize("script", ["robot_model.py", "robot_materials.py"])
+def test_direct_robot_cli_starts_without_core_imports(tmp_path, script):
+    import subprocess
+    import sys
+
+    entry = Path(__file__).resolve().parents[4] / "jiuwensymbiosis/simulators/backends/genesis" / script
+    result = subprocess.run(
+        [sys.executable, "-I", str(entry), "--help"], cwd=tmp_path, capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--output" in result.stdout
+
+
+def test_loaded_admission_reads_tensor_pairs_via_cpu(model, tmp_path):
+    pytest.importorskip("trimesh")
+    robot = built_robot(model)
+    tensor = Mock()
+    tensor.to_numpy.side_effect = TypeError("tensor must be detached")
+    tensor.detach.return_value.cpu.return_value.numpy.return_value = np.array([[0, 1]])
+    robot.solver.collider._valid_collision_pairs = tensor
+    assert audit_loaded_model(robot, model, tmp_path / "audit.json")["status"] == "pass"
+    tensor.detach.assert_called_once()
+    tensor.to_numpy.assert_not_called()

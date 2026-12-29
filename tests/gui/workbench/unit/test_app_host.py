@@ -181,3 +181,58 @@ def test_every_tool_holds_its_lease_when_the_host_has_started_it(tmp_path, kind)
             runtime.finish_maintenance(lease, CleanupReport())
         assert host.close()["closed"]
         runtime.store.close()
+
+
+def test_asset_jobs_survive_page_refresh_and_stop_on_host_close(monkeypatch):
+    from jiuwensymbiosis.simulators.assets import AssetProvisioner, profiles
+    from jiuwensymbiosis.simulators.assets.downloads import check_cancelled
+    from jiuwensymbiosis.simulators.assets.models import AssetError
+
+    started = threading.Event()
+
+    def check(*args, cancel_event, **kwargs):
+        started.set()
+        assert cancel_event.wait(5)
+        check_cancelled(cancel_event)
+
+    monkeypatch.setattr(profiles, "check_registered_assets", check)
+    host = AppHost()
+    first, second = AppState(host=host), AppState(host=host)
+    jobs = first.host.asset_provisioner
+    assert isinstance(jobs, AssetProvisioner)
+    job = jobs.start_registered_check("genesis_nyx")
+    assert started.wait(2)
+    assert second.host.asset_provisioner.snapshot()["job_id"] == job["job_id"]
+    assert host.close()["closed"]
+    assert jobs.snapshot()["status"] == "cancelled"
+    with pytest.raises(AssetError, match="已关闭"):
+        jobs.start_rebuild_index()
+    with pytest.raises(RuntimeError, match="closing"):
+        _ = host.asset_provisioner
+
+
+def test_slow_asset_cleanup_allows_interactive_retry_and_reports_shutdown_status(monkeypatch):
+    from jiuwensymbiosis.simulators.assets import profiles
+
+    host = AppHost()
+    jobs = host.asset_provisioner
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_rebuild(home):
+        started.set()
+        assert release.wait(5)
+        return {}
+
+    monkeypatch.setattr(profiles, "rebuild_asset_index", slow_rebuild)
+    jobs.start_rebuild_index()
+    try:
+        assert started.wait(2)
+        assert not host.drain_asset_jobs(timeout=0)
+        assert not host.is_closing and host.asset_provisioner is jobs
+        report = host.close(timeout=0)
+        assert not report["closed"] and not report["assets_closed"]
+        assert report["hardware_closed"]
+    finally:
+        release.set()
+    assert host.close()["closed"]
