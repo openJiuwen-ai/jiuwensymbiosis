@@ -120,8 +120,8 @@ def _run_evidence_command(args: argparse.Namespace, parser: argparse.ArgumentPar
 def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> object:
 
     if args.command == "capture":
+        from jiuwensymbiosis.simulators.backends.genesis.exploration.spatial_capture import capture_sequence
         from jiuwensymbiosis.simulators.common.resident import ResidentPreview
-        from jiuwensymbiosis.simulators.genesis.exploration.spatial_capture import capture_sequence
 
         preview = ResidentPreview(state_dir=args.state_dir)
         try:

@@ -1,7 +1,7 @@
-"""Scene-owned relative motion, measured in the MOZ1 forward/left body frame.
+"""Scene-owned relative motion, measured in the forward/left body frame.
 
 No renderer, agent or process imports. The caller ticks this before physics and
-owns cancellation; only the four wheel motors are actuated.
+owns cancellation and dispatches commands through the active body controller.
 """
 
 from __future__ import annotations
@@ -10,9 +10,6 @@ import math
 from dataclasses import dataclass
 
 from .protocol import base_motion_binding, motion_lease_live
-
-# This controller executes body-frame translation along both horizontal axes.
-MOZ1_SUPPORTS_LATERAL = True
 
 
 def wrap(angle: float) -> float:

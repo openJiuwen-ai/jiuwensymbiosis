@@ -36,7 +36,7 @@ box/sphere/cylinder 或 OBJ/STL/PLY 三角网格，可有多个碰撞体。要�
 从仓库根目录运行独立脚本可避免初始化核心框架：
 
 ```bash
-python jiuwensymbiosis/simulators/genesis/robot_model.py /absolute/robot.urdf \
+python jiuwensymbiosis/simulators/backends/genesis/robot_model.py /absolute/robot.urdf \
   --output outputs/robot-audit/example --package robot_description=/absolute/robot_description
 ```
 
@@ -72,8 +72,8 @@ CoACD threshold 是搜索目标，不是表面误差上界。MOZ1 示例分别�
 
 ```python
 import genesis as gs
-from jiuwensymbiosis.simulators.genesis.robot_model import prepare_robot_model, admission_morph_options
-from jiuwensymbiosis.simulators.genesis.collision_audit import audit_loaded_model
+from jiuwensymbiosis.simulators.backends.genesis.robot_model import prepare_robot_model, admission_morph_options
+from jiuwensymbiosis.simulators.backends.genesis.collision_audit import audit_loaded_model
 
 model = prepare_robot_model(source, output)
 entity = scene.add_entity(gs.morphs.URDF(file=model["urdf"], **admission_morph_options(fixed=False, decimate=True)))

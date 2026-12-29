@@ -12,7 +12,7 @@ import pytest
 
 @pytest.fixture
 def robot(monkeypatch):
-    module = importlib.import_module("jiuwensymbiosis.simulators.mujoco.microduck_runtime")
+    module = importlib.import_module("jiuwensymbiosis.simulators.adapters.microduck.runtime")
     monkeypatch.setitem(sys.modules, "mujoco", SimpleNamespace(mj_step=lambda *_: None))
     runtime = module.MicroduckRuntime.__new__(module.MicroduckRuntime)
     runtime.model = object()
@@ -121,7 +121,7 @@ def test_normalized_boundary_command_tolerates_roundoff_only(robot):
 @pytest.mark.parametrize("tampered", ["script", "policy"])
 def test_reference_digest_failure_precedes_module_execution(robot, tmp_path, monkeypatch, tampered):
     # The fixture loads by file location; load a separate worker module for its public loader.
-    module = importlib.import_module("jiuwensymbiosis.simulators.mujoco.microduck_runtime")
+    module = importlib.import_module("jiuwensymbiosis.simulators.adapters.microduck.runtime")
     script, policy = tmp_path / "infer_policy.py", tmp_path / "policy.onnx"
     script.write_text("raise AssertionError('must not execute')")
     policy.write_bytes(b"policy")
@@ -138,7 +138,7 @@ def test_reference_digest_failure_precedes_module_execution(robot, tmp_path, mon
 
 
 def test_native_runtime_reports_unsupported_interfaces_explicitly(robot):
-    from jiuwensymbiosis.simulators.mujoco.mujoco_rendering import MujocoRenderer
+    from jiuwensymbiosis.simulators.backends.mujoco.mujoco_rendering import MujocoRenderer
 
     with pytest.raises(ValueError, match="真值"):
         robot.query_truth("robot_state", {})
@@ -156,7 +156,7 @@ def test_native_runtime_reports_unsupported_interfaces_explicitly(robot):
     ],
 )
 def test_sprint_result_uses_forward_distance_after_measured_stop(distance_m, lateral_m, cancelled, expected_reason):
-    from jiuwensymbiosis.simulators.mujoco.microduck_motion import MicroduckMotion
+    from jiuwensymbiosis.simulators.adapters.microduck.motion import MicroduckMotion
 
     # Start facing +Y so sideways travel cannot satisfy the forward distance.
     pose = {
@@ -207,8 +207,8 @@ def test_sprint_result_uses_forward_distance_after_measured_stop(distance_m, lat
 def test_renderer_evicts_old_sizes_and_closes_remaining_resources(monkeypatch):
     from types import ModuleType
 
+    from jiuwensymbiosis.simulators.backends.mujoco.mujoco_rendering import MujocoRenderer
     from jiuwensymbiosis.simulators.common.camera import OrbitCamera
-    from jiuwensymbiosis.simulators.mujoco.mujoco_rendering import MujocoRenderer
 
     created = []
 

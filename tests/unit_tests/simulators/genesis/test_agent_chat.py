@@ -69,7 +69,7 @@ async def test_inspection_mode_gives_actionable_error_without_calling_model(monk
     monkeypatch.setattr("jiuwensymbiosis.simulators.common.agent.run_agent_query", runner)
     chat = SimulationChat(ready, preview=object())
     chat.actions_enabled = True
-    with pytest.raises(ChatError, match="MOZ1 底盘物理"):
+    with pytest.raises(ChatError, match="支持运动的机器人模式"):
         await chat.send("前进", ModelSpec())
     runner.assert_not_called()
 

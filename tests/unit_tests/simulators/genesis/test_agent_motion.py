@@ -168,7 +168,9 @@ def test_failed_action_blocks_followup_in_the_same_session(preview, monkeypatch)
 
 @pytest.mark.parametrize("settled", [True, False])
 def test_missed_kick_replans_only_after_fresh_head_image(preview, monkeypatch, settled):
-    p, _ = preview
+    p, state = preview
+    state["settings"] = {"robot_mode": "microduck"}
+    state["robot"] = {"control_mode": "policy_locomotion", "policy_actions": ["kick_left"]}
     session = make_session(p)
     driver = session.env.low_level
     kick = Mock(return_value={"kind": "kick_left", "ok": False, "settled": settled, "reason": "kick_unconfirmed"})
@@ -198,7 +200,9 @@ def test_missed_kick_replans_only_after_fresh_head_image(preview, monkeypatch, s
 
 
 def test_settled_short_sprint_returns_measured_failure_to_agent(preview, monkeypatch):
-    p, _ = preview
+    p, state = preview
+    state["settings"] = {"robot_mode": "microduck"}
+    state["robot"] = {"control_mode": "policy_locomotion", "policy_actions": ["sprint_2m"]}
     session = make_session(p)
     driver = session.env.low_level
     monkeypatch.setattr(

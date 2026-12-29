@@ -9,7 +9,7 @@ cuRobo V2 规划；现有 Genesis 场景独占电机、物理时钟和实测停�
 ```python
 import json
 from pathlib import Path
-from jiuwensymbiosis.simulators.genesis.planning_profile import load_profile
+from jiuwensymbiosis.simulators.backends.genesis.planning_profile import load_profile
 out = Path("outputs/arm-planning/profile.json").resolve()
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(json.dumps(load_profile(Path("configs/simulators/planning/moz1.yaml")), indent=2))

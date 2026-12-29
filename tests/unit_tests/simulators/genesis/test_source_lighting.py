@@ -5,7 +5,7 @@ import math
 import numpy as np
 import pytest
 
-from jiuwensymbiosis.simulators.genesis import source_lighting
+from jiuwensymbiosis.simulators.backends.genesis import source_lighting
 
 
 @pytest.fixture

@@ -5,16 +5,17 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
+from jiuwensymbiosis.simulators.adapters.jumper.policy import JumperPolicy
 from jiuwensymbiosis.simulators.assets import AssetError, AssetLibrary, load_config
 from jiuwensymbiosis.simulators.assets.config import RootSpec
 from jiuwensymbiosis.simulators.assets.robot_assets import register_robot
 from jiuwensymbiosis.simulators.assets.scanners import scan_root
 from jiuwensymbiosis.simulators.common.camera import PreviewSettings
-from jiuwensymbiosis.simulators.mujoco.jumper_policy import JumperPolicy
 
 
 def checkout(root):
@@ -627,8 +628,8 @@ def policy_motion(monkeypatch):
 
     import numpy as np
 
+    from jiuwensymbiosis.simulators.adapters.jumper.motion import JumperMotion
     from jiuwensymbiosis.simulators.common import base_motion
-    from jiuwensymbiosis.simulators.mujoco.jumper_motion import JumperMotion
 
     monkeypatch.setitem(sys.modules, "base_motion", base_motion)
 
@@ -900,11 +901,12 @@ async def test_jumper_failure_blocks_shared_recovery_before_any_release(side, fa
     gripper = {} if side is None else {"side": side, "closed_command": True}
     failed = {"ok": False, "settled": True, "reason": "gripper_requires_open"}
     preview = SimpleNamespace(
-        status=lambda: {"state": "ready", "robot": {"gripper": gripper}},
+        status=lambda: {"state": "ready", "measured_at": time.monotonic(), "robot": {"gripper": gripper}},
         policy_action=Mock(return_value=failed),
         navigate_relative=Mock(return_value=failed),
     )
     driver = SimulationDriver(preview)
+    driver.policy_actions = ("jump", "set_gripper")
     driver.owner = "test-owner"
     env = JumperEnv(driver)
     api = JumperApi(env)
@@ -986,10 +988,11 @@ async def test_simulation_jump_tool_requires_open_claw_and_invalidates_sensing(c
     gripper = {} if closed is None else {"closed_command": closed}
     result = {"ok": True, "settled": True, "kind": "jump", "flight_s": 0.12, "reason": "reached"}
     preview = SimpleNamespace(
-        status=lambda: {"state": "ready", "robot": {"gripper": gripper}},
+        status=lambda: {"state": "ready", "measured_at": time.monotonic(), "robot": {"gripper": gripper}},
         policy_action=Mock(return_value=result),
     )
     driver = SimulationDriver(preview)
+    driver.policy_actions = ("jump", "set_gripper")
     driver.owner = "test-owner"
     api = JumperApi(JumperEnv(driver))
     api.memory.record_location("box", "locate_target", {"ok": True})

@@ -11,16 +11,21 @@ import numpy as np
 import pytest
 
 from jiuwensymbiosis.api.actions import OPEN_GRIPPER
+from jiuwensymbiosis.simulators.backends.genesis.arm_collision import (
+    CollisionGate,
+    link_pose,
+    snapshot,
+    world_unchanged,
+)
+from jiuwensymbiosis.simulators.backends.genesis.arm_motion import ArmMotion
+from jiuwensymbiosis.simulators.backends.genesis.arm_planning import CuroboPlanner, forward_kinematics
+from jiuwensymbiosis.simulators.backends.genesis.arm_trajectory import Trajectory, TrajectoryFollower
+from jiuwensymbiosis.simulators.backends.genesis.camera import PreviewSettings
+from jiuwensymbiosis.simulators.backends.genesis.planning_profile import load_profile
+from jiuwensymbiosis.simulators.backends.genesis.robot_model import prepare_robot_model
 from jiuwensymbiosis.simulators.common.agent import SimulationManipulationApi, make_session
 from jiuwensymbiosis.simulators.common.observation_policy import TRUTH_PROMPT, allowed_tools, history_for
-from jiuwensymbiosis.simulators.genesis.arm_collision import CollisionGate, link_pose, snapshot, world_unchanged
-from jiuwensymbiosis.simulators.genesis.arm_motion import ArmMotion
-from jiuwensymbiosis.simulators.genesis.arm_planning import CuroboPlanner, forward_kinematics
-from jiuwensymbiosis.simulators.genesis.arm_trajectory import Trajectory, TrajectoryFollower
-from jiuwensymbiosis.simulators.genesis.camera import PreviewSettings
-from jiuwensymbiosis.simulators.genesis.planning_profile import load_profile
 from jiuwensymbiosis.simulators.genesis.preview import GenesisPreview
-from jiuwensymbiosis.simulators.genesis.robot_model import prepare_robot_model
 
 
 def trajectory(**overrides):

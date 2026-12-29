@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from jiuwensymbiosis.simulators.backends.genesis.rendering import RasterRenderer
 from jiuwensymbiosis.simulators.common.camera import OrbitCamera, PreviewSettings
-from jiuwensymbiosis.simulators.genesis.rendering import RasterRenderer
 
 
 def test_raster_observer_resize_reuses_scene_cameras_and_rejects_robot_views():

@@ -712,7 +712,7 @@ CPU 场景解析和表面拾取可单独安装，不需要 Genesis、Torch 或 G
 
 ```bash
 python -m pip install -e ".[simulator-scenes]"
-python -m jiuwensymbiosis.simulators.genesis.usd_probe --inventory --output outputs/usd-inventory
+python -m jiuwensymbiosis.simulators.backends.genesis.usd_probe --inventory --output outputs/usd-inventory
 ```
 
 先按本页[添加资产](#添加资产)构建本地索引。探针只接受索引返回的 `library://...` ID，
@@ -724,7 +724,7 @@ GPU 渲染桥接使用独立 Python 3.12 环境和固定版本的 Genesis/Nyx：
 
 ```bash
 python -m pip install -e ".[genesis]" --extra-index-url https://download.pytorch.org/whl/cu130
-python -m jiuwensymbiosis.simulators.genesis.usd_probe --scene <资产ID> --output outputs/usd-preview
+python -m jiuwensymbiosis.simulators.backends.genesis.usd_probe --scene <资产ID> --output outputs/usd-preview
 ```
 
 渲染需要受支持的 NVIDIA GPU/驱动；安装完成不等于 GPU 验收通过。
@@ -771,7 +771,7 @@ python scripts/simulator/genesis/genesis_scene_occupancy.py --scene <资产ID> -
 **机器人模型准备与准入**
 
 CPU 几何准备使用 `.[simulator-collision]`（POSIX 锁，Linux x86_64）；加载审计另需 Genesis 1.4.4。
-入口为 `python jiuwensymbiosis/simulators/genesis/robot_model.py <source.urdf> --output outputs/robot-audit/example`，
+入口为 `python jiuwensymbiosis/simulators/backends/genesis/robot_model.py <source.urdf> --output outputs/robot-audit/example`，
 加 `--load-audit` 只 build/读回，不推进物理。资产需单根树、无环 mimic、fixed/revolute/continuous/prismatic 关节，
 碰撞几何限 box/sphere/cylinder 和 OBJ/STL/PLY，正 scale。运行时不提供 package URI 映射；应先解析为文件路径。
 不支持的资产会启动失败，报告位于状态目录 `robot-models/<robot_model_instance_id>/loaded-model.json`。
@@ -781,13 +781,38 @@ MOZ1 示例策略在 [collision/](../../../configs/simulators/collision/README.m
 ## 编程接口与控制器接入
 
 宿主、进程管理、IPC、视频、相机接口与 Agent 桥接位于 `jiuwensymbiosis.simulators.common`；
-Genesis 的 USD、材质和碰撞准备留在 `simulators.genesis`，原生 MJCF 与策略机器人留在 `simulators.mujoco`。
+Genesis 的 USD、材质和碰撞准备留在 `simulators.backends.genesis`，原生 MJCF 和渲染位于 `simulators.backends.mujoco`。
 `PreviewSettings.backend` 为 `genesis` 或 `mujoco`，缺省 `genesis`；`robot_mode` 选择控制器，
 机器人身份来自索引。worker 按需导入选中的引擎。两个引擎包通过 common 使用共享契约，禁止相互导入。
 预览 worker 只经 `common.runtime`（`backend_for`、`SimulationBackend`、`SimulationRuntime`）到达某个引擎：
 它的场景预检、渲染同步、RGB-D 基座坐标绑定与状态读取都分发到该接口，因此导入任何 common 模块
 都不会加载物理引擎 SDK 或 Torch。`tests/unit_tests/simulators/test_import_boundaries.py` 会在屏蔽
 引擎 SDK 的解释器里导入全部 common 模块，并检查源码中的直接引擎导入。
+
+### 迁移仿真模块导入路径
+
+将 `simulators.genesis` 和 `simulators.mujoco` 下的引擎模块分别迁到
+`simulators.backends.genesis` 和 `simulators.backends.mujoco`。旧包保留
+`genesis.OrbitCamera`、`genesis.PreviewSettings` 和 `genesis.preview.GenesisPreview`。
+下表中的旧模块仍转发到同一份实现，导入时会发出弃用警告。
+
+| 旧模块 | 新模块 |
+|---|---|
+| `genesis.robot_model` | `backends.genesis.robot_model` |
+| `genesis.collision_audit` | `backends.genesis.collision_audit` |
+| `mujoco.policy_actions` | `common.policy_actions` |
+
+其余旧内部路径已移除，没有兼容转发。升级前请更新脚本和扩展。本体控制器位于
+`adapters.moz1`、`adapters.jumper` 和 `adapters.microduck`。后端通过模式注册表按需创建控制器，
+引擎模块不直接导入本体适配器。宿主和适配器共用 `common.policy_actions` 中的策略契约，
+该模块不依赖引擎 SDK。公共层只有兼容入口 `common.agent` 可以直接导入适配器。
+
+使用 `common.agent.make_session` 根据同一份就绪状态绑定工具。手臂和夹爪接口位于
+`adapters._common.manipulation`，按场景能力启用。直接构造 Jumper API 不会自动获得策略动作。
+未提供 `robot_mode` 的旧后台如有策略动作，必须能由动作集合唯一确定本体。
+后台声明的相对导航和横移限制始终生效。检视模式不申请运动租约。
+
+### 运行接口
 
 | 入口 | 用途 |
 |---|---|
@@ -798,7 +823,7 @@ Genesis 的 USD、材质和碰撞准备留在 `simulators.genesis`，原生 MJCF
 | `common.runtime.SimulationBackend` | 引擎生命周期，以及 worker 分发到的引擎专属步骤。 |
 | `common.protocol` | 父进程与 worker 的请求/回包字段，含构造与校验；改 wire 契约只改这里。 |
 | `common.reconfigurator` | 一次预览切换：预检候选资产、替换 renderer/runtime/encoder、提交或回滚。 |
-| `mujoco.mujoco_runtime.MujocoPolicyRuntime` | 原生策略世界的时钟、观测、相机与渲染生命周期。 |
+| `backends.mujoco.mujoco_runtime.MujocoPolicyRuntime` | 原生策略世界的时钟、观测、相机与渲染生命周期。 |
 
 公开 `genesis.preview.GenesisPreview` 与旧 `/genesis` 地址保留兼容转发；新调用使用中立入口与
 `/simulation`。断开视频保留世界；宿主最终调用 `stop()` 并确认 worker 已退出。
@@ -811,7 +836,7 @@ Genesis 的 USD、材质和碰撞准备留在 `simulators.genesis`，原生 MJCF
 
 - 只检视模型：登记 MJCF，重建索引，在 MuJoCo 场景列表选择即可；命名相机、物理和复位可用。
 - 让 Agent 控制：还需实现本体运行时，提供真实位姿读回、运动、停止及相应能力，再接入模式和资产扫描器。
-  参考 `mujoco/jumper_runtime.py`、`mujoco/microduck_runtime.py` 和 `common/preview_backends.py`；
+  参考 `adapters/jumper/runtime.py`、`adapters/microduck/runtime.py` 和 `common/preview_backends.py`；
   复用已有 `ActionSpec`、能力门控、单控制租约、场景绑定与取消机制。模型登记本身不授予运动能力。
 - 手动控制：机器人通过 `command_limits` 声明策略速度范围，界面和后台读取同一份数据。
   未声明时保持通用按钮速度和上限，参数由各本体策略决定，界面共用。

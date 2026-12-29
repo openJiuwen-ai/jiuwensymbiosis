@@ -23,17 +23,6 @@ ENGINE_SDKS = ("torch", "genesis", "mujoco", "gs_nyx", "quadrants", "onnxruntime
 # encoder stages Nyx CUDA frames through Torch; only a Genesis worker constructs it, and
 # the import happens at construction, never when the module itself is imported.
 HOST_SDK_IMPORTS = {("encoding.py", "torch")}
-# Engine modules a common module may still name outside ``runtime.py``. These host
-# modules read the MuJoCo policy-action contract, or the Genesis truth-navigation
-# executor, while assembling a session, a stream or a control request; both belong
-# to the session assembly that the adapter layering separates.
-HOST_ENGINE_IMPORTS = {
-    "agent.py": {"genesis.navigation_execution", "mujoco.policy_actions"},
-    "chat.py": {"mujoco.policy_actions"},
-    "preview.py": {"mujoco.policy_actions"},
-    "resident.py": {"mujoco.policy_actions"},
-    "stream.py": {"mujoco.policy_actions"},
-}
 
 
 def _sources(directory: Path):
@@ -58,7 +47,7 @@ def _imports(path: Path, package: str):
 def _engine_module(name: str) -> str | None:
     """Return ``<engine>.<module>`` when the name is inside a simulator engine package."""
     for engine in ENGINE_PACKAGES:
-        prefix = f"jiuwensymbiosis.simulators.{engine}"
+        prefix = f"jiuwensymbiosis.simulators.backends.{engine}"
         if name == prefix or name.startswith(prefix + "."):
             # ``from engine.module import symbol`` also yields ``engine.module.symbol``;
             # the boundary is about the module that is reached, not the symbol.
@@ -69,8 +58,8 @@ def _engine_module(name: str) -> str | None:
 
 @pytest.mark.parametrize(("engine", "other"), [("genesis", "mujoco"), ("mujoco", "genesis")])
 def test_backends_do_not_import_each_other(engine, other):
-    forbidden = f"jiuwensymbiosis.simulators.{other}"
-    for path, package in _sources(SIMULATORS / engine):
+    forbidden = f"jiuwensymbiosis.simulators.backends.{other}"
+    for path, package in _sources(SIMULATORS / "backends" / engine):
         for line, name in _imports(path, package):
             assert not (name == forbidden or name.startswith(forbidden + ".")), (
                 path.relative_to(SIMULATORS),
@@ -194,9 +183,7 @@ def test_common_reaches_engines_only_through_runtime():
                 entries.add(engine_module)
             else:
                 used.add((path.name, engine_module))
-    expected = {(module, name) for module, names in HOST_ENGINE_IMPORTS.items() for name in names}
-    # The allowlist is exact: a removed coupling must also drop its entry.
-    assert used == expected
+    assert not used
     assert {"genesis.backend", "mujoco.backend"} <= entries
 
 
@@ -204,16 +191,45 @@ def test_shared_base_validation_flows_from_common_to_engines():
     """``validate_twist`` has one definition, in the common layer; engines import it from there."""
     definitions = [
         path.relative_to(SIMULATORS)
-        for engine in ENGINE_PACKAGES
-        for path, _ in _sources(SIMULATORS / engine)
+        for directory in ("backends", "adapters")
+        for path, _ in _sources(SIMULATORS / directory)
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
         if isinstance(node, ast.FunctionDef) and node.name == "validate_twist"
     ]
     assert definitions == []
     owners = set()
-    for engine in ENGINE_PACKAGES:
-        for path, package in _sources(SIMULATORS / engine):
+    for directory in ("backends", "adapters"):
+        for path, package in _sources(SIMULATORS / directory):
             for _, name in _imports(path, package):
                 if name.endswith(".validate_twist"):
                     owners.add(name)
     assert owners == {"jiuwensymbiosis.simulators.common.base_motion.validate_twist"}
+
+
+def test_only_agent_facade_imports_body_adapters_in_host_and_engines():
+    prefix = "jiuwensymbiosis.simulators.adapters"
+    facade_targets = set()
+    for directory in (COMMON, SIMULATORS / "backends"):
+        for path, package in _sources(directory):
+            for line, name in _imports(path, package):
+                if name == prefix or name.startswith(prefix + "."):
+                    assert path == COMMON / "agent.py", (path.relative_to(SIMULATORS), line, name)
+                    facade_targets.add(".".join(name.removeprefix(prefix + ".").split(".")[:2]))
+    assert facade_targets == {
+        "_common.api",
+        "_common.driver",
+        "_common.env",
+        "_common.manipulation",
+        "_common.session",
+        "_common.tools",
+        "jumper.api",
+        "jumper.env",
+    }
+
+
+def test_shared_adapters_and_policy_contract_cannot_load_engine_implementations():
+    sources = list(_sources(SIMULATORS / "adapters" / "_common"))
+    sources.append((COMMON / "policy_actions.py", "jiuwensymbiosis.simulators.common"))
+    for path, package in sources:
+        for line, name in _imports(path, package):
+            assert _engine_module(name) is None and name.split(".")[0] not in ENGINE_SDKS, (path, line, name)

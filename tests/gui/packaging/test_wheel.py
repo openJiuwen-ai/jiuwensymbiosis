@@ -180,8 +180,8 @@ assert not {"jiuwensymbiosis", "openjiuwen", "torch", "genesis", "pxr"} & sys.mo
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from jiuwensymbiosis.simulators.genesis import OrbitCamera, PreviewSettings
-from jiuwensymbiosis.simulators.genesis import omni_base
+from jiuwensymbiosis.simulators.backends.genesis import OrbitCamera, PreviewSettings
+from jiuwensymbiosis.simulators.adapters.moz1 import omni_base
 from jiuwensymbiosis.simulators.common import base_motion
 root = Path(sys.argv[1])
 assert Path(base_motion.__file__).is_relative_to(root)
@@ -198,8 +198,10 @@ assert "genesis" not in sys.modules
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from jiuwensymbiosis.simulators.genesis import appearance, material_baking, material_repair, material_surface, source_lighting, usd_probe
-from jiuwensymbiosis.simulators.genesis.material_rules import interioragent
+from jiuwensymbiosis.simulators.backends.genesis import (
+    appearance, material_baking, material_repair, material_surface, source_lighting, usd_probe,
+)
+from jiuwensymbiosis.simulators.backends.genesis.material_rules import interioragent
 root = Path(sys.argv[1])
 for module in (appearance, material_baking, material_repair, material_surface, interioragent, source_lighting, usd_probe):
     assert Path(module.__file__).is_relative_to(root)
@@ -224,7 +226,7 @@ sys.argv = ["usd_probe", "--help"]
 usd_probe.main()
 """
     assert "--inventory" in run(
-        [sys.executable, "-I", "-c", standalone_probe, str(installed / "jiuwensymbiosis/simulators/genesis")]
+        [sys.executable, "-I", "-c", standalone_probe, str(installed / "jiuwensymbiosis/simulators/backends/genesis")]
     )
 
     media_probe = """
@@ -234,7 +236,7 @@ sys.path.insert(0, sys.argv[1])
 root = Path(sys.argv[1])
 from jiuwensymbiosis.simulators.common import preview
 from jiuwensymbiosis.simulators.common import stream
-from jiuwensymbiosis.simulators.genesis import robot_cameras, robot_materials
+from jiuwensymbiosis.simulators.backends.genesis import robot_cameras, robot_materials
 from jiuwensymbiosis.simulators.common import startup_diagnostics
 for module in (preview, stream, robot_cameras, robot_materials, startup_diagnostics):
     assert Path(module.__file__).is_relative_to(root)

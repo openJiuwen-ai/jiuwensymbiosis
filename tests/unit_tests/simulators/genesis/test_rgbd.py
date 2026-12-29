@@ -7,9 +7,9 @@ from types import ModuleType, SimpleNamespace
 import numpy as np
 import pytest
 
+from jiuwensymbiosis.simulators.backends.genesis.rgbd import effective_focal, rectified_grid
 from jiuwensymbiosis.simulators.common.preview import SimulationPreview
 from jiuwensymbiosis.simulators.common.rgbd_geometry import base_body_bounds, base_from_camera
-from jiuwensymbiosis.simulators.genesis.rgbd import effective_focal, rectified_grid
 
 
 @pytest.fixture
@@ -36,7 +36,7 @@ def ray_sdk(monkeypatch):
 
 @pytest.mark.parametrize("angle", [0.0, 0.45, -1.2])
 def test_sample_depth_is_optical_z_in_metres_with_sparse_holes(ray_sdk, angle):
-    from jiuwensymbiosis.simulators.genesis.rgbd import sample_depth
+    from jiuwensymbiosis.simulators.backends.genesis.rgbd import sample_depth
 
     camera = SimpleNamespace(
         resolution=(17, 13), intrinsic=np.array([[12, 0, 8], [0, 12, 6], [0, 0, 1]]), clipping=(0.1, 4.0)
@@ -72,7 +72,7 @@ def test_sample_depth_is_optical_z_in_metres_with_sparse_holes(ray_sdk, angle):
 
 
 def test_sample_depth_cancellation_remains_bounded_between_ray_blocks(ray_sdk):
-    from jiuwensymbiosis.simulators.genesis.rgbd import sample_depth
+    from jiuwensymbiosis.simulators.backends.genesis.rgbd import sample_depth
 
     camera = SimpleNamespace(resolution=(65, 65), intrinsic=np.eye(3), clipping=(0.1, 4.0))
     calls, checks = [], []

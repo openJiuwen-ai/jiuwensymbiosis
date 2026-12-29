@@ -45,13 +45,11 @@ class PreviewSettings:
             raise ValueError("场景 ID 无效。")
         if not isinstance(self.robot_id, str) or len(self.robot_id) > 1024:
             raise ValueError("机器人资产 ID 无效。")
-        if self.robot_id and (self.scene_id == "demo" or self.robot_mode != "moz1_wheels"):
-            raise ValueError("室内机器人需要 USD 场景和 MOZ1 底盘物理模式。")
-        if self.robot_mode not in MODES:
-            raise ValueError("机器人模式无效。")
+        if self.robot_id and (self.scene_id == "demo" or MODES[self.robot_mode].mobile_factory is None):
+            raise ValueError("室内机器人需要 USD 场景和底盘物理模式。")
         if not isinstance(self.planning_profile, str) or len(self.planning_profile) > 4096:
             raise ValueError("Invalid planning profile path")
-        if self.planning_profile and (self.backend != "genesis" or self.robot_mode != "moz1_wheels"):
+        if self.planning_profile and not MODES[self.robot_mode].planning:
             raise ValueError("Arm planning requires a Genesis physical robot controller")
 
 

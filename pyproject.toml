@@ -256,7 +256,7 @@ jiuwensymbiosis = [
     "adapters/so101/description/**/*.urdf",
     "adapters/so101/description/**/*.md",
     "simulators/assets/data/*.yaml",
-    "simulators/genesis/data/*.yaml",
+    "simulators/backends/genesis/data/*.yaml",
     "simulators/common/web/assets/*",
     "spatial/inspection/viewer.html",
     "ros2/data/fastdds_shm.xml",

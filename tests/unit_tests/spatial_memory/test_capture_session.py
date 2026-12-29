@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from jiuwensymbiosis.simulators.genesis.exploration.spatial_capture import (
+from jiuwensymbiosis.simulators.backends.genesis.exploration.spatial_capture import (
     GenesisMemoryRecorder,
     capture_sequence,
     observation_from_capture,

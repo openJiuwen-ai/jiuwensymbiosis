@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from jiuwensymbiosis.simulators.genesis.collision_audit import collision_geometry_audit
+from jiuwensymbiosis.simulators.backends.genesis.collision_audit import collision_geometry_audit
 
 
 class Geometry:
@@ -315,7 +315,7 @@ def test_unparseable_source_alias_cannot_be_resolved(equivalent_source_alias):
 
 
 def test_exact_paths_do_not_load_mesh_parser(sample, monkeypatch):
-    from jiuwensymbiosis.simulators.genesis import collision_audit
+    from jiuwensymbiosis.simulators.backends.genesis import collision_audit
 
     def unexpected(*args, **kwargs):
         raise AssertionError("exact source paths must not invoke topology parsing")

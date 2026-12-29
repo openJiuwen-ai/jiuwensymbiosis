@@ -34,7 +34,7 @@ _CONTRACT_KEYS = (
     "frame",
     "units",
 )
-# Genesis list_entities row (simulators/genesis/truth.py). Six keys only.
+# Genesis list_entities row (simulators/backends/genesis/truth.py). Six keys only.
 _LIST_ENTITY_KEYS = ("entity_id", "name", "kind", "category", "dynamic", "collision")
 
 

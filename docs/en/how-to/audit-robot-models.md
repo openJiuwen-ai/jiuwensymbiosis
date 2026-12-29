@@ -23,7 +23,7 @@ are outside this contract. Visual textures and indirect dependencies are not cov
 Run from the repository root, avoiding core framework initialization:
 
 ```bash
-python jiuwensymbiosis/simulators/genesis/robot_model.py /absolute/robot.urdf \
+python jiuwensymbiosis/simulators/backends/genesis/robot_model.py /absolute/robot.urdf \
   --output outputs/robot-audit/example --package robot_description=/absolute/robot_description
 ```
 
@@ -60,8 +60,8 @@ For an existing caller-owned scene:
 
 ```python
 import genesis as gs
-from jiuwensymbiosis.simulators.genesis.robot_model import prepare_robot_model, admission_morph_options
-from jiuwensymbiosis.simulators.genesis.collision_audit import audit_loaded_model
+from jiuwensymbiosis.simulators.backends.genesis.robot_model import prepare_robot_model, admission_morph_options
+from jiuwensymbiosis.simulators.backends.genesis.collision_audit import audit_loaded_model
 
 model = prepare_robot_model(source, output)  # source/output are pathlib.Path instances
 entity = scene.add_entity(gs.morphs.URDF(file=model["urdf"], **admission_morph_options(fixed=False, decimate=True)))

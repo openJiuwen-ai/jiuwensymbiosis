@@ -100,7 +100,7 @@ def test_worker_startup_logs_survive_genesis_sdk_warning_level(monkeypatch, capl
     # The real SDK changes its own namespace's level in gs.init. Leave the
     # worker logger inherited, so placing it under genesis would hide INFO.
     monkeypatch.setattr(logging.getLogger("genesis"), "level", logging.WARNING)
-    for name in ("jiuwensymbiosis", "jiuwensymbiosis.simulators", "jiuwensymbiosis.simulators.genesis"):
+    for name in ("jiuwensymbiosis", "jiuwensymbiosis.simulators", "jiuwensymbiosis.simulators.backends.genesis"):
         monkeypatch.setattr(logging.getLogger(name), "level", logging.NOTSET)
         monkeypatch.setattr(logging.getLogger(name), "propagate", True)
     caplog.set_level(logging.INFO)

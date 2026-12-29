@@ -9,9 +9,9 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from jiuwensymbiosis.simulators.genesis.collision_audit import audit_loaded_model
-from jiuwensymbiosis.simulators.genesis.omni_base import Moz1Base
-from jiuwensymbiosis.simulators.genesis.robot_model import prepare_robot_model, verify_model_files
+from jiuwensymbiosis.simulators.adapters.moz1.omni_base import Moz1Base
+from jiuwensymbiosis.simulators.backends.genesis.collision_audit import audit_loaded_model
+from jiuwensymbiosis.simulators.backends.genesis.robot_model import prepare_robot_model, verify_model_files
 
 
 @pytest.fixture
@@ -168,7 +168,7 @@ def test_failed_admission_precedes_all_motor_writes(model, tmp_path):
 
 
 def test_processed_reordering_cannot_borrow_a_sphere_tolerance(model, monkeypatch):
-    from jiuwensymbiosis.simulators.genesis import collision_audit
+    from jiuwensymbiosis.simulators.backends.genesis import collision_audit
 
     robot = built_robot(model)
     # Importer order differs from authored order. The first processed geometry
@@ -214,7 +214,7 @@ def test_processed_expectations_reparse_and_transform(monkeypatch):
 
     trimesh = pytest.importorskip("trimesh")
 
-    from jiuwensymbiosis.simulators.genesis.collision_audit import _processed_expectations
+    from jiuwensymbiosis.simulators.backends.genesis.collision_audit import _processed_expectations
 
     mesh = trimesh.creation.box(extents=[0.2, 0.4, 0.6])
     rotation = Rotation.from_euler("z", 0.4)
@@ -257,7 +257,7 @@ def test_processed_expectations_reparse_and_transform(monkeypatch):
 def test_cli_destroys_scene_and_genesis_after_build_failure(model, monkeypatch, tmp_path):
     import sys
 
-    from jiuwensymbiosis.simulators.genesis.robot_model import main
+    from jiuwensymbiosis.simulators.backends.genesis.robot_model import main
 
     scene = Mock()
     scene.build.side_effect = RuntimeError("build failure")

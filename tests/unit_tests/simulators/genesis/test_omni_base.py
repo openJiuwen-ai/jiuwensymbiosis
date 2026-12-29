@@ -7,14 +7,14 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from jiuwensymbiosis.simulators.common.preview import SimulationPreview
-from jiuwensymbiosis.simulators.genesis.omni_base import (
+from jiuwensymbiosis.simulators.adapters.moz1.omni_base import (
     WHEEL_NAMES,
     Moz1Base,
     OmniWheelLayout,
     UpperBodyHold,
     mobile_home_targets,
 )
+from jiuwensymbiosis.simulators.common.preview import SimulationPreview
 
 
 def test_wheel_only_body_reports_empty_upper_body_hold(urdf):
@@ -115,7 +115,7 @@ def test_motor_index_optimization_preserves_discovered_wheel_dofs(indices, tmp_p
     robot.upper_body = Mock()
     robot.stop = Mock()
     robot.model_manifest, robot.path = {}, tmp_path / "robot.urdf"
-    monkeypatch.setattr("jiuwensymbiosis.simulators.genesis.collision_audit.audit_loaded_model", Mock())
+    monkeypatch.setattr("jiuwensymbiosis.simulators.backends.genesis.collision_audit.audit_loaded_model", Mock())
     robot.build()
     assert list(robot.wheels) == indices
     for call in (entity.set_dofs_kp.call_args, entity.set_dofs_kv.call_args):
@@ -154,7 +154,7 @@ def test_upper_hold_keeps_home_through_motion_expiry_stop_and_reset(urdf, tmp_pa
     robot.entity, robot.layout, robot.upper_body = entity, layout, hold
     robot._wheel_hold = None
     robot.model_manifest, robot.path = {}, tmp_path / "robot.urdf"
-    monkeypatch.setattr("jiuwensymbiosis.simulators.genesis.collision_audit.audit_loaded_model", Mock())
+    monkeypatch.setattr("jiuwensymbiosis.simulators.backends.genesis.collision_audit.audit_loaded_model", Mock())
     robot.build()
     assert hold.dofs == [50, 51] and hold.motor_dofs == [50]
     assert ET.parse(target).find("joint[@name='tn__RightArm0_tD']/limit").get("effort") == "0"

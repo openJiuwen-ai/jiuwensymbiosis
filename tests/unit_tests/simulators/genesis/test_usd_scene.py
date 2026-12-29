@@ -7,8 +7,8 @@ import yaml
 
 from jiuwensymbiosis.simulators.assets import build_index, load_config
 from jiuwensymbiosis.simulators.assets import index as asset_index
+from jiuwensymbiosis.simulators.backends.genesis.usd_scene import initial_camera, inspect_stage, prepare_static_stage
 from jiuwensymbiosis.simulators.common.scene_catalog import scene_catalog, scene_path
-from jiuwensymbiosis.simulators.genesis.usd_scene import initial_camera, inspect_stage, prepare_static_stage
 
 
 def test_catalog_only_resolves_local_entries(tmp_path, monkeypatch):
@@ -116,7 +116,7 @@ def test_hidden_only_stage_is_rejected(usd, tmp_path):
 
 
 def test_oversized_background_rejected_before_export(usd, tmp_path, monkeypatch):
-    from jiuwensymbiosis.simulators.genesis import usd_scene
+    from jiuwensymbiosis.simulators.backends.genesis import usd_scene
 
     report = inspect_stage(usd)
     report["visible_triangles"] = 5_000_001
@@ -139,8 +139,8 @@ def test_room_camera_stays_in_scene_bounds_after_pan():
 def test_large_asset_diagnostics_are_preserved_without_overflowing_ipc(tmp_path):
     import json
 
+    from jiuwensymbiosis.simulators.backends.genesis.usd_scene import publish_stage_audit
     from jiuwensymbiosis.simulators.common.ipc import Mailbox
-    from jiuwensymbiosis.simulators.genesis.usd_scene import publish_stage_audit
 
     audit = {"missing_assets": [f"materials/{i}/" + "x" * 200 for i in range(500)], "visible_meshes": 42}
     audit["shaders"] = {"长" * 2048: 42}
@@ -171,7 +171,7 @@ def test_scene_mutation_moves_nested_scaled_mesh_in_world_metres_and_deactivates
     import numpy as np
     from pxr import Usd, UsdGeom
 
-    from jiuwensymbiosis.simulators.genesis.indoor import read_room_meshes
+    from jiuwensymbiosis.simulators.backends.genesis.indoor import read_room_meshes
 
     stage = Usd.Stage.Open(str(usd))
     parent = UsdGeom.Xform(stage.GetDefaultPrim())
@@ -237,8 +237,8 @@ def test_runtime_lighting_uses_mutated_stage(usd, tmp_path, monkeypatch):
 
     from pxr import Usd, UsdLux
 
+    from jiuwensymbiosis.simulators.backends.genesis import scene_runtime
     from jiuwensymbiosis.simulators.common.camera import PreviewSettings
-    from jiuwensymbiosis.simulators.genesis import scene_runtime
 
     stage = Usd.Stage.Open(str(usd))
     (tmp_path / "indoor.hdr").touch()
@@ -252,7 +252,7 @@ def test_runtime_lighting_uses_mutated_stage(usd, tmp_path, monkeypatch):
     monkeypatch.setattr(scene_runtime, "resolve_genesis_world_assets", lambda settings: (asset, None))
     monkeypatch.setattr(scene_runtime.RuntimeScene, "_build_physics", lambda self: None)
     monkeypatch.setattr(scene_runtime.RuntimeScene, "build_renderer", lambda self, settings: None)
-    from jiuwensymbiosis.simulators.genesis.source_lighting import read_source_lighting
+    from jiuwensymbiosis.simulators.backends.genesis.source_lighting import read_source_lighting
 
     monkeypatch.setattr(
         scene_runtime, "load_source_lighting", lambda path, scene_id: read_source_lighting(path, exposure_ev=0)
@@ -279,10 +279,10 @@ def test_collision_cache_reads_selected_geometry(usd, tmp_path, monkeypatch, edi
 
     import numpy as np
 
+    from jiuwensymbiosis.simulators.backends.genesis import scene_runtime
+    from jiuwensymbiosis.simulators.backends.genesis.indoor import read_room_meshes
+    from jiuwensymbiosis.simulators.backends.genesis.scene_cache import RoomSceneCache
     from jiuwensymbiosis.simulators.common.camera import PreviewSettings
-    from jiuwensymbiosis.simulators.genesis import scene_runtime
-    from jiuwensymbiosis.simulators.genesis.indoor import read_room_meshes
-    from jiuwensymbiosis.simulators.genesis.scene_cache import RoomSceneCache
 
     class CollisionInputChecked(Exception):
         pass
@@ -315,9 +315,9 @@ def test_collision_cache_reads_selected_geometry(usd, tmp_path, monkeypatch, edi
 def test_genesis_asset_pair_admission(monkeypatch):
     from types import SimpleNamespace
 
+    from jiuwensymbiosis.simulators.backends.genesis.scene_catalog import resolve_genesis_world_assets
     from jiuwensymbiosis.simulators.common import scene_catalog
     from jiuwensymbiosis.simulators.common.camera import PreviewSettings
-    from jiuwensymbiosis.simulators.genesis.scene_catalog import resolve_genesis_world_assets
 
     def resolve(name, engine):
         assert engine == "genesis"
