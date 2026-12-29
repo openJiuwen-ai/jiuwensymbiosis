@@ -60,6 +60,7 @@ clear_proxy_env()
 ```bash
 # 测试与开发工具
 python -m pip install -e ".[dev]"
+python -m pip install -e ".[instruments]"  # 独立仪器工具，机器人运行无需安装
 
 # 视觉与 GPU
 python -m pip install -e ".[full]" \

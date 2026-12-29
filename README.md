@@ -52,6 +52,7 @@ Install only the optional capabilities you need:
 
 ```bash
 python -m pip install -e ".[dev]"       # Tests and development tools
+python -m pip install -e ".[instruments]"  # Standalone instruments, optional for robots
 python -m pip install -e ".[piper]"     # Piper SDK
 python -m pip install -e ".[reach]"     # pinocchio: URDF reachability judge (Piper with urdf_path)
 python -m pip install -e ".[so101]"     # SO-101 / LeRobot; Python 3.12

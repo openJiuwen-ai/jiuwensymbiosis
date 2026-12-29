@@ -4,6 +4,8 @@
 
 The matrix follows `KNOWN_CAPABILITIES`, Env capability declarations, the action vocabulary (`api/actions.py`), `RobotAgentConfig`, and `pyproject.toml`. See [Architecture](../explanation/architecture.md) for call relationships and the [Robot Adapter Reference](adapter-reference.md) for exact contracts.
 
+◐ [Standalone instruments](instruments.md) offer direct and MCP access with `.[instruments]`. Instrument actions stay outside robot planning.
+
 ## 1. Status legend
 
 | Mark | Meaning |

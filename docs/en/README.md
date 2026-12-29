@@ -42,6 +42,7 @@ Lookup pages; code is the source of truth for contracts and parameters. See
 [reference/README.md](reference/README.md) for how to read this category.
 
 - [Robot Environment, Capability, and Tool API Reference](reference/robot-api.md) — capability vocabulary, action contracts and tool contracts
+- [Standalone instruments](reference/instruments.md) — direct and MCP access, resource locks and recovery
 - [Robot Adapter Reference](reference/adapter-reference.md) — stable adapter contracts, parameters and implementation locations
 - [Agent and Framework API Reference](reference/framework-api.md) — Agent, session and public export signatures
 - [Command-Line Reference](reference/cli.md) — every console entry point and its parameters

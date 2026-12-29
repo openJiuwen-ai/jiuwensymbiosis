@@ -64,6 +64,7 @@ The bundled CLI and examples already perform this step.
 ```bash
 # Tests and development tools
 python -m pip install -e ".[dev]"
+python -m pip install -e ".[instruments]"  # Standalone instruments, optional for robots
 
 # Vision and GPU dependencies
 python -m pip install -e ".[full]" \

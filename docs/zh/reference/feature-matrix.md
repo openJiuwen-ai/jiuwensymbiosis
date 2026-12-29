@@ -4,6 +4,8 @@
 
 矩阵以 `KNOWN_CAPABILITIES`、各 Env 的 `capabilities`、动作词表（`api/actions.py`）、`RobotAgentConfig` 和 `pyproject.toml` 为准。架构与调用关系见[架构指南](../explanation/architecture.md)，适配器接口定义见[机器人适配器参考](adapter-reference.md)。
 
+◐ [独立仪器](instruments.md)通过可选依赖 `.[instruments]` 提供直连与 MCP 入口。仪器不参加机器人规划。
+
 ## 1. 状态说明
 
 | 标记 | 含义 |

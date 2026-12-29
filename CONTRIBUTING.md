@@ -14,6 +14,7 @@
 # 编辑式安装（extras 可组合，如 ".[dev,gui]"）
 pip install -e ".[dev]"                                          # 核心 + 测试依赖
 pip install -e ".[full]" --extra-index-url https://download.pytorch.org/whl/cu130  # + 视觉/GPU 依赖
+pip install -e ".[dev,instruments]"                              # 独立仪器测试和可选通信依赖
 pip install -e ".[gui]"                                          # + 现有工作台（NiceGUI，浏览器模式）
 pip install -e ".[piper]"                                        # + piper 硬件 SDK
 pip install -e ".[reach]"                                        # + pinocchio：URDF 可达性判据（Piper 的 urdf_path）
@@ -25,6 +26,8 @@ pip install -e ".[cruzr]"                                        # + Cruzr（ROS
 - 默认使用 conda 环境 `jiuwensymbiosis`（Makefile 默认走 `conda run -n jiuwensymbiosis`）。
 - 工具链：`ruff`（唯一格式化 + lint 工具，Black 兼容）、`mypy`（类型检查，结果为建议性、不阻断）、`pytest`。
 - 新 GUI 按独立插件安装；`.[gui]` 只安装现有工作台的 NiceGUI 依赖。接入流程见[接入 GUI 插件](docs/zh/how-to/add-gui.md)。
+
+[独立仪器](docs/zh/reference/instruments.md)使用 `python -m jiuwensymbiosis.instruments`。完整测试需要 pip，运行 `python -m pytest tests/unit_tests/instruments`。
 
 ### 1.2 关键依赖与代理清理
 
