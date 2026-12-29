@@ -14,7 +14,6 @@ from urllib.parse import urlsplit
 
 from jiuwensymbiosis.agent.config import ModelSpec, build_model
 from jiuwensymbiosis.perception.config import DetectorConfig
-from jiuwensymbiosis.simulators.common.base_motion import MOZ1_SUPPORTS_LATERAL
 from jiuwensymbiosis.simulators.common.diagnostics import is_file_descriptor_limit
 from jiuwensymbiosis.simulators.common.visual_policy import visual_history
 from jiuwensymbiosis.utils.logging import get_logger
@@ -37,7 +36,7 @@ class AgentIdleTimeout(ChatError):
 
 
 def _tool_timeout(tool_name: str, default: float) -> float:
-    from ..mujoco.policy_actions import ACTIONS, action_wait_s
+    from .policy_actions import ACTIONS, action_wait_s
 
     # Give simulator tools at least the time already allowed by their own RPCs.
     if tool_name in ACTIONS:
@@ -73,7 +72,7 @@ def state_snapshot(status: dict[str, Any], *, actions_enabled: bool = False) -> 
             snapshot["base_observation"] = status["base_observation"]
             snapshot["scene_contacts"] = status.get("scene_contacts")
             snapshot["robot_actions_available"] = actions_enabled
-            snapshot["supports_lateral"] = (status.get("robot") or {}).get("supports_lateral", MOZ1_SUPPORTS_LATERAL)
+            snapshot["supports_lateral"] = (status.get("robot") or {}).get("supports_lateral", True)
         snapshot.update(
             {k: status[k] for k in ("steps", "sim_time", "cycle", "streaming", "object_positions") if k in status}
         )
@@ -392,7 +391,7 @@ class SimulationChat:
         if self.actions_enabled and not snapshot["fresh"]:
             raise ChatError("仿真后台未就绪或状态已过期，请启动后台并等待就绪。")
         if self.actions_enabled and not snapshot["robot_actions_available"]:
-            raise ChatError("请先选择 MOZ1，并将“机器人模式”切换为“MOZ1 底盘物理”；姿态检视和背景场景不能移动。")
+            raise ChatError("请选择支持运动的机器人模式，姿态检视和背景场景不能移动。")
         from jiuwensymbiosis.simulators.common.agent import run_agent_query
 
         self._action_cancel = threading.Event()

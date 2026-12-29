@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from jiuwensymbiosis.simulators.genesis.navigation import NavigationMap, _paint, _paint_obstacles
+from jiuwensymbiosis.simulators.backends.genesis.navigation import NavigationMap, _paint, _paint_obstacles
 
 
 def mesh(triangles):

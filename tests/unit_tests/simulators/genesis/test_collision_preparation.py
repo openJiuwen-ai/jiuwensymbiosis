@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from jiuwensymbiosis.simulators.genesis.collision_preparation import apply_collision_policy
+from jiuwensymbiosis.simulators.backends.genesis.collision_preparation import apply_collision_policy
 
 POLICY = {
     "schema_version": 1,
@@ -216,7 +216,9 @@ def test_relative_source_is_rejected_without_mutation(collision_case):
 
 
 def test_module_import_does_not_load_geometry_or_gpu_dependencies():
-    module = Path(__file__).resolve().parents[4] / "jiuwensymbiosis/simulators/genesis/collision_preparation.py"
+    module = (
+        Path(__file__).resolve().parents[4] / "jiuwensymbiosis/simulators/backends/genesis/collision_preparation.py"
+    )
     result = subprocess.run(
         [
             sys.executable,

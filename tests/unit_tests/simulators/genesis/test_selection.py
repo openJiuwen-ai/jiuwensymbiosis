@@ -2,8 +2,8 @@
 
 import pytest
 
+from jiuwensymbiosis.simulators.backends.genesis.selection import UsdPickIndex
 from jiuwensymbiosis.simulators.common.preview import SimulationPreview
-from jiuwensymbiosis.simulators.genesis.selection import UsdPickIndex
 
 
 def test_surface_resolution_does_not_select_empty_space_inside_a_box(tmp_path):

@@ -172,7 +172,7 @@ M0 重新验证正常结束、首 token 前取消、流中取消、异常和工�
 | runtime.chat | ChatService；会话、历史、句柄、事件、幂等和恢复 |
 | runtime.task_executor / scene_binding | 执行委托及历史对象到实时目标的可选转换；复用现有绑定与资源准入 |
 | simulators.common | 提供仿真聊天、相机工具、预览、观测 Rail 和执行配置 |
-| simulators.genesis.integration（拟新增） | 复用仿真公共模块，将 Genesis 接入公共 Chat 和 Runtime |
+| simulators.backends.genesis.integration（拟新增） | 复用仿真公共模块，将 Genesis 接入公共 Chat 和 Runtime |
 | 现有 Runtime / Agent / API / Env | 资源准入、Session、动作规划、能力交集、Rails、执行、结果和清理 |
 | GUI / CLI 主机 | 调用公共配置 loader，注入可选 SceneContext，按需接入既有执行；GUI 额外负责 HTTP/SSE、三维展示和交互 |
 
@@ -199,7 +199,7 @@ jiuwensymbiosis/
     │   ├── chat.py                    # 拟将历史和轮次管理迁移到 ChatService
     │   ├── agent.py, agent_camera.py
     │   └── camera.py, preview.py, visual_policy.py
-    └── genesis/integration.py         # 拟新增 Genesis 接入，沿用公共上下文
+    └── backends/genesis/integration.py  # 拟新增 Genesis 接入，沿用公共上下文
 
 plugins/scene_gui/                     # 独立 wheel；React/R3F 与 HTTP 薄适配
 scripts/scene/                        # check / cache build / cache check
@@ -779,7 +779,7 @@ extra 不代替依赖方向守卫。参考既有 calibration 的源码与导入�
 |---|---|
 | agent.chat / agent.task | 不导入 scene、simulators 的具体实现；仅使用公共消息、证据、任务合同与注入依赖 |
 | Runtime 通用调度、存储、任务委托 | 不直接依赖场景检索或仿真实现；worker 通过已登记的受控工厂获取领域资源 |
-| runtime.scene_binding / simulators.genesis.integration / 主机接入位置 | 允许按需依赖其负责的领域模块；例外按明确模块/导入边登记，不豁免整个 runtime 或目录子树 |
+| runtime.scene_binding / simulators.backends.genesis.integration / 主机接入位置 | 允许按需依赖其负责的领域模块；例外按明确模块/导入边登记，不豁免整个 runtime 或目录子树 |
 | 公共配置入口 | 纯拆分/更新不加载领域模块；仅配置了 scene 时按需解析轻量 scene.config，不加载检索模型；执行分支才发现适配器 |
 | scene 基础读取、query、assets、context/tools | 基础路径不导入 torch、Chroma、SentenceTransformers/CLIP、rank-bm25 等检索实现；search 的检索入口仅在显式启用后惰性加载 |
 | 包根与重导出 | 导入核心、agent.chat 或 runtime 不经 __init__ 重导出拉起可选领域实现；导入轻量 Scene 和结构查询不触发检索依赖 |

@@ -222,6 +222,8 @@ def test_shared_agent_sends_camera_pixels_to_model_without_motion(
     """Local HTTP model drives a real tool call, then checks the next wire request."""
     monkeypatch.setenv("JIUWENSYMBIOSIS_SIMULATOR_HOME", str(tmp_path))
     expected_output = tmp_path / "outputs/genesis-agent" if default_output else tmp_path
+    if default_output:
+        preview.state["settings"] = {"robot_mode": "inspection"}
     requests, tool_requests, shown = [], [], []
 
     class Handler(BaseHTTPRequestHandler):
@@ -283,10 +285,11 @@ def test_shared_agent_sends_camera_pixels_to_model_without_motion(
                     preview,
                     ModelSpec(api_base=f"http://127.0.0.1:{server.server_port}/v1", model_name="camera-test"),
                     "看看头部画面",
-                    actions_enabled=False,
+                    actions_enabled=default_output,
                     output_dir=None if default_output else tmp_path,
                     on_frame=shown.append,
                 )
+                assert result["actions_enabled"] is False
                 run_id = result["id"]
                 assert run_id not in run_ids
                 run_ids.add(run_id)

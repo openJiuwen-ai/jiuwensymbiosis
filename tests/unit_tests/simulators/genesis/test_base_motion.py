@@ -6,8 +6,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from jiuwensymbiosis.simulators.backends.genesis.arm_motion import ArmMotion
 from jiuwensymbiosis.simulators.common import base_motion as bm
-from jiuwensymbiosis.simulators.genesis.arm_motion import ArmMotion
 
 
 @pytest.fixture
@@ -161,7 +161,7 @@ def test_root_minus_y_is_measured_as_body_front(monkeypatch):
         get_ang=lambda: [tensor([0.4, 0.5, 0.6])],
     )
     # The Genesis body owns the entity read; the common measure only delegates.
-    from jiuwensymbiosis.simulators.genesis.omni_base import Moz1Base
+    from jiuwensymbiosis.simulators.adapters.moz1.omni_base import Moz1Base
 
     base = Moz1Base.__new__(Moz1Base)
     base.entity = entity

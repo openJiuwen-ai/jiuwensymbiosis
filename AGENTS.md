@@ -110,10 +110,10 @@ Links, `scripts/` and `tests/` are repo-relative. Package paths start in `jiuwen
 - Keep `contracts.py` and `limits.py` free of project and third-party dependencies.
   `api/` may use `motion/` and `perception/`. Neither may import `api/`.
   Implement only the driver protocols in `env/protocol.py` that match the body.
-- Keep `simulators/common/` importable without Genesis, MuJoCo or Torch. Select backends via
-  `simulators/common/runtime.py`. Keep `simulators/common/protocol.py` standard-library only.
-  Genesis and MuJoCo backends must not import each other.
-- Keep robot names and gains out of generic Genesis model preparation and admission.
+- In `simulators/`, keep `common/` importable without Genesis, MuJoCo or Torch and
+  `common/protocol.py` stdlib-only. Select engines via `common/runtime.py`.
+  Engines in `backends/` must not import each other or `adapters/`.
+- Keep robot names and gains out of `simulators/backends/genesis/` model preparation and admission.
   Put examples in `configs/simulators/collision/`. Reject unverifiable models.
 - Calibration may import core. Core must never import calibration. Workbench loads it lazily.
 - GUI code lives in `jiuwensymbiosis_gui/`. `jiuwensymbiosis/gui/` is a compatibility shim.

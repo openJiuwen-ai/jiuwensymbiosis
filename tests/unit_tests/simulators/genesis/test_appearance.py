@@ -4,7 +4,7 @@ import pytest
 
 
 def test_home_profile_selects_neutral_and_preserves_source_exposure():
-    from jiuwensymbiosis.simulators.genesis.appearance import load_appearance_profile
+    from jiuwensymbiosis.simulators.backends.genesis.appearance import load_appearance_profile
 
     profile = load_appearance_profile("library://geniesim/background/home/home_0/background")
     assert profile.color_management.effective_parameters(-8) == {
@@ -16,7 +16,7 @@ def test_home_profile_selects_neutral_and_preserves_source_exposure():
 
 
 def test_scene_color_profile_preserves_defaults_and_reads_only_once(monkeypatch, tmp_path):
-    from jiuwensymbiosis.simulators.genesis import appearance
+    from jiuwensymbiosis.simulators.backends.genesis import appearance
 
     path = tmp_path / "appearance.yaml"
     path.write_text(
@@ -61,7 +61,7 @@ def test_scene_color_profile_preserves_defaults_and_reads_only_once(monkeypatch,
 def test_invalid_appearance_profile_is_rejected(monkeypatch, tmp_path, document):
     import yaml
 
-    from jiuwensymbiosis.simulators.genesis import appearance
+    from jiuwensymbiosis.simulators.backends.genesis import appearance
 
     path = tmp_path / "appearance.yaml"
     path.write_text(yaml.safe_dump(document))

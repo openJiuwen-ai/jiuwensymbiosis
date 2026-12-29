@@ -235,7 +235,7 @@ def install_simulation_routes(app: Any, service: PreviewStream | None = None) ->
         html = (_ASSETS / "viewer.html").read_text(encoding="utf-8")
         options = []
         for mode, spec in MODES.items():
-            engines = "mujoco" if mode in POLICY_MODES else "genesis" if mode == "moz1_wheels" else "genesis,mujoco"
+            engines = ",".join(spec.engines)
             options.append(f'<option data-engines="{engines}" value="{escape(mode)}">{escape(spec.label)}</option>')
         html = html.replace("{{ROBOT_MODE_OPTIONS}}", "".join(options))
         for name in ("viewer.js", "viewer.css"):

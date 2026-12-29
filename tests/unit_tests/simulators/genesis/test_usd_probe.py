@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from jiuwensymbiosis.simulators.genesis import usd_probe
+from jiuwensymbiosis.simulators.backends.genesis import usd_probe
 
 
 def test_standalone_catalog_ignores_unrelated_assets_package(tmp_path):
-    directory = Path(usd_probe.__file__).parent.parent / "common"
+    directory = Path(usd_probe.__file__).parents[2] / "common"
     script = """
 import sys
 from types import ModuleType

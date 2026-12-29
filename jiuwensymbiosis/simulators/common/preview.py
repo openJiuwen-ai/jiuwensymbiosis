@@ -766,7 +766,7 @@ class SimulationPreview:
         return self._run_motion(owner, {"dx": dx, "dy": dy, "dyaw": dyaw}, cancelled=cancelled)
 
     def policy_action(self, owner: str, kind: str, *, cancelled=None, **values) -> dict:
-        from ..mujoco.policy_actions import action_wait_s, validate_action
+        from .policy_actions import action_wait_s, validate_action
 
         params = validate_action(kind, values)
         with self._lock:

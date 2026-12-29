@@ -29,9 +29,9 @@ def test_native_demo_mjcf_cameras_and_reset(tmp_path, monkeypatch):
     import yaml
 
     from jiuwensymbiosis.simulators.assets import build_index, index, load_config
+    from jiuwensymbiosis.simulators.backends.mujoco.scene_runtime import DEMO_XML
     from jiuwensymbiosis.simulators.common.camera import PreviewSettings
     from jiuwensymbiosis.simulators.common.preview import SimulationPreview
-    from jiuwensymbiosis.simulators.mujoco.scene_runtime import DEMO_XML
 
     evidence = Path(os.environ.get("JIUWEN_MUJOCO_EVIDENCE", tmp_path / "evidence"))
     evidence.mkdir(parents=True, exist_ok=True)

@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from jiuwensymbiosis.simulators.genesis import appearance, source_lighting
-from jiuwensymbiosis.simulators.genesis.rendering import SceneRenderer
+from jiuwensymbiosis.simulators.backends.genesis import appearance, source_lighting
+from jiuwensymbiosis.simulators.backends.genesis.rendering import SceneRenderer
 
 
 @pytest.mark.parametrize("tone_mapper, expected", [("reinhard", 11), ("neutral", 22), ("aces_1_3", 33)])

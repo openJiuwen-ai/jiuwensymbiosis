@@ -13,7 +13,7 @@ from jiuwensymbiosis.simulators.common.preview import SimulationPreview
 
 @pytest.fixture
 def world(monkeypatch):
-    module = importlib.import_module("jiuwensymbiosis.simulators.genesis.scene_runtime")
+    module = importlib.import_module("jiuwensymbiosis.simulators.backends.genesis.scene_runtime")
     sample = {"linear_velocity_m_s": [0, 0, 0], "angular_velocity_rad_s": [0, 0, 0]}
     motion = SimpleNamespace(active=False)
     from jiuwensymbiosis.simulators.common import base_motion
@@ -170,7 +170,7 @@ def test_reset_rebuilds_arm_evidence_but_never_bypasses_unknown_stop(world, monk
     runtime._evidence_directory = Path("/unused")
     replacement = Mock()
     factory = Mock(return_value=replacement)
-    monkeypatch.setattr("jiuwensymbiosis.simulators.genesis.arm_motion.ArmMotion", factory)
+    monkeypatch.setattr("jiuwensymbiosis.simulators.backends.genesis.arm_motion.ArmMotion", factory)
     factory.side_effect = ValueError("invalid model")
     with pytest.raises(ValueError, match="invalid model"):
         runtime.reset()

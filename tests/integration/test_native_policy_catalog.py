@@ -88,11 +88,12 @@ def run_kick(robot, identifier, name, params):
 def test_complete_official_motion_catalog(tmp_path, monkeypatch, variant):
     import mujoco as mj
 
+    from jiuwensymbiosis.simulators.adapters.jumper import runtime as jumper_runtime
+    from jiuwensymbiosis.simulators.adapters.microduck import runtime as microduck_runtime
     from jiuwensymbiosis.simulators.assets import AssetLibrary, load_config
     from jiuwensymbiosis.simulators.assets.robot_assets import register_robot
     from jiuwensymbiosis.simulators.common.camera import PreviewSettings
-    from jiuwensymbiosis.simulators.mujoco import jumper_runtime, microduck_runtime
-    from jiuwensymbiosis.simulators.mujoco.policy_actions import RECORDINGS
+    from jiuwensymbiosis.simulators.common.policy_actions import RECORDINGS
 
     body = "jumper" if variant == "jumper" else "microduck"
     source = Path(os.environ["JIUWEN_" + body.upper() + "_SOURCE"])

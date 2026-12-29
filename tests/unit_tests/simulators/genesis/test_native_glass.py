@@ -6,8 +6,8 @@ pytest.importorskip("pxr")
 from pxr import Usd, UsdGeom, UsdShade
 from test_material_repair import converted, fixture
 
-from jiuwensymbiosis.simulators.genesis.material_repair import prepare_materials
-from jiuwensymbiosis.simulators.genesis.material_rules.interioragent import RULES
+from jiuwensymbiosis.simulators.backends.genesis.material_repair import prepare_materials
+from jiuwensymbiosis.simulators.backends.genesis.material_rules.interioragent import RULES
 
 
 def test_glass_conversion_requests_native_shell_rendering(tmp_path):
@@ -18,7 +18,7 @@ def test_glass_conversion_requests_native_shell_rendering(tmp_path):
 
 
 def test_partition_preserves_geometry_and_source_and_leaves_other_materials_alone(tmp_path):
-    from jiuwensymbiosis.simulators.genesis.native_glass import prepare_glass_layers
+    from jiuwensymbiosis.simulators.backends.genesis.native_glass import prepare_glass_layers
 
     source = fixture(tmp_path, family="OmniGlass")
     stage = Usd.Stage.Open(str(source))
@@ -49,7 +49,7 @@ def test_partition_preserves_geometry_and_source_and_leaves_other_materials_alon
 
 
 def test_no_glass_does_not_create_layers(tmp_path):
-    from jiuwensymbiosis.simulators.genesis.native_glass import prepare_glass_layers
+    from jiuwensymbiosis.simulators.backends.genesis.native_glass import prepare_glass_layers
 
     source = fixture(tmp_path, family="OmniPBR")
     path, groups, audit = prepare_glass_layers(source, tmp_path / "native")
@@ -58,7 +58,7 @@ def test_no_glass_does_not_create_layers(tmp_path):
 
 
 def test_glass_recipe_can_be_selected_without_vendor_rules(tmp_path):
-    from jiuwensymbiosis.simulators.genesis.material_rules import rules_for
+    from jiuwensymbiosis.simulators.backends.genesis.material_rules import rules_for
 
     rules = rules_for("omniglass")
     source = fixture(
@@ -80,7 +80,7 @@ def test_glass_recipe_can_be_selected_without_vendor_rules(tmp_path):
 
 
 def test_common_glass_does_not_require_or_duplicate_vendor_rule():
-    from jiuwensymbiosis.simulators.genesis.material_rules.common import RULES as COMMON_RULES
+    from jiuwensymbiosis.simulators.backends.genesis.material_rules.common import RULES as COMMON_RULES
 
     assert "OmniGlass" in COMMON_RULES
     assert RULES["OmniGlass"] is COMMON_RULES["OmniGlass"]
@@ -100,7 +100,7 @@ def test_common_rules_do_not_treat_arbitrary_transparency_as_glass(tmp_path, fam
 def test_instance_proxy_partitions_mixed_geometry_without_editing_source(tmp_path):
     from pxr import Sdf
 
-    from jiuwensymbiosis.simulators.genesis.native_glass import prepare_glass_layers
+    from jiuwensymbiosis.simulators.backends.genesis.native_glass import prepare_glass_layers
 
     source = tmp_path / "scene.usda"
     stage = Usd.Stage.CreateNew(str(source))

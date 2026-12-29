@@ -12,8 +12,8 @@ from pxr import Sdf, Usd, UsdGeom, UsdShade
 # test_material_repair next to the one pytest already collected.
 from test_material_repair import converted, fixture
 
-from jiuwensymbiosis.simulators.genesis.material_repair import prepare_materials
-from jiuwensymbiosis.simulators.genesis.material_rules.interioragent import RULES
+from jiuwensymbiosis.simulators.backends.genesis.material_repair import prepare_materials
+from jiuwensymbiosis.simulators.backends.genesis.material_rules.interioragent import RULES
 
 
 def test_color_gloss_opacity_and_source_are_preserved(tmp_path):

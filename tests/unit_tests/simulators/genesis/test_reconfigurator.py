@@ -367,8 +367,8 @@ def test_precheck_scene_validates_urdf_and_materials(monkeypatch, tmp_path):
         preview_path=tmp_path / "robot.urdf",
     )
     calls = []
+    from jiuwensymbiosis.simulators.backends.genesis import urdf_compat
     from jiuwensymbiosis.simulators.common import scene_catalog
-    from jiuwensymbiosis.simulators.genesis import urdf_compat
 
     monkeypatch.setattr(scene_catalog, "resolve_scene", lambda scene_id, backend=None: asset)
     monkeypatch.setattr(scene_catalog, "validate_material_bundle", lambda item: calls.append(("bundle", item)))

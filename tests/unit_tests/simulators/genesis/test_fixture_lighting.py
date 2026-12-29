@@ -3,8 +3,8 @@
 import numpy as np
 import pytest
 
-from jiuwensymbiosis.simulators.genesis.fixture_lighting import Diffuser, fit_rectangles, read_diffusers
-from jiuwensymbiosis.simulators.genesis.source_lighting import RectangleEmitter, SourceLighting
+from jiuwensymbiosis.simulators.backends.genesis.fixture_lighting import Diffuser, fit_rectangles, read_diffusers
+from jiuwensymbiosis.simulators.backends.genesis.source_lighting import RectangleEmitter, SourceLighting
 
 
 def sample():
