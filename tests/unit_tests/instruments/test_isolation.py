@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+from importlib.util import find_spec
 
 import pytest
 
@@ -19,6 +20,11 @@ import examples.run_task
 assert not any(name.startswith("jiuwensymbiosis.instruments") for name in sys.modules)
 """
     subprocess.run([sys.executable, "-c", probe], check=True, timeout=30)
+
+
+def test_instruments_are_not_discoverable_as_robot_adapters():
+    for adapter in ("instrument", "instrument_mcp", "mixed"):
+        assert find_spec(f"jiuwensymbiosis.adapters.{adapter}") is None
 
 
 def test_robot_slot_is_independent_but_physical_lock_is_shared(tmp_path):
