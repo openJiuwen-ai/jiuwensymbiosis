@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from unittest.mock import Mock
 
 import pytest
@@ -71,6 +72,41 @@ class TestRailRegistry:
     def test_should_enable_conditions(self, rail_index, flags, caps, expected):
         cfg = _RailRegistry._rails[rail_index]
         assert _RailRegistry._should_enable(flags, caps, cfg) is expected
+
+    @pytest.mark.parametrize("mode", ["fastagent", "stepagent"])
+    @pytest.mark.parametrize("failure", ["import", "constructor"])
+    def test_required_safety_rail_failure_blocks_task(self, tmp_path, monkeypatch, mode, failure):
+        from jiuwensymbiosis.agent import ModelSpec, run_robot_task
+        from tests.mocks.scripted_agent import MOVE, Script, counts, robot, stub_fast_plan
+
+        config = Script(tmp_path, ("goto_xyzr", MOVE)).config
+        if mode == "fastagent":
+            config.execution.mode = mode
+            config.model_spec = ModelSpec()
+            stub_fast_plan(monkeypatch)
+
+        if failure == "import":
+            monkeypatch.setitem(sys.modules, "jiuwensymbiosis.rails.safety", None)
+            expected = pytest.raises(ModuleNotFoundError, match="jiuwensymbiosis.rails.safety")
+        else:
+            error = AttributeError("SafetyRail init")
+            monkeypatch.setattr("jiuwensymbiosis.rails.safety.SafetyRail", Mock(side_effect=error))
+            expected = pytest.raises(AttributeError, match="SafetyRail init")
+
+        with robot() as session, expected:
+            run_robot_task(session, "move", config)
+        assert counts(session) == (0, 0, 0)
+
+    def test_missing_visual_feedback_keeps_safety_checks(self, tmp_path, monkeypatch, caplog):
+        from tests.mocks.scripted_agent import MOVE, Script, counts, robot
+
+        monkeypatch.setitem(sys.modules, "jiuwensymbiosis.rails.visual_feedback", None)
+        session = robot()
+        script = Script(tmp_path, ("goto_xyzr", dict(MOVE, z=-1)), feedback=True)
+        (entry,) = script.run(session)
+        assert "VisualFeedbackRail" in caplog.text
+        assert not entry.success and "SafetyRail" in entry.error
+        assert counts(session) == (0, 0, 0)
 
 
 class TestTracingBuild:

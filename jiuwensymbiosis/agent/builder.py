@@ -155,6 +155,8 @@ class _RailRegistry:
                     rail_class = cls._import_rail_class(config.rail_class_path)
                     enabled_rails.append(rail_class(session))
                 except (ImportError, AttributeError) as e:
+                    if config.rail_class_path == "jiuwensymbiosis.rails.safety.SafetyRail":
+                        raise
                     logger.warning(f"Warning: Failed to import {config.rail_class_path}: {e}")
                     continue
         return enabled_rails

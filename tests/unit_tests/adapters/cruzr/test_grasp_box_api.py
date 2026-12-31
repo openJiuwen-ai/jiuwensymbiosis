@@ -1,5 +1,6 @@
 # coding: utf-8
 import numpy as np
+import pytest
 
 import jiuwensymbiosis.adapters.cruzr.geometry as lifter_mod
 from jiuwensymbiosis.adapters.cruzr.api import CruzrApi
@@ -28,6 +29,7 @@ def _no_move_place(clamp, lc, rc, current_lifter, waist_yaw, **k):
 class _LL:
     def __init__(self):
         self.moves = []
+        self.joints = dict.fromkeys((*LIFTER_JOINTS, "waist_yaw_joint", *ARM_JOINTS["left"], *ARM_JOINTS["right"]), 0.0)
 
     def grab_frames(self, camera="waist"):
         h, w = 360, 640
@@ -37,12 +39,7 @@ class _LL:
         return np.zeros((h, w, 3), np.uint8), depth, K, np.eye(4)
 
     def get_joint_positions(self):
-        return {
-            "lifter_pitch_1_joint": 0.0,
-            "lifter_pitch_2_joint": 0.0,
-            "lifter_pitch_3_joint": 0.0,
-            "waist_yaw_joint": 0.0,
-        }
+        return dict(self.joints)
 
     def move_joints_blocking(self, targets, **kw):
         self.moves.append(dict(targets))
@@ -105,6 +102,7 @@ class _Env:
 
     def __init__(self):
         self.low_level = _LL()
+        self.holding_payload = False
 
     class cfg:
         default_arm = "left"
@@ -154,7 +152,9 @@ def _api(monkeypatch):
         return urdf_chain.Chain(joints=joints, urdf_path=path, leaf_link=leaf)
 
     monkeypatch.setattr(urdf_chain, "parse_chain", parse_chain)
-    monkeypatch.setattr(self_collision, "available", lambda *_: False)
+    monkeypatch.setattr(self_collision, "available", lambda *_: True)
+    monkeypatch.setattr(self_collision, "full_q", lambda path, pkg, joints: joints)
+    monkeypatch.setattr(self_collision, "in_self_collision", lambda *_: False)
     env = _Env()
     api = CruzrApi(env)
     mask = np.zeros((360, 640), dtype=bool)
@@ -309,13 +309,7 @@ def test_home_arms_refuses_when_no_safe_path(monkeypatch):
     path it refuses rather than sweeping both arms straight through the torso."""
     monkeypatch.setattr(lifter_mod, "solve_arm_ik", _fake_solve_arm_ik_nonzero)
     api, env = _api(monkeypatch)
-    env.low_level.get_joint_positions = lambda: {
-        "lifter_pitch_1_joint": 0.0,
-        "lifter_pitch_2_joint": 0.0,
-        "lifter_pitch_3_joint": 0.0,
-        "waist_yaw_joint": 0.0,
-        "L_shoulder_pitch_joint": 0.5,
-    }
+    env.low_level.joints["L_shoulder_pitch_joint"] = 0.5
     monkeypatch.setattr(api, "_arm_home_path_collides", lambda *a, **k: True)  # every path collides
     out = api._safe_home_arms()
     assert out == {"ok": False, "reason": "home_path_self_collision"}
@@ -403,10 +397,55 @@ def test_dual_arm_grasp_adjusts_lifter_when_it_helps(monkeypatch):
     assert getattr(env.low_level, "lifter_calls", []) == [target]  # lifter moved to best
 
 
+def test_home_refuses_torso_only_feedback(monkeypatch):
+    api, env = _api(monkeypatch)
+    env.low_level.joints = dict.fromkeys(env.torso_joints, 0.0)
+    assert api.home()["ok"] is False
+    assert env.low_level.moves == []
+    assert not getattr(env.low_level, "lifter_calls", [])
+
+
+@pytest.mark.parametrize("invalid", [None, False, "0", np.nan, np.inf, -np.inf])
+def test_home_refuses_invalid_joint_feedback(monkeypatch, invalid):
+    api, env = _api(monkeypatch)
+    env.low_level.joints[ARM_JOINTS["right"][-1]] = invalid
+    assert api.home()["ok"] is False
+    assert env.low_level.moves == []
+
+
+@pytest.mark.parametrize("read", [2, 3])
+def test_home_refuses_incomplete_refresh(monkeypatch, read):
+    api, env = _api(monkeypatch)
+    q = env.low_level.joints
+    q["lifter_pitch_1_joint"] = 0.5
+    q["L_shoulder_pitch_joint"] = 0.5
+    samples = iter([q] * (read - 1) + [dict.fromkeys(env.torso_joints, 0.0)])
+    env.low_level.get_joint_positions = lambda: next(samples, q)
+    assert api.home()["ok"] is False
+    assert env.low_level.moves == []
+
+
+def test_home_refuses_unavailable_collision_model(monkeypatch):
+    api, env = _api(monkeypatch)
+    env.low_level.joints["L_shoulder_pitch_joint"] = 0.5
+    monkeypatch.setattr(self_collision, "available", lambda *_: False)
+    assert api.home()["ok"] is False
+    assert env.low_level.moves == []
+
+
+def test_home_refuses_single_unsolved_path_sample(monkeypatch):
+    api, env = _api(monkeypatch)
+    env.low_level.joints["L_shoulder_pitch_joint"] = 0.5
+    samples = iter([True, True, False])
+    monkeypatch.setattr(self_collision, "full_q", lambda path, pkg, q: q if next(samples, True) else None)
+    assert api.home()["ok"] is False
+    assert env.low_level.moves == []
+
+
 def test_home_safely_skips_when_already_home(monkeypatch):
     """Already upright (lifter 0) with arms at 0 -> do nothing (no weird raise/lower)."""
-    api, env = _api(monkeypatch)  # _LL reports lifter 0; arm joints default to 0
-    out = api._home_safely()
+    api, env = _api(monkeypatch)
+    out = api.home()
     assert out == {"ok": True, "skipped": "already_home"}
     assert env.low_level.moves == []  # no arm motion
     assert not getattr(env.low_level, "lifter_calls", [])  # lifter not touched
@@ -417,13 +456,7 @@ def test_home_safely_only_homes_arms_when_upright_but_arms_out(monkeypatch):
     """Body upright but an arm is off-zero -> just home the arms; no ready-raise,
     no lifter command (there is no leaned body to straighten)."""
     api, env = _api(monkeypatch)
-    env.low_level.get_joint_positions = lambda: {
-        "lifter_pitch_1_joint": 0.0,
-        "lifter_pitch_2_joint": 0.0,
-        "lifter_pitch_3_joint": 0.0,
-        "waist_yaw_joint": 0.0,
-        "L_shoulder_pitch_joint": 0.5,  # an arm is not home
-    }
+    env.low_level.joints["L_shoulder_pitch_joint"] = 0.5
     out = api._home_safely()
     assert out == {"ok": True}
     assert len(env.low_level.moves) == 1  # exactly one move: home_arms
@@ -434,12 +467,7 @@ def test_home_safely_only_homes_arms_when_upright_but_arms_out(monkeypatch):
 def test_home_safely_full_sequence_when_leaned(monkeypatch):
     """Body leaned forward (lifter != 0) -> straighten the lifter then home."""
     api, env = _api(monkeypatch)
-    env.low_level.get_joint_positions = lambda: {
-        "lifter_pitch_1_joint": 0.5,
-        "lifter_pitch_2_joint": -0.5,
-        "lifter_pitch_3_joint": 0.0,
-        "waist_yaw_joint": 0.0,
-    }
+    env.low_level.joints.update(lifter_pitch_1_joint=0.5, lifter_pitch_2_joint=-0.5)
     out = api._home_safely()
     assert out == {"ok": True}
     assert getattr(env.low_level, "lifter_calls", [])  # lifter straightened
@@ -511,12 +539,7 @@ def test_dual_arm_place_without_box_and_no_cache_errors(monkeypatch):
 def test_home_safely_neutralizes_rotated_waist(monkeypatch):
     """Upright + arms home but waist rotated -> turn waist to 0, then home arms."""
     api, env = _api(monkeypatch)
-    env.low_level.get_joint_positions = lambda: {
-        "lifter_pitch_1_joint": 0.0,
-        "lifter_pitch_2_joint": 0.0,
-        "lifter_pitch_3_joint": 0.0,
-        "waist_yaw_joint": 0.5,  # waist off-zero
-    }
+    env.low_level.joints["waist_yaw_joint"] = 0.5
     out = api._home_safely()
     assert out == {"ok": True}
     turn_calls = getattr(env.low_level, "turn_calls", [])
@@ -552,14 +575,7 @@ def test_home_safely_recovers_by_homing_one_arm_at_a_time(monkeypatch):
     """When homing both arms together self-collides (forearms cross in front), home_safely
     recovers by homing one arm at a time rather than refusing."""
     api, env = _api(monkeypatch)
-    env.low_level.get_joint_positions = lambda: {
-        "lifter_pitch_1_joint": 0.0,
-        "lifter_pitch_2_joint": 0.0,
-        "lifter_pitch_3_joint": 0.0,
-        "waist_yaw_joint": 0.0,
-        "L_shoulder_pitch_joint": 0.5,
-        "R_shoulder_pitch_joint": 0.5,  # BOTH arms out
-    }
+    env.low_level.joints.update(L_shoulder_pitch_joint=0.5, R_shoulder_pitch_joint=0.5)
 
     def _both_move(qf, start, goal, n=8):
         # only a simultaneous both-arm sweep self-collides; moving one arm at a time is clear
@@ -580,13 +596,7 @@ def test_home_safely_reroutes_via_ready_on_collision(monkeypatch):
     """If direct AND one-arm-at-a-time both self-collide, home_safely goes via the ready pose."""
     monkeypatch.setattr(lifter_mod, "solve_arm_ik", _fake_solve_arm_ik_nonzero)
     api, env = _api(monkeypatch)
-    env.low_level.get_joint_positions = lambda: {
-        "lifter_pitch_1_joint": 0.0,
-        "lifter_pitch_2_joint": 0.0,
-        "lifter_pitch_3_joint": 0.0,
-        "waist_yaw_joint": 0.0,
-        "L_shoulder_pitch_joint": 0.5,  # arms not home -> would home
-    }
+    env.low_level.joints["L_shoulder_pitch_joint"] = 0.5
     # escalation order: direct(collide), right-first(collide), left-first(collide),
     # then ready leg1(clear), ready leg2(clear) -> ready reroute wins
     calls = iter([True, True, True, False, False])
@@ -601,13 +611,7 @@ def test_home_safely_refuses_when_no_safe_path(monkeypatch):
     """If even the ready route self-collides, home_safely refuses rather than sweeping into itself."""
     monkeypatch.setattr(lifter_mod, "solve_arm_ik", _fake_solve_arm_ik_nonzero)
     api, env = _api(monkeypatch)
-    env.low_level.get_joint_positions = lambda: {
-        "lifter_pitch_1_joint": 0.0,
-        "lifter_pitch_2_joint": 0.0,
-        "lifter_pitch_3_joint": 0.0,
-        "waist_yaw_joint": 0.0,
-        "L_shoulder_pitch_joint": 0.5,
-    }
+    env.low_level.joints["L_shoulder_pitch_joint"] = 0.5
     monkeypatch.setattr(api, "_arm_home_path_collides", lambda *a, **k: True)  # every path collides
     out = api._home_safely()
     assert out == {"ok": False, "reason": "home_path_self_collision"}
@@ -617,13 +621,7 @@ def test_home_safely_refuses_on_partial_ready_ik(monkeypatch):
     """Direct path collides and the ready-pose IK converges for only ONE arm ->
     the reroute would command a single arm (other arm's segment unverified), so refuse."""
     api, env = _api(monkeypatch)
-    env.low_level.get_joint_positions = lambda: {
-        "lifter_pitch_1_joint": 0.0,
-        "lifter_pitch_2_joint": 0.0,
-        "lifter_pitch_3_joint": 0.0,
-        "waist_yaw_joint": 0.0,
-        "L_shoulder_pitch_joint": 0.5,
-    }
+    env.low_level.joints["L_shoulder_pitch_joint"] = 0.5
     monkeypatch.setattr(api, "_arm_home_path_collides", lambda *a, **k: True)  # direct path collides
     # only the left arm's ready IK converged -> partial reroute target
     monkeypatch.setattr(api, "_ready_arm_q", lambda chains, qf: {"left": dict.fromkeys(ARM_JOINTS["left"], 0.1)})

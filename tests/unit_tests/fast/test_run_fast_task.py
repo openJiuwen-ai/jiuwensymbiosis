@@ -23,8 +23,10 @@ import pytest
 
 from jiuwensymbiosis.agent import ModelSpec, RobotAgentConfig
 from jiuwensymbiosis.agent.fast import PlanResult
+from jiuwensymbiosis.agent.fast.sequence import SequenceError
 from jiuwensymbiosis.agent.mock_model import build_mock_model
 from jiuwensymbiosis.agent.run import run_fast_task
+from jiuwensymbiosis.api.actions import MOVE_JOINT, implements
 from tests.helpers import make_mock_session
 from tests.mocks.scripted_agent import stub_fast_plan
 
@@ -65,6 +67,31 @@ def test_skills_disabled_changes_planning_without_disabling_execution(monkeypatc
         result = run_fast_task(session, "home", cfg)
     assert result["ok"] is True
     assert plan.call_args.kwargs["skills_md"] == []
+
+
+def test_move_joint_params_checked_before_first_action(monkeypatch, tmp_path):
+    @implements(MOVE_JOINT)
+    def move_joint(self, targets):
+        self._call_log.append("move_joint")
+
+    session = _make_session()
+    session.env.capabilities |= {"motion.joint"}
+    monkeypatch.setattr(type(session.api), "move_joint", move_joint, raising=False)
+    cfg = RobotAgentConfig(model_spec=ModelSpec(), workspace=str(tmp_path), model=build_mock_model())
+    params = {}
+    sequence = [{"op": "open_gripper"}, {"op": "move_joint", "params": params}]
+    stub_fast_plan(monkeypatch, PlanResult(sequence=sequence, tier="action"))
+    with session:
+        with pytest.raises(SequenceError, match=r"step 1: move_joint missing required .*'targets'"):
+            run_fast_task(session, "move", cfg)
+        params["target"] = {"j1": 0.1}
+        with pytest.raises(SequenceError, match=r"step 1: move_joint got unknown .*'target'"):
+            run_fast_task(session, "move", cfg)
+        assert "open_gripper" not in session.api._call_log
+
+        params["targets"] = params.pop("target")
+        assert run_fast_task(session, "move", cfg)["ok"]
+        assert session.api._call_log.count("open_gripper") == session.api._call_log.count("move_joint") == 1
 
 
 @pytest.mark.parametrize("second_look", ["cleared", "blocked", "failed"])

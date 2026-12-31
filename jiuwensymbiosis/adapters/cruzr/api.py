@@ -37,6 +37,7 @@ from jiuwensymbiosis.api.actions import (
 )
 from jiuwensymbiosis.api.base import BaseRobotApi
 from jiuwensymbiosis.env.joints import joint_position, normalize_joint_targets
+from jiuwensymbiosis.errors import JOINT_FEEDBACK_UNAVAILABLE, PreDispatchRefusal
 from jiuwensymbiosis.motion import approach, dual_arm, lift
 from jiuwensymbiosis.perception import scene3d
 from jiuwensymbiosis.perception.config import DetectorConfig
@@ -246,12 +247,7 @@ class CruzrApi(BaseRobotApi):
 
     @implements(HOME)
     def home(self) -> dict:
-        """Retreat to a safe home, doing the minimum motion the current state needs.
-
-        This is also what the generic ``RecoveryRail`` calls after a tool exception, so
-        Cruzr needs no bespoke recovery rail: a gripperless dual-arm body simply makes
-        its own ``home()`` safe. The staged implementation lives in ``_home_safely``.
-        """
+        """Home only when empty-handed. Recovery uses ``recovery_home`` to preserve a payload."""
         return self._home_safely()
 
     # ---- generic actions: the Env delegation is the whole implementation ----
@@ -917,24 +913,37 @@ class CruzrApi(BaseRobotApi):
                 out[arm] = r.q
         return out
 
-    def _arm_home_path_collides(self, q_fixed: dict, arm_start: dict, arm_goal: dict, n: int = 8) -> bool:
-        """Self-collision along a linear arm interpolation start->goal (fixed lifter/waist). False if unavailable."""
+    def _home_joint_positions(self) -> dict[str, float]:
+        """Return a complete home sample or refuse it as a whole."""
+        from jiuwensymbiosis.adapters.cruzr.geometry import ARM_JOINTS, LIFTER_JOINTS
+
+        q = self._ll().get_joint_positions() or {}
+        names = (*LIFTER_JOINTS, self.env.cfg.waist_yaw_joint, *ARM_JOINTS["left"], *ARM_JOINTS["right"])
+        try:
+            return {j: joint_position(j, q.get(j), code=JOINT_FEEDBACK_UNAVAILABLE) for j in names}
+        except PreDispatchRefusal as exc:
+            logger.warning("[CruzrApi] home: invalid joint feedback: %s", exc)
+            return {}
+
+    def _arm_home_path_collides(self, q_fixed: dict, arm_start: dict, arm_goal: dict, n: int = 8) -> bool | None:
+        """Return None if the path cannot be checked, so no fallback route is attempted."""
         from jiuwensymbiosis.adapters.cruzr.geometry import ARM_JOINTS
         from jiuwensymbiosis.kinematics import self_collision as sc
 
         cfg = self.env.cfg
         pkg = cfg.urdf_package_dir
         if not sc.available(cfg.urdf_path, pkg):
-            logger.warning("[CruzrApi] home: self-collision unavailable; homing UNCHECKED")
-            return False
+            return None
         names = [j for a in ("left", "right") for j in ARM_JOINTS[a]]
         for i in range(n + 1):
             t = i / n
             jv = dict(q_fixed)
             for j in names:
-                jv[j] = (1.0 - t) * float(arm_start.get(j, 0.0)) + t * float(arm_goal.get(j, 0.0))
+                jv[j] = (1.0 - t) * arm_start[j] + t * arm_goal[j]
             qf = sc.full_q(cfg.urdf_path, pkg, jv)
-            if qf is not None and sc.in_self_collision(cfg.urdf_path, pkg, qf):
+            if qf is None:
+                return None
+            if sc.in_self_collision(cfg.urdf_path, pkg, qf):
                 return True
         return False
 
@@ -952,17 +961,16 @@ class CruzrApi(BaseRobotApi):
              one arm at a time from ready).
 
         Every leg is self-collision-checked before it is commanded and the first fully
-        clear plan wins. Only if EVERY strategy still self-collides do we refuse (no
-        motion) — a genuinely stuck pose that needs manual recovery, not a blind sweep
-        through the body.
+        clear plan wins. A failed check aborts homing even if other routes remain.
         """
-        from jiuwensymbiosis.adapters.cruzr.geometry import ARM_JOINTS
+        from jiuwensymbiosis.adapters.cruzr.geometry import ARM_JOINTS, LIFTER_JOINTS
 
         cfg = self.env.cfg
-        qq = self._ll().get_joint_positions() or {}
-        cur = {j: float(qq.get(j, 0.0)) for a in ("left", "right") for j in ARM_JOINTS[a]}
-        _fixed_names = ("lifter_pitch_1_joint", "lifter_pitch_2_joint", "lifter_pitch_3_joint", cfg.waist_yaw_joint)
-        qf = {n: float(qq.get(n, 0.0)) for n in _fixed_names}
+        qq = self._home_joint_positions()
+        if not qq:
+            return {"ok": False, "reason": JOINT_FEEDBACK_UNAVAILABLE}
+        cur = {j: qq[j] for a in ("left", "right") for j in ARM_JOINTS[a]}
+        qf = {j: qq[j] for j in (*LIFTER_JOINTS, cfg.waist_yaw_joint)}
         zeros = dict.fromkeys(cur, 0.0)
 
         def _one_arm_zeroed(base: dict, arm: str) -> dict:
@@ -973,8 +981,12 @@ class CruzrApi(BaseRobotApi):
 
         def _try(name: str, waypoints: list[dict]) -> dict | None:
             """Command ``waypoints`` (cur -> ... -> zeros) iff every leg is collision-free."""
-            if any(self._arm_home_path_collides(qf, s, g) for s, g in pairwise(waypoints)):
-                return None
+            for s, g in pairwise(waypoints):
+                collides = self._arm_home_path_collides(qf, s, g)
+                if collides is None:
+                    return {"ok": False, "reason": "home_collision_check_unavailable"}
+                if collides:
+                    return None
             logger.info("[CruzrApi] home: arm home via %s", name)
             for wp in waypoints[1:]:
                 self._move_arms_sync({a: {j: wp[j] for j in ARM_JOINTS[a]} for a in ("left", "right")})
@@ -1053,44 +1065,45 @@ class CruzrApi(BaseRobotApi):
 
         - already upright AND arms home AND waist neutral → do nothing (``skipped``);
         - upright but arms not home / waist rotated → neutralize the waist then home the arms;
-        - leaned forward (or unknown) → straighten the lifter, neutralize the waist, then home.
+        - leaned forward → straighten the lifter, neutralize the waist, then home.
         """
-        from jiuwensymbiosis.adapters.cruzr.geometry import ARM_JOINTS, LIFTER_JOINTS
+        from jiuwensymbiosis.adapters.cruzr.geometry import LIFTER_JOINTS
 
-        cfg = self.env.cfg
-        q = self._ll().get_joint_positions() or {}
-        upright = all(abs(q.get(j, 0.0)) <= tol_rad for j in LIFTER_JOINTS)
-        arms_home = all(abs(q.get(j, 0.0)) <= tol_rad for a in ("left", "right") for j in ARM_JOINTS[a])
-        waist_home = abs(q.get(cfg.waist_yaw_joint, 0.0)) <= tol_rad
-        # With no joint state we cannot tell where we are; fall through to the
-        # full safe sequence (treat as possibly leaned).
-        have_state = bool(q)
+        try:
+            held = getattr(self.env, "holding_payload", None)
+        except Exception as exc:
+            logger.warning("[CruzrApi] home: cannot read holding_payload: %s", exc)
+            held = None
+        if held is not False:
+            return {"ok": False, "reason": "holding_payload" if held is True else "payload_state_unknown"}
 
-        at_home_posture = arms_home and waist_home
-        if have_state and upright and at_home_posture:
+        q = self._home_joint_positions()
+        if not q:
+            return {"ok": False, "reason": JOINT_FEEDBACK_UNAVAILABLE}
+        if all(abs(value) <= tol_rad for value in q.values()):
             return {"ok": True, "skipped": "already_home"}
-        if have_state and upright:
-            self._neutralize_waist(tol_rad)  # body straight: no table to clear
-            return self._safe_home_arms()
-
-        # Leaned forward (or unknown): straighten the lifter, neutralize the waist, then home.
-        self._ll().set_lifter(dict.fromkeys(LIFTER_JOINTS, 0.0))
-        self._neutralize_waist(tol_rad)
+        if any(abs(q[j]) > tol_rad for j in LIFTER_JOINTS):
+            self._ll().set_lifter(dict.fromkeys(LIFTER_JOINTS, 0.0))
+            q = self._home_joint_positions()
+            if not q:
+                return {"ok": False, "reason": JOINT_FEEDBACK_UNAVAILABLE}
+        self._neutralize_waist(tol_rad, q)
         return self._safe_home_arms()
 
-    def _neutralize_waist(self, tol_rad: float = 0.05) -> None:
+    def _neutralize_waist(self, tol_rad: float = 0.05, qq: dict | None = None) -> None:
         """Turn waist_yaw back to 0 if rotated, holding the arms where they now are."""
         from jiuwensymbiosis.adapters.cruzr.geometry import ARM_JOINTS
 
         cfg = self.env.cfg
-        qq = self._ll().get_joint_positions() or {}
-        if abs(qq.get(cfg.waist_yaw_joint, 0.0)) <= tol_rad:
+        if qq is None:
+            qq = self._ll().get_joint_positions() or {}
+        if cfg.waist_yaw_joint not in qq or abs(qq[cfg.waist_yaw_joint]) <= tol_rad:
             return
         hold = {}
         for arm_joints in (ARM_JOINTS["left"], ARM_JOINTS["right"]):
             for j in arm_joints:
                 if j in qq:
-                    hold[j] = float(qq.get(j, 0.0))
+                    hold[j] = float(qq[j])
         self._ll().turn_waist_blocking(0.0, hold=hold, waist_joint=cfg.waist_yaw_joint)
 
     def recovery_home(self, tol_rad: float = 0.05) -> dict:

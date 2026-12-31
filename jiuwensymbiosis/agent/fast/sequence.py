@@ -818,7 +818,7 @@ def _parse_steps(
 
 
 def _check_param_names(index: int, op: str, params: Mapping[str, Any], meta: ToolMeta | None) -> None:
-    """Reject a param the action does not declare, naming the ones it does.
+    """Reject undeclared params and missing required params before dispatch.
 
     Without this, an invented param (``beside=`` on an action that only takes ``on=``)
     survives every other check and only fails at dispatch, as a ``TypeError`` that aborts
@@ -826,12 +826,15 @@ def _check_param_names(index: int, op: str, params: Mapping[str, Any], meta: Too
     the same reason the op name and the bind fields are checked rather than trusted.
     """
     declared = _declared_params(meta)
-    if declared is None:
+    if meta is None or declared is None:
         return
     unknown = sorted(set(params) - declared)
     if unknown:
         takes = f"it takes {sorted(declared)}" if declared else "it takes no params"
         raise SequenceError(f"step {index}: {op} got unknown param(s) {unknown}; {takes}")
+    missing = sorted(set(meta.spec.required_params) - params.keys())
+    if missing:
+        raise SequenceError(f"step {index}: {op} missing required param(s) {missing}")
 
 
 def qualifiers_for(grounding: Mapping[str, Any] | None, name: Any) -> tuple[dict[str, str], ...]:
