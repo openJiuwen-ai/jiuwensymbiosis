@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import inspect
 from contextlib import contextmanager
+from unittest.mock import Mock, NonCallableMagicMock
 
+import pytest
 import yaml
 
 from jiuwensymbiosis.adapters._common.builder import make_builder
 from jiuwensymbiosis.adapters.piper.config import PiperConfig
+from jiuwensymbiosis.agent.cancel import CancelToken, RunCancelled
 from jiuwensymbiosis.agent.session import RobotSession
 from jiuwensymbiosis.env.mock import MockArmEnv
 from tests.mocks.mock_api import MockApi
@@ -46,6 +49,37 @@ class TestMakeBuilder:
         builder = make_builder(PiperConfig, _TestEnv, _TestApi)
         session = builder.from_yaml(p)
         assert isinstance(session, RobotSession)
+
+    @pytest.mark.parametrize("with_token", [False, True])
+    def test_sidecar_instance_lifecycle(self, with_token):
+        service = NonCallableMagicMock()
+        builder = make_builder(PiperConfig, _TestEnv, _TestApi, sidecar_builders=[lambda cfg: service])
+        session = builder(PiperConfig())
+        session.cancel_token = CancelToken() if with_token else None
+        with session:
+            service.__enter__.assert_called_once()
+            service.__exit__.assert_not_called()
+        service.__exit__.assert_called_once()
+
+    def test_token_aware_starter_cancels_before_next_sidecar(self):
+        token = CancelToken()
+        service = NonCallableMagicMock()
+        next_starter = Mock()
+
+        def start(received):
+            assert received is token
+            received.set()
+            return service
+
+        builder = make_builder(
+            PiperConfig, _TestEnv, _TestApi, sidecar_builders=[lambda cfg: start, lambda cfg: next_starter]
+        )
+        session = builder(PiperConfig())
+        session.cancel_token = token
+        with pytest.raises(RunCancelled):
+            session.connect()
+        service.__exit__.assert_called_once()
+        next_starter.assert_not_called()
 
 
 class TestBuilderSignature:

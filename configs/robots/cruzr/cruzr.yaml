@@ -12,7 +12,8 @@ ros_backend: auto
 
 # agent: 执行/护栏声明（RobotAgentConfig 字段）。SafetyRail 按本体能力派生策略，替双臂本体
 # 预检 move_joint/底盘/lifter/waist 指令；双臂无夹爪故关视觉反馈，几何安全仍靠 IK+自碰撞；
-# RecoveryRail 经 always-safe home() 退避。
+# 普通 home() 要求确认空手，且必需关节的读数齐全、均为有限数值。需要收臂时还须通过自碰撞检查。
+# 持物时 RecoveryRail 调用 recovery_home()，保持双臂夹紧，只调整升降和腰部。
 agent:
   logging:
     level: INFO
@@ -96,8 +97,8 @@ env:
       camera_calib_path: calibration/cruzr_camera_calib.json  # 相对本 YAML 所在目录
       # 机器人描述（ROS 包，在本仓之外）。`~` 与 `$VAR` 会被展开，所以同一份配置
       # 可以在不同机器上用；工作区不在 ~/Robot/Cruzr_ws 时改这两行即可。
-      # urdf_path 供 FK / IK；urdf_package_dir 是 package:// 碰撞网格的根，
-      # 自碰撞检查依赖它——不配的话会静默失效。
+      # urdf_path 供 FK / IK 和自碰撞检查使用，urdf_package_dir 是 package:// 碰撞网格的根目录。
+      # 回零需要收臂时，若模型不可用或路径无法完整校验，拒绝收臂并返回 home_collision_check_unavailable。
       urdf_path: "~/Robot/Cruzr_ws/cruzr_s2_description/cruzr_s2_description/urdf/cruzr_s2_v1/cruzr_s2_v1.urdf"
       urdf_package_dir: "~/Robot/Cruzr_ws/cruzr_s2_description"
       # 末端执行器链接名（双臂）。

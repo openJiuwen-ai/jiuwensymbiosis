@@ -9,6 +9,8 @@ the box. ``env.holding_payload`` is what tells the rail to preserve the grip, an
 ``recovery_home`` is the retreat that keeps it.
 """
 
+import pytest
+
 import jiuwensymbiosis.adapters.cruzr.geometry as lifter_mod
 from jiuwensymbiosis.adapters.cruzr.geometry import LIFTER_JOINTS
 from jiuwensymbiosis.motion import dual_arm as _da_mod
@@ -68,6 +70,34 @@ class TestHoldingPayloadFlag:
         env.holding_payload = True
         assert api.dual_arm_place()["ok"] is True
         assert env.holding_payload is False
+        env.low_level.joints["L_shoulder_pitch_joint"] = 0.5
+        env.low_level.moves.clear()
+        assert api.home()["ok"] is True
+        assert len(env.low_level.moves) == 1
+        assert all(v == 0.0 for v in env.low_level.moves[0].values())
+
+    @pytest.mark.parametrize("held", [True, None, 0, "false"])
+    @pytest.mark.parametrize("shoulder", [0.0, 0.5])
+    def test_home_requires_confirmed_empty_hands(self, monkeypatch, held, shoulder):
+        api, env = _api(monkeypatch)
+        env.holding_payload = held
+        env.low_level.joints["L_shoulder_pitch_joint"] = shoulder
+        env.low_level.joints[LIFTER_JOINTS[0]] = shoulder
+        assert api.home()["ok"] is False
+        assert not getattr(env.low_level, "lifter_calls", [])
+        assert env.low_level.moves == []
+
+    def test_home_refuses_missing_or_unreadable_payload(self, monkeypatch):
+        api, env = _api(monkeypatch)
+        del env.holding_payload
+        assert api.home()["ok"] is False
+
+        def unreadable(self):
+            raise RuntimeError("payload state unavailable")
+
+        monkeypatch.setattr(type(env), "holding_payload", property(unreadable), raising=False)
+        assert api.home()["ok"] is False
+        assert env.low_level.moves == []
 
 
 class TestRecoveryHome:
@@ -84,16 +114,12 @@ class TestRecoveryHome:
     def test_neutralizes_rotated_waist_while_holding(self, monkeypatch):
         api, env = _api(monkeypatch)
         env.holding_payload = True
-        env.low_level.get_joint_positions = lambda: {
-            "lifter_pitch_1_joint": 0.0,
-            "lifter_pitch_2_joint": 0.0,
-            "lifter_pitch_3_joint": 0.0,
-            "waist_yaw_joint": 0.9,
-        }
+        env.low_level.joints.update(waist_yaw_joint=0.9, L_shoulder_pitch_joint=0.4, R_shoulder_pitch_joint=0.5)
+        held = {j: env.low_level.joints[j] for arm in env.arm_joints.values() for j in arm}
 
         api.recovery_home()
 
-        assert [c["target"] for c in env.low_level.turn_calls] == [0.0]
+        assert env.low_level.turn_calls == [{"target": 0.0, "hold": held}]
         assert env.low_level.moves == []
 
     def test_delegates_to_home_safely_when_empty(self, monkeypatch):

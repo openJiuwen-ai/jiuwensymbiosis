@@ -463,6 +463,41 @@ class TestAfterToolCallRecovery:
         return SimpleNamespace(success=success, data=data)
 
     @pytest.mark.asyncio
+    async def test_single_gripper_recovers_only_after_driver_failure(self, mock_session):
+        from jiuwensymbiosis.tools.robot_control_tool import RobotControlTool
+
+        api = mock_session.api
+        api.deactivate_suction = None  # Only the gripper can release on this body.
+        tool = RobotControlTool(api)
+        rail = RecoveryRail(mock_session)
+
+        async def open_gripper(**params):
+            args = {"action": "open_gripper", "params": params}
+            output = await tool.invoke(args)
+            await rail.after_tool_call(FakeCtx(tool_name="robot_control", tool_args=args, tool_result=output))
+            return output
+
+        refused = await open_gripper(effector="left")
+        assert not refused.success and "omit effector" in refused.error
+        assert api._call_log == []
+        assert refused.data["dispatched"] is False
+        assert (await open_gripper()).success
+        assert api._call_log == ["open_gripper"]
+
+        send = mock_session.env.set_suction
+
+        def fail_once_after_send(on):
+            send(on)
+            mock_session.env.set_suction = send
+            raise ValueError("driver failed after sending the command")
+
+        mock_session.env.set_suction = fail_once_after_send
+        api._call_log.clear()
+        failed = await open_gripper()
+        assert not failed.success and failed.data["dispatched"] is True
+        assert api._call_log == ["open_gripper", "open_gripper", "home"]
+
+    @pytest.mark.asyncio
     async def test_dispatched_failure_recovers_and_marks_context(self, mock_session):
         rail = RecoveryRail(mock_session)
         ctx = FakeCtx(

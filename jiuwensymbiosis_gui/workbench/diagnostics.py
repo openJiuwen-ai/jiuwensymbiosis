@@ -135,7 +135,7 @@ _JOINT_FEEDBACK_UNAVAILABLE = Diagnosis(
 )
 _JOINT_FEEDBACK_LOST_AFTER_DISPATCH = Diagnosis(
     title="运动指令下发后关节反馈丢失",
-    cause="原运动指令已下发，但在位置补偿前无法确认关节的当前位置。",
+    cause="运动指令已下发，但随后无法确认关节的当前位置，不能继续归位或执行位置补偿。",
     steps=(
         "先确认机械臂的实际位置和运行状态，避免重复下发运动指令。",
         "检查驱动连接和关节读数，确认反馈稳定后再重试。",

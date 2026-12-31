@@ -72,6 +72,7 @@ from jiuwensymbiosis.contracts import (
     TargetApproachResult,
     TargetLocationResult,
 )
+from jiuwensymbiosis.errors import PreDispatchRefusal
 
 # ``ActionSpec`` / ``UnknownCapability`` / ``MOVING_TAGS`` are defined next to ``ToolMeta`` (api/decorators.py)
 # so the contract type and the carrier that holds one live together; this module is the
@@ -893,7 +894,7 @@ def _default_effector(func):
     @wraps(func)
     def invoke(*args, effector=None, **kwargs):
         if effector is not None:
-            raise ValueError("This adapter has no named effector; omit effector")
+            raise PreDispatchRefusal("This adapter has no named effector; omit effector")
         return func(*args, **kwargs)
 
     if inspect.iscoroutinefunction(func):

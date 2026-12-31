@@ -194,7 +194,7 @@ def make_builder(
                     sidecar_starters.append(cm_or_lambda)
                 else:
                     # bridge cm→zero-arg factory; list typed list[Callable[[],Any]]
-                    sidecar_starters.append(lambda cm=cm_or_lambda: cm)  # type: ignore[misc]
+                    sidecar_starters.append(lambda *, cm=cm_or_lambda: cm)  # type: ignore[misc]
 
         if detector_client is not None:
 

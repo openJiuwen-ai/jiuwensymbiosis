@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from unittest.mock import Mock
 
 import pytest
@@ -23,6 +24,7 @@ def mock_session():
 class TestRailRegistry:
     def test_declared_conditions(self):
         visual_feedback, safety, recovery = _RailRegistry._rails[:3]
+        assert [rail for rail in _RailRegistry._rails if rail.required] == [safety]
         assert visual_feedback.required_flags == ["visual_feedback"]
         assert visual_feedback.required_capabilities == ["vision.camera"]
         assert safety.required_flags == ["safety"]
@@ -71,6 +73,46 @@ class TestRailRegistry:
     def test_should_enable_conditions(self, rail_index, flags, caps, expected):
         cfg = _RailRegistry._rails[rail_index]
         assert _RailRegistry._should_enable(flags, caps, cfg) is expected
+
+    @pytest.mark.parametrize("mode", ["fastagent", "stepagent"])
+    @pytest.mark.parametrize("failure", ["import", "constructor"])
+    def test_required_safety_rail_failure_blocks_task(self, tmp_path, monkeypatch, mode, failure):
+        from jiuwensymbiosis.agent import ModelSpec, run_robot_task
+        from tests.mocks.scripted_agent import MOVE, Script, counts, robot, stub_fast_plan
+
+        config = Script(tmp_path, ("goto_xyzr", MOVE)).config
+        if mode == "fastagent":
+            config.execution.mode = mode
+            config.model_spec = ModelSpec()
+            stub_fast_plan(monkeypatch)
+
+        if failure == "import":
+            monkeypatch.setitem(sys.modules, "jiuwensymbiosis.rails.safety", None)
+            expected = pytest.raises(ModuleNotFoundError, match="jiuwensymbiosis.rails.safety")
+        else:
+            error = AttributeError("SafetyRail init")
+            monkeypatch.setattr("jiuwensymbiosis.rails.safety.SafetyRail", Mock(side_effect=error))
+            expected = pytest.raises(AttributeError, match="SafetyRail init")
+
+        with robot() as session, expected:
+            run_robot_task(session, "move", config)
+        assert counts(session) == (0, 0, 0)
+
+    @pytest.mark.parametrize("stage", ["import", "construct"])
+    def test_missing_visual_feedback_keeps_safety_checks(self, tmp_path, monkeypatch, caplog, stage):
+        from tests.mocks.scripted_agent import MOVE, Script, counts, robot
+
+        module = "jiuwensymbiosis.rails.visual_feedback"
+        if stage == "import":
+            monkeypatch.setitem(sys.modules, module, None)
+        else:
+            monkeypatch.setattr(f"{module}.VisualFeedbackRail", Mock(side_effect=AttributeError("init")))
+        session = robot()
+        script = Script(tmp_path, ("goto_xyzr", dict(MOVE, z=-1)), feedback=True)
+        (entry,) = script.run(session)
+        assert f"Failed to {stage} {module}.VisualFeedbackRail" in caplog.text
+        assert not entry.success and "SafetyRail" in entry.error
+        assert counts(session) == (0, 0, 0)
 
 
 class TestTracingBuild:

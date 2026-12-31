@@ -92,6 +92,8 @@ The planner cuts only after the capability gate, and only when recall is enabled
 |---|---|---|
 | `enabled` | `true` | Attach agent pre-action checks; does not disable constraints in other layers |
 
+When safety checks are enabled and the device has an applicable motion capability, the agent requires `SafetyRail`. If import or construction fails, the builder stops and propagates the original exception. For optional rails, the builder still logs a warning and skips the affected rail if import or construction raises `ImportError` or `AttributeError`.
+
 ### Recovery `modules.recovery`
 
 | Field | Default | Meaning and constraints |

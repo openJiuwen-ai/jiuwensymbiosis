@@ -78,10 +78,10 @@ ifeq ($(strip $(CHANGES_RAW)),)
 endif
 
 format: has-staged-changes
-	-@$(RUFF) format --check $(CHANGED_FILES)
+	@$(RUFF) format --check $(CHANGED_FILES)
 
 lint: has-staged-changes
-	-@$(RUFF) check --show-fixes $(CHANGED_FILES)
+	@$(RUFF) check --show-fixes $(CHANGED_FILES)
 
 type-check: has-staged-changes
 	-@$(MYPY) $(CHANGED_FILES)
@@ -91,9 +91,9 @@ docs-check:
 
 check: has-staged-changes
 	@echo "=== ruff format --check ==="
-	-@$(RUFF) format --check $(CHANGED_FILES)
+	@$(RUFF) format --check $(CHANGED_FILES)
 	@echo "=== ruff check ==="
-	-@$(RUFF) check $(CHANGED_FILES)
+	@$(RUFF) check $(CHANGED_FILES)
 	@echo "=== mypy (advisory) ==="
 	-@$(MYPY) $(CHANGED_FILES)
 
