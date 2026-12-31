@@ -24,6 +24,7 @@ def mock_session():
 class TestRailRegistry:
     def test_declared_conditions(self):
         visual_feedback, safety, recovery = _RailRegistry._rails[:3]
+        assert [rail for rail in _RailRegistry._rails if rail.required] == [safety]
         assert visual_feedback.required_flags == ["visual_feedback"]
         assert visual_feedback.required_capabilities == ["vision.camera"]
         assert safety.required_flags == ["safety"]
@@ -97,14 +98,19 @@ class TestRailRegistry:
             run_robot_task(session, "move", config)
         assert counts(session) == (0, 0, 0)
 
-    def test_missing_visual_feedback_keeps_safety_checks(self, tmp_path, monkeypatch, caplog):
+    @pytest.mark.parametrize("stage", ["import", "construct"])
+    def test_missing_visual_feedback_keeps_safety_checks(self, tmp_path, monkeypatch, caplog, stage):
         from tests.mocks.scripted_agent import MOVE, Script, counts, robot
 
-        monkeypatch.setitem(sys.modules, "jiuwensymbiosis.rails.visual_feedback", None)
+        module = "jiuwensymbiosis.rails.visual_feedback"
+        if stage == "import":
+            monkeypatch.setitem(sys.modules, module, None)
+        else:
+            monkeypatch.setattr(f"{module}.VisualFeedbackRail", Mock(side_effect=AttributeError("init")))
         session = robot()
         script = Script(tmp_path, ("goto_xyzr", dict(MOVE, z=-1)), feedback=True)
         (entry,) = script.run(session)
-        assert "VisualFeedbackRail" in caplog.text
+        assert f"Failed to {stage} {module}.VisualFeedbackRail" in caplog.text
         assert not entry.success and "SafetyRail" in entry.error
         assert counts(session) == (0, 0, 0)
 

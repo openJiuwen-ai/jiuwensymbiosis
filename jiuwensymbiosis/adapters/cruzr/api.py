@@ -83,6 +83,11 @@ def _geometry_from_payload(box: dict) -> ObjectGeometry3D | None:
     )
 
 
+def _home_feedback_failure(*, dispatched: bool) -> dict:
+    code = "joint_feedback_lost_after_dispatch" if dispatched else JOINT_FEEDBACK_UNAVAILABLE
+    return {"ok": False, "reason": code, "error_code": code, "dispatched": dispatched}
+
+
 class CruzrApi(BaseRobotApi):
     """Cruzr mobile dual-arm: base + lifter + waist + paddle grasp + waist RGBD vision.
 
@@ -932,7 +937,7 @@ class CruzrApi(BaseRobotApi):
 
         cfg = self.env.cfg
         pkg = cfg.urdf_package_dir
-        if not sc.available(cfg.urdf_path, pkg):
+        if not cfg.urdf_path or not sc.available(cfg.urdf_path, pkg):
             return None
         names = [j for a in ("left", "right") for j in ARM_JOINTS[a]]
         for i in range(n + 1):
@@ -940,14 +945,14 @@ class CruzrApi(BaseRobotApi):
             jv = dict(q_fixed)
             for j in names:
                 jv[j] = (1.0 - t) * arm_start[j] + t * arm_goal[j]
-            qf = sc.full_q(cfg.urdf_path, pkg, jv)
-            if qf is None:
+            qf, unwritten = sc.full_q_result(cfg.urdf_path, pkg, jv, require_all=True)
+            if qf is None or unwritten:
                 return None
             if sc.in_self_collision(cfg.urdf_path, pkg, qf):
                 return True
         return False
 
-    def _safe_home_arms(self) -> dict:
+    def _safe_home_arms(self, tol_rad: float = 0.05, *, dispatched: bool = False) -> dict:
         """Home both arms to zero along a self-collision-checked path, escalating through
         recovery strategies so the robot reliably reaches home instead of getting stuck:
 
@@ -968,8 +973,10 @@ class CruzrApi(BaseRobotApi):
         cfg = self.env.cfg
         qq = self._home_joint_positions()
         if not qq:
-            return {"ok": False, "reason": JOINT_FEEDBACK_UNAVAILABLE}
+            return _home_feedback_failure(dispatched=dispatched)
         cur = {j: qq[j] for a in ("left", "right") for j in ARM_JOINTS[a]}
+        if all(abs(value) <= tol_rad for value in cur.values()):
+            return {"ok": True}
         qf = {j: qq[j] for j in (*LIFTER_JOINTS, cfg.waist_yaw_joint)}
         zeros = dict.fromkeys(cur, 0.0)
 
@@ -1056,16 +1063,11 @@ class CruzrApi(BaseRobotApi):
         """
         return lift.lift_to_clearance(self, box, upright_tol_rad)
 
-    # Not an action of its own — ``home`` IS the safe retreat (see api/actions.py:HOME).
-    # Kept as a named method because the grasp/place paths and the bring-up script call
-    # it directly, and because ``tol_rad`` is a body knob no contract should carry.
-
     def _home_safely(self, tol_rad: float = 0.05) -> dict:
-        """Retreat to a safe home, doing the minimum motion for the current state.
+        """Require confirmed empty hands and complete, finite joint feedback.
 
-        - already upright AND arms home AND waist neutral → do nothing (``skipped``);
-        - upright but arms not home / waist rotated → neutralize the waist then home the arms;
-        - leaned forward → straighten the lifter, neutralize the waist, then home.
+        Straighten the lifter and neutralize the waist as needed. Only arms outside
+        tolerance need a move and a fully checked self-collision path.
         """
         from jiuwensymbiosis.adapters.cruzr.geometry import LIFTER_JOINTS
 
@@ -1079,40 +1081,40 @@ class CruzrApi(BaseRobotApi):
 
         q = self._home_joint_positions()
         if not q:
-            return {"ok": False, "reason": JOINT_FEEDBACK_UNAVAILABLE}
+            return _home_feedback_failure(dispatched=False)
         if all(abs(value) <= tol_rad for value in q.values()):
             return {"ok": True, "skipped": "already_home"}
-        if any(abs(q[j]) > tol_rad for j in LIFTER_JOINTS):
+        lifted = any(abs(q[j]) > tol_rad for j in LIFTER_JOINTS)
+        if lifted:
             self._ll().set_lifter(dict.fromkeys(LIFTER_JOINTS, 0.0))
             q = self._home_joint_positions()
             if not q:
-                return {"ok": False, "reason": JOINT_FEEDBACK_UNAVAILABLE}
-        self._neutralize_waist(tol_rad, q)
-        return self._safe_home_arms()
+                return _home_feedback_failure(dispatched=True)
+        turned = self._neutralize_waist(tol_rad, q)
+        return self._safe_home_arms(tol_rad, dispatched=lifted or turned)
 
-    def _neutralize_waist(self, tol_rad: float = 0.05, qq: dict | None = None) -> None:
-        """Turn waist_yaw back to 0 if rotated, holding the arms where they now are."""
+    def _neutralize_waist(self, tol_rad: float = 0.05, qq: dict | None = None) -> bool:
+        """Hold the arms in place and report whether a waist command was sent."""
         from jiuwensymbiosis.adapters.cruzr.geometry import ARM_JOINTS
 
         cfg = self.env.cfg
         if qq is None:
             qq = self._ll().get_joint_positions() or {}
         if cfg.waist_yaw_joint not in qq or abs(qq[cfg.waist_yaw_joint]) <= tol_rad:
-            return
+            return False
         hold = {}
         for arm_joints in (ARM_JOINTS["left"], ARM_JOINTS["right"]):
             for j in arm_joints:
                 if j in qq:
                     hold[j] = float(qq[j])
         self._ll().turn_waist_blocking(0.0, hold=hold, waist_joint=cfg.waist_yaw_joint)
+        return True
 
     def recovery_home(self, tol_rad: float = 0.05) -> dict:
         """Payload-aware retreat; ``RecoveryRail`` prefers this over ``home``.
 
-        ``home`` homes the arms, which un-clamps the paddles — with a box held
-        that is a drop, not a recovery. While a payload is held, retreat only the parts
-        that cannot drop it: straighten the lifter and neutralize the waist, leaving the
-        arms clamped for a human (or a retried ``dual_arm_place``) to resolve.
+        Ordinary homing requires empty hands. With a payload, straighten the lifter
+        and neutralize the waist while keeping the arms clamped.
         """
         if not getattr(self.env, "holding_payload", False):
             return self._home_safely(tol_rad)

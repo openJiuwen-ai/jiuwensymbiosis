@@ -103,6 +103,7 @@ class _RailRegistry:
         RailConfig(
             rail_class_path="jiuwensymbiosis.rails.safety.SafetyRail",
             required_flags=["safety"],
+            required=True,
             # Every capability the rail has a policy for (see _CAPABILITY_WATCH_TOOLS):
             # a body that can only drive or only raise its torso still gets pre-flight checks.
             any_capabilities=[
@@ -118,7 +119,7 @@ class _RailRegistry:
             required_flags=["recovery"],
             # Any actuated robot benefits from post-failure recovery, not just
             # Cartesian/gripper arms: mobile-base / joint / dual-arm bodies too.
-            # The rail retreats via the robot's own (always-safe) ``home()``.
+            # The rail prefers ``recovery_home()`` and falls back to ``home()`` if unavailable.
             any_capabilities=[
                 "motion.cartesian",
                 "motion.joint",
@@ -151,14 +152,15 @@ class _RailRegistry:
         enabled_rails: list[Any] = []
         for config in cls._rails:
             if cls._should_enable(flag_states, session_capabilities, config):
+                stage = "import"
                 try:
                     rail_class = cls._import_rail_class(config.rail_class_path)
+                    stage = "construct"
                     enabled_rails.append(rail_class(session))
                 except (ImportError, AttributeError) as e:
-                    if config.rail_class_path == "jiuwensymbiosis.rails.safety.SafetyRail":
+                    if config.required:
                         raise
-                    logger.warning(f"Warning: Failed to import {config.rail_class_path}: {e}")
-                    continue
+                    logger.warning("Failed to %s %s: %s", stage, config.rail_class_path, e)
         return enabled_rails
 
     @classmethod

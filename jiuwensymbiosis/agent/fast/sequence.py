@@ -632,7 +632,8 @@ def parse_sequence(
     order** — they reject unmet pre-conditions, so any permutation that satisfies
     them is accepted.
 
-    1. *Vocabulary* — the op exists and, for a compound op, is authorized.
+    1. *Vocabulary and parameters* — the op exists and, for a compound op, is authorized.
+       When a schema is available, reject unknown names and missing required parameters.
     2. *Bindings* — ``<bind>.field`` reads a name an earlier step bound, and (when
        the producing action publishes a ``returns`` schema) a field it really emits.
     3. *Location freshness* — a bind read for coordinates is still valid: an action
@@ -645,9 +646,9 @@ def parse_sequence(
     Args:
         raw: the LLM-produced sequence — must be a ``list`` of ``dict`` steps.
         allowed_ops: the action names the runner can execute. Pass the action
-            **index** (``{name: bound_method}``) to enable checks 2–4; a bare set of
-            names still works but carries no contract, so those checks no-op. A name
-            in ``KNOWN_SPECIAL_OPS`` is **never** authorized via ``allowed_ops`` — it
+            **index** (``{name: bound_method}``) for parameter validation and other
+            contract checks. A bare set of names carries no contract.
+            A name in ``KNOWN_SPECIAL_OPS`` is **never** authorized via ``allowed_ops`` — it
             must be explicitly listed in ``special_ops``.
         special_ops: runner-owned compound operations authorized for this
             session. Defaults to empty — so callers that use no special ops

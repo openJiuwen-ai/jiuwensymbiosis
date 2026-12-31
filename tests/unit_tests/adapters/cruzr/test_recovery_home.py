@@ -82,7 +82,9 @@ class TestHoldingPayloadFlag:
         api, env = _api(monkeypatch)
         env.holding_payload = held
         env.low_level.joints["L_shoulder_pitch_joint"] = shoulder
+        env.low_level.joints[LIFTER_JOINTS[0]] = shoulder
         assert api.home()["ok"] is False
+        assert not getattr(env.low_level, "lifter_calls", [])
         assert env.low_level.moves == []
 
     def test_home_refuses_missing_or_unreadable_payload(self, monkeypatch):

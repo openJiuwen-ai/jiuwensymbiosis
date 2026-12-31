@@ -89,9 +89,11 @@ with `.[dev]`; `make test test-gui` runs both no-hardware suites with `.[dev,gui
 Integration and live-state commands require their own hardware/service conditions; do not run them as automatic follow-ups to a documentation review.
 
 For Python edits, run the configured Ruff checks on changed files and the
-relevant type checks. `make check` selects staged files by default (or
-`COMMITS=N`); inspect its output because its current recipes tolerate tool
-failures. A successful Make exit alone does not establish passing checks.
+relevant type checks. `make check` selects staged files by default or the last
+N commits with `COMMITS=N`. A Ruff failure stops `make format`, `make lint`,
+or `make check` immediately and returns a nonzero exit code. Only mypy in
+`make type-check` and `make check` is advisory. Inspect its output even when
+Make succeeds.
 
 Record what ran, what passed/failed/skipped, and what was only inspected.
 Check test collection counts and explain relevant skips/xfails. For each new

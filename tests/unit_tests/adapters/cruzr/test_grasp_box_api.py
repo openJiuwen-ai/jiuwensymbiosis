@@ -1,4 +1,6 @@
 # coding: utf-8
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -153,7 +155,7 @@ def _api(monkeypatch):
 
     monkeypatch.setattr(urdf_chain, "parse_chain", parse_chain)
     monkeypatch.setattr(self_collision, "available", lambda *_: True)
-    monkeypatch.setattr(self_collision, "full_q", lambda path, pkg, joints: joints)
+    monkeypatch.setattr(self_collision, "full_q_result", lambda path, pkg, joints, **kw: (joints, []))
     monkeypatch.setattr(self_collision, "in_self_collision", lambda *_: False)
     env = _Env()
     api = CruzrApi(env)
@@ -276,6 +278,7 @@ def test_grasp_transit_fast_clamp_uses_contact_ramp(monkeypatch):
 def test_home_arms_moves_both_to_zero(monkeypatch):
     """_safe_home_arms (clear path) issues ONE combined command with all 14 arm joints at 0."""
     api, env = _api(monkeypatch)
+    env.low_level.joints["L_shoulder_pitch_joint"] = 0.5
     out = api._safe_home_arms()
     assert out["ok"]
     assert env.low_level.moves, "expected a move command"
@@ -290,6 +293,7 @@ def test_home_arms_via_clearance_pose_when_configured(monkeypatch):
     import pytest
 
     api, env = _api(monkeypatch)
+    env.low_level.joints["L_shoulder_pitch_joint"] = 0.5
     monkeypatch.setattr(
         env.cfg, "home_clearance_arm_q", {"L_shoulder_roll_joint": -0.7, "R_shoulder_roll_joint": -0.7}, raising=False
     )
@@ -413,32 +417,61 @@ def test_home_refuses_invalid_joint_feedback(monkeypatch, invalid):
     assert env.low_level.moves == []
 
 
-@pytest.mark.parametrize("read", [2, 3])
-def test_home_refuses_incomplete_refresh(monkeypatch, read):
+@pytest.mark.parametrize(
+    "read, lift, turn",
+    [(1, False, False), (2, False, False), (2, True, False), (3, True, False), (2, False, True)],
+)
+def test_home_refuses_incomplete_refresh(monkeypatch, read, lift, turn):
     api, env = _api(monkeypatch)
     q = env.low_level.joints
-    q["lifter_pitch_1_joint"] = 0.5
+    q["lifter_pitch_1_joint"] = 0.5 if lift else 0.0
+    q["waist_yaw_joint"] = 0.5 if turn else 0.0
     q["L_shoulder_pitch_joint"] = 0.5
     samples = iter([q] * (read - 1) + [dict.fromkeys(env.torso_joints, 0.0)])
     env.low_level.get_joint_positions = lambda: next(samples, q)
-    assert api.home()["ok"] is False
+    out = api.home()
+    dispatched = lift or turn
+    code = "joint_feedback_lost_after_dispatch" if dispatched else "joint_feedback_unavailable"
+    assert out["ok"] is False and out["dispatched"] is dispatched
+    assert out["reason"] == out["error_code"] == code
+    assert len(getattr(env.low_level, "lifter_calls", [])) == int(lift)
+    assert len(getattr(env.low_level, "turn_calls", [])) == int(turn)
     assert env.low_level.moves == []
 
 
-def test_home_refuses_unavailable_collision_model(monkeypatch):
+@pytest.mark.parametrize("missing_path", [False, True])
+def test_home_refuses_unavailable_collision_model(monkeypatch, missing_path):
     api, env = _api(monkeypatch)
     env.low_level.joints["L_shoulder_pitch_joint"] = 0.5
-    monkeypatch.setattr(self_collision, "available", lambda *_: False)
-    assert api.home()["ok"] is False
+    if missing_path:
+        monkeypatch.setattr(env.cfg, "urdf_path", None)
+    else:
+        monkeypatch.setattr(self_collision, "available", lambda *_: False)
+    assert api.home() == {"ok": False, "reason": "home_collision_check_unavailable"}
     assert env.low_level.moves == []
 
 
-def test_home_refuses_single_unsolved_path_sample(monkeypatch):
+def test_home_refuses_joint_missing_from_collision_model(monkeypatch):
+    full_q_result = self_collision.full_q_result
+    api, env = _api(monkeypatch)
+    env.low_level.joints["L_shoulder_pitch_joint"] = 0.5
+    model = SimpleNamespace(existJointName=lambda name: False)
+    monkeypatch.setattr(self_collision, "_geom", lambda *_: (model,))
+    monkeypatch.setattr(self_collision, "pin", SimpleNamespace(neutral=lambda model: []))
+    monkeypatch.setattr(self_collision, "full_q_result", full_q_result)
+    assert api.home() == {"ok": False, "reason": "home_collision_check_unavailable"}
+    assert env.low_level.moves == []
+
+
+@pytest.mark.parametrize("failure", [(None, []), ({}, ["L_shoulder_pitch_joint (nq=3)"])])
+def test_home_refuses_single_unsolved_path_sample(monkeypatch, failure):
     api, env = _api(monkeypatch)
     env.low_level.joints["L_shoulder_pitch_joint"] = 0.5
     samples = iter([True, True, False])
-    monkeypatch.setattr(self_collision, "full_q", lambda path, pkg, q: q if next(samples, True) else None)
-    assert api.home()["ok"] is False
+    monkeypatch.setattr(
+        self_collision, "full_q_result", lambda path, pkg, q, **kw: (q, []) if next(samples, True) else failure
+    )
+    assert api.home() == {"ok": False, "reason": "home_collision_check_unavailable"}
     assert env.low_level.moves == []
 
 
@@ -467,7 +500,7 @@ def test_home_safely_only_homes_arms_when_upright_but_arms_out(monkeypatch):
 def test_home_safely_full_sequence_when_leaned(monkeypatch):
     """Body leaned forward (lifter != 0) -> straighten the lifter then home."""
     api, env = _api(monkeypatch)
-    env.low_level.joints.update(lifter_pitch_1_joint=0.5, lifter_pitch_2_joint=-0.5)
+    env.low_level.joints.update(lifter_pitch_1_joint=0.5, lifter_pitch_2_joint=-0.5, L_shoulder_pitch_joint=0.5)
     out = api._home_safely()
     assert out == {"ok": True}
     assert getattr(env.low_level, "lifter_calls", [])  # lifter straightened
@@ -536,15 +569,18 @@ def test_dual_arm_place_without_box_and_no_cache_errors(monkeypatch):
     assert env.low_level.moves == []  # never moved the arms
 
 
-def test_home_safely_neutralizes_rotated_waist(monkeypatch):
-    """Upright + arms home but waist rotated -> turn waist to 0, then home arms."""
+@pytest.mark.parametrize("shoulder", [0.0, 0.05])
+def test_home_safely_neutralizes_rotated_waist(monkeypatch, shoulder):
+    """Only the waist needs to move, even without a collision model."""
     api, env = _api(monkeypatch)
-    env.low_level.joints["waist_yaw_joint"] = 0.5
-    out = api._home_safely()
+    env.low_level.joints.update(waist_yaw_joint=0.5, L_shoulder_pitch_joint=shoulder)
+    monkeypatch.setattr(self_collision, "available", lambda *_: False)
+    out = api.home()
     assert out == {"ok": True}
-    turn_calls = getattr(env.low_level, "turn_calls", [])
-    assert turn_calls and turn_calls[-1]["target"] == 0.0  # waist neutralized
-    assert env.low_level.moves and all(v == 0.0 for v in env.low_level.moves[-1].values())  # arms homed
+    (turn,) = env.low_level.turn_calls
+    assert turn["target"] == 0.0
+    assert turn["hold"]["L_shoulder_pitch_joint"] == shoulder
+    assert env.low_level.moves == []
 
 
 def test_dual_arm_grasp_final_solve_checks_collision(monkeypatch):

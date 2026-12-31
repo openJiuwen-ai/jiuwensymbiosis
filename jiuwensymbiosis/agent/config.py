@@ -165,12 +165,14 @@ class RailConfig:
         required_flags: Flag names that must all be ``True``.
         required_capabilities: All of these capabilities must be present.
         any_capabilities: At least one of these capabilities must be present.
+        required: Fail the build if this enabled rail cannot be imported or constructed.
     """
 
     rail_class_path: str
     required_flags: list[str]
     required_capabilities: list[str] | None = None
     any_capabilities: list[str] | None = None
+    required: bool = False
 
     def __post_init__(self) -> None:
         """Normalize empty capability lists to ``None``."""

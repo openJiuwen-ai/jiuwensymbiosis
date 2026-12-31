@@ -92,6 +92,8 @@
 |---|---|---|
 | `enabled` | `true` | 是否挂载 Agent 动作预检；不关闭其他层的约束 |
 
+启用安全检查且设备具备适用的运动能力时，`SafetyRail` 为必需组件。导入或构造失败会中止 Agent 构建并抛出原异常。其他可选 rail 在导入或构造时遇到 `ImportError` 或 `AttributeError`，仍会记录警告并跳过该组件。
+
 ### 失败恢复 `modules.recovery`
 
 | 字段 | 默认值 | 含义与约束 |

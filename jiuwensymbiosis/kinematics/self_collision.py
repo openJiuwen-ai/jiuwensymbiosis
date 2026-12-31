@@ -81,17 +81,19 @@ def available(urdf_path: str, package_dir: str | None = None) -> bool:
     return _geom(urdf_path, package_dir) is not None
 
 
-def write_joint_angles(model, q, joint_values: dict[str, float]) -> list[str]:
+def write_joint_angles(model, q, joint_values: dict[str, float], *, require_all: bool = False) -> list[str]:
     """Write scalar angles into a pinocchio configuration vector.
 
     ``nq == 1`` joints store the angle at ``idx_q``. ``nq == 2`` joints
     (URDF continuous) store ``(cos θ, sin θ)`` starting at ``idx_q``.
-    Names absent from the model are left at neutral. Returns a list of
-    ``"name (nq=N)"`` entries that could not be written.
+    Report unsupported joint sizes as ``"name (nq=N)"``. With ``require_all``,
+    also report supplied names absent from the model.
     """
     unwritten: list[str] = []
     for name, val in joint_values.items():
         if not model.existJointName(name):
+            if require_all:
+                unwritten.append(name)
             continue
         joint = model.joints[model.getJointId(name)]
         idx = int(joint.idx_q)
@@ -114,15 +116,15 @@ def full_q(urdf_path: str, package_dir: str | None, joint_values: dict[str, floa
 
 
 def full_q_result(
-    urdf_path: str, package_dir: str | None, joint_values: dict[str, float]
+    urdf_path: str, package_dir: str | None, joint_values: dict[str, float], *, require_all: bool = False
 ) -> tuple[object | None, list[str]]:
-    """Like :func:`full_q`, plus the list of joints that could not be written."""
+    """Return the configuration and unwritten joints, including unknown names if requested."""
     g = _geom(urdf_path, package_dir)
     if g is None:
         return None, []
     model = g[0]
     q = pin.neutral(model)
-    unwritten = write_joint_angles(model, q, joint_values)
+    unwritten = write_joint_angles(model, q, joint_values, require_all=require_all)
     return q, unwritten
 
 

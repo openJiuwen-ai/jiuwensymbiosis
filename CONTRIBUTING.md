@@ -303,9 +303,9 @@ git commit -m "<type>: <subject>"
 git push origin <branch>
 ```
 
-> `make` 的检查目标仅作用于**已暂存的 .py 文件**（`--diff-filter=ACMR`）。若暂存为空会报 `NOTE: no staged .py changes` 并退出 1——先 `git add` 再跑，或用 `COMMITS=N` 检查最近 N 个提交。
+> `make` 的检查目标默认检查**已暂存的 .py 和 .pyi 文件**（`--diff-filter=ACMR`）。没有符合条件的文件时，Make 会提示 `NOTE: no staged .py changes` 并返回非零退出码。先 `git add` 再跑，或用 `COMMITS=N` 检查最近 N 个提交。
 >
-> ⚠️ `make check` / `format` / `lint` / `type-check` 的命令在 Makefile 中带 `-` 前缀（GNU make 的"忽略失败"语义），ruff/mypy 报错时 `make` 仍返回 0；唯一 `exit 1` 的是暂存为空时的前置检查。
+> Ruff 检查失败时，`make format`、`make lint` 和 `make check` 都会中止后续步骤并返回非零退出码。只有 `make type-check` 和 `make check` 中的 mypy 报错不会阻断检查。即使 Make 成功，也要查看 mypy 输出。
 
 检查范围与环境的灵活性：
 
