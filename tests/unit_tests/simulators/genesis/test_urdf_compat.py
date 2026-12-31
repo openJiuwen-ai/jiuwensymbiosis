@@ -93,6 +93,7 @@ def test_robot_catalog_requires_exported_asset(tmp_path, monkeypatch):
     from jiuwensymbiosis.simulators.assets import index as asset_index
     from jiuwensymbiosis.simulators.common.scene_catalog import scene_catalog, scene_path
 
+    monkeypatch.setenv("JIUWENSYMBIOSIS_SIMULATOR_HOME", str(tmp_path))
     directory = tmp_path / "another"
     directory.mkdir()
     (directory / "model.usda").touch()

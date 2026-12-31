@@ -131,3 +131,11 @@ def test_instance_proxy_partitions_mixed_geometry_without_editing_source(tmp_pat
         assert layer.GetPrimAtPath("/World/Unit/Window").IsActive() == active_window
         assert layer.GetPrimAtPath("/World/Unit/Wall").IsActive() != active_window
     assert stage.GetPrimAtPath("/World/Unit").IsInstance()
+
+
+@pytest.mark.parametrize("rules", [None, {}])
+def test_undeclared_glass_is_left_untouched(tmp_path, rules):
+    source = fixture(tmp_path, family="OmniGlass")
+    path, report = prepare_materials(source, tmp_path / "materials", rules=rules)
+    assert path == source and report["converted"] == 0
+    assert not report["native_glass"] and report["remaining"]

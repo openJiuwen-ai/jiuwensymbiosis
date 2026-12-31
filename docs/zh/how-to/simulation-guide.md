@@ -53,7 +53,10 @@ MuJoCo 使用 `mujoco-core[rendering]==4.0.1`、经典 OpenGL 和软件 H264；�
 MuJoCo 4.0 拆分了 Python 发行包，请新建环境，避免直接覆盖旧 3.x 安装造成文件冲突。
 启动 MuJoCo 时，仿真后台先检查当前 Python。如果版本或所选机器人的依赖不匹配，源码工作区会检查
 `.venv-sim4/bin/python`。使用其他环境时，可在启动工作台前将 `JIUWEN_MUJOCO_PYTHON` 设为该环境的
-Python 绝对路径。释放后台资源后再次启动会重新检查。Genesis 仍使用启动工作台的 Python。
+Python 绝对路径。释放后台资源后再次启动会重新检查。Genesis 默认使用工作台的 Python。
+要让体检和预览使用独立的 Genesis 环境，请在启动工作台前将 `JIUWEN_GENESIS_PYTHON`
+设为该环境中已安装所需依赖的 Python 解释器绝对路径。路径无效或依赖不全会报错。
+可将 `JIUWENSYMBIOSIS_GENESIS_SCENE_CACHE` 设为绝对目录，让主进程和工作进程共用场景缓存。
 
 Mac Genesis 默认使用 CPU 物理、Rasterizer 和软件 H264；首次启动会编译内核。
 需要比较 Metal 时，在启动前设置 `JIUWEN_GENESIS_MACOS_BACKEND=metal`。
@@ -83,6 +86,24 @@ Genesis 的已验证依赖以 [`pyproject.toml`](../../../pyproject.toml) 为准
 
 ## 添加资产
 
+打开工作台的「仿真资产」，选择 Genesis 或 MuJoCo。可以检查后端解释器、导入已有目录、确认下载或取消任务。
+「仅预选」会把场景和机器人带到仿真页。启动前请检查依赖和场景选择。也可以在命令行操作。
+
+```bash
+python -m jiuwensymbiosis.simulators.assets profiles
+python -m jiuwensymbiosis.simulators.assets doctor
+python -m jiuwensymbiosis.simulators.assets register-scene --source ./room-package --entry room.usda --title "Room"
+```
+
+登记本地生成场景需要安装 `usd-core`。请准备只含场景和依赖的独立目录，入口相对于该目录。
+登记会复制整个目录到仿真数据根下的 `outputs/generated-scenes`，在暂存区检查 USD 引用，
+拒绝符号链接、缺失文件和指向包外的依赖。相同内容和入口复用同一 `library://generated/…` ID。
+可用 `python -m jiuwensymbiosis.simulators.assets show <ID>` 校验已登记文件，或在 Genesis 中直接打开。
+原始目录和市场服务均可离线。工作台、命令行和仿真进程应共用同一个 `JIUWENSYMBIOSIS_SIMULATOR_HOME`。
+
+Genesis 将启用刚体、非运动学、有正质量和有效网格的物体从静态背景中分离，按米制坐标加入物理场景。
+复位会恢复初始物理快照。资产体检只检查运行条件，模型加载后的碰撞验证见[机器人碰撞审计](audit-robot-models.md)。
+
 加载静态 USD 场景时，worker 在当前世界的临时目录中写入完整审计文件，地址见 `asset_audit_path`。需要留存时，请在替换或关闭世界前复制；写入失败将中止建场。状态中的 `missing_assets` 和 `mdl_modules` 仅返回有限样本，过大的 `shaders` 映射返回空字典。各字段的 `_count` 和 `_truncated` 分别表示总数和是否省略内容。内部编辑场景的 `scene_override` 记录编辑输入与导出层的 SHA-256 摘要。
 
 内置「动态物理演示」由代码生成，无需外部模型。资产索引只保存路径与元数据，加载仍需本地文件。
@@ -99,6 +120,7 @@ Genesis 的已验证依赖以 [`pyproject.toml`](../../../pyproject.toml) 为准
 ```bash
 .venv-sim4/bin/python -m jiuwensymbiosis.simulators.assets register-robot jumper --fetch --source outputs/vendor/jumper
 .venv-sim4/bin/python -m jiuwensymbiosis.simulators.assets register-robot microduck --fetch --source outputs/vendor/microduck_rl
+.venv-sim4/bin/python -m jiuwensymbiosis.simulators.assets register-robot galbot_one_golf --fetch
 ```
 
 已有完整 checkout 时省略 `--fetch`：
@@ -113,7 +135,7 @@ Genesis 的已验证依赖以 [`pyproject.toml`](../../../pyproject.toml) 为准
 
 命令追加本机资产根并重建索引，不修改上游模型或覆盖已有根。`--fetch` 拒绝覆盖已有目录，
 下载失败不会登记残缺目录；上游许可证留在下载目录。省略 `--source` 时使用仿真数据根下的
-`outputs/vendor/jumper` 或 `outputs/vendor/microduck_rl`；可用 `--home` 指定本机仿真数据根。
+`outputs/vendor/jumper`、`outputs/vendor/microduck_rl` 或 `outputs/vendor/galbot_one_golf`；可用 `--home` 指定本机仿真数据根。
 导入模块、启动工作台和加载场景都不会自动下载资产。
 
 `--fetch` 的 git 下载受 `JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT` 约束，默认 `120` 秒：
@@ -145,6 +167,20 @@ JIUWENSYMBIOSIS_ASSET_GIT_TIMEOUT=600 .venv-sim4/bin/python -m jiuwensymbiosis.s
 | [KingKongRobotics/jumper](https://github.com/KingKongRobotics/jumper) | `198686eac0d188815d0943e9fee50de415edc80a` | 校验 bundle 和所引用文件的 SHA256；保留 LICENSE/NOTICE。 |
 | [Pollen Robotics/microduck_rl](https://github.com/pollen-robotics/microduck_rl) | `0daab160d3fb1c2cbaba16a4a19052f36709dd9e` | 代码/MJCF 按上游 Apache-2.0；STL 单独适用 CC BY-NC-SA 4.0。 |
 | [Microduck 出厂策略](https://huggingface.co/pollen-robotics/microduck-policies/blob/236d1835b03ac7b45d962efbf2fe3a6940206112/manifest.json) | `236d1835b03ac7b45d962efbf2fe3a6940206112` | 10 个出厂权重和清单逐项校验。另有 5 个 Pollen Arena 参考包，各自固定版本与摘要。 |
+| [Galbot One Golf](https://github.com/GalaxyGeneralRobotics/galbot_one_golf_description) | `2d496b053f0d4e9e2688f59fac66022f447226be` | Apache-2.0，校验 URDF 和许可文件摘要，保留许可文件。 |
+| [InteriorAgent](https://huggingface.co/datasets/spatialverse/InteriorAgent) | `ac599fe2d2285ed0ddfafb70ba56e489462e0650` | [使用条款](https://kloudsim-usa-cos.kujiale.com/InteriorAgent/InteriorAgent_Terms_of_Use.pdf)要求事先获批，仅限非商业研究与教育，禁止再分发全部或部分数据，发表成果须引用。 |
+| [MOZ1](https://docs.spirit-ai.com/zh/download/moz-resources.html) | 本地授权版本 | 仅从自行取得授权的目录导入，项目不提供再分发授权。 |
+
+在源码根目录可用 `.venv-sim4/bin/python -m pip install -e '.[simulator-assets]'` 安装可选的 `huggingface-hub`，
+也可使用 Git LFS。获批后用 `.venv-sim4/bin/python -m jiuwensymbiosis.simulators.assets install-item interioragent`
+下载完整数据集（约 14 GB）。用 `.venv-sim4/bin/python -m jiuwensymbiosis.simulators.assets import-local moz1 --source /绝对路径/Robots`
+登记本地模型。默认保留原登记路径，更换时请在工作台勾选确认，或在 `import-local`、
+`install-item`、`install-profile` 后显式加 `--replace`。旧目录的文件保留。
+
+工作台下载默认存入 `~/.jiuwensymbiosis/simulators/assets`，偏好保存在
+`~/.jiuwensymbiosis/simulator_assets_preferences.json`。可用 `install-profile genesis_nyx`
+安装默认包，用 `--storage-dir` 指定保存目录。各标签页共享任务，可取消下载、重试失败任务或重建索引。
+取消不会撤销已登记的单项资产。
 
 资产登记不改变原许可；Microduck STL 的非商业限制仍然有效。索引可识别仅有模型的
 Microduck，但需要完整策略才能进入可运行场景列表。其索引身份为 `robot_walk`，运行时加载
@@ -207,7 +243,7 @@ MuJoCo 当前提供 RGB，不提供深度、真值导航或物体点选；本轮
 **扫描规则**
 
 顶层仅接受 `version`、`index`、`roots`。每个根声明 `id`、`path`、`scanner`，以及可选的
-`exclude`。支持 `geniesim`、`spiritai`、`content_tree`、`jumper`、`microduck` 和 `mjcf` 扫描器。
+`exclude`。支持 `geniesim`、`spiritai`、`content_tree`、`jumper`、`microduck`、`galbot_one_golf` 和 `mjcf` 扫描器。
 所有调用使用查询返回的 `library://...` ID，不转换旧短 ID。
 ID 由库 ID 和相对入口路径生成，去掉入口扩展名并对特殊字符作 URL 编码。
 
@@ -267,7 +303,7 @@ if page.items:
 **资产准备边界**
 
 Genesis 机器人物理加载需提供上述 export manifest 或匹配 URDF；MuJoCo 使用 MJCF。
-扫描不会下载资产或执行资产脚本。对 `jumper` 和 `microduck`，`register-robot --fetch` 会下载固定版本的机器人资产，`register-robot --complete` 会下载缺失的策略。运行时只加载通过摘要校验的官方参考实现。当前不提供 USD→URDF 转换器。
+扫描不会下载资产或执行资产脚本。`register-robot --fetch` 可下载固定版本的 `jumper`、`microduck` 和 `galbot_one_golf`。前两者可用 `register-robot --complete` 补齐策略。运行时只加载通过摘要校验的官方参考实现。当前不提供 USD→URDF 转换器。
 
 ## 启动与关闭仿真
 

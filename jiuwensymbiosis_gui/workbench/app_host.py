@@ -19,6 +19,19 @@ class AppHost:
         self._closing = False
         self.current_engine = None
         self._chat = None
+        self._asset_provisioner = None
+
+    @property
+    def asset_provisioner(self):
+        """All pages share asset jobs. These jobs do not hold a hardware lease."""
+        with self._lock:
+            if self._closing:
+                raise RuntimeError("application is closing")
+            if self._asset_provisioner is None:
+                from jiuwensymbiosis.simulators.assets import AssetProvisioner
+
+                self._asset_provisioner = AssetProvisioner()
+            return self._asset_provisioner
 
     def runtime(self, workspace):
         key = str(Path(workspace).expanduser().resolve())
@@ -109,14 +122,26 @@ class AppHost:
     def is_closing(self):
         return self._closing
 
+    def drain_asset_jobs(self, timeout=2.0):
+        """Allow an interactive quit to be retried before shutting down runtimes irreversibly."""
+        with self._lock:
+            assets = self._asset_provisioner
+        if assets is None or not assets.is_running():
+            return True
+        assets.cancel()
+        return assets.wait(timeout)["status"] != "running"
+
     def close(self, timeout=2.0):
         with self._lock:
             self._closing = True
             self._prune_tools()
             tools = list(self._tools)
+            assets = self._asset_provisioner
             runtimes = list(self._runtimes.values())
         deadline = time.monotonic() + timeout
         errors = []
+        if assets is not None:
+            assets.close(timeout=0)
         for tool in tools:
             try:
                 tool.stop()
@@ -130,11 +155,15 @@ class AppHost:
             except Exception as exc:
                 errors.append(f"{type(exc).__name__}: {exc}")
         results = [runtime.close(timeout=max(0, deadline - time.monotonic())) for runtime in runtimes]
+        assets_closed = assets is None or assets.close(timeout=max(0, deadline - time.monotonic()))
         with self._lock:
             self._prune_tools()
             tools_disposed = not self._tools
+        hardware_closed = not errors and all(item["closed"] for item in results) and tools_disposed
         return {
-            "closed": not errors and all(item["closed"] for item in results) and tools_disposed,
+            "closed": hardware_closed and assets_closed,
+            "assets_closed": assets_closed,
+            "hardware_closed": hardware_closed,
             "runtimes": results,
             "errors": errors,
         }

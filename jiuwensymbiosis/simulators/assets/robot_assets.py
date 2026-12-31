@@ -2,77 +2,91 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
+import threading
 from pathlib import Path
-from urllib.request import urlopen
+from typing import TYPE_CHECKING, Any
 
-import yaml
+if TYPE_CHECKING or __package__ != "assets":
+    from .._paths import simulator_root
+else:
+    from _paths import simulator_root
+from .catalog import (
+    GALBOT_ONE_GOLF_DIGESTS,
+    GIT_ROBOTS,
+    JUMPER_MANIFEST,
+    REVISIONS,
+    asset_backend,
+    is_runnable_asset,
+    jumper_export_files,
+    policy_sources,
+    robot_mode_for,
+    root_entry,
+)
+from .downloads import _publish_checkout as _publish_checkout
+from .downloads import check_cancelled, download_file, fetch_pinned_git_repo, publish_directory
+from .index import write_asset_index
+from .models import Asset, AssetError, file_sha256, local_file, resolve_within_root
+from .probe import probe_urdf
+from .registry import PreScannedRoot, publish_registration, register_root_entry
+from .registry import upsert_root_entry as _registry_upsert_root_entry
+from .scanners import ScanResult, scan_root
 
-from .._paths import simulator_root
-from .config import RootSpec, load_config
-from .index import build_index
-from .models import AssetError, local_file
-from .policy_files import MICRODUCK_ARENA, MICRODUCK_FILES, MICRODUCK_REVISION, jumper_export_files
-from .scanners import scan_root
+__all__ = ["complete_policies", "fetch_assets", "register_robot", "upsert_root_entry"]
 
-__all__ = ["complete_policies", "fetch_assets", "register_robot"]
-
-REVISIONS = {
-    "jumper": ("https://github.com/KingKongRobotics/jumper.git", "198686eac0d188815d0943e9fee50de415edc80a"),
-    "microduck": ("https://github.com/pollen-robotics/microduck_rl.git", "0daab160d3fb1c2cbaba16a4a19052f36709dd9e"),
-}
-POLICY_REVISION = MICRODUCK_REVISION
-JUMPER_MANIFEST = "88a1e061ac17853837063cc3f1b69737042f4372fd931177ee6b4464172a3948"
+_DEFAULT_SCAN_ROOT = scan_root
 
 
 def verify_digest(path: Path, expected: str) -> None:
-    if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+    if file_sha256(path) != expected:
         raise AssetError(f"Asset SHA256 mismatch: {path.name}")
 
 
+def verify_galbot_release(root: Path) -> None:
+    for relative, digest in GALBOT_ONE_GOLF_DIGESTS.items():
+        verify_digest(local_file(root, relative), digest)
+
+
+def verify_policy_bundle(root: Path, manifest: str) -> None:
+    """Validate the pinned Jumper manifest and every referenced file on fresh and reused installs."""
+    manifest_file = local_file(root, manifest)
+    verify_digest(manifest_file, JUMPER_MANIFEST)
+    for relative, entry in json.loads(manifest_file.read_text(encoding="utf-8"))["files"].items():
+        path = resolve_within_root(manifest_file.parent, relative, require_file=True, context="Jumper bundle")
+        verify_digest(path, entry["sha256"])
+
+
 def _policy_sources(body: str):
-    if body == "jumper":
-        revision = REVISIONS[body][1]
-        for _, _, relative, digest in jumper_export_files():
-            yield relative, f"https://raw.githubusercontent.com/KingKongRobotics/jumper/{revision}/{relative}", digest
-        return
-    for name, digest in MICRODUCK_FILES.items():
-        yield (
-            f"policies/{name}",
-            f"https://huggingface.co/pollen-robotics/microduck-policies/resolve/{POLICY_REVISION}/{name}",
-            digest,
-        )
-    for name, release in MICRODUCK_ARENA.items():
-        for filename, digest in release["files"].items():
-            url = f"https://huggingface.co/{release['repo']}/resolve/{release['revision']}/{filename}"
-            yield f"policies/arena/{name}/{filename}", url, digest
+    revision = REVISIONS[body][1] if body in REVISIONS else None
+    return policy_sources(body, revision=revision, export_files=jumper_export_files)
 
 
-def complete_policies(body: str, root: Path) -> None:
+def complete_policies(body: str, root: Path, *, cancel_event: threading.Event | None = None) -> None:
     """Fill a local official model checkout. Existing files are verified and never overwritten."""
     root = root.expanduser().resolve(strict=True)
-    entry = "assets/jumper/jumper.xml" if body == "jumper" else "src/mjlab_microduck/robot/microduck/scene.xml"
-    if body not in REVISIONS or not local_file(root, entry).is_file():
+    source = GIT_ROBOTS.get(body)
+    if source is None or source.policy_entry is None:
+        raise AssetError(f"Unsupported policy robot for policy completion: {body}")
+    if not local_file(root, source.policy_entry).is_file():
         raise AssetError("An existing official robot model checkout is required")
     with tempfile.TemporaryDirectory(prefix=".policy-download-", dir=root) as temp:
         pending: list[tuple[Path, str, str]] = []
         for relative, url, digest in _policy_sources(body):
+            check_cancelled(cancel_event)
             target = local_file(root, relative)
             if target.exists():
                 verify_digest(target, digest)
                 continue
             path = Path(temp) / str(len(pending))
-            with urlopen(url, timeout=120) as response, path.open("wb") as output:
-                shutil.copyfileobj(response, output)
+            download_file(url, path, cancel_event=cancel_event)
             verify_digest(path, digest)
             pending.append((path, relative, digest))
+        check_cancelled(cancel_event)
         for path, relative, digest in pending:
             target = local_file(root, relative)
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -140,89 +154,7 @@ def _git_failure(
     return AssetError(f"{label} failed for {body} ({revision[:12]})")
 
 
-def _git_spawn_options() -> dict[str, object]:
-    """Detach git from our process group so forked helpers are not reparented to us.
-
-    ``subprocess.run(timeout=...)`` only kills the direct child. ``git fetch``
-    forks ``git-remote-https`` / ``index-pack``, and on POSIX those survive the
-    direct child's death. Running each command in its own session keeps that
-    collateral sub-tree out of our own group. The helpers are still orphaned
-    rather than reaped -- ``subprocess.run`` does not expose the child pid on the
-    timeout path -- so this narrows the blast radius instead of eliminating it.
-    """
-    if os.name == "nt":
-        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-    return {"start_new_session": True}
-
-
-def _run_git(args: list[str], executable: str, timeout: float, body: str, revision: str, *, label: str) -> None:
-    """Run one git command, streaming its output and mapping failures onto ``AssetError``."""
-    try:
-        subprocess.run(  # noqa: S603 - fixed argv, executable resolved via shutil.which
-            [executable, *args],
-            check=True,
-            stdout=sys.stderr,
-            timeout=timeout,
-            **_git_spawn_options(),
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise _git_failure(exc, label, timeout, body, revision) from exc
-    except (subprocess.SubprocessError, OSError) as exc:
-        raise _git_failure(exc, label, timeout, body, revision) from exc
-
-
-def _run_git_output(
-    args: list[str],
-    executable: str,
-    timeout: float,
-    body: str,
-    revision: str,
-    *,
-    label: str,
-) -> str:
-    """Run one git command and return its stdout, mapping failures the same way."""
-    try:
-        return subprocess.check_output(  # noqa: S603 - fixed argv, resolved executable
-            [executable, *args],
-            text=True,
-            timeout=timeout,
-            **_git_spawn_options(),
-        ).strip()
-    except subprocess.TimeoutExpired as exc:
-        raise _git_failure(exc, label, timeout, body, revision) from exc
-    except (subprocess.SubprocessError, OSError) as exc:
-        raise _git_failure(exc, label, timeout, body, revision) from exc
-
-
-def _publish_checkout(checkout: Path, destination: Path) -> None:
-    """Move the finished checkout onto the placeholder directory.
-
-    ``destination`` was created empty by ``fetch_assets`` to reserve the name. POSIX
-    ``rename`` replaces an empty directory, so it succeeds as-is. Windows raises
-    ``FileExistsError``/``WinError 183`` even for an empty target, so the placeholder
-    is removed only on that failure and the rename retried once. Doing the ``rmdir``
-    unconditionally would reopen the window the placeholder exists to close: on POSIX
-    a concurrent writer's empty directory would be silently replaced.
-    """
-    try:
-        checkout.rename(destination)
-        return
-    except OSError:
-        if os.name != "nt":
-            raise
-    # Windows only. The placeholder must still be the empty directory we created;
-    # if anything was written into it, refuse rather than delete someone's files.
-    try:
-        destination.rmdir()
-    except OSError as exc:
-        raise AssetError(f"Cannot publish assets to a non-empty destination: {destination}") from exc
-    try:
-        checkout.rename(destination)
-    except OSError as exc:
-        raise AssetError(f"Cannot move downloaded assets into place: {destination}") from exc
-
-
-def fetch_assets(body: str, destination: Path) -> None:
+def fetch_assets(body: str, destination: Path, *, cancel_event: threading.Event | None = None) -> None:
     """Fetch official assets once; refuse to alter any existing destination."""
     destination = destination.expanduser().absolute()
     if destination.exists() or destination.is_symlink():
@@ -236,86 +168,101 @@ def fetch_assets(body: str, destination: Path) -> None:
     # leave an empty destination.parent behind, which is what
     # test_fetch_rejects_invalid_git_timeout_before_creating_directories pins.
     git_timeout = _asset_git_timeout()
+    source = GIT_ROBOTS[body]
     url, revision = REVISIONS[body]
     destination.parent.mkdir(parents=True, exist_ok=True)
-    patterns = (
-        [
-            "/assets/jumper/",
-            "/out/bundle_example/jumper/",
-            "/LICENSE",
-            "/NOTICE",
-            "/licenses/",
-            *("/" + rel for _, _, rel, _ in jumper_export_files()),
-        ]
-        if body == "jumper"
-        else ["/src/mjlab_microduck/robot/microduck/", "/scripts/infer_policy.py", "/LICENSE", "/LICENSE-MODELS.md"]
-    )
+    patterns = source.sparse_patterns(export_files=jumper_export_files)
     with tempfile.TemporaryDirectory(prefix=".robot-assets-", dir=destination.parent) as temporary:
         checkout = Path(temporary) / "checkout"
-        for args, label in (
-            (["init", str(checkout)], "git init"),
-            (["-C", str(checkout), "remote", "add", "origin", url], "git remote add"),
-            (["-C", str(checkout), "sparse-checkout", "set", "--no-cone", *patterns], "git sparse-checkout"),
-            (["-C", str(checkout), "fetch", "--filter=blob:none", "--depth=1", "origin", revision], "git fetch"),
-            (["-C", str(checkout), "checkout", "--detach", "FETCH_HEAD"], "git checkout"),
-        ):
-            _run_git(args, git_executable, git_timeout, body, revision, label=label)
-        actual = _run_git_output(
-            ["-C", str(checkout), "rev-parse", "HEAD"],
+        fetch_pinned_git_repo(
             git_executable,
-            git_timeout,
-            body,
+            url,
             revision,
-            label="git rev-parse",
+            checkout,
+            sparse_patterns=patterns,
+            filter_blobs=True,
+            cancel_event=cancel_event,
+            timeout=git_timeout,
+            error_mapper=lambda exc, label: _git_failure(exc, label, git_timeout, body, revision),
+            mismatch_error=lambda _: AssetError("Unexpected upstream revision"),
         )
-        if actual != revision:
-            raise AssetError("Unexpected upstream revision")
-        if body == "microduck":
-            complete_policies(body, checkout)
-        else:
-            bundle = checkout / "out/bundle_example/jumper"
-            verify_digest(bundle / "bundle.json", JUMPER_MANIFEST)
-            for relative, entry in json.loads((bundle / "bundle.json").read_text())["files"].items():
-                path = (bundle / relative).resolve()
-                if not path.is_relative_to(bundle.resolve()):
-                    raise AssetError("Jumper bundle reference leaves its directory")
-                verify_digest(path, entry["sha256"])
+        if source.fetch_policies_on_clone:
+            complete_policies(body, checkout, cancel_event=cancel_event)
+        if source.file_digests:
+            verify_galbot_release(checkout)
+        if source.urdf_probe_role is not None:
+            probe_urdf(local_file(checkout, source.required_files[source.urdf_probe_role]), checkout)
+        if source.bundle_manifest is not None:
+            verify_policy_bundle(checkout, source.bundle_manifest)
+        if source.has_exports:
             for _, _, relative, digest in jumper_export_files():
-                verify_digest(checkout / relative, digest)
-        # mkdir reserves the name, protecting against a destination created while
-        # the download was in flight.
-        destination.mkdir()
-        _publish_checkout(checkout, destination)
+                verify_digest(local_file(checkout, relative), digest)
+        publish_directory(checkout, destination, cancel_event=cancel_event)
 
 
-def register_robot(body: str, source: Path, home: Path | None = None) -> dict[str, str]:
+def _effective_scanner():
+    return scan_root if scan_root is not _DEFAULT_SCAN_ROOT else None
+
+
+def upsert_root_entry(
+    entry: dict[str, object],
+    home: Path | None = None,
+    *,
+    replace_existing: bool = False,
+    pre_scan: PreScannedRoot | None = None,
+) -> tuple[Path, dict[str, object]]:
+    """Validate and atomically merge a root spec into assets.yaml and rebuild the index."""
+    return _registry_upsert_root_entry(
+        entry,
+        home,
+        replace_existing=replace_existing,
+        pre_scan=pre_scan,
+        scanner=_effective_scanner(),
+        index_writer=write_asset_index,
+    )
+
+
+def _publish_registration(config: Path, data: dict[str, Any]) -> dict[str, Any]:
+    return publish_registration(config, data, index_writer=write_asset_index)
+
+
+def register_robot(
+    body: str,
+    source: Path,
+    home: Path | None = None,
+    *,
+    replace_existing: bool = False,
+    pre_scan: PreScannedRoot | None = None,
+) -> dict[str, str]:
     """Append a complete external robot checkout without replacing existing roots."""
     if body not in REVISIONS:
-        raise AssetError(f"Unsupported policy robot: {body}")
+        raise AssetError(f"Unsupported robot asset: {body}")
     source = source.expanduser().resolve()
     home = (home or simulator_root()).expanduser().resolve()
-    entry = {"id": body, "path": str(source), "scanner": body}
-    asset = scan_root(RootSpec.model_validate(entry), source).assets[0]
-    if body == "microduck" and asset.preview_mode != "microduck":
-        raise AssetError("请先下载官方 policies/velstand.onnx 和 policies/manifest.json")
-    config = home / "configs/simulators/assets.yaml"
-    if config.is_file():
-        load_config(config)
-        data = yaml.safe_load(config.read_text())
-        existing = next((root for root in data["roots"] if root["id"] == body), None)
-        if existing is not None and existing != entry:
-            raise AssetError(f"{body} root already points elsewhere; edit assets.yaml explicitly")
-        if existing is None:
-            data["roots"].append(entry)
-    else:
-        data = {"version": 1, "index": str(home / "outputs/simulator-assets/index.sqlite"), "roots": [entry]}
-    config.parent.mkdir(parents=True, exist_ok=True)
-    candidate = config.with_suffix(".candidate.yaml")
-    try:
-        candidate.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
-        load_config(candidate)
-        candidate.replace(config)
-    finally:
-        candidate.unlink(missing_ok=True)
-    build_index(load_config(config))
-    return {"backend": "mujoco", "scene_id": asset.id, "robot_mode": body, "config": str(config)}
+    entry = root_entry(body, source)
+
+    def _validate_robot(scan: ScanResult) -> Asset:
+        if not scan.assets:
+            raise AssetError(f"在目录 {source} 中未发现可索引资产，请确认选择了正确的资产目录。")
+        asset = scan.assets[0]
+        if not is_runnable_asset(body, asset):
+            raise AssetError("请先下载官方 policies/velstand.onnx 和 policies/manifest.json")
+        return asset
+
+    outcome = register_root_entry(
+        entry,
+        home,
+        replace_existing=replace_existing,
+        validate=_validate_robot,
+        pre_scan=pre_scan,
+        scanner=_effective_scanner(),
+        index_writer=write_asset_index,
+    )
+    if outcome.validated is None:
+        raise AssetError("机器人注册未返回校验结果")
+    return {
+        "backend": asset_backend(body),
+        "scene_id": outcome.validated.id,
+        "robot_mode": robot_mode_for(body),
+        "config": str(outcome.config),
+    }

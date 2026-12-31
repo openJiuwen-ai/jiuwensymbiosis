@@ -82,3 +82,27 @@ Analytic sphere/cylinder comparisons allow 2.5% radius tessellation error; repro
 and use `processed_index`, not an assumed URDF collision index. Reprocessing tests loading consistency, not SDK algorithm accuracy.
 Unavailable readback is `unverifiable` with the exception cause retained; inconsistent geometry is `error`. Both refuse admission.
 A `pass` does not establish exact concave surfaces, stable contact, stopping, reset or grasp success. Those require physical acceptance.
+
+## Check self-collision and floor contacts
+
+Import the following three interfaces from `jiuwensymbiosis.simulators.backends.genesis.self_collision_audit`.
+
+1. `SelfCollisionPolicy.from_dict` requires `schema_version: 1` and a nonempty `name`. Specify
+   `required_active_pairs`, `support_link_patterns` and justified `documented_exclusions` for the body.
+   Omitting `allowed_support_env_roles` permits `floor`. An empty list permits no roles.
+   An omitted exclusion `applies_to` covers `genesis` and `curobo`. An empty list is invalid.
+   Both fields reject explicit `null`.
+2. After build, call `audit_genesis_self_collision_pairs(robot, urdf_path, policy, env_geom_roles=roles)`.
+   Map integer environment geometry IDs to `(entity_id, role)`, for example `{17: ("ground", "floor")}`
+   with the actual ID. With an empty or omitted mapping, `ok` covers solver flags and robot pairs only.
+   Missing support links and support-to-environment pairs are unchecked. For support acceptance provide
+   a complete nonempty mapping and support patterns, then require `ok` and a positive `support_link_count`.
+3. After stepping, call `classify_genesis_contacts(robot, policy, env_geom_roles=roles)`. This mapping
+   is mandatory. Check actual contacts for support, self-contact, unauthorized or unattributed contact.
+
+The following CPU test loads and drops serial revolute and branched
+prismatic URDF fixtures without vendor assets.
+
+```bash
+JIUWEN_GENESIS_INTEGRATION=1 python -m pytest -q tests/integration/test_genesis_model_admission.py
+```

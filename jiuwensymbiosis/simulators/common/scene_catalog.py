@@ -24,7 +24,7 @@ if not __package__:
     # Seed the file entry's import context from its loader, without core import hooks.
     globals().update({"__package__": _ENTRY_SPEC.parent, "__spec__": _ENTRY_SPEC})
 
-from ..assets import AssetError, AssetLibrary, ResolvedAsset, validate_material_bundle
+from ..assets import AssetError, AssetLibrary, ResolvedAsset, generated, validate_material_bundle
 from .preview_backends import POLICY_MODES
 
 DEMO = "demo"
@@ -45,6 +45,8 @@ __all__ = [
 
 def scene_catalog(backend: str | None = None) -> list[dict]:
     entries = [{"id": DEMO, "label": "动态物理演示", "backends": ["genesis", "mujoco"]}]
+    if backend in (None, "genesis"):
+        entries.extend(generated.catalog())
     library = AssetLibrary()
     if not library.index.is_file():
         return entries
@@ -69,7 +71,7 @@ def scene_catalog(backend: str | None = None) -> list[dict]:
 
 
 def resolve_scene(scene_id: str, backend: str | None = None) -> ResolvedAsset:
-    asset = AssetLibrary().resolve(scene_id)
+    asset = generated.resolve(scene_id) if scene_id.startswith(generated.PREFIX) else AssetLibrary().resolve(scene_id)
     mode = asset.asset.preview_mode
     supported = _ASSET_BACKENDS.get(mode or "")
     if supported is None or (backend and backend != supported):

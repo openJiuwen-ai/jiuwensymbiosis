@@ -12,6 +12,7 @@ from jiuwensymbiosis.simulators.common.scene_catalog import scene_catalog, scene
 
 
 def test_catalog_only_resolves_local_entries(tmp_path, monkeypatch):
+    monkeypatch.setenv("JIUWENSYMBIOSIS_SIMULATOR_HOME", str(tmp_path))
     config = tmp_path / "assets.yaml"
     config.write_text(
         yaml.safe_dump(

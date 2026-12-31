@@ -127,6 +127,8 @@ def _read_cache(path: Path, identity: dict, source_mesh) -> dict:
             if _part_record(part, filename, record["sha256"]) != record:
                 raise ValueError("part validation metadata mismatch")
             parts.append(part)
+        if "split_plane" in identity and len(parts) != 2:
+            raise ValueError("expected both split hulls")
         if _validate_frame(parts, source_mesh, identity["parameters"]) != metadata["frame_validation"]:
             raise ValueError("frame validation metadata mismatch")
         return metadata
@@ -134,7 +136,7 @@ def _read_cache(path: Path, identity: dict, source_mesh) -> dict:
         raise ValueError(f"invalid cached decomposition at {path}: {exc}") from exc
 
 
-def _cached_parts(source: Path, directory: Path, version: str, parameters: dict) -> dict:
+def _cached_parts(source: Path, directory: Path, version: str, parameters: dict, split: dict | None = None) -> dict:
     import fcntl
 
     import numpy as np
@@ -152,6 +154,9 @@ def _cached_parts(source: Path, directory: Path, version: str, parameters: dict)
         "source_load_process": True,
         "parameters": dict(parameters),
     }
+    if split is not None:
+        identity["split_plane"] = split
+        identity["scipy_version"] = importlib.metadata.version("scipy")
     key = _cache_key(identity)
     path = directory / key
     source_mesh = trimesh.load(
@@ -171,10 +176,26 @@ def _cached_parts(source: Path, directory: Path, version: str, parameters: dict)
         fcntl.flock(lock, fcntl.LOCK_EX)
         cache_hit = path.exists()
         if not cache_hit:
-            import coacd
+            if split is None:
+                import coacd
 
-            raw_parts = coacd.run_coacd(coacd.Mesh(source_mesh.vertices, source_mesh.faces), **parameters)
-            parts = [_validated_part(vertices, faces) for vertices, faces in raw_parts]
+                raw_parts = coacd.run_coacd(coacd.Mesh(source_mesh.vertices, source_mesh.faces), **parameters)
+                parts = [_validated_part(vertices, faces) for vertices, faces in raw_parts]
+            else:
+                # Clip crossing triangles before taking each hull. A vertex-only partition can leave a gap.
+                axis = "xyz".index(split["axis"])
+                offset = split["offset"]
+                if not source_mesh.bounds[0, axis] < offset < source_mesh.bounds[1, axis]:
+                    raise ValueError("split plane must be inside mesh bounds")
+                normal = np.eye(3)[axis]
+                parts = []
+                for sign in (-1, 1):
+                    # The uncapped cut needs no planar polygon backend (Shapely).
+                    vertices, faces, _ = trimesh.intersections.slice_faces_plane(
+                        source_mesh.vertices, source_mesh.faces, normal * sign, normal * offset
+                    )
+                    hull = trimesh.Trimesh(vertices, faces, process=False).convex_hull
+                    parts.append(_validated_part(hull.vertices, hull.faces))
             _validate_frame(parts, source_mesh, identity["parameters"])
             with tempfile.TemporaryDirectory(prefix=f".{key}.", dir=directory) as temporary:
                 pending = Path(temporary) / "parts"
@@ -229,7 +250,7 @@ def apply_collision_policy(root: ET.Element, directory: Path, policy: dict) -> d
         raise ValueError("collision policy requires schema_version=1 and a name")
     if not isinstance(policy.get("name"), str) or not policy["name"].strip():
         raise ValueError("collision policy requires schema_version=1 and a name")
-    if set(policy) - {"schema_version", "name", "disabled_links", "decomposed_links", "parameters"}:
+    if set(policy) - {"schema_version", "name", "disabled_links", "decomposed_links", "parameters", "split_planes"}:
         raise ValueError("unknown collision policy field")
     disabled = policy.get("disabled_links", {})
     decomposed_links = policy.get("decomposed_links", [])
@@ -243,6 +264,15 @@ def apply_collision_policy(root: ET.Element, directory: Path, policy: dict) -> d
         raise ValueError("decomposed_links must be a unique list")
     if set(disabled) & set(decomposed_links):
         raise ValueError("a collision cannot be disabled and decomposed")
+    splits = policy.get("split_planes", {})
+    if not isinstance(splits, dict) or set(splits) - set(decomposed_links):
+        raise ValueError("split planes require explicitly decomposed links")
+    for plane in splits.values():
+        if not isinstance(plane, dict) or set(plane) != {"axis", "offset"}:
+            raise ValueError("invalid mesh split plane")
+        offset = plane["offset"]
+        if plane["axis"] not in ("x", "y", "z") or type(offset) not in (int, float) or not math.isfinite(offset):
+            raise ValueError("invalid mesh split plane")
     parameters = dict(DEFAULT_COACD_PARAMETERS)
     overrides = policy.get("parameters", {})
     if set(overrides) - parameters.keys():
@@ -282,7 +312,7 @@ def apply_collision_policy(root: ET.Element, directory: Path, policy: dict) -> d
             if not source.is_absolute():
                 raise ValueError(f"collision mesh filename must be absolute: {source}")
             source = source.resolve(strict=True)
-            record = _cached_parts(source, directory, version, parameters)
+            record = _cached_parts(source, directory, version, parameters, splits.get(name))
             generated = []
             for part_index, part in enumerate(record["parts"]):
                 replacement = copy.deepcopy(collision)
@@ -315,7 +345,8 @@ def apply_collision_policy(root: ET.Element, directory: Path, policy: dict) -> d
     return {
         "profile": policy["name"],
         "disabled_link_reasons": dict(disabled),
-        "algorithm": "coacd",
+        "algorithm": "coacd" if not splits else "coacd_with_plane_splits",
+        **({"split_planes": copy.deepcopy(splits)} if splits else {}),
         "algorithm_version": version,
         "validation_scope": "convex mesh integrity and coordinate bounds; not surface-error or physical acceptance",
         "parameters": dict(parameters),

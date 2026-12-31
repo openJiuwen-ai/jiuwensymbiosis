@@ -597,3 +597,44 @@ class GenesisView:
             f"document.getElementById('{self._frame_id}')?.contentWindow"
             "?.postMessage({type:'genesis-disconnect'}, location.origin)"
         )
+
+    def active_backend(self) -> str | None:
+        status = self._read_status()
+        if status.get("state") in {"ready", "starting", "reconfiguring", "resetting"}:
+            backend = (status.get("settings") or {}).get("backend", "genesis")
+            return backend if isinstance(backend, str) else None
+        return None
+
+    def refresh_scenes(self) -> None:
+        """Ask the embedded viewer to reload /simulation/scenes after asset updates."""
+        ui.run_javascript(
+            f"document.getElementById('{self._frame_id}')?.contentWindow"
+            "?.postMessage({type:'genesis-refresh-scenes'}, location.origin)"
+        )
+
+    def apply_preset(self, preset: dict[str, Any], *, prompt: str | None = None) -> None:
+        """Prefill an example or select a candidate scene in the viewer."""
+        if prompt:
+            self.prefill_prompt(prompt)
+            return
+        payload = json.dumps({"type": "genesis-select-preset", "preset": preset}, ensure_ascii=False)
+        # Quasar mounts a fresh iframe when its tab opens. Deliver once the viewer
+        # has loaded its catalog and status, or immediately if it is already mounted.
+        ui.run_javascript(f"""
+            window.simulationPresetListener?.abort();
+            const listener = new AbortController();
+            window.simulationPresetListener = listener;
+            const deliver = (event) => {{
+                const frame = document.getElementById('{self._frame_id}');
+                if (!frame?.contentDocument?.documentElement.dataset.viewerReady) return;
+                if (event && (event.origin !== location.origin || event.source !== frame.contentWindow
+                    || event.data?.type !== 'simulation-viewer-ready')) return;
+                listener.abort();
+                frame.contentWindow.postMessage({payload}, location.origin);
+            }};
+            window.addEventListener('message', deliver, {{signal: listener.signal}});
+            deliver();
+        """)
+
+    def prefill_prompt(self, prompt: str) -> None:
+        self._input.set_value(prompt)

@@ -18,6 +18,14 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
+if not __package__:
+    from runpy import run_path
+
+    globals().update(run_path(str(Path(__file__).resolve().parents[2] / "_standalone.py"))["entry_context"](__file__))
+
+
+from ._usd_stage import is_visible_prim, resolve_surface_shader
+
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -34,9 +42,7 @@ def material_parameters(material: Any) -> dict:
             "metallicFactor": 0,
             "roughnessFactor": 0.5,
         }
-    shader, _, _ = material.ComputeSurfaceSource()
-    if not shader:
-        shader, _, _ = material.ComputeSurfaceSource("mdl")
+    shader = resolve_surface_shader(material)
     if not shader:
         raise ValueError(f"No surface shader: {material.GetPath()}")
 
@@ -276,8 +282,7 @@ def restore_materials(source: Path, urdf: Path, output: Path) -> dict:
                     matches.append(prim)
             if len(matches) != 1:
                 raise ValueError(f"Ambiguous primitive provenance: {link.get('name')}")
-            imageable = UsdGeom.Imageable(matches[0])
-            if imageable.ComputePurpose() in ("guide", "proxy") or imageable.ComputeVisibility() == "invisible":
+            if not is_visible_prim(matches[0]):
                 link.remove(visual)
                 hidden.append(str(matches[0].GetPath()))
             else:
@@ -292,8 +297,7 @@ def restore_materials(source: Path, urdf: Path, output: Path) -> dict:
                 raise ValueError(f"Missing USD source provenance: {obj}")
             prefix_length = len(prefix)
             prim = stage.GetPrimAtPath(header[prefix_length:])
-            imageable = UsdGeom.Imageable(prim)
-            if imageable.ComputePurpose() in ("guide", "proxy") or imageable.ComputeVisibility() == "invisible":
+            if not is_visible_prim(prim):
                 link.remove(visual)
                 hidden.append(str(prim.GetPath()))
                 continue
@@ -314,8 +318,10 @@ def restore_materials(source: Path, urdf: Path, output: Path) -> dict:
     if any(sha256(Path(p)) != value for p, value in hashes.items()):
         raise RuntimeError("Source changed while restoring materials")
     report = {
-        "source": str(source),
-        "source_sha256": hashes,
+        "source": Path(os.path.relpath(source, output)).as_posix(),
+        "source_sha256": {
+            Path(os.path.relpath(Path(p).resolve(strict=True), output)).as_posix(): value for p, value in hashes.items()
+        },
         "source_unchanged": True,
         "physics_urdf_sha256": sha256(urdf),
         "render_urdf": target.name,

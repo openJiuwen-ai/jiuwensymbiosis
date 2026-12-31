@@ -141,6 +141,8 @@ class EntityRegistry:
             )
         if runtime.source is None:
             self._add("ground", "地面", kind="ground", collision=True)
+        for label, body in getattr(runtime, "dynamic_bodies", {}).items():
+            self._add(f"authored:{label}", label, body=body, collision=True)
         if runtime.bodies:
             self._add(
                 "platform", "平台", position=(0, 0, 0.06), bounds=[[-0.8, -0.55, 0], [0.8, 0.55, 0.12]], collision=True

@@ -364,7 +364,11 @@ for (const button of document.querySelectorAll('[data-base]')) {
 }
 window.addEventListener('pagehide', () => { disconnect(true).catch(() => {}); });
 window.addEventListener('message', (event) => {
-  if (event.origin === location.origin && event.source === window.parent && event.data?.type === 'genesis-disconnect') disconnect().catch(showError);
+  if (event.origin !== location.origin || event.source !== window.parent) return;
+  const {type, preset} = event.data || {};
+  if (type === 'genesis-disconnect') disconnect().catch(showError);
+  if (type === 'genesis-refresh-scenes') refreshScenes().catch(showError);
+  if (type === 'genesis-select-preset' && preset) refreshScenes(preset).catch(showError);
 });
 async function poll() {
   if (polling) return;
@@ -447,18 +451,44 @@ async function poll() {
     polling = false; buttons();
   }
 }
-poll(); setInterval(poll, 1000);
+setInterval(poll, 1000);
 
-fetch('/simulation/scenes').then(async r => {
-  if (!r.ok) {
-    const error = await r.json();
-    throw new Error(error.detail || '读取场景列表失败');
-  }
-  return r.json();
-}).then(scenes => {
+let catalogRevision = 0;
+async function refreshScenes(preset) {
+  const revision = ++catalogRevision;
+  const response = await fetch('/simulation/scenes');
+  const scenes = await response.json();
+  if (revision !== catalogRevision) return;
+  if (!response.ok) throw new Error(scenes.detail || '读取场景列表失败');
   sceneCatalog = scenes;
+  const robot = byId('robot').value;
   updateEngineOptions();
-}).catch(showError);
+  byId('robot').value = robot;
+  if (!preset) return;
+  if (backendState !== 'stopped' && backendState !== 'failed') {
+    throw new Error('请先停止当前仿真，再选择资产预设');
+  }
+  const {backend, scene_id: scene, robot_mode: mode, robot_id: robotId = ''} = preset;
+  const available = scenes.filter(item => (item.backends || ['genesis']).includes(backend));
+  if (!available.some(item => item.id === scene)
+      || (robotId && !available.some(item => item.id === robotId && item.preview_mode === 'urdf'))
+      || ![...byId('robot-mode').options].some(item => item.value === mode
+          && (item.dataset.engines || 'genesis,mujoco').split(',').includes(backend))) {
+    throw new Error('预设场景或机器人不可用，请重新检查资产');
+  }
+  byId('engine').value = backend;
+  updateEngineOptions();
+  byId('scene').value = scene;
+  byId('robot-mode').value = mode;
+  byId('robot').value = robotId;
+  byId('camera-source').value = 'observer';
+  showQuality();
+  byId('notice').textContent = preset.launch_blocker || '预设已选择，请确认后启动仿真';
+}
+Promise.all([refreshScenes().catch(showError), poll()]).then(() => {
+  document.documentElement.dataset.viewerReady = 'true';
+  window.parent.postMessage({type: 'simulation-viewer-ready'}, location.origin);
+});
 
 function resetVideoMetrics() {
   if (videoFrameCallback !== null) video.cancelVideoFrameCallback?.(videoFrameCallback);

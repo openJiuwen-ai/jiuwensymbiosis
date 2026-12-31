@@ -35,6 +35,7 @@ from jiuwensymbiosis_gui.workbench.pages.home_view import HomeView
 from jiuwensymbiosis_gui.workbench.pages.model_view import ModelView
 from jiuwensymbiosis_gui.workbench.pages.run_view import RunView
 from jiuwensymbiosis_gui.workbench.pages.settings_view import SettingsView
+from jiuwensymbiosis_gui.workbench.pages.simulation_assets_view import SimulationAssetsView
 from jiuwensymbiosis_gui.workbench.pages.tools_view import ToolsView
 from jiuwensymbiosis_gui.workbench.run_engine import RunEngine
 
@@ -45,6 +46,7 @@ __all__ = ["build_layout", "Layout"]
 _HISTORY = "历史"
 _CONFIG = "配置"
 _TOOLS = "工具"
+_SIMULATION_ASSETS = "仿真资产"
 _SIMULATION = "仿真"
 _CHAT = "对话"
 
@@ -90,6 +92,7 @@ class Layout:
             self._run_tab = ui.tab("运行")
             self._chat_tab = ui.tab(_CHAT)
             self._simulation_tab = ui.tab(_SIMULATION)
+            self._simulation_assets_tab = ui.tab(_SIMULATION_ASSETS)
             self._tools_tab = ui.tab(_TOOLS)
             self._history_tab = ui.tab(_HISTORY)
             self._model_tab = ui.tab("模型")
@@ -139,6 +142,8 @@ class Layout:
                 )
             with ui.tab_panel(self._model_tab):
                 self._models = ModelView(model_config=self._current_model_config)
+            self._assets_panel = ui.tab_panel(self._simulation_assets_tab)
+            self._simulation_assets: SimulationAssetsView | None = None
             with ui.tab_panel(self._history_tab):
                 self._history = HistoryView(self._state.workspace)
             with ui.tab_panel(self._settings_tab):
@@ -251,6 +256,18 @@ class Layout:
         """确认只请求关闭;真正重启仍由硬件清理结果决定。"""
         self._restart_dialog.open()
 
+    def _ready_to_close(self, action: str) -> bool:
+        host = self._state.host
+        if not host.drain_asset_jobs():
+            ui.notify(f"资产任务正在取消，暂时不能{action}。任务结束后请重试。", type="warning")
+            return False
+        report = host.close()
+        if not report.get("assets_closed", True):
+            ui.notify(f"资产任务仍在收尾，暂时不能{action}。请稍后重试。", type="warning")
+        elif not report["closed"]:
+            ui.notify(f"硬件仍在收尾，暂时不能{action}。请等待或核对占用记录后重试。", type="warning")
+        return bool(report["closed"])
+
     def _do_restart(self) -> None:
         """确认重启:拉起接替进程(它等本进程让出端口后自己起服务器),亮「正在重启」再延时关停本进程。
 
@@ -260,8 +277,7 @@ class Layout:
         from jiuwensymbiosis_gui.workbench.app import spawn_replacement
 
         # 释放对话、相机与 CAN(``host.close`` 停下它们并报告是否放开),免得接替进程重连硬件时被占用。
-        if not self._state.host.close()["closed"]:
-            ui.notify("硬件仍在收尾，暂时不能重启。请等待或核对占用记录后重试。", type="warning")
+        if not self._ready_to_close("重启"):
             return
         self._restart_dialog.close()
         self._restarting_dialog.open()
@@ -277,8 +293,7 @@ class Layout:
         """
         from jiuwensymbiosis_gui.workbench.app import clear_instance_marker
 
-        if not self._state.host.close()["closed"]:
-            ui.notify("硬件仍在收尾，暂时不能退出。请等待或核对占用记录后重试。", type="warning")
+        if not self._ready_to_close("退出"):
             return
 
         # 先撤「健康实例」标记:关停期间(app.shutdown 前的过渡期)端口仍在监听,新启动的进程据此
@@ -293,10 +308,34 @@ class Layout:
     def _goto(self, tab: object) -> None:
         self._tabs.set_value(tab)
 
+    def _open_simulation_preset(self, preset: dict[str, Any] | None, prompt: str | None = None) -> None:
+        self._goto(self._simulation_tab)
+        if prompt:
+            self._genesis.prefill_prompt(prompt)
+        elif preset is not None:
+            self._genesis.apply_preset(preset)
+
     def _on_nav(self, e: object) -> None:
         val = getattr(e, "value", None)
         if val not in (_SIMULATION, self._simulation_tab):
             self._genesis.deactivate()
+        if val in (_SIMULATION_ASSETS, self._simulation_assets_tab):
+            if self._simulation_assets is None:
+                try:
+                    provisioner = self._state.host.asset_provisioner
+                except RuntimeError:
+                    ui.notify("工作台正在关闭，暂时无法打开仿真资产页。", type="warning")
+                    return
+                with self._assets_panel:
+                    self._simulation_assets = SimulationAssetsView(
+                        provisioner=provisioner,
+                        defer_initial_check=True,
+                        model=lambda: self._models.selected(),
+                        open_simulation=self._open_simulation_preset,
+                        open_models=lambda: self._goto(self._model_tab),
+                        on_assets_changed=self._genesis.refresh_scenes,
+                    )
+            self._simulation_assets.activate(self._genesis.active_backend())
         if val != _TOOLS:
             # 离开工具页即请求停掉相机预览,释放 RealSense/CAN,免得正常运行时相机被占用。
             self._tools.release_hardware(wait=False)

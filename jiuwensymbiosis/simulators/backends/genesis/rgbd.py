@@ -16,20 +16,28 @@ def effective_focal(size: tuple[int, int], fov_degrees: float, nyx_version: str,
     """Pinned projection behavior established by independent native-ray/RGB probes."""
     if (nyx_version, plugin_version) != ("0.1.7", "0.1.9"):
         raise ValueError("Nyx camera projection requires validation for this SDK/plugin version")
+    if len(size) != 2 or any(not math.isfinite(n) or n <= 0 for n in size) or not 0 < fov_degrees < 180:
+        raise ValueError("invalid camera resolution or vertical FOV")
     radians = float(np.float16(math.radians(fov_degrees)))
+    if not 0 < radians < math.pi:
+        raise ValueError("vertical FOV outside native precision")
     return size[1] / (2 * math.tan(radians / 2))
 
 
 def rectified_grid(camera, native_size: tuple[int, int], focal: float) -> np.ndarray:
     """Map rectified calibrated pixels directly to Nyx, avoiding a second RGB warp."""
     width, height = camera.resolution
-    u, v = np.meshgrid(np.arange(width), np.arange(height))
     k = camera.intrinsic
+    if not math.isfinite(focal) or focal <= 0:
+        raise ValueError("invalid RGB-D projection parameters")
+    if not np.isfinite(k).all() or k[0, 0] <= 0 or k[1, 1] <= 0:
+        raise ValueError("invalid RGB-D projection parameters")
+    u, v = np.meshgrid(np.arange(width), np.arange(height))
     rays = np.stack(((u - k[0, 2]) / k[0, 0], (v - k[1, 2]) / k[1, 1]), axis=-1)
     grid = (rays * (2 * focal / np.asarray(native_size))).astype(np.float32)
     if not np.isfinite(grid).all() or np.max(np.abs(grid)) >= 1:
         raise ValueError("Rectified camera exceeds the native render coverage")
-    return grid
+    return np.asarray(grid)
 
 
 def sample_depth(

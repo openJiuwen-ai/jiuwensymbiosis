@@ -1,0 +1,6 @@
+galbot-one-golf.webp is a resized WebP copy of docs/.images/galbot_one_golf_render.png
+from GalaxyGeneralRobotics/galbot_one_golf_description, revision
+2d496b053f0d4e9e2688f59fac66022f447226be. Distributed under Apache License 2.0.
+Source: https://github.com/GalaxyGeneralRobotics/galbot_one_golf_description
+Copyright in the original image remains with its upstream rights holders.
+Upstream package authors: Chenyu Cao, Herman Ye and Jinghua Xu (Galbot).

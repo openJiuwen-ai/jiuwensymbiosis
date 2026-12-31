@@ -9,7 +9,13 @@ declarative place, independent of any asset template.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
+
+if not __package__:
+    from runpy import run_path
+
+    globals().update(run_path(str(Path(__file__).resolve().parents[2] / "_standalone.py"))["entry_context"](__file__))
+
 
 # PreviewSurface inputs read three texture channels; all other targets read one.
 _THREE_CHANNEL_TARGETS = frozenset({"diffuseColor", "normal", "emissiveColor", "specularColor"})
@@ -44,10 +50,7 @@ def texture(
     """Bake ``path`` if needed, then drive ``preview``'s ``target`` input from it."""
     from pxr import Sdf
 
-    if TYPE_CHECKING or __package__:
-        from .material_baking import bake_texture
-    else:
-        from material_baking import bake_texture
+    from .material_baking import bake_texture
 
     path, color, baked = bake_texture(path, Path(report["texture_directory"]), target, uv, color, scale, bias)
     if baked:

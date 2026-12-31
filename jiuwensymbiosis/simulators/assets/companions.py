@@ -2,18 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from .models import Asset, AssetError, ResolvedAsset, local_file
-
-
-def file_sha256(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+from .models import Asset, AssetError, ResolvedAsset, file_sha256, local_file, resolve_within_root
 
 
 def _manifest(path: Path) -> dict[str, Any]:
@@ -28,14 +22,15 @@ def _manifest(path: Path) -> dict[str, Any]:
 
 def _reference(manifest: Path, value: Any, root: Path) -> Path:
     """清单可引用相邻源文件，绝对路径和上级路径均须留在资产根内。"""
-    if not isinstance(value, str) or not value:
-        raise AssetError(f"无效的本地清单引用：{manifest}: {value!r}")
-    if ":" in value or "\\" in value:
-        raise AssetError(f"无效的本地清单引用：{manifest}: {value!r}")
-    path = (manifest.parent / value).resolve()
-    if not path.is_relative_to(root.resolve()) or not path.is_file():
-        raise AssetError(f"清单引用文件不存在或离开根目录：{manifest}: {value}")
-    return path
+    return resolve_within_root(
+        root,
+        value,
+        base=manifest.parent,
+        allow_parent=True,
+        allow_absolute=True,
+        require_file=True,
+        context=str(manifest),
+    )
 
 
 def validate_material_bundle(resolved: ResolvedAsset) -> Path | None:

@@ -339,3 +339,30 @@ def test_invalid_policy_parameters_fail_before_mutation(collision_case, override
         apply_collision_policy(root, directory, {**POLICY, "parameters": override})
     assert ET.tostring(root) == before
     assert not directory.exists()
+
+
+def test_plane_split_uses_both_halves_and_binds_cache_to_cut(collision_case):
+    root, _, solid, _, directory = collision_case
+    before = copy.deepcopy(root)
+    policy = {**POLICY, "split_planes": {"jaw_a": {"axis": "z", "offset": 0.07}}}
+    result = apply_collision_policy(root, directory, policy)
+    record = result["decomposed_links"]["jaw_a"][0]
+    pieces = [trimesh.load(part["path"]) for part in record["parts"]]
+    assert len(pieces) == 2
+    assert sum(piece.volume for piece in pieces) == pytest.approx(solid.volume)
+    assert [piece.bounds[:, 2].mean() for piece in pieces] == pytest.approx([0.06, 0.08])
+    assert len(root.findall("link[@name='jaw_b']/collision")) == 1
+    policy["split_planes"]["jaw_a"]["offset"] = 0.08
+    changed = apply_collision_policy(before, directory, policy)
+    assert changed["decomposed_links"]["jaw_a"][0]["cache_key"] != record["cache_key"]
+
+
+@pytest.mark.parametrize(
+    "link,axis,offset", [("other", "z", 0.07), ("jaw_a", "a", 0.07), ("jaw_a", "z", 1.0), ("jaw_a", "z", float("nan"))]
+)
+def test_bad_split_cannot_fall_back_to_single_hull(collision_case, link, axis, offset):
+    root, _, _, _, directory = collision_case
+    before = ET.tostring(root)
+    with pytest.raises(ValueError, match="split"):
+        apply_collision_policy(root, directory, {**POLICY, "split_planes": {link: {"axis": axis, "offset": offset}}})
+    assert ET.tostring(root) == before

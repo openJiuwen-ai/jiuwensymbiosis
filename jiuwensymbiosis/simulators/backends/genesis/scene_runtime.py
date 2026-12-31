@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import sys
 import tempfile
@@ -26,6 +27,16 @@ from .scene_catalog import material_rules_for_asset, resolve_genesis_world_asset
 from .selection import UsdPickIndex
 from .source_lighting import load_source_lighting, make_environment
 from .usd_scene import initial_camera, prepare_static_stage, publish_stage_audit
+
+
+def _extract_and_audit(preview_path: Path, source: Path, audit: dict) -> dict:
+    from .dynamic_objects import extract_objects
+
+    objects = extract_objects(preview_path, source)
+    audit["dynamic_objects"] = list(objects)
+    if objects and audit.get("scene_override"):
+        audit["scene_override"]["layer_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+    return objects
 
 
 class RuntimeScene:
@@ -57,6 +68,8 @@ class RuntimeScene:
         self.robot_asset: Any = None
         self.cameras: dict[str, RobotCamera] = {}
         self.indoor: Any = None
+        self.authored_objects: dict = {}
+        self.dynamic_bodies: dict[str, Any] = {}
         self.motion: Any = None
         self.arm_motion: Any = None
         self.asset: Any = None
@@ -74,7 +87,12 @@ class RuntimeScene:
         self.selected_entity = None
         self.pick_index: Any = None
         self.truth: EntityRegistry | None = None
-        self.info = {"id": "demo", "mode": "dynamic_demo", "collision": True, "reset_interval_steps": 480}
+        self.info: dict[str, Any] = {
+            "id": "demo",
+            "mode": "dynamic_demo",
+            "collision": True,
+            "reset_interval_steps": 480,
+        }
         try:
             with self._phase("asset_resolve"):
                 self.asset, self.robot_asset = resolve_genesis_world_assets(settings)
@@ -95,6 +113,7 @@ class RuntimeScene:
                     audit = prepare_static_stage(
                         self.asset.preview_path, self.source, scene_mutations_json=scene_mutations_json
                     )
+                    self.authored_objects = _extract_and_audit(self.asset.preview_path, self.source, audit)
                     audit = publish_stage_audit(audit, self.directory / "asset-audit.json")
                 self.info = {
                     "id": settings.scene_id,
@@ -184,7 +203,7 @@ class RuntimeScene:
         if self.source is not None:
             from .scene_cache import RoomSceneCache
 
-            edited = "scene_override" in self.info
+            edited = "scene_override" in self.info or bool(self.authored_objects)
             cache = RoomSceneCache(self.directory / "collision-cache") if edited else RoomSceneCache()
             prepared = cache.prepare(
                 self.source if edited else self.asset.preview_path,
@@ -194,6 +213,10 @@ class RuntimeScene:
                 progress=self._startup.advance if self._startup is not None else None,
             )
             self.scene, self.indoor = prepared.scene, prepared.indoor
+            if self.authored_objects:
+                from .dynamic_objects import add_objects
+
+                add_objects(self, gs)
             self.info.update(
                 scene_cache=prepared.cache,
                 collision_meshes=len(self.indoor.meshes),
@@ -366,10 +389,22 @@ class RuntimeScene:
 
     def pick(self, u: float, v: float) -> dict | None:
         hit = self.renderer.pick(u, v)
+        self.selected_entity = None
+        label = None
+        if hit is not None:
+            label = next((key for key, body in self.dynamic_bodies.items() if body is hit[0]), None)
         if hit is None:
             self.selection = None
+        elif label is not None:
+            self.selected_entity = hit[0]
+            self.selection = {
+                "path": f"authored:{label}",
+                "name": label,
+                "bounds_m": hit[0].get_AABB()[0].cpu().tolist(),
+                "hit_position_m": hit[2],
+                "method": "nyx_entity",
+            }
         elif self.source is not None and (self.robot is None or hit[0] is not self.robot.entity):
-            self.selected_entity = None
             if self.pick_index is None:
                 self.pick_index = UsdPickIndex(self.source)
             self.selection = self.pick_index.resolve(hit[2])
@@ -410,7 +445,7 @@ class RuntimeScene:
         return self.selection
 
     def object_positions(self) -> list[list[float]]:
-        return [body.get_pos()[0].cpu().tolist() for body in self.bodies]
+        return [body.get_pos()[0].cpu().tolist() for body in (*self.bodies, *self.dynamic_bodies.values())]
 
     def query_truth(self, operation: str, params: dict) -> dict:
         if self.truth is None:
@@ -526,6 +561,7 @@ class RuntimeScene:
                 self.scene.destroy()
                 self.scene = None
             self.bodies = []
+            self.dynamic_bodies = {}
             if self._model_directory is not None and self._model_directory.exists():
                 (self._model_directory / "closed").touch()
             self._directory.cleanup()

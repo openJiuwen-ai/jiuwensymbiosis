@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -91,8 +92,8 @@ def required_modules(backend: str, mode: str, platform: str | None = None) -> tu
     media = ("aiortc", "av", "PIL")
     if backend == "mujoco":
         return ("mujoco", *media, *tuple(n for n in MODES[mode].modules if n != "mujoco"))
-    modules = ("genesis", *media)
-    return modules if (platform or sys.platform) == "darwin" else (*modules, "gs_nyx_plugin")
+    modules = ("genesis", "torch", *media)
+    return modules if (platform or sys.platform) == "darwin" else (*modules, "gs_nyx_plugin", "gs_nyx")
 
 
 def installation_extra(backend: str, mode: str, platform: str | None = None) -> str:
@@ -100,3 +101,34 @@ def installation_extra(backend: str, mode: str, platform: str | None = None) -> 
     if backend == "mujoco":
         return ",".join(filter(None, ("mujoco", MODES[mode].extra)))
     return "genesis"
+
+
+def install_spec(
+    backend: str,
+    mode: str,
+    *,
+    include_gui: bool = False,
+    platform: str | None = None,
+) -> str:
+    """Return the editable pip target (with cu130 index for Linux Genesis) for one backend/mode."""
+    resolved_platform = platform or sys.platform
+    extra = installation_extra(backend, mode, resolved_platform)
+    if include_gui:
+        extra = f"gui,{extra}"
+    spec = f"'.[{extra}]'"
+    if backend == "genesis" and resolved_platform == "linux":
+        spec += " --extra-index-url https://download.pytorch.org/whl/cu130"
+    return spec
+
+
+def install_command(
+    python: str,
+    backend: str,
+    mode: str,
+    *,
+    include_gui: bool = False,
+    platform: str | None = None,
+) -> str:
+    """Return a copyable pip install repair command targeting one specific Python interpreter."""
+    spec = install_spec(backend, mode, include_gui=include_gui, platform=platform)
+    return f"{shlex.quote(python)} -m pip install -e {spec}"

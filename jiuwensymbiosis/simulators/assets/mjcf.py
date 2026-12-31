@@ -5,7 +5,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from .models import AssetError, local_file
+from .models import AssetError, resolve_within_root
 
 
 def mjcf_files(root: Path, entry: str) -> dict[str, str]:
@@ -13,16 +13,24 @@ def mjcf_files(root: Path, entry: str) -> dict[str, str]:
     files = {"source": entry}
     seen: set[Path] = set()
     active: set[Path] = set()
-    source = local_file(root, entry)
+    root_resolved = root.resolve()
 
-    def checked(path: Path) -> Path:
-        path = path.resolve()
-        if not path.is_relative_to(root.resolve()) or not path.is_file():
-            raise AssetError(f"MJCF 引用缺失或离开资产根目录：{path}")
-        return path
+    def checked(reference: str, *, base: Path, allow_parent: bool = True, require_file: bool = True) -> Path:
+        try:
+            return resolve_within_root(
+                root_resolved,
+                reference,
+                base=base,
+                allow_parent=allow_parent,
+                allow_absolute=False,
+                require_file=require_file,
+            )
+        except AssetError as exc:
+            raise AssetError(f"MJCF 引用缺失或离开资产根目录：{reference}") from exc
+
+    source = checked(entry, base=root_resolved, allow_parent=False)
 
     def visit(path: Path, inherited: dict[str, str], *, first: bool = False) -> None:
-        path = checked(path)
         if path in active:
             raise AssetError("MJCF include 存在循环")
         if path in seen:
@@ -42,13 +50,14 @@ def mjcf_files(root: Path, entry: str) -> dict[str, str]:
             if not name:
                 continue
             if node.tag == "include":
-                reference = checked(path.parent / name)
+                reference = checked(name, base=path.parent)
                 visit(reference, options)
             else:
                 folder = options.get("meshdir" if node.tag == "mesh" else "texturedir", options.get("assetdir", ""))
-                reference = checked(source.parent / folder / name)
+                asset_base = checked(folder, base=source.parent, require_file=False) if folder else source.parent
+                reference = checked(name, base=asset_base)
             if reference != source:
-                relative = reference.relative_to(root.resolve()).as_posix()
+                relative = reference.relative_to(root_resolved).as_posix()
                 if relative not in files.values():
                     files[f"reference_{len(files)}"] = relative
         active.remove(path)

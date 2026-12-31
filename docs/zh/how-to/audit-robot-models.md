@@ -94,3 +94,25 @@ report = audit_loaded_model(entity, model, output / "loaded-model.json")
 不假设它等于 URDF collision_index。重处理检查加载一致性，不独立验证 Genesis 算法的准确性。
 读回缺失记录为 `unverifiable` 并保留异常原因，与几何不一致的 `error` 区分；两者都拒绝启动控制器。
 `pass` 不证明凹面逐点一致、接触稳定或抓取成功；物理运动、刹停、复位和抓放需另外验收。
+
+## 检查自碰撞和地面接触
+
+从 `jiuwensymbiosis.simulators.backends.genesis.self_collision_audit` 导入下列三个接口。
+
+1. `SelfCollisionPolicy.from_dict` 要求 `schema_version: 1` 和非空的 `name`。按本体填写
+   `required_active_pairs`、支撑连杆模式 `support_link_patterns` 和有依据的 `documented_exclusions`。
+   省略 `allowed_support_env_roles` 默认允许 `floor`，空列表不允许任何角色。
+   省略排除项的 `applies_to` 默认适用于 `genesis` 和 `curobo`，空列表无效。两个字段均拒绝显式 `null`。
+2. 场景构建后调用 `audit_genesis_self_collision_pairs(robot, urdf_path, policy, env_geom_roles=roles)`。
+   `roles` 将环境几何整数 ID 映射到 `(实体 ID, 角色)`，例如 `{17: ("ground", "floor")}`，请替换为实际 ID。
+   省略或传空映射时，`ok` 仅覆盖碰撞开关和机器人自身碰撞对，未检查支撑连杆缺失或支撑与环境的碰撞对。
+   验收支撑前须提供完整的非空映射和支撑模式，确认 `ok` 为真且 `support_link_count` 大于零。
+3. 运行物理步后调用 `classify_genesis_contacts(robot, policy, env_geom_roles=roles)`，此处映射必填。
+   结合实际接触区分合法支撑、自碰撞、未授权和无法归属的接触。
+
+以下测试使用串联转动关节与分支移动关节两种合成 URDF，
+在 CPU 上实际加载并落地，不需要厂商资产。
+
+```bash
+JIUWEN_GENESIS_INTEGRATION=1 python -m pytest -q tests/integration/test_genesis_model_admission.py
+```

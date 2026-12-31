@@ -127,3 +127,15 @@ def test_invalid_rgbd_request_is_rejected_before_worker_access(tmp_path, camera,
     preview = SimulationPreview(state_dir=tmp_path)
     with pytest.raises(ValueError, match="robot camera and sampling stride"):
         preview.capture_image(camera, include_depth=True, depth_stride=stride)
+
+
+@pytest.mark.parametrize("fov", [0, -10, 180, float("nan"), float("inf")])
+def test_invalid_projection_is_rejected(fov):
+    with pytest.raises(ValueError):
+        effective_focal((480, 360), fov, "0.1.7", "0.1.9")
+
+
+def test_invalid_calibration_is_rejected():
+    camera = SimpleNamespace(resolution=(20, 10), intrinsic=np.zeros((3, 3)))
+    with pytest.raises(ValueError, match="projection"):
+        rectified_grid(camera, (24, 16), 12)

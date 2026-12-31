@@ -246,7 +246,7 @@ def run(
     def close_application():
         report = application.close()
         if not report["closed"]:
-            logger.error("Application shutdown left unconfirmed hardware cleanup: %s", report)
+            logger.error("Application shutdown left unfinished work: %s", report)
         return report
 
     _ng_app.on_shutdown(close_application)

@@ -75,6 +75,7 @@ chattts-server = [
 dev = [
     "python-fcl==0.7.0.11",  # Exercise the CPU loaded-geometry gate in core CI.
     "trimesh>=4.8.2,<6",
+    "pip",  # Offline wheel tests run python -m pip in unseeded uv environments.
     "setuptools>=68",  # offline wheel smoke test uses the declared build backend
     "wheel",
     "packaging",
@@ -161,6 +162,8 @@ simulator-collision = [
     "coacd==1.0.14",
     "trimesh>=4.8.2,<6",
 ]
+# Optional dataset client for the InteriorAgent download (Git LFS is also supported).
+simulator-assets = ["huggingface-hub>=1.0,<3"]
 simulator-media = [
     # CPU WebRTC/H264 verification; no Genesis or CUDA runtime.
     "aiortc==1.15.0",

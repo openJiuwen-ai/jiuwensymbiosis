@@ -257,6 +257,7 @@ def test_queries_and_loading_use_sqlite_after_all_build_inputs_are_removed(asset
     from jiuwensymbiosis.simulators.assets import index as asset_index
     from jiuwensymbiosis.simulators.common.scene_catalog import resolve_scene, scene_catalog
 
+    monkeypatch.setenv("JIUWENSYMBIOSIS_SIMULATOR_HOME", str(tmp_path))
     library, config, roots, _, _ = asset_fixture
     config.source.unlink()
     for path in ("moz/config.yaml", "moz/urdf/export_manifest.json", "moz/urdf/materials/manifest.json"):
