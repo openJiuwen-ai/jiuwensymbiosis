@@ -80,8 +80,7 @@ Python 调用方可用 `jiuwensymbiosis.instruments.api.InstrumentExecutor` 的�
 `direct.onboarding` 校验候选文档并输出新的 installation 文件。将内容放入 instrument.installation 后单独配置权限。回退时选回上一份已审核部署文件。通过 `direct.device_skills.export_device_skills` 导出每设备 Skill，使用 `direct.skill_verification.verify_device_skills` 核验。静态导出不打开设备。完整合成示例见 `tests/unit_tests/instruments/direct/onboarding/fixtures/temperature_fixture.py`。
 
 ```bash
-# wheel 安装测试需要环境内有 pip
-uv pip install -e '.[dev,instruments]' pip
+uv pip install -e '.[dev,instruments]'
 .venv/bin/python -m pytest tests/unit_tests/instruments
 .venv/bin/python -m pytest tests/unit_tests --ignore=tests/unit_tests/instruments
 ```

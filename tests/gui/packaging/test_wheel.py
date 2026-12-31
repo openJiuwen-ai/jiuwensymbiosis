@@ -1,17 +1,41 @@
-"""Installed CLI and workbench resources must work outside the source checkout."""
+"""Check root wheel metadata, installed entry points and packaged resources."""
 
 from __future__ import annotations
 
+import configparser
 import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from email.parser import BytesParser
 from pathlib import Path
 from zipfile import ZipFile
 
 from packaging.markers import default_environment
 from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+
+
+def _active_requirements(requirements, extra):
+    """Compare dependencies after evaluating the wheel's extra markers."""
+    return {
+        (canonicalize_name(req.name), req.specifier, frozenset(req.extras), req.url)
+        for req in requirements
+        if req.marker is None or req.marker.evaluate({"extra": extra})
+    }
+
+
+def _check_root_metadata(distribution, project, requirements, dist_info):
+    for extra in ("", "instruments"):
+        optional = project["optional-dependencies"][extra] if extra else []
+        declared = map(Requirement, project["dependencies"] + optional)
+        assert _active_requirements(requirements, extra) == _active_requirements(declared, extra)
+
+    entries = configparser.ConfigParser(interpolation=None)
+    entries.optionxform = str
+    entries.read_string(distribution.read(f"{dist_info}/entry_points.txt").decode())
+    assert dict(entries["console_scripts"]) == project["scripts"]
 
 
 def test_installed_wheel_entries_and_workbench_resources(tmp_path):
@@ -46,15 +70,23 @@ def test_installed_wheel_entries_and_workbench_resources(tmp_path):
         ]
     )
     (wheel,) = (tmp_path / "dist").glob("*.whl")
+    project = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     with ZipFile(wheel) as distribution:
-        metadata_name = next(name for name in distribution.namelist() if name.endswith(".dist-info/METADATA"))
-        metadata = BytesParser().parsebytes(distribution.read(metadata_name))
+        names = distribution.namelist()
+        (dist_info,) = {name.split("/", 1)[0] for name in names if ".dist-info/" in name}
+        metadata = BytesParser().parsebytes(distribution.read(f"{dist_info}/METADATA"))
+        assert metadata["Name"] == "jiuwensymbiosis"
+        assert any(name.endswith("/Open_Source_Software_Notice.txt") for name in names)
+        for package in ("common", "direct", "mcp", "direct/onboarding"):
+            assert f"jiuwensymbiosis/instruments/{package}/__init__.py" in names
         extras = metadata.get_all("Provides-Extra", [])
-        assert "jiuwensymbiosis/spatial/inspection/viewer.html" in distribution.namelist()
-        assert "scripts/spatial/cli.py" in distribution.namelist()
-        assert "scripts/validate_adapter.py" not in distribution.namelist()
+        assert "instruments" in extras
+        assert "jiuwensymbiosis/spatial/inspection/viewer.html" in names
+        assert "scripts/spatial/cli.py" in names
+        assert "scripts/validate_adapter.py" not in names
         assert "genesis" in extras and "genesis-macos" not in extras
         requirements = [Requirement(value) for value in metadata.get_all("Requires-Dist", [])]
+        _check_root_metadata(distribution, project, requirements, dist_info)
         for platform, system, machine in (("darwin", "Darwin", "arm64"), ("linux", "Linux", "x86_64")):
             environment = {
                 **default_environment(),
@@ -76,10 +108,10 @@ def test_installed_wheel_entries_and_workbench_resources(tmp_path):
             else:
                 assert "2.11.0" in torch.specifier and not sdk.extras
                 assert {"gs-nyx", "gs-nyx-plugin"}.isdisjoint(req.name for req in selected)
-        assert "jiuwensymbiosis/simulators/assets/robot_assets.py" in distribution.namelist()
+        assert "jiuwensymbiosis/simulators/assets/robot_assets.py" in names
         for removed in ("jumper_sim.py", "microduck_sim.py", "_robot_assets.py"):
-            assert "examples/" + removed not in distribution.namelist()
-        for name in distribution.namelist():
+            assert "examples/" + removed not in names
+        for name in names:
             assert not name.endswith((".onnx", ".rknn", ".so", ".pyd", ".stl", ".STL")), name
             assert "/outputs/vendor/" not in name, name
     installed = tmp_path / "installed"
@@ -110,8 +142,10 @@ Path.home = classmethod(lambda cls: user_dir)
 import examples
 import jiuwensymbiosis
 import jiuwensymbiosis_gui
+from jiuwensymbiosis import instruments
+from jiuwensymbiosis.instruments import direct, mcp
 from jiuwensymbiosis_gui.workbench import registry
-for module in (examples, jiuwensymbiosis, jiuwensymbiosis_gui):
+for module in (examples, jiuwensymbiosis, jiuwensymbiosis_gui, instruments, direct, mcp):
     assert Path(module.__file__).is_relative_to(root), module.__file__
 gui = root / "jiuwensymbiosis_gui" / "workbench"
 for filename in ("bodies.yaml", "tasks.yaml", "calibration_profiles.yaml"):
