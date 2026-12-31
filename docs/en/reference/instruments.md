@@ -30,7 +30,7 @@ Stop old services and start the instrument executor to migrate private hardware 
 
 The standalone MCP server runs via `python -m jiuwensymbiosis.instruments.serving.mcp --help`. Use a trusted authenticator for HTTP. For asynchronous jobs configure handle_field, status_field and query_tool together. By default incomplete indicates failure, while blocked and unknown retain uncertainty.
 
-For tests install `.[dev,instruments]` with pip available for wheel installation and run `python -m pytest tests/unit_tests/instruments`. These tests use software fixtures. See the [Chinese reference](../../zh/reference/instruments.md) for additional examples.
+For tests install `.[dev,instruments]` and run `python -m pytest tests/unit_tests/instruments`. These tests use software fixtures. See the [Chinese reference](../../zh/reference/instruments.md) for additional examples.
 
 ## Migration and output
 

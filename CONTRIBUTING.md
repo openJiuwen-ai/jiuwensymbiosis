@@ -27,7 +27,7 @@ pip install -e ".[cruzr]"                                        # + Cruzr（ROS
 - 工具链：`ruff`（唯一格式化 + lint 工具，Black 兼容）、`mypy`（类型检查，结果为建议性、不阻断）、`pytest`。
 - 新 GUI 按独立插件安装；`.[gui]` 只安装现有工作台的 NiceGUI 依赖。接入流程见[接入 GUI 插件](docs/zh/how-to/add-gui.md)。
 
-[独立仪器](docs/zh/reference/instruments.md)使用 `python -m jiuwensymbiosis.instruments`。完整测试需要 pip，运行 `python -m pytest tests/unit_tests/instruments`。
+[独立仪器](docs/zh/reference/instruments.md)使用 `python -m jiuwensymbiosis.instruments`。安装 `.[dev,instruments]` 后，运行 `python -m pytest tests/unit_tests/instruments`。
 
 ### 1.2 关键依赖与代理清理
 
